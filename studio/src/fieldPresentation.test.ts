@@ -170,6 +170,61 @@ test('one node that encodes both texts names them by input; a shared role adds t
   assert.equal(names.get(`${kandinsky.id}:7:qwen25_7b`)?.label, 'Negative prompt · qwen25_7b');
 });
 
+test('two boxes of one node never share a name, even when another node feeds the same prompt', () => {
+  const encode = (clip_l: string, t5xxl: string) => ({
+    class_type: 'CLIPTextEncodeFlux',
+    inputs: { clip: ['1', 1], clip_l, t5xxl, guidance: 3.5 },
+  });
+  const workflow = {
+    '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'a.safetensors' } },
+    '5': encode('a', 'b'),
+    '6': encode('c', 'd'),
+    '7': {
+      class_type: 'ConditioningCombine',
+      inputs: { conditioning_1: ['5', 0], conditioning_2: ['6', 0] },
+    },
+    '8': { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['7', 0] } },
+  };
+  const bindings = ['5', '6'].flatMap((node_id) =>
+    ['clip_l', 't5xxl'].map((input_name) => ({
+      id: `root:${node_id}:${input_name}`,
+      graph_id: 'root',
+      node_id,
+      input_name,
+      schema: { type: 'STRING', multiline: true },
+    })),
+  ) as Binding[];
+  assert.deepEqual(labels(presentFields({ workflow }, bindings)), {
+    'root:5:clip_l': 'Prompt · clip_l · node 5',
+    'root:5:t5xxl': 'Prompt · t5xxl · node 5',
+    'root:6:clip_l': 'Prompt · clip_l · node 6',
+    'root:6:t5xxl': 'Prompt · t5xxl · node 6',
+  });
+});
+
+test('fields are named by reading each box a few times, not once for every other box', () => {
+  const size = 400;
+  let reads = 0;
+  const workflow = Object.fromEntries(
+    Array.from({ length: size }, (_value, at) => [
+      String(at),
+      { class_type: 'Note', _meta: { title: `Box ${at}` }, inputs: { text: '' } },
+    ]),
+  );
+  const bindings = Object.keys(workflow).map((node_id) => ({
+    id: `root:${node_id}:text`,
+    graph_id: 'root',
+    node_id,
+    get input_name() {
+      reads++;
+      return 'text';
+    },
+    schema: { type: 'STRING', multiline: false },
+  })) as Binding[];
+  assert.equal(presentFields({ workflow }, bindings).get('root:7:text')?.label, 'Box 7 · text');
+  assert.ok(reads < size * 40, `${reads} reads of ${size} boxes`);
+});
+
 test('each output finds its own role, so a zeroed negative branch keeps Negative prompt', () => {
   // Qwen Image 2.1's encoder with only its negative output passing through a zeroed copy: the
   // positive output reaches the sampler first, and the negative output still reaches its input.

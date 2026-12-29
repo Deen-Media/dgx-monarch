@@ -155,8 +155,8 @@ def submit_render(model: ModelSpec, request: dict, latent: dict, cfg_value: floa
         else _claimed_adoption_context)
 
     guards: list[_SubmitRenderGuard] = []
-    # A Pipeline or Gate session is pinned to the mesh it opened on, so only a
-    # submit that owns its session may replace that mesh mid-render.
+    # A Pipeline or Gate session is pinned to the mesh it opened on, so only a submit that owns its
+    # session may replace that mesh mid-render; the reset below ends a Pipeline's binding first.
     inherited = active_render_session() is not None
     # The sampler's equal-pair and reference-image readings, which each attempt's
     # body pops off the request so no Worker sees them; held here so a healed
@@ -318,6 +318,7 @@ def _submit_render_guarded(
         model_patch_preflight.preflight_h3_sigma_shift(model, request, latent)
         sample_attention = resolve_sample_attention(spec.attention, sage)
         render_preflight.preflight_sol_attention(model, topo, sample_attention, handle)
+        validate_render_topology(model, topo, latent["samples"], request, latent.get("batch_index"))
         attention_waiver_preflight.preflight_attention_waivers(model, request, topo, sample_attention, world)
         # A known FAIL quarantines this combination's dispatch only: the clone
         # carries its levers off, and the graph's shared policy dict keeps what
@@ -337,8 +338,8 @@ def _submit_render_guarded(
             resolved_attention=sample_attention,
         )
         refusal_lead.note_if_slab_dropped(
-            model.mesh.worker_args, authorization.worker_args, state=forced_stock_state(request, topo), handle=handle,
-            attention=sample_attention, models=(authorization.model_request, request.get("uncond_model")))
+            model.mesh.worker_args, authorization.worker_args, state=forced_stock_state(request, topo, spec),
+            handle=handle, attention=sample_attention, models=(authorization.model_request, request.get("uncond_model")))
 
         # Under comfy-managed residency a dual-model request runs no ceremony
         # (nodes/gate_dual.py), so a blocked ceremony is not what refuses it.
@@ -346,14 +347,13 @@ def _submit_render_guarded(
         if request.get("uncond_model") is None:
             consent_waiver.assert_ceremony_not_blocked(
                 model, handle, authorization)
-        # The permission reads the graph's own policy (after any FAIL quarantine), never the
-        # stock fallback authorization takes when no lora-off PASS exists: that is its case.
+        # The permission reads the graph's own policy (after any FAIL quarantine), never the stock
+        # fallback that authorization can take: that one turns both switches off for any graph.
         requested_model, model = model, model_with_worker_overrides(
             model, authorization.worker_args, handle=handle)
         stamp_in_place_bake_permission(  # only an exact gate PASS lets a Worker bake a classic stack in place
             request, requested_model, handle, resolved_topology=topo, resolved_attention=sample_attention)
         spec = model.mesh
-        validate_render_topology(model, topo, latent["samples"], request)
         topology_label = topo.describe()
         log.info("render topology: %s (%s)", topology_label, reason)
         _collect_earlier_results_before_setup_change(handle, topo, spec)

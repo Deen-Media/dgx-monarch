@@ -49,6 +49,7 @@ from dgx_monarch.nodes import (
     samplers,
 )
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+from residency_status_helpers import ready_group
 from test_core_reliability import ATTACHABLE, _replaceable_fleet
 from test_driver_unload import DIT_BYTES, UNET, _comfy, _h3_latent, _h3_need, _h3_request, _h3_rig
 from topology_transition_helpers import _acks, _Endpoint, _Future, _handle, _ValueMesh, _Workers
@@ -82,7 +83,8 @@ def _rendered(name: str) -> None:
 
 def _loaded(name: str) -> None:
     """A load of ``name`` completed: the loader's eager load or the no-render path's."""
-    residency_record.placed({"cond": name})
+    with residency_record.loading({"cond": name}):
+        pass
 
 
 def _cond() -> list:
@@ -177,10 +179,15 @@ def test_a_loader_that_defers_after_the_drop_leaves_the_dit_charged(monkeypatch,
 def test_the_capacity_rescues_slot_drop_is_an_operators_drop(monkeypatch, h3):
     from dgx_monarch.nodes import consent_rescue
 
+    _loaded(UNET)
     calls: list = []
-    handle = SimpleNamespace(call_all=lambda method, *_a, **_k: calls.append(method))
+    handle = h3.mesh.handle
+    ready_group(handle)
+    handle.call_all = lambda method, *_a, **_k: calls.append(method) or [
+        {"rank": rank, "host": f"host{rank}", "unloaded": True} for rank in range(handle.world)]
     consent_rescue._drop_uncertified_slot(SimpleNamespace(unet_name=UNET), handle)
     assert calls == ["unload"]
+    assert residency_record.unloaded() and residency_record._SLOTS == {}, "every rank confirmed the drop"
     _refused(h3, _h3_latent())
 
 

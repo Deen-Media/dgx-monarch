@@ -113,13 +113,20 @@ def test_a_mode_the_compare_cannot_read_is_an_error(tmp_path):
     assert "error" in result and "mode F" in result["error"], result
 
 
-def test_a_frame_cut_short_is_an_error_not_a_crash(tmp_path):
+@pytest.mark.parametrize("damage", ["inside the header", "in the name of a later image chunk", "zeros from there on"])
+def test_a_damaged_frame_is_an_error_not_a_crash(tmp_path, damage):
+    """Pillow raises SyntaxError, not OSError, for a later chunk whose name it cannot read."""
     whole = tmp_path / "a_00001_.png"
-    Image.fromarray(np.zeros((64, 64, 3), dtype=np.uint8)).save(whole)
+    noise = np.random.default_rng(0).integers(0, 256, (256, 256, 3), dtype=np.uint8)
+    Image.fromarray(noise).save(whole)
+    data = whole.read_bytes()
+    later = data.index(b"IDAT", data.index(b"IDAT") + 4)
+    broken = {"inside the header": data[:40], "in the name of a later image chunk": data[:later + 2],
+              "zeros from there on": data[:later] + bytes(len(data) - later)}[damage]
     cut = tmp_path / "b_00001_.png"
-    cut.write_bytes(whole.read_bytes()[:40])
+    cut.write_bytes(broken)
     result = compare.compare_frames([whole], [cut])
-    assert "error" in result, result
+    assert "frame not scored" in result.get("error", ""), result
 
 
 def test_eight_bit_rgb_scores_as_before(tmp_path):

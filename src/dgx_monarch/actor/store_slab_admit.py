@@ -40,9 +40,9 @@ _FSDP_LEVER = (
 def _floor_phrase(fit: SlabFit, reserve_bytes: int | None) -> str:
     """Name the figure the wall charged, and where it came from.
 
-    The default arm also names what the floor buys, so the figure does not read
-    as a round number: ``capacity_floor.ABSOLUTE_HOST_FLOOR_BYTES`` is derived
-    from ComfyUI's own rule for keeping a model whole.
+    The default arm says what the floor is for and gives no threshold: ComfyUI
+    can load part of a model above it. ``capacity_floor`` has the reasons for
+    ``ABSOLUTE_HOST_FLOOR_BYTES``.
     """
     reserve = int(reserve_bytes or 0)
     if fit.floor_bytes <= capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES:
@@ -59,9 +59,7 @@ def _floor_phrase(fit: SlabFit, reserve_bytes: int | None) -> str:
         elif reserve and reserve < fit.floor_bytes:
             clipped = (f", above the {reserve_gib} GiB this host reserves "
                        "(uma_reserve_gb), which it outranks")
-        return (f"plus a {fit.floor_gib} GiB floor for the rest of the box{clipped}, "
-                "below which ComfyUI stops keeping a model whole and offloads "
-                "part of the weights mid-render")
+        return f"plus a {fit.floor_gib} GiB floor for the rest of the box{clipped}"
     if fit.floor_bytes == reserve:
         return (f"plus the {fit.floor_gib} GiB this host reserves (uma_reserve_gb), "
                 "which is above the default floor")

@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 
+from ..refusal import RefusalClass, refusal
 from ..sampling_contract import fixed_latent_shape, latent_size_tags
 
 
@@ -196,6 +197,28 @@ def _clone_tensor_tree(value: Any, path: str) -> Any:
     return result
 
 
+def refuse_dividing_by_zero(model_patcher: Any, sigma: float) -> None:
+    """Refuse a schedule of one sigma that ComfyUI divides its latent by zero for.
+
+    ComfyUI ends every sampler by undoing the noise scale of the last sigma. On a
+    flow model that divides by one minus the sigma, so a single 1.0 gives a latent
+    of infinities. The model's own sampling answers, so every rank reads the same.
+    """
+    from ..adapters.base import UnsupportedModelError
+
+    sampling = model_patcher.get_model_object("model_sampling")
+    ones = sampling.inverse_noise_scaling(torch.tensor(sigma), torch.ones(1, 1, 1, 1))
+    if bool(torch.isfinite(ones).all()):
+        return
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"this Sampler Custom got a schedule of the one sigma {sigma:g}, which runs no step, and "
+        "ComfyUI's scaling for this model divides by zero there, so the latent would hold no usable "
+        "number. The first output of a split at step 0 is such a schedule, and so is the first output "
+        "of Split Sigmas Denoise at denoise 1.0. Use a split at step 1 or later, or a denoise below 1.0, "
+        "or leave this sampler out and give the whole schedule to the next one instead."))
+
+
 def zero_step_outputs(
     latent_image: Any,
     normalize: Callable[[Any, str], Any],
@@ -209,8 +232,8 @@ def zero_step_outputs(
 
 def _match_sampled_modalities(
     parts: tuple[Any, ...], modalities: tuple[torch.Tensor, ...], source: str
-) -> None:
-    """Fail closed unless rebuilt modalities mirror the sampled ones exactly."""
+) -> tuple[torch.Tensor, ...]:
+    """The rebuilt modalities in the sampled ones' dtypes; another count or shape fails closed."""
     if len(parts) != len(modalities):
         raise RuntimeError(
             f"{source} returned the wrong number of NestedTensor modalities"
@@ -220,10 +243,7 @@ def _match_sampled_modalities(
             raise RuntimeError(
                 f"{source} returned malformed NestedTensor modality shapes"
             )
-        if part.dtype != modality.dtype:
-            raise RuntimeError(
-                f"{source} returned NestedTensor modalities with changed dtype"
-            )
+    return tuple(part.to(modality.dtype) for part, modality in zip(parts, modalities, strict=True))
 
 
 def _denoised_from_nested_x0(guider: Any, samples: Any, x0: Any) -> Any:
@@ -245,12 +265,11 @@ def _denoised_from_nested_x0(guider: Any, samples: Any, x0: Any) -> Any:
         "custom sampler x0",
     )
     denoised = guider.model_patcher.model.process_latent_out(cpu_x0)
-    _match_sampled_modalities(
+    return _build_nested(denoised, _match_sampled_modalities(
         direct_nested_modalities(denoised, "custom sampler denoised output"),
         modalities,
         "process_latent_out",
-    )
-    return denoised
+    ), "custom sampler denoised output")
 
 
 def _denoised_from_packed_x0(samples: Any, denoised: Any) -> Any:
@@ -275,8 +294,8 @@ def _denoised_from_packed_x0(samples: Any, denoised: Any) -> Any:
     unpacked = comfy.utils.unpack_latents(denoised, latent_shapes)
     if type(unpacked) is not list:
         raise RuntimeError("unpack_latents modalities must use the direct list payload")
-    _match_sampled_modalities(tuple(unpacked), modalities, "unpack_latents")
-    return comfy.nested_tensor.NestedTensor(unpacked)
+    return comfy.nested_tensor.NestedTensor(
+        list(_match_sampled_modalities(tuple(unpacked), modalities, "unpack_latents")))
 
 
 def custom_denoised_output(
@@ -285,7 +304,12 @@ def custom_denoised_output(
     x0: Any,
     normalize: Callable[[Any, str], Any],
 ) -> Any:
-    """Apply stock process_latent_out and restore packed modality structure."""
+    """Apply stock process_latent_out and restore packed modality structure.
+
+    A sampler from a node pack can compute in another dtype than its samples
+    have at the end, as float64. The driver takes the second output only in the
+    samples' dtype, so it is cast here: a finished render must not fail over it.
+    """
     validate_tensor_tree(
         samples, "custom sampler samples", require_finite=True
     )
@@ -306,5 +330,7 @@ def custom_denoised_output(
             raise TypeError(
                 f"process_latent_out must return a Tensor, got {type(denoised).__name__}"
             )
+        else:
+            denoised = denoised.to(samples.dtype)
     normalized = normalize(denoised, "custom sampler denoised output")
     return _clone_tensor_tree(normalized, "custom sampler denoised output")

@@ -10,6 +10,7 @@ import * as recovery from './sessionRecovery.ts';
 import * as library from './libraryImport.ts';
 import * as gridState from './gridState.ts';
 import { GridReviewGuard, staleReview } from './gridReview.ts';
+import { stackedInputs } from './stackAxis.ts';
 import { dispatchAbsent } from './gridPassivePoll.ts';
 import { submissionRefused } from './submissionRefusal.ts';
 import { experimentDefinition } from './experimentRecords.ts';
@@ -107,6 +108,7 @@ function tab(kind: Panel) {
       gridState,
       GridReviewGuard,
       staleReview,
+      stackedInputs,
       dispatchAbsent,
       experimentDefinition,
       GridPassivePoll: class {

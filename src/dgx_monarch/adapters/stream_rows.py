@@ -1,9 +1,11 @@
 """The rows each family's sharded forward splits, counted on the driver.
 
 Auto at four Sparks reads these (nodes/auto_streams.py, topology_fold.py):
-where a stream's rows do not divide the sequence-parallel degree, the forward
+where the sequence-parallel degree does not divide a stream's rows, the forward
 pads it, ring or hybrid attention refuses the pad rows, and pure Ulysses leaves
-them out exactly. One reader per family, from what the sampler tagged for one
+them out exactly. OmniGen2's forward refuses instead (``undivided_rows``), so auto
+takes cfg2 where ring2 would refuse (topology_table row 81), and any other layout
+is refused before the first step (nodes/h3_ring_pad.py). One reader per family, from what the sampler tagged for one
 call (nodes/called_rows.py: the text rows of one conditioning entry and the
 shapes of its extras) and the grid the sampler runs (``shape``, after stock's
 empty-latent fix), with comfy's detected ``unet_config`` for the patch sizes a
@@ -227,6 +229,19 @@ def _flux3(config, shape, text, extras):
     return image, image + refs + text
 
 
+def _omnigen2(config, shape, text, extras):
+    """OmniGen2 (adapters/omnigen2.py): one joint [text, references, image] stream. The
+    text keep-mask reaches the text refiner alone, so it hides no row of the stream."""
+    if text is None or not _only(extras, frozenset({REFERENCES, MASK, MASK_ALL_ONES})):
+        return None
+    patch = int(config.get("patch_size", 2))
+    image = _grid2d(shape, patch)
+    refs = _reference_rows(extras, lambda ref: _grid2d(ref, patch))
+    if image is None or refs is None:
+        return None
+    return (text + refs + image,)
+
+
 def _moss_image(config, shape, text, extras):
     """MOSS-Image (adapters/moss_image.py): one joint [image, text] stream."""
     if text is None or not _only(extras, frozenset()) or len(shape) != 4:
@@ -276,6 +291,10 @@ READERS: dict[str, Reader] = {
     "cogvideo": _cogvideo,
 }
 
+# Families whose sharded forward takes no pad row on any layout, so a stream that the
+# degree does not divide is refused there. The fold never reads these.
+UNPADDED_READERS: dict[str, Reader] = {"omnigen2": _omnigen2}
+
 
 # Families whose sharded text keeps BaseModel's CONDCrossAttn: when ComfyUI batches
 # a pair of different rows into one call it repeats each to their least common
@@ -309,7 +328,22 @@ def sharded_stream_rows(family: str, path: str, shape: tuple[int, ...],
         return ()
     if family in CROSS_ATTENTION_TEXT and len({entry[1] for entry in entries}) > 1:
         return ()
-    config = unet_config(path)
+    return _count(reader, family, path, shape, entries)
+
+
+def undivided_rows(family: str, path: str, shape: tuple[int, ...],
+                   entries: list[Any], degree: int) -> int | None:
+    """The rows of the first stream that ``degree`` does not divide, in a family that
+    takes no pad rows; None where every counted stream divides, and for any other family."""
+    reader = UNPADDED_READERS.get(family)
+    if reader is None or degree < 2:
+        return None
+    return next((rows for rows in _count(reader, family, path, shape, entries) if rows % degree), None)
+
+
+def _count(reader: Reader, family: str, path: str, shape: tuple[int, ...],
+           entries: list[Any]) -> tuple[int, ...]:
+    config = unet_config(path) if entries else {}
     rows: list[int] = []
     for _side, text, extras, _runs in entries:
         read = reader(config, tuple(int(size) for size in shape), text,

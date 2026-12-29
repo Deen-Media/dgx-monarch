@@ -6,7 +6,7 @@ the wraps on the CPU against stand-ins shaped as ComfyUI's classes: a v3 Add
 Guide and Reference to Video with ``execute`` as a classmethod, v1 loaders with
 a ``FUNCTION`` method, and a v3 loader, all in a stand-in node mapping. The
 executing prompt, the running graph, the loader's per-term marks and the box's
-reading are set by each test. Canary seam 64 (tests/canary/comfy_seam_contracts.py)
+reading are set by each test. Canary seam 65 (tests/canary/comfy_seam_contracts.py)
 runs the wrap through ComfyUI's own executor, and
 ``tests/test_driver_spend_price_marks.py`` runs the marks through the loader.
 """
@@ -44,7 +44,7 @@ SIZES = {"te.safetensors": 1000, "te2.safetensors": 3000, "dit.safetensors": 500
 
 
 class _Guide:
-    """ComfyUI's Add Guide (MiniMax H3) in shape: a classmethod ``execute`` that records each call."""
+    """ComfyUI's Add Guide for MiniMax H3 in shape: a classmethod ``execute`` that records each call."""
 
     calls: list = []
 
@@ -154,7 +154,7 @@ def rig(monkeypatch):
     # ComfyUI's queue runs the prompt, so a mark is keyed by a task id the price finds again.
     queue = prompt_queue_helpers.install(monkeypatch, prompt_queue_helpers.RunningQueue(lambda: context["prompt"]))
     graphs = {"graph": GRAPH}
-    monkeypatch.setattr(driver_spend_price, "running_graph", lambda prompt_id: graphs["graph"])
+    monkeypatch.setattr(driver_spend_price, "running_graph", lambda prompt_id, node="": graphs["graph"])
     family = {"name": "minimax_h3"}
     monkeypatch.setattr(driver_spend_price, "priced_loader", lambda graph: (
         None if family["name"] is None else driver_spend_settings.PricedLoader(family["name"], {})))
@@ -281,7 +281,7 @@ def test_a_still_with_room_is_admitted_with_one_line_and_runs_as_stock(rig, capl
         result, latent = _guide(1)
     assert result == ("guided", latent) and len(_Guide.calls) == 1
     assert _Guide.calls[0][1] is latent and _Guide.calls[0][2] == 0
-    assert ("Add Guide (MiniMax H3) for this still at 1344x768 admitted: 14.0 GiB charged against 95.0 GiB "
+    assert ("Add Guide for MiniMax H3 with this still at 1344x768 admitted: 14.0 GiB charged against 95.0 GiB "
             "of room above the 5.0 GiB floor (MemAvailable 100.0 GiB") in caplog.text
 
 
@@ -294,7 +294,7 @@ def test_a_clip_short_of_room_refuses_before_anything_encodes(rig, reached):
         _guide(5, width=448, height=256)
     text = _refused(exc_info)
     assert _Guide.calls == []
-    assert ("Add Guide (MiniMax H3) for this 5-frame clip at 448x256 needs 18.0 GiB on the driver's box, "
+    assert ("Add Guide for MiniMax H3 with this 5-frame clip at 448x256 needs 18.0 GiB on the driver's box, "
             "and the box has 15.0 GiB above its 5.0 GiB floor") in text
     if reached:
         assert "This graph was priced for this prompt, but that price did not charge this at its size." in text
@@ -543,7 +543,7 @@ def test_a_reference_video_is_charged_the_loaders_figure(rig):
     rig.box.value = 30 * GIB
     with pytest.raises(driver_spend_price.DriverSpendCapacityError) as exc_info:
         _Reference.execute("clip", "a prompt", 1344, 768, 124, ref_videos={"ref_video_1": _image(5)})
-    assert "Reference to Video (MiniMax H3) for its reference video needs 40.0 GiB" in _refused(exc_info)
+    assert "MiniMax H3 Reference to Video with its reference video needs 40.0 GiB" in _refused(exc_info)
     _Reference.execute("clip", "a prompt", 1344, 768, 124, ref_images={"ref_image_1": _image(1)})
     assert _Reference.calls == [None]
 

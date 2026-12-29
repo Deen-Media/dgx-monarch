@@ -17,6 +17,7 @@ from . import (
     mesh_liveness,
     mesh_safety,
     mesh_setup,
+    mesh_stop,
     mesh_teardown,
     reconcile_running,
     residency_doors,
@@ -26,8 +27,26 @@ from .log import get_logger
 
 log = get_logger(__name__)
 
-# The Reset's wait for the NCCL group teardown of a live fleet.
+# The Reset's waits for the lifecycle lock and for the NCCL group teardown of a live fleet.
+LOCK_WAIT_S = 10.0
 GROUP_TEARDOWN_S = 60.0
+
+
+def deadline_s(handle: Any) -> float:
+    """The wait for a whole reset on an event loop's thread: every wait it makes in a row.
+
+    First the ids of the Worker loops, host after host, the proof that a stopped
+    fleet is gone, and a cancel on its way; then the lock and the three stops, and
+    the ids once more after a proc stop that ran out of time. That stop counts at
+    the most it can take. Never longer than a teardown keeps
+    its authority, so with many hosts on slow links the last wait can be cut.
+    """
+    from .restart_reattach import PRECHECK_PROBE_S
+
+    hosts = getattr(getattr(handle, "config", None), "hosts", None) or ()
+    before = 2 * PRECHECK_PROBE_S * len(hosts) + mesh_liveness.PROBE_FLEET_BUDGET_S + cancel_landing.LANDING_S
+    stops = GROUP_TEARDOWN_S + mesh_stop.ACTOR_STOP_S + mesh_stop.PROC_STOP_DEFAULT_S
+    return min(before + LOCK_WAIT_S + stops, mesh_safety.TOKEN_AUTHORITY_S)
 
 
 def _restart_group_bound_s() -> float:
@@ -79,19 +98,20 @@ def recycle_detailed(
     retire_completed: Callable[[], None],
     evict_completed: Callable[[], None],
 ) -> RecycleOutcome:
-    """Run the recycle transaction, bounded at 180 s only on an event-loop thread.
+    """Run the recycle transaction, bounded (``deadline_s``) only on an event-loop thread.
 
     With no running loop (the HTTP route's executor, cli/cluster_smoke) it runs inline.
     A reset that starts once the driver is exiting sends nothing (driver_exit).
     """
     driver_exit.refuse_new_call()
+    limit = deadline_s(handle)
     try:
         outcome = cast(
             RecycleOutcome,
             mesh_helpers.run_blocking_off_loop(
                 lambda: recycle_detailed_impl(
                     handle, retire_completed, evict_completed),
-                180,
+                limit,
                 "dgxm-recycle",
             ),
         )
@@ -99,11 +119,11 @@ def recycle_detailed(
             residency_doors.announce(residency_doors.UNLOADED, handle)
         return outcome
     except TimeoutError:
-        log.error("recycle did not finish within 180 s; the proc stop may have hung, "
-                  "and the retained pool may still be alive")
+        log.error("recycle did not finish within %g s; the proc stop may have hung, "
+                  "and the retained pool may still be alive", limit)
         return RecycleOutcome(
             RecycleStatus.OVERALL_TIMED_OUT,
-            "recycle did not finish within 180 s; process state is unknown "
+            f"recycle did not finish within {limit:g} s; process state is unknown "
             "and the retained pool may still be alive",
         )
 
@@ -180,7 +200,7 @@ def recycle_detailed_impl(
     handle: Any,
     retire_completed: Callable[[], None],
     evict_completed: Callable[[], None],
-    lock_timeout_s: float = 10.0,
+    lock_timeout_s: float = LOCK_WAIT_S,
 ) -> RecycleOutcome:
     """Stop a fleet once, preserving unknown ownership and busy work."""
 

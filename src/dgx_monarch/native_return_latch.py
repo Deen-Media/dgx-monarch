@@ -91,17 +91,22 @@ def snapshot() -> dict[str, Any]:
         return {"schema": 1, **_STATE, "clears_on": "driver_restart"}
 
 
-def typed_read(read: Any, descriptor: Any, *guard: Any) -> Any:
-    """Run one latent read; a failed native read that latched surfaces typed.
+def failed_natively(descriptor: Any) -> bool:
+    """Whether the read of ``descriptor`` that just failed is a native return fault.
 
-    Once the driver is exiting, the failure surfaces as itself: an earlier
-    fault's latch does not make the exit's refusal a native return fault.
+    Once the driver is exiting it is not: an earlier fault's latch does not
+    make the exit's refusal a native return fault.
     """
+    return (isinstance(descriptor, dict) and descriptor.get("kind") == "rdma" and latched()
+            and not driver_exit.exiting())
+
+
+def typed_read(read: Any, descriptor: Any, *guard: Any) -> Any:
+    """Run one latent read; a failed native read that latched surfaces typed."""
     try:
         return read(descriptor, *guard)
     except Exception as failure:
-        if (isinstance(descriptor, dict) and descriptor.get("kind") == "rdma" and latched()
-                and not driver_exit.exiting()):
+        if failed_natively(descriptor):
             raise latched_error(failure) from failure
         raise
 

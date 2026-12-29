@@ -111,7 +111,7 @@ class _Peers(_Ranks):
             self.asked.append((rank, unit, base.get("piece", False), base["output_dtype"]))
             if not base.get("piece"):
                 return units(rank, unit)
-            reply = {**vae_decode_remote.address(handle, rank, base["context"]), "schema": 3, "unit": unit, "ok": True,
+            reply = {**vae_decode_remote.address(handle, rank, base["context"]), "schema": 4, "unit": unit, "ok": True,
                      "host": "sibling", "census": _digest(base["census"])}
             return self.pool.submit(lambda: {**reply, **self.piece(rank, inputs[unit])})
         return send

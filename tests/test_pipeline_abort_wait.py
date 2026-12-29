@@ -1,4 +1,8 @@
-"""Run in isolation. The synchronous clock patch affects the entire process."""
+"""How long an aborted pipeline waits for what is still in flight, on a stand-in clock.
+
+While a case runs, every thread of the process reads that clock. The case runs on
+one thread, waits for nothing and puts the real clock back before it returns.
+"""
 
 import time
 from types import SimpleNamespace

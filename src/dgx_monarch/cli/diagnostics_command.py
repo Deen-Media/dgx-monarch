@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .. import diagnostic_session
+from . import loopback_http
 
 _MAX_RESPONSE_BYTES = 2_097_152
 _LATE = "diagnostics fetch exceeded its deadline"
@@ -166,9 +167,10 @@ def fetch_telemetry(host: str, timeout_s: float) -> object:
             or parsed.query or parsed.fragment):
         raise ValueError("diagnostics host must be HOST:PORT without credentials or a path")
     deadline = time.monotonic() + timeout_s
-    connection = _DeadlineConnection(parsed.hostname, parsed.port or 8188, deadline)
+    # As urllib does for the other commands: %25 before the zone of an IPv6 address stands for the percent sign.
+    connection = _DeadlineConnection(unquote(parsed.hostname), parsed.port or 8188, deadline)
     try:
-        connection.request("GET", "/dgxm/telemetry")
+        connection.request("GET", loopback_http.api_path("/dgxm/telemetry"))
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError("telemetry returned an unsuccessful status")

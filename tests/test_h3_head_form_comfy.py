@@ -30,7 +30,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import H3_RELEASE, skip_or_fail
+from comfy_version_helpers import H3_IMAGE_RELEASE, H3_RELEASE, skip_or_fail
 from dgx_monarch.adapters import minimax_h3 as adapter_module
 from dgx_monarch.adapters import minimax_h3_packing as packing
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
@@ -178,7 +178,7 @@ def test_a_stacked_head_on_the_v045_form_gives_stocks_bits(comfy, world_one, pdd
 @pytest.mark.parametrize("shift", [12.0, 3.0, 1.0, 8.0])
 def test_the_adapters_grid_is_stocks_pdd_grid(comfy, steps, shift):
     if not hasattr(comfy.h3, "pdd_grid"):
-        pytest.skip("this ComfyUI predates pdd_grid (ComfyUI 0.45.0 added it)")
+        skip_or_fail(comfy.h3, "comfy.ldm.minimax.model.pdd_grid", H3_IMAGE_RELEASE)
     ours = packing.pdd_grid(steps, shift, comfy.h3.time_shift_sigma)
     assert ours == comfy.h3.pdd_grid(steps, shift)
 

@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, Literal
 
-from .transfer_utils import prefer_error, raise_with_distinct_cause
+from .transfer_utils import raise_with_distinct_cause
 
 REGISTERING = "REGISTERING"
 READY = "READY"
@@ -84,11 +84,7 @@ class HandoffRegistry:
                 state="registering",
                 _registry_state=REGISTERING,
             )
-            live = sum(
-                entry.get("_registry_state") != RELEASED
-                for entry in self._entries.values()
-            )
-            if live >= capacity:
+            if self._live_locked() >= capacity:
                 return
             token = secrets.token_hex(16)
             identity = (setup_generation, token)
@@ -193,13 +189,22 @@ class HandoffRegistry:
         with self._lock:
             return self._entries.get((setup_generation, token))
 
+    def counts_now(self) -> tuple[int, int] | None:
+        """Live handoffs and tombstones, or None while another thread holds the lock: a reading never waits."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            return self._live_locked(), len(self._tombstones)
+        finally:
+            self._lock.release()
+
+    def _live_locked(self) -> int:
+        return sum(entry.get("_registry_state") != RELEASED for entry in self._entries.values())
+
     @property
     def live_count(self) -> int:
         with self._lock:
-            return sum(
-                entry.get("_registry_state") != RELEASED
-                for entry in self._entries.values()
-            )
+            return self._live_locked()
 
     @property
     def tombstone_count(self) -> int:
@@ -221,56 +226,6 @@ def fail_closed_handoff(
         handoff.get("parts", []), handoff.get("keepalive"), phase, exc)
     handoff["state"] = "settled"
     return failures, poison_error
-
-
-def abort_handoff(
-    handoff: dict,
-    primary: BaseException,
-    fail_closed: Callable[[list[dict], Any, str, BaseException], tuple[list, Any]],
-    safe_note: Callable[[BaseException, str, Any], None],
-) -> None:
-    caught = primary
-    strongest = primary
-
-    def note(message: str, detail: Any) -> None:
-        try:
-            safe_note(primary, message, detail)
-        except BaseException:
-            pass
-
-    if not handoff.get("parts") or handoff.get("state") == "settled":
-        return
-    try:
-        failures, poison_error = fail_closed_handoff(
-            handoff, "worker result publication", primary, fail_closed)
-    except BaseException as recovery_error:
-        strongest = prefer_error(
-            strongest, recovery_error, "RDMA worker handoff recovery interrupted")
-        note("RDMA worker handoff recovery interrupted", recovery_error)
-        if strongest is not caught:
-            raise_with_distinct_cause(strongest, caught)
-        return
-    if failures:
-        detail: Any
-        try:
-            for failure in failures:
-                strongest = prefer_error(
-                    strongest,
-                    failure.error,
-                    "RDMA worker handoff buffer release also failed",
-                )
-            detail = tuple(failure.summary for failure in failures)
-        except BaseException as summary_error:
-            detail = summary_error
-            strongest = prefer_error(
-                strongest, summary_error, "RDMA cleanup summary failed")
-        note("RDMA worker handoff cleanup failed", detail)
-    if poison_error is not None:
-        strongest = prefer_error(
-            strongest, poison_error, "RDMA poison publication failed")
-        note("RDMA poison publication failed", poison_error)
-    if strongest is not caught:
-        raise_with_distinct_cause(strongest, caught)
 
 
 def acknowledge_with_retry(callback: Callable[..., Any], *identity: Any) -> None:

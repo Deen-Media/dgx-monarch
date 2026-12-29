@@ -43,15 +43,17 @@ ROUTES = ("bake", "bake adoption", "bare load", "stock load", "hot swap")
 
 
 @pytest.fixture
-def render(stock, dispatch):
+def render(stock, dispatch, monkeypatch):
     """Run one dual request through the Worker's endpoint, its failure cleanup and both slot loads."""
     worker = stock.worker
+    # The cleanup's question to the GPU would make a CUDA context in this process.
+    monkeypatch.setattr(failure, "_cuda_context_dead", lambda: False)
 
     @failure.cleanup_on_failure
     def body(self, request, _port, cancel_event):
         transitions = []
         with dual_bake_use.sample(self, request, request["_dgxm_artifact_sets"],
-                                  cancel_event=cancel_event, dispatch=True) as use:
+                                  cancel_event=cancel_event) as use:
             for slot, field in (("cond", "model"), ("uncond", "uncond_model")):
                 spec = request[field]
                 with use.slot_load(slot):

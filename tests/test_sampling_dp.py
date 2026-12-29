@@ -397,12 +397,8 @@ def test_custom_denoised_reconstruction_matches_ltx_av_shapes(
             lambda parts: NestedTensor([parts[0].reshape(1, 4), parts[1]]),
             "malformed NestedTensor modality shapes",
         ),
-        (
-            lambda parts: NestedTensor([parts[0].double(), parts[1]]),
-            "modalities with changed dtype",
-        ),
     ],
-    ids=["dropped", "reshaped", "recast"],
+    ids=["dropped", "reshaped"],
 )
 def test_custom_denoised_rejects_a_nested_x0_processed_off_the_sampled_shapes(
     rebuild, match, comfy_sampling_stubs,
@@ -419,6 +415,29 @@ def test_custom_denoised_rejects_a_nested_x0_processed_off_the_sampled_shapes(
 
     with pytest.raises(RuntimeError, match=match):
         sampling._custom_denoised_output(guider, packed, x0)
+
+
+@pytest.mark.parametrize("x0_kind", ["one tensor", "flat pack", "nested"])
+def test_a_sampler_that_reports_another_dtype_keeps_its_render(x0_kind, comfy_sampling_stubs):
+    from dgx_monarch.nodes.latent_outputs import collect_denoised_output
+
+    samples = torch.zeros(1, 1, 2, 2) if x0_kind == "one tensor" else _packed_av()
+    x0 = {"one tensor": lambda: torch.full((1, 1, 2, 2), 1 / 3, dtype=torch.float64),
+          "flat pack": lambda: torch.full((1, 1, 7), 1 / 3, dtype=torch.float64),
+          "nested": lambda: NestedTensor([torch.full_like(part, 1 / 3, dtype=torch.float64)
+                                          for part in samples.unbind()])}[x0_kind]()
+    guider = types.SimpleNamespace(model_patcher=types.SimpleNamespace(
+        model=types.SimpleNamespace(process_latent_out=lambda value: value)))
+
+    denoised = sampling._custom_denoised_output(guider, samples, x0)
+
+    parts, wanted = ([value] if x0_kind == "one tensor" else value.unbind() for value in (denoised, samples))
+    for part, sampled in zip(parts, wanted, strict=True):
+        assert part.shape == sampled.shape and part.dtype == sampled.dtype == torch.float32
+        assert torch.equal(part, torch.full_like(sampled, 1 / 3))
+    sent = samples.contiguous() if x0_kind == "one tensor" else NestedTensor(
+        [part.contiguous() for part in samples.unbind()])
+    assert collect_denoised_output([{"denoised": denoised}], sent, [sent], [0]) is denoised
 
 
 @pytest.mark.parametrize("width_delta", [-1, 1])
@@ -713,9 +732,10 @@ def test_normalizer_requires_class_level_direct_unbind(
         sampling._normalize_sample_output(value)
 
 
-def test_custom_packed_output_fails_closed_without_nonzero_x0(
+def test_custom_packed_output_without_a_prediction_is_both_outputs(
     monkeypatch, comfy_sampling_stubs,
 ):
+    """A sampler that never calls its callback: the finished render must not be lost."""
     monkeypatch.setattr(sampling, "_dp_info", lambda: (0, 1))
     monkeypatch.setattr(sampling, "is_result_leader", lambda: True)
     packed = _packed_av()
@@ -726,10 +746,12 @@ def test_custom_packed_output_fails_closed_without_nonzero_x0(
             return packed
 
     monkeypatch.setattr(sampling, "build_guider", lambda *_args: Guider())
-    with pytest.raises(RuntimeError, match="without a denoised x0"):
-        sampling.run_custom(
-            object(), _custom_request(packed, torch.tensor([1.0, 0.0]))
-        )
+    _, out = sampling.run_custom(object(), _custom_request(packed, torch.tensor([1.0, 0.0])))
+    for name in ("samples", "denoised"):
+        assert all(torch.equal(got, part)
+                   for got, part in zip(out[name].unbind(), packed.unbind(), strict=True))
+    assert not {_storage_id(part) for part in out["samples"].unbind()} & {
+        _storage_id(part) for part in out["denoised"].unbind()}
 
 
 def test_custom_packed_output_fails_closed_for_malformed_nonzero_x0(
@@ -794,7 +816,7 @@ def test_custom_zero_step_returns_input_and_two_independent_values(
 
 
 @pytest.mark.parametrize("packed", [False, True], ids=["plain", "packed"])
-def test_nonzero_singleton_short_circuits_noise_guider_and_progress(
+def test_a_schedule_of_zero_alone_short_circuits_noise_guider_and_progress(
     monkeypatch, comfy_sampling_stubs, packed,
 ):
     monkeypatch.setattr(sampling, "_dp_info", lambda: (0, 1))
@@ -818,7 +840,7 @@ def test_nonzero_singleton_short_circuits_noise_guider_and_progress(
         object(),
         _custom_request(
             latent,
-            torch.tensor([1.0]),
+            torch.tensor([0.0]),
             add_noise=True,
             noise_object=PoisonNoise(),
         ),
@@ -843,6 +865,44 @@ def test_nonzero_singleton_short_circuits_noise_guider_and_progress(
             _storage_id(result),
             _storage_id(preview),
         }) == 4
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["plain", "packed"])
+def test_one_sigma_above_zero_goes_through_the_guider_and_needs_no_prediction(
+    monkeypatch, comfy_sampling_stubs, packed,
+):
+    """ComfyUI's own answer is held in tests/test_dp_rows_comfy.py; here, what goes in and comes out."""
+    monkeypatch.setattr(sampling, "_dp_info", lambda: (0, 1))
+    monkeypatch.setattr(sampling, "is_result_leader", lambda: True)
+    latent = _packed_av() if packed else torch.arange(4.0).reshape(1, 1, 2, 2)
+    noised = _packed_av() if packed else latent + 7
+    seen = []
+
+    class Guider:
+        @staticmethod
+        def sample(_noise, latent_image, _sampler, sigmas, **_kwargs):
+            seen.append((latent_image, sigmas.tolist()))
+            return noised
+
+    class Model:
+        @staticmethod
+        def get_model_object(name):
+            assert name == "model_sampling"
+            return types.SimpleNamespace(inverse_noise_scaling=lambda sigma, value: value / (1.0 - sigma))
+
+    monkeypatch.setattr(sampling, "build_guider", lambda *_args: Guider())
+    progress = []
+    _returned, out = sampling.run_custom(
+        Model(), _custom_request(latent, torch.tensor([0.5]), noise_object=types.SimpleNamespace(
+            generate_noise=lambda fixed: fixed["samples"])),
+        progress_port=types.SimpleNamespace(send=progress.append))
+    assert seen == [(latent, [0.5])] and progress == [{"done": True}]
+    wanted, primary, denoised = (value.unbind() if packed else (value,)
+                                 for value in (noised, out["samples"], out["denoised"]))
+    for want, result, preview in zip(wanted, primary, denoised, strict=True):
+        assert torch.equal(result, want) and torch.equal(preview, want)
+        assert len({_storage_id(want), _storage_id(result), _storage_id(preview)}) >= 2
+        assert _storage_id(result) != _storage_id(preview)
 
 
 @pytest.mark.parametrize(

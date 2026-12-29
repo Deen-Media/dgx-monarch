@@ -1,22 +1,21 @@
 """Driver preflights for the per-render model patches (Skip Layer Guidance, MiniMax H3
 context windows and their sequential steps, the SD3 and MiniMax H3 shifts, LoRA), for a
 quantization kind a family has not measured on a sharded layout, for MOSS-Image reference
-images and text attention bias, and for UltraTex view conditioning and an attention mask on
-the Flux family.
+images and text attention bias, for UltraTex view conditioning, and for a mask or references
+the Flux family or Qwen-Image cannot shard.
 
-Each runs from nodes/render_submit.py once the topology is resolved, before the
-render is sent. Those that take no topology also run before the first-use check,
-which can load the model on every Worker (attention_waiver_preflight.py). The
-others wait: the fleet's size, and so the topology, can change until then. A
-fixed layout can load the model in the loader node, before them all.
+Each runs from nodes/render_submit.py once the topology is resolved, before the render is
+sent. Those that take no topology also run before the first-use check, which can load the
+model on every Worker, and the others before a consent card (attention_waiver_preflight.py):
+the fleet's size can change until the submit, which asks again. A fixed layout can load the
+model in the loader node, before them all.
 Each fails open where it cannot read its facts: the Worker belts (actor/guidance_render.py,
-actor/context_windows_render.py, actor/model_sampling_render.py) still guard
-Skip Layer Guidance, the context windows and the H3 shift, the shift guard refuses only a config that
-says multiplier 1.0 outright, the model store refuses a LoRA on a refused
-quantized file on every Worker (lora_quant_guard.py), the MOSS-Image sharded
-forward refuses reference images on every rank, and every Worker rank scans the
-whole request for the bias, for UltraTex views and for the mask before sampling
-(actor/sample_protocol.py).
+actor/context_windows_render.py, actor/model_sampling_render.py) still guard Skip Layer Guidance,
+the context windows and the H3 shift, the shift guard refuses only a config that says multiplier
+1.0 outright, the model store refuses a LoRA on a refused quantized file on every Worker
+(lora_quant_guard.py), the MOSS-Image sharded forward refuses reference images on every rank,
+and every Worker rank scans the whole request for the bias, UltraTex views, masks and
+references before sampling (actor/sample_protocol.py).
 """
 from __future__ import annotations
 
@@ -36,14 +35,15 @@ from ..skip_layer_guidance import (
 log = get_logger(__name__)
 
 
-def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any]) -> None:
+def preflight_model_patches(model: Any, topo: Any, request: Mapping[str, Any], warn: bool = True) -> None:
     """The one driver entry as the render is sent: the checks that take the topology, and those that take none."""
-    from . import auto_streams
+    from . import auto_streams, split_models_preflight
 
     preflight_skip_layer_guidance(model, topo, request)
     preflight_effective_mask(model, topo, request)
-    preflight_without_topology(model, request)
+    preflight_without_topology(model, request, warn)
     preflight_sharded_quant(model, topo, request.get("uncond_model"))
+    split_models_preflight.preflight_split_models(model, topo, request.get("uncond_model"))
     auto_streams.preflight_explicit_ulysses_dual_heads(model, topo, request)
 
 
@@ -145,11 +145,14 @@ def preflight_lora_quant(model: Any, uncond: Any = None) -> None:
 
 
 # The quantized kinds the driver can name before dispatch: a header reads fp8
-# (a block-scaled file's too) or w4a8, an fp8 weight_dtype cast makes fp8 of a
-# full-precision file, and a file's layer records name w4a4 behind an int8
+# (a block-scaled file's too), int8 or w4a8, an fp8 weight_dtype cast makes fp8
+# of a full-precision file, and a file's layer records name w4a4 behind an int8
 # header and mxfp8 or nvfp4 behind an fp8 one. Any other reading is left to
 # the Worker, which sees the loaded model.
-_KINDS_NAMED_BEFORE_DISPATCH = frozenset({"fp8", "mxfp8", "nvfp4", "w4a8", "w4a4"})
+_KINDS_NAMED_BEFORE_DISPATCH = frozenset({"fp8", "mxfp8", "nvfp4", "int8", "w4a8", "w4a4"})
+# Read-only after import: a header that covers several kinds, the reader of the records that name one, and the kinds.
+_OPEN_HEADERS = {"fp8": ("name_fp8_header_kind", "an FP8, an MXFP8 and an NVFP4 file all do"),
+                 "int8": ("name_int8_header_kind", "an INT8 and a ConvRot W4A4 file both do")}
 
 
 def preflight_sharded_quant(model: Any, topo: Any, uncond: Any = None) -> None:
@@ -160,8 +163,8 @@ def preflight_sharded_quant(model: Any, topo: Any, uncond: Any = None) -> None:
     check, with the same words, on what the driver can read without loading
     anything, so that the user is not made to wait for every rank to load a
     whole file that cannot run on the chosen layout. It reads the header, and
-    for an int8 header the file's layer records, which tell a ConvRot W4A4
-    file from an INT8 one. Only a family that lists the kinds it measured has
+    for an int8 or fp8 one the file's layer records, which name the kind (a
+    ConvRot W4A4 file reads int8). Only a family that lists the kinds it measured has
     a check at all, an unreadable file passes, and so does every kind the
     driver cannot name for certain.
     """
@@ -189,15 +192,12 @@ def preflight_sharded_quant(model: Any, topo: Any, uncond: Any = None) -> None:
         weight_dtype = str((options or {}).get("weight_dtype", "default")) if isinstance(options, Mapping) else ""
         if kind in ("bf16", "fp16", "fp32") and weight_dtype.startswith("fp8"):
             kind, read_from = "fp8", "the file under the loader's fp8 weight_dtype"
-        elif kind == "int8" and _named_int8_kind(unet_name) == "w4a4":
-            kind, read_from = "w4a4", "a layer record of the file"
-        elif kind == "fp8":
-            # A header reads fp8 for an FP8, an MXFP8 and an NVFP4 file alike.
-            # The layer records name the one it is; where they do not, the
-            # refusal says the reading covers all three.
-            named = _named_layer_kind(unet_name, "name_fp8_header_kind")
+        elif kind in _OPEN_HEADERS:
+            # Where the records do not say, the refusal names every kind the reading covers.
+            reader, covered = _OPEN_HEADERS[kind]
+            named = _named_layer_kind(unet_name, reader)
             if named is None:
-                kind_note = ", as the header of an FP8, an MXFP8 and an NVFP4 file all do"
+                kind_note = f", as the header of {covered}"
             else:
                 kind, read_from = named, "the file by its layer records"
         if kind not in _KINDS_NAMED_BEFORE_DISPATCH:
@@ -297,19 +297,19 @@ def preflight_flux_views(model: Any, request: Mapping[str, Any], topo: Any) -> N
 
 
 def preflight_effective_mask(model: Any, topo: Any, request: Mapping[str, Any]) -> None:
-    """Refuse an attention mask a Flux-family sharded forward cannot apply, before dispatch (#77).
+    """Refuse a mask (#77) or references a Flux-family or Qwen-Image sharded forward cannot apply.
 
-    Both prompts count, so on uly2+cfg2 a mask on one of them refuses the whole
-    render here, where the forward would refuse in one cfg group while the
-    other waits at the cfg gather. The header is read only for a request that
-    carries such a mask under sequence parallelism, and an unreadable one
-    passes: every Worker rank then reads the same request against its loaded
-    model's family before sampling and refuses alike (actor/sample_protocol.py).
+    Both prompts count, so on uly2+cfg2 one of them refuses the whole render
+    here, where the forward would refuse in one cfg group while the other
+    waits at the cfg gather. The header is read only for a request that carries
+    either under sequence parallelism, and an unreadable one passes: every Worker
+    rank reads the request against its loaded model too (actor/sample_protocol.py).
     """
-    from ..adapters import flux_shared
+    from ..adapters.flux_shared import may_be_unshardable, refuse_unshardable_request
+    from .reference_preflight import file_reference_method
 
-    if flux_shared.carries_effective_mask(topo, request):
-        flux_shared.refuse_masked_request(_sniffed_family(model), topo, request)
+    if may_be_unshardable(topo, request):
+        refuse_unshardable_request(_sniffed_family(model), topo, request, lambda: file_reference_method(model))
 
 
 def preflight_skip_layer_guidance(model: Any, topo: Any, request: Mapping[str, Any]) -> None:

@@ -10,6 +10,15 @@ import torch
 from dgx_monarch.actor import worker_compile
 
 
+@pytest.fixture(autouse=True)
+def _torchs_compile_settings_come_back(monkeypatch):
+    """The compile path sets both for the whole process; monkeypatch puts them back after each test."""
+    import torch._inductor.config as inductor_config
+
+    monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
+    monkeypatch.setattr(inductor_config, "max_autotune_gemm_backends", inductor_config.max_autotune_gemm_backends)
+
+
 class _Log:
     def __init__(self):
         self.warnings, self.infos = [], []
@@ -50,8 +59,6 @@ def test_a_model_with_a_blocks_list_compiles_without_the_warning(monkeypatch):
     log = _Log()
     monkeypatch.setattr(worker_compile, "log", log)
     monkeypatch.setenv("DGXM_COMPILE_DIT", "1")
-    # The compile path sets this process-wide when unset; setenv restores it.
-    monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
     model = types.SimpleNamespace(blocks=[_Block(), _Block()])
 
     worker_compile.maybe_compile_dit(model)
@@ -100,7 +107,6 @@ def test_a_block_that_fails_to_compile_leaves_the_whole_model_eager(monkeypatch)
     log = _Log()
     monkeypatch.setattr(worker_compile, "log", log)
     monkeypatch.setenv("DGXM_COMPILE_DIT", "1")
-    monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
     model = types.SimpleNamespace(blocks=[_TorchBlock(), _TorchBlock(fail=True), _TorchBlock()])
 
     worker_compile.maybe_compile_dit(model)
@@ -119,7 +125,6 @@ def test_the_ranks_agree_to_run_eager_when_any_rank_could_not_compile(monkeypatc
     log = _Log()
     monkeypatch.setattr(worker_compile, "log", log)
     monkeypatch.setenv("DGXM_COMPILE_DIT", "1")
-    monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
     crossed = []
     monkeypatch.setattr(partial_load_guard, "all_ranks_verdict",
                         lambda flag: crossed.append(flag) or int(flag and not peer_failed))

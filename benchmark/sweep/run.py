@@ -19,6 +19,7 @@ import signal
 import subprocess
 import threading
 import time
+import traceback
 import urllib.error
 import uuid
 from collections.abc import Iterator, Mapping
@@ -41,6 +42,7 @@ from .driver import (
     GraphRejected,
     OtherClientWork,
     SessionWedged,
+    address,
     cached_nodes,
     classify_history,
     clear_graph,
@@ -62,11 +64,12 @@ from .matrix import (
     REPO,
     WAIVED_BAR,
     known_wrong_kernel,
-    load_config,
+    read_config,
 )
 from .records import read_record, write_json
 
 SEED_KEYS, SAVE_CLASSES = ("seed", "noise_seed"), ("SaveImage", "SaveAudioAdvanced")
+NO_FRAMES = "no frames to score: "
 # mesh_safety.py raises the activation wall (docs/TROUBLESHOOTING.md #47)
 # untagged, so it reads refuse:untyped. The driver-side wall (driver_footprint.py,
 # and nodes/loader_preflight.py at the loader node; docs/TROUBLESHOOTING.md #52)
@@ -84,10 +87,37 @@ JOURNAL_KEEP = ("FSDP capacity mode", "FSDP streaming build", "LoRA on FSDP shar
                 "USP attention kernel", "unavailable (")
 
 
+def _save_frames_not_video(graph: dict) -> None:
+    """Where a graph saves only a video, save the frames its Create Video takes.
+
+    The compare scores decoded frames, so a file an encoder wrote answers
+    nothing. Save Image takes the place of Save Video under the same node id:
+    the frames are the ones the encoder would have been given, and the encoder
+    does not run, as in every graph that saves frames itself. A graph that has
+    a Save Image is left as it is. Raises GraphRejected where the video does
+    not come from a Create Video whose frames are wired.
+    """
+    if any(node["class_type"] == "SaveImage" for node in graph.values()):
+        return
+    for node_id, node in graph.items():
+        if node["class_type"] != "SaveVideo":
+            continue
+        link = node["inputs"].get("video")
+        source = graph.get(str(link[0]), {}) if isinstance(link, list) and link else {}
+        frames = source.get("inputs", {}).get("images")
+        if source.get("class_type") != "CreateVideo" or not isinstance(frames, list):
+            raise GraphRejected(
+                f"{NO_FRAMES}node {node_id} (SaveVideo) is the graph's only save node, and its "
+                f"video comes from {source.get('class_type') or 'no node'}, not from a "
+                "CreateVideo with wired images; give the template a SaveImage node")
+        node.update(class_type="SaveImage", inputs={"images": frames})
+
+
 def patch_graph(graph: dict, cell: dict, preset: str, auto_gate: str, seed_shift: int,
                 prefix: str, steps: int | None = None) -> dict:
-    """Apply the sweep variables and nothing else."""
+    """Apply the sweep variables and nothing else, bar the frames of a video graph."""
     out = copy.deepcopy(graph)
+    _save_frames_not_video(out)
     for node_id, name in cell["unets"].items():
         out[node_id]["inputs"]["unet_name"] = name
     keep = {lora["node"]: lora for lora in cell["loras"]}
@@ -430,7 +460,7 @@ def session_pin(config: dict) -> dict:
     """Record environment versions and the process each was read from."""
     torch_version, torch_source = _package("torch"), "harness-env"
     try:
-        torch_version = get(f"{config['driver']}/system_stats", timeout=30)["system"][
+        torch_version = get(address(config["driver"], "/system_stats"), timeout=30)["system"][
             "pytorch_version"]
         torch_source = "driver"
     except (OSError, KeyError, ValueError):
@@ -641,9 +671,10 @@ def session_end(reason: str) -> SessionWedged:
 def cache_wedge(cell: dict, leg: str, busted: str) -> str:
     """Why the cache reset before this leg ends the session, or "" when it settled.
 
-    free_cache answers "idle" once the queue is empty after the reset. "still
-    busy" leaves work this leg would queue behind, and a transport error leaves
-    the queue unknown, the same two answers queue_wedge ends a session on.
+    free_cache answers "idle" once the queue is empty after the reset. Its line
+    on another client's work leaves something this leg would queue behind, and
+    a transport error leaves the queue unknown; queue_wedge ends a session on
+    the same two.
     """
     if busted == "idle":
         return ""
@@ -1005,7 +1036,8 @@ def _fidelity(record: dict, cell: dict, output_dir: Path, floor: float,
 # How close a cfg cell's warm wall may sit to its single reference's before a
 # split that never reached the model call is the likelier reading. Every rank
 # rendering the whole batch takes one rank's wall; a split that landed reads
-# 1.7 to 2.4x on this fleet (2026-09-04), so 10 percent leaves the gap wide.
+# 1.7 to 2.4x on this fleet (2026-09-04, a reading that docs/VALIDATION.md does
+# not hold), so 10 percent leaves the gap wide.
 CFG_SPLIT_RATIO = 0.9
 
 
@@ -1266,7 +1298,7 @@ class SessionWatch:
         An unanswered read proves nothing about the fleet, so it is not a wedge.
         """
         try:
-            block = get(f"{self.driver}/dgxm/telemetry", timeout=30).get("mesh")
+            block = get(address(self.driver, "/dgxm/telemetry"), timeout=30).get("mesh")
         except (OSError, ValueError, KeyError, AttributeError):
             return {}
         return block if isinstance(block, dict) else {}
@@ -1303,13 +1335,25 @@ def reset_fleet(config: dict, client_id: str, managed: str, mode: str,
     it needs new workers or it refuses on the latch instead of on its own guard.
     The clear graph carries the outgoing value for the same reason, and the
     recycle after it resets the latch for the next cell.
+
+    A clear graph the driver rejects does not end the session, as in
+    probe_transport: the recycle replaces the fleet all the same, and the
+    record says that the driver's own models were not cleared first.
     """
     driver = config["driver"]
     if watch is not None:
         watch.wait_to_attach()
-    wall, entry, state, prompt_id = queue_and_wait(
-        driver, clear_graph(driver, mode, managed), client_id, 300)
-    reset = {"clear_s": round(wall, 1), "clear_state": state, "comfy_managed_was": managed}
+    try:
+        wall, entry, state, prompt_id = queue_and_wait(
+            driver, clear_graph(driver, mode, managed), client_id, 300)
+    except urllib.error.HTTPError as exc:
+        wall, entry, state, prompt_id = 0.0, None, "", ""
+        rejected = f"rejected (http {exc.code})"
+        print(f"the clear graph was {rejected}; replacing the fleet without it", flush=True)
+    else:
+        rejected = ""
+    reset = {"clear_s": round(wall, 1), "clear_state": rejected or state,
+             "comfy_managed_was": managed}
     if watch is not None:
         # The clear graph attaches too, so it meets the wedge before the recycle
         # that cannot clear it does.
@@ -1360,6 +1404,18 @@ def probe_transport(config: dict, session: str, client_id: str,
     return mode
 
 
+def note_rejection(record: dict, exc: GraphRejected) -> str:
+    """Keep the driver's 400 in the cell's record, and return what the cell observed.
+
+    One bad widget value 400s, and every cell on this graph fails the same
+    way, as does a graph that saves no frame (patch_graph). main skips the
+    template; rejection_scope decides the rest.
+    """
+    record["rejection"] = str(exc)[:2000]
+    record["findings"].append(record["rejection"])
+    return "graph-rejected"
+
+
 def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
              reset: dict | None = None, watch: SessionWatch | None = None) -> dict:
     driver, out = config["driver"], config["out_dir"]
@@ -1401,7 +1457,6 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     observed, rendered, wedged = "not-run", False, ""
     for leg, preset, gate, shift, steps in leg_plan(cell):
         prefix = f"sweep_{cell['id']}_{leg}"
-        patched = patch_graph(graph, cell, preset, gate, shift, prefix, steps)
         # Never before the warm leg: the reset unloads every model too, which
         # would make the warm wall a second cold one. Its seed shift is enough.
         if leg not in ("cold", "warm"):
@@ -1411,14 +1466,11 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
                     f"{leg} leg not queued: the cache reset before it answered {busted}")
                 break
         try:
+            patched = patch_graph(graph, cell, preset, gate, shift, prefix, steps)
             record["legs"][leg] = leg_record = run_leg(
                 cell, config, client_id, leg, patched, prefix, timeout, sampled, out)
         except GraphRejected as exc:
-            # One bad widget value 400s, and every cell on this graph fails the
-            # same way. main skips the template; rejection_scope decides the rest.
-            observed = "graph-rejected"
-            record["rejection"] = str(exc)[:2000]
-            record["findings"].append(record["rejection"])
+            observed = note_rejection(record, exc)
             break
         if wedged := queue_wedge(cell, leg, leg_record):
             break
@@ -1445,10 +1497,14 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
                     f"waived leg not queued: the cache reset before it answered {busted}")
                 break
             waived_prefix = f"sweep_{cell['id']}_waived"
-            record["legs"]["waived"] = waived = run_leg(
-                cell, config, client_id, "waived",
-                patch_graph(graph, cell, preset, gate, shift, waived_prefix),
-                waived_prefix, timeout, sampled, out)
+            try:
+                record["legs"]["waived"] = waived = run_leg(
+                    cell, config, client_id, "waived",
+                    patch_graph(graph, cell, preset, gate, shift, waived_prefix),
+                    waived_prefix, timeout, sampled, out)
+            except GraphRejected as exc:
+                observed = note_rejection(record, exc)
+                break
             rendered = waived["outcome"] == "render"
             if not rendered:
                 if waived["outcome"] == "refuse:K":
@@ -1469,9 +1525,11 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     record["verdict"], detail = verdict_for(
         cell, observed, record["legs"].get("cold", {}).get("message", ""))
     waived_leg = record["legs"].get("waived", {}).get("outcome")
-    if detail and observed == "refuse:K" and cell["waiver_guards"] and waived_leg == "render":
+    if (detail and observed == "refuse:K" and cell["waiver_guards"] and waived_leg == "render"
+            and cell["label"] in ("render", "refuse:K")):
         # The guard fired on a token count only the driver sees, the card was
-        # granted, and the waived leg rendered. That leg is the result.
+        # granted, and the waived leg rendered. That leg is the result. Under a
+        # label of another refusal it is not: that refusal never came.
         record["verdict"], detail = "PASS", ""
         record["notes"].append(f"{'/'.join(cell['waiver_guards'])} waived; "
                                "the score comes from the waived leg")
@@ -1524,8 +1582,12 @@ def run_cell(cell: dict, config: dict, pin: dict, client_id: str, args,
     if reference_refused:
         record["fidelity"] = {"skipped": f"resident reference {reference_refused}"}
     elif rendered and cell["reference"]["kind"] != "none":
-        _fidelity(record, cell, output_dir,
-                  float(config["reference"].get("nrms_floor", NRMS_FLOOR)), out)
+        try:
+            _fidelity(record, cell, output_dir,
+                      float(config["reference"].get("nrms_floor", NRMS_FLOOR)), out)
+        except Exception as exc:  # the legs have rendered: whatever the compare met, they are recorded
+            record["fidelity"] = {"error": f"{type(exc).__name__}: {exc}"}
+            record["findings"].append(f"reference compare: {type(exc).__name__}: {exc}")
     note_unanswered(record, cell, latest_attempt(out, cell["id"]))
     settle_verdict(record)
     write_record(out, cell["id"], record)
@@ -1736,7 +1798,10 @@ def rejection_scope(message: str) -> str:
     node of a template's own fails only that template, and the rest of the wave
     still runs. No node at all, or the Init node every template carries, says
     the driver is refusing graphs as such and there is nothing left to run.
+    A graph the runner itself would not queue (NO_FRAMES) is its template's.
     """
+    if message.startswith(NO_FRAMES):
+        return "template"
     start = message.find("{")
     try:
         payload = json.loads(message[start:]) if start >= 0 else {}
@@ -2316,7 +2381,7 @@ def main(argv: list[str] | None = None) -> int:
                              "against it, directly or down a reference chain, as blocked instead "
                              "(for a caller that isolates OOM-prone cells one per session)")
     args = parser.parse_args(argv)
-    config = load_config(Path(args.config))
+    config = read_config(parser, args.config)
     out = config["out_dir"]
     cells = [json.loads(line) for line in (out / "cells.jsonl").read_text().splitlines() if line]
     runnable, pruned = select(cells, args)
@@ -2330,7 +2395,7 @@ def main(argv: list[str] | None = None) -> int:
     summary: dict = {"session": args.session, "pin": pin, "runnable": len(runnable),
                      "ran": 0, "wedged": "", "rejected_templates": [],
                      "open_recycle": "", "close_recycle": "", "other_work": "",
-                     "interrupted": "",
+                     "interrupted": "", "failed": "",
                      "blocked": len(pruned.get("blocked_on_crashed_reference") or [])}
     print(f"{len(runnable)} runnable cells in the {args.session} session; pin {pin}")
     if any(cell.get("audio") for cell in runnable) and not audio_compare_available():
@@ -2363,6 +2428,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"interrupted: {summary['interrupted']}", flush=True)
         if OTHER_WORK in summary["interrupted"]:
             summary["other_work"] = summary["interrupted"]
+    except Exception as exc:  # any other end: the close below still releases the fleet
+        traceback.print_exc()
+        summary["failed"] = f"{type(exc).__name__}: {exc}"[:2000]
+        print(f"the runner failed: {summary['failed']}", flush=True)
     if runnable and not summary["other_work"] and not summary["wedged"] and (
             left := others_queued(config["driver"], client_id)):
         # Only a drain or a cache reset that waited names that work, so every
@@ -2397,7 +2466,7 @@ def main(argv: list[str] | None = None) -> int:
     if summary["interrupted"]:
         return INTERRUPTED_EXIT
     closed = summary["close_recycle"] in ("", "ok")
-    if summary["wedged"] or rejected or not closed:
+    if summary["wedged"] or summary["failed"] or rejected or not closed:
         return 1
     return 0
 

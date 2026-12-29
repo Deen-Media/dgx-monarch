@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
+import types
 
 import pytest
 
@@ -90,8 +92,18 @@ def test_the_latch_accepts_the_same_answer_twice():
     assert comfy_dynamic.apply_policy({"comfy_managed": True})["comfy_managed"] is True
 
 
-def test_stage_a_with_the_rung_off_arms_the_latch_and_imports_nothing(isolated_environ):
-    assert comfy_dynamic.stage_a({}) is False
+def test_stage_a_with_the_rung_off_arms_the_latch_and_imports_nothing(monkeypatch, isolated_environ):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _none_of_aimdo(name, *args, **kwargs):
+        assert not name.startswith("comfy_aimdo"), "a classic Worker imported the managed loader"
+        return real_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", _none_of_aimdo)
+        assert comfy_dynamic.stage_a({}) is False
     with pytest.raises(residency_mode.ComfyManagedResidencyError):
         comfy_dynamic.apply_policy({"comfy_managed": True})
 
@@ -131,6 +143,31 @@ def test_stage_b_with_the_rung_off_clears_the_environment_claim(monkeypatch):
     monkeypatch.setenv(residency_mode.ENV_ACTIVE, "1")
     assert comfy_dynamic.stage_b(False, reserve_vram_gb=8.0) is False
     assert residency_mode.active() is False
+
+
+@pytest.mark.parametrize("nvidia,wsl,torch_version,admitted", [
+    (True, False, (2, 12), True), (True, True, (2, 12), True), (True, True, (2, 7), False), (False, False, (2, 12), False)])
+def test_stage_b_admits_an_nvidia_host_as_comfyui_does_wsl_included(monkeypatch, nvidia, wsl, torch_version, admitted):
+    """ComfyUI 0.45.0 to 0.50.0 (main.py dynamic_vram_supported) turn DynamicVRAM on under WSL too."""
+    class Passed(Exception):
+        """The hooks are reached: the host was admitted."""
+
+    def init(**_kwargs):
+        raise Passed
+
+    modules = {name: types.ModuleType(name) for name in (
+        "comfy", "comfy.memory_management", "comfy.model_management", "comfy.model_patcher",
+        "comfy_aimdo", "comfy_aimdo.control")}
+    modules["comfy.model_management"].__dict__.update(
+        is_nvidia=lambda: nvidia, is_wsl=lambda: wsl, torch_version_numeric=torch_version)
+    modules["comfy_aimdo.control"].__dict__.update(init=init)
+    for name, module in modules.items():
+        parent, _, leaf = name.rpartition(".")
+        if parent:
+            setattr(modules[parent], leaf, module)
+        monkeypatch.setitem(sys.modules, name, module)
+    with pytest.raises(Passed if admitted else residency_mode.ComfyManagedResidencyError):
+        comfy_dynamic.stage_b(True, reserve_vram_gb=8.0)
 
 
 def test_a_failed_stage_b_refuses_every_later_policy_application(monkeypatch):
@@ -291,8 +328,7 @@ def test_stage_b_owns_both_globals_and_stage_a_owns_neither():
 def test_stage_b_creates_the_cuda_context_before_claiming_the_device():
     """The one real ordering constraint: init_devices installs the six funchook
     inline patches through plat_init, and they dlsym into an already-loaded
-    libcuda. The R1 solo leg (docs/VALIDATION.md, 2026-08-04) exercised that
-    layer."""
+    libcuda."""
     body = ast.unparse(_func(_tree("actor/comfy_dynamic.py"), "stage_b"))
     assert body.index("cuda.init") < body.index("init_devices")
     assert body.index("set_device") < body.index("init_devices")
@@ -321,14 +357,12 @@ def test_the_bring_up_lands_between_the_device_narrowing_and_nccl():
     before ``init_process_group("nccl")``, so the six inline libcuda patches are
     in place when the communicator is built.
 
-    The R1 research leg (2026-08-04) did not test that last part: its two
-    world-2 legs failed with ncclInvalidUsage before a single collective, so no
-    communicator was built, and docs/VALIDATION.md still marks hooks beside a
-    live NCCL communicator as untested. The stable-source sweep (2026-09-12 to
-    2026-10-02) ran world-2 comfy-managed cells. Among them docs/VALIDATION.md
-    records two Omnigen2 cells whose first-use Gate recorded FAIL (largest
-    latent difference 0.141 on Torch Flash, 2.08 on SAGE_AUTO) and names no
-    cause; their cuDNN twin passed at 0.0 and rendered.
+    docs/VALIDATION.md records comfy-managed renders on the pair, so with the
+    patches beside a live communicator, whose latents were the same on both
+    ranks. The stable-source campaign (2026-09-12 to 2026-09-28) ran world-2
+    comfy-managed cells too: two Omnigen2 ring cells failed the first-use Gate
+    (largest latent differences 0.141 and 2.08, which ring2 cells without this
+    residency read too), and the cuDNN one passed at 0.0.
     """
     setup = _func(_tree("actor/worker_env.py"), "setup_impl")
     lines = {}

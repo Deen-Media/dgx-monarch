@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import TORCHMONARCH_PIN
 from .runtime_diagnostics import MAX_RECENT, valid_labels
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -35,12 +36,12 @@ REFUSALS = frozenset({_DURATION, _EVENTS, _BYTES, _DESTINATION, _METADATA})
 
 def capabilities() -> dict[str, Any]:
     """Exact-version support boundary; this function starts nothing."""
-    return {"schema": 1, "torchmonarch": "0.8.0",
+    return {"schema": 1, "torchmonarch": TORCHMONARCH_PIN,
             "phase_capture": {"available": True, "scope": "existing_telemetry"},
             "topology_summary": {"available": True, "scope": "reported_worker_ranks"},
             **{name: {"available": False, "reason": _ADMIN_REASON}
                for name in ("attached_admin", "distributed_sql", "owned_process_stacks")},
-            "source": "https://github.com/meta-pytorch/monarch/blob/v0.8.0/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L229"}
+            "source": f"https://github.com/meta-pytorch/monarch/blob/v{TORCHMONARCH_PIN}/python/monarch/_rust_bindings/monarch_hyperactor/host_mesh.pyi#L229"}
 
 
 def _number(value: object) -> float | None:

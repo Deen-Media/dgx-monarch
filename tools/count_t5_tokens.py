@@ -10,8 +10,9 @@ and a minimum length of one. For plain text, its count is the tokenizer's
 length including one end token. Weighted text and embeddings are tokenized
 in separate segments; this script refuses them rather than reporting an
 incorrect count. A text input that takes its prompt from a link is read from
-the end of its string primitive chain. An unreadable source or a workflow
-with no prompt at all gives exit 2.
+the end of its string primitive chain. A file that cannot be read, a workflow
+with no prompt at all and a text encoder inside a subgraph, whose text this
+script does not follow, give exit 2.
 
 Requires ``tokenizers`` and ComfyUI's ``comfy/text_encoders/t5_tokenizer/
 tokenizer.json``. Set --tokenizer or COMFYUI_DIR (default ~/ComfyUI).
@@ -65,9 +66,9 @@ CALIBRATION_COUNT = 101
 def tokenizer_path(explicit: str | None = None) -> Path:
     """Where the T5 tokenizer file is, by argument, env var, or convention."""
     if explicit:
-        return Path(explicit).expanduser()
+        return Path(os.path.expanduser(explicit))  # Path.expanduser raises for a ~name that no account has
     comfy = os.environ.get("COMFYUI_DIR", os.path.expanduser("~/ComfyUI"))
-    return Path(comfy).expanduser() / TOKENIZER_SUFFIX
+    return Path(os.path.expanduser(comfy)) / TOKENIZER_SUFFIX
 
 
 def load_tokenizer(path: Path):
@@ -178,6 +179,13 @@ def prompts_in(path: Path) -> list[tuple[str, str]]:
         if node.get("type") != "CLIPTextEncode":
             continue
         found.append((str(node["id"]), _prompt(node, nodes, links)))
+    definitions = document.get("definitions")
+    subgraphs = definitions.get("subgraphs") if isinstance(definitions, dict) else None
+    for subgraph in subgraphs or []:
+        for node in subgraph.get("nodes") or []:
+            if node.get("type") == "CLIPTextEncode":
+                raise ValueError(f"{path.name}: node {node.get('id')} in the subgraph {subgraph.get('name')!r} encodes "
+                                 "a prompt that this script does not follow; count that text with --text")
     return found
 
 
@@ -202,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         print("the tokenizers package is not installed", file=sys.stderr)
         return 2
+    except Exception as bad:  # the library raises a bare Exception for a file it cannot load
+        print(f"{path} is no tokenizer this script can load: {bad}", file=sys.stderr)
+        return 2
     try:
         calibrate(tokenizer)
     except RuntimeError as bad:
@@ -220,7 +231,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{count:>5}  {'even' if count % 2 == 0 else 'ODD '}  {text[:60]!r}")
         for workflow in files:
             print(workflow.name)
-            prompts = prompts_in(workflow)
+            try:
+                prompts = prompts_in(workflow)
+            except ValueError as bad:  # the JSON reader's own words name no file
+                raise ValueError(f"{workflow}: {bad}") from bad
             if not prompts:
                 # Counting nothing is not "every prompt is even".
                 raise ValueError(f"{workflow.name}: no prompt found in a CLIPTextEncode node")
@@ -229,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
                 odd += count % 2
                 print(f"  node {node_id:>3}  {count:>5}  "
                       f"{'even' if count % 2 == 0 else 'ODD '}  {text[:50]!r}")
-    except ValueError as split:
+    except (OSError, ValueError) as split:
         print(split, file=sys.stderr)
         return 2
     if odd and args.require_even:

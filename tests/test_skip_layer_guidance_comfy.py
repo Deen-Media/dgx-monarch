@@ -23,7 +23,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import H3_RELEASE, SLG_RELEASE, skip_or_fail
+from comfy_version_helpers import SLG_RELEASE, skip_or_fail
 from dgx_monarch.actor import guidance_render
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes import model_patch_preflight as preflight
@@ -138,8 +138,12 @@ def test_the_worker_calls_comfyuis_execute_on_the_render_clone(comfy, monkeypatc
     {**TEMPLATE, "single_layers": " , "},
 ])
 def test_an_inactive_spec_leaves_the_clone_without_a_function(comfy, value):
+    """The node drops such a value itself, so it is written into the request as another client could send it."""
     render = _patcher(comfy)
-    assert guidance_render.apply_skip_layer_guidance(render, _request(value), _worker(cfg=2)) is render
+    request = _request(value)
+    assert request["model"].get("skip_layer_guidance") is None
+    request["model"]["skip_layer_guidance"] = dict(value)
+    assert guidance_render.apply_skip_layer_guidance(render, request, _worker(cfg=2)) is render
     assert "sampler_calc_cond_batch_function" not in render.model_options
 
 
@@ -207,19 +211,19 @@ def _sd3_model(unet_name: str) -> ModelSpec:
     return ModelSpec(mesh=mesh, unet_name=unet_name).with_model_sampling({"kind": "sd3", "shift": 5.0})
 
 
-@pytest.mark.parametrize("config_name, refuses", [
-    ("MOSSImage", True),
-    ("Boogu", True),
-    ("Krea2", True),
-    ("QwenImage", True),
-    ("WAN21_T2V", False),
-    ("Kandinsky5", False),
-    ("Kandinsky5Image", False),
+@pytest.mark.parametrize("config_name, since, refuses", [
+    ("MOSSImage", (0, 42, 0), True),
+    ("Boogu", (0, 26, 0), True),
+    ("Krea2", (0, 26, 0), True),
+    ("QwenImage", (0, 3, 49), True),
+    ("WAN21_T2V", (0, 3, 16), False),
+    ("Kandinsky5", (0, 4, 0), False),
+    ("Kandinsky5Image", (0, 4, 0), False),
 ])
-def test_the_shift_guard_reads_comfyuis_real_config(comfy, monkeypatch, config_name, refuses):
+def test_the_shift_guard_reads_comfyuis_real_config(comfy, monkeypatch, config_name, since, refuses):
     config_class = getattr(comfy.supported_models, config_name, None)
     if config_class is None:
-        skip_or_fail(comfy.options, f"supported_models.{config_name}", since=H3_RELEASE)
+        skip_or_fail(comfy.options, f"supported_models.{config_name}", since=since)
     config = config_class({})
     monkeypatch.setattr(comfy.folder_paths, "get_full_path", lambda _kind, name: f"/home/user/{name}")
     monkeypatch.setattr("dgx_monarch.render_memory_price.detect_comfy_model_config", lambda _path: config)

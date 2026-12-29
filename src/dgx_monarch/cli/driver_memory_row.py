@@ -58,7 +58,7 @@ def _driver_rules(candidate: str) -> object:
     """The driver's own ``driver_rules`` block from ``/dgxm/telemetry``, or None when it did not say."""
     try:
         # The route's first answer after a driver starts polls the Workers; later ones are cached.
-        with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry",
+        with loopback_http.urlopen(loopback_http.api_url(candidate, "/dgxm/telemetry"),
                                    timeout=comfy_ports._TELEMETRY_TIMEOUT_S) as response:
             telemetry = json.load(response)
     except Exception:
@@ -78,7 +78,7 @@ def fetch(candidates: tuple[str, ...] | None = None) -> list[tuple[str, Mapping[
         if comfy_ports._confirmed_driver(candidate) is False:
             continue  # not this pack's driver: ComfyUI's own reading is the user's choice there
         try:
-            with loopback_http.urlopen(f"http://{candidate}/system_stats", timeout=_TIMEOUT_S) as response:
+            with loopback_http.urlopen(loopback_http.api_url(candidate, "/system_stats"), timeout=_TIMEOUT_S) as response:
                 payload = json.load(response)
         except Exception:
             continue

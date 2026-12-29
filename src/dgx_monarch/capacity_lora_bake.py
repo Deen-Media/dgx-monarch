@@ -14,8 +14,7 @@ key these tables do not know (LoKr, LoHa, OFT, GLoRA), or a file ComfyUI's
 conservative bound; elsewhere a bare ``.weight`` or ``.bias`` that ``load_lora`` skips, or a
 LoRA of per-block attention configs alone, patches no weight and charges nothing.
 
-See docs/VALIDATION.md, "The LoRA bake's unpriced slab stray" (2026-09-28),
-for the derivation and checks against campaign LoRA/checkpoint pairs.
+See tests/test_capacity_lora_bake.py for the byte tables of real LoRA/checkpoint pairs this price is checked against.
 """
 from __future__ import annotations
 
@@ -288,14 +287,16 @@ def lora_bake_bytes(
 
 
 def patched_base_keys(checkpoint_tensors: Mapping[str, TensorDescriptor], lora_paths: list[str]) -> set[str] | None:
-    """The checkpoint keys a stack of LoRA files patches, or None when a file is unreadable."""
+    """The checkpoint keys a stack of LoRA files patches; None when a file is unreadable or does not name them."""
     index, keys = _base_index(checkpoint_tensors), set()
     for path in lora_paths:
         try:
             targets = _lora_targets(read_safetensors_header(path).tensors)
         except Exception:
+            targets = None
+        if targets is None:  # also a container that ``lora_bake_bytes`` prices whole
             return None
-        keys |= {key for stem, suffix in targets or () if (key := _find_base_key(stem, suffix, index))}
+        keys |= {key for stem, suffix in targets if (key := _find_base_key(stem, suffix, index))}
     return keys
 
 
@@ -304,9 +305,8 @@ def swap_credit_bytes(held: object, request_key: str, size_bytes: int, context: 
     """One file of credit against the stray term, for a stock resident of this checkpoint.
 
     Under slab auto the store adopts such a resident and hot-swaps in place
-    (``store_residency.policy_keeps_resident``), so no stray transient occurs;
-    the quote still priced it as a swap. Explicit slab_weights=on and a pending
-    slab retry reload, so they get none. Evidence: docs/VALIDATION.md, the LoRA bake section.
+    (``store_residency.policy_keeps_resident``), so no stray transient occurs; the quote still priced it as a
+    swap. Explicit slab_weights=on and a pending slab retry reload, so they get none.
     """
     if (context or {}).get("would_load") != "swap" or slab_weights != "auto":  # WOULD_LOAD_SWAP
         return 0

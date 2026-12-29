@@ -34,7 +34,6 @@ class FleetHandoff:
         self.spawn_host_isolated = False
         self.proc_spawn_called = False
         self.proc_ownership_unconfirmed = False
-        self.transport_in_progress = False
         self.attach_in_progress = False
         self.transport_failure_safe = False
         self.spawn_in_progress = False
@@ -42,6 +41,7 @@ class FleetHandoff:
         self.config: Any | None = None  # the hosts the spawn ran on, for a liveness proof
         self.spawn_settled = False  # every rank's proc started: no spawn can still be queued
         self.loop_gens: dict[str, str] = {}  # the listener generation of each loop dialed (mesh_attach)
+        self.dialed_ids: dict[str, str] = {}  # the id this attach dialed at each address, for the handle
 
 
 def recording_bootstrap_refusal(command: Any, handoff: FleetHandoff) -> Any:
@@ -116,15 +116,12 @@ def creation_cleanup_settled(handoff: FleetHandoff) -> bool:
 
 
 def begin_creation_cleanup(
-    claim: object | None = None, handoff: FleetHandoff | None = None, *,
-    reserve_transport: bool = False,
+    claim: object | None = None, handoff: FleetHandoff | None = None,
 ) -> object:
     if claim is None:
         claim = object()
     with _CREATION_CLEANUP_LOCK:
         _CREATION_CLEANUP_CLAIMS[claim] = handoff
-        if reserve_transport and handoff is not None:
-            handoff.transport_in_progress = True
     return claim
 
 

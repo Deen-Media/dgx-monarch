@@ -2,14 +2,19 @@
 
 The runner, the report and tools/campaign_stats.py read the same files, so they
 read them through this one reader: a record that does not read is no answer,
-never a traceback. Standard library only, so a tool can load this file by path.
+never a traceback. What a file made from records may be shared under goes
+through one place too: the stand-ins for an operator's own LoRA names. Standard
+library only, so a tool can load this file by path.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
+from itertools import count
 from pathlib import Path
 
 
@@ -88,3 +93,52 @@ def _misshapen(record: dict) -> str:
         if record.get(key) is not None and not isinstance(record[key], list):
             return key
     return ""
+
+
+def whole_name(name: str) -> re.Pattern:
+    """``name`` as a whole name, as the RDMA qualifier's disclosure guard reads one.
+
+    A dot may follow, so a qualified host name matches its host too; a letter,
+    digit, underscore or hyphen on either side makes it part of another word,
+    such as a short host name inside a template's name. Case does not count.
+    """
+    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def lora_forms(name: str) -> list[str]:
+    """Every way a text can name this file: its path, its file name, and either without suffix."""
+    path = name.replace("\\", "/")
+    leaf = path.rsplit("/", 1)[-1]
+    forms = [form for whole in (name, path, leaf)
+             for form in (whole, re.sub(r"\.(?:safetensors|sft|ckpt|pt|pth|bin)$", "", whole, flags=re.IGNORECASE))]
+    return list(dict.fromkeys(form for form in forms if form))
+
+
+def lora_stand_ins(names: Iterable[str]) -> dict[str, str]:
+    """``lora_N`` for each file, in the order given; every form of its name maps to it.
+
+    A number that would make the name of one of these files is left out.
+    """
+    files = list(dict.fromkeys(str(name) for name in names if name))
+    taken = {form.lower() for name in files for form in lora_forms(name)}
+    free = (name for index in count(1) if (name := f"lora_{index}") not in taken)
+    found: dict[str, str] = {}
+    for name, stand_in in zip(files, free, strict=False):
+        for form in lora_forms(name):
+            found.setdefault(form, stand_in)
+    return found
+
+
+def names_replacer(stand_ins: Mapping[str, str]) -> Callable[[str], str]:
+    """A function that replaces every name in ``stand_ins`` in a text, the longest first."""
+    if not stand_ins:
+        return lambda text: text
+    by_name = {name.lower(): stand_in for name, stand_in in stand_ins.items()}
+    either = "|".join(re.escape(name) for name in sorted(by_name, key=lambda form: (-len(form), form)))
+    pattern = re.compile(rf"(?<![A-Za-z0-9_-])(?:{either})(?![A-Za-z0-9_-])", re.IGNORECASE)
+    return lambda text: pattern.sub(lambda match: by_name[match.group(0).lower()], text)
+
+
+def surviving_names(text: str, stand_ins: Mapping[str, str]) -> list[str]:
+    """The names in ``stand_ins`` that ``text`` still holds."""
+    return [name for name in stand_ins if whole_name(name).search(text)]

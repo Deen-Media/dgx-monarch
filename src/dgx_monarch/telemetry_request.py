@@ -13,12 +13,22 @@ from __future__ import annotations
 
 import time
 
-from .driver_spend_marks import remember
+from .driver_spend_marks import _prompt_queue, _running_task, remember
 from .raising_prompt import raising_prompt_id
 
-# Process lifetime, capped by ``remember``, oldest first: when each prompt was first heard from.
+# Process lifetime, capped by ``remember``, oldest first: when each run of a prompt was first heard from.
 # A lost entry reads as heard from now, so a run loses stages; it never gains another request's.
 _SINCE: dict[str, float] = {}
+
+
+def _run_key(prompt: str) -> str:
+    """This run of this prompt: ComfyUI takes a client's own prompt id, so the id alone can come twice,
+    and its running task's number is never used again. The id alone where the queue does not say."""
+    try:
+        task = _running_task(_prompt_queue(), prompt)
+    except Exception:
+        task = None
+    return prompt if task is None else f"{prompt}\x00{task[0]}"
 
 
 def since() -> float | None:
@@ -26,6 +36,7 @@ def since() -> float | None:
     prompt = raising_prompt_id()
     if prompt is None:
         return None
-    if prompt not in _SINCE:
-        remember(_SINCE, prompt, time.time())
-    return _SINCE.get(prompt)
+    key = _run_key(prompt)
+    if key not in _SINCE:
+        remember(_SINCE, key, time.time())
+    return _SINCE.get(key)

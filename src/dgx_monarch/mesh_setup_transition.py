@@ -282,8 +282,8 @@ def ensure_setup(handle: Any, topology: Topology, attention: str, sync_ulysses: 
     ``fleet=True`` gives each actor its own world-1 group, loopback rendezvous,
     and port, allowing independent ``submit_sample_to`` calls without cross-rank
     NCCL. Fully resident models produced identical pixels for the same prompt and
-    seed on the tested pair; dynamic offload differed by about 3e-5 relative.
-    See docs/VALIDATION.md, Determinism tiers.
+    seed on the tested pair; dynamic offload differed by about 3e-5 relative
+    (read on 2026-07-03; docs/VALIDATION.md holds no entry for it).
     """
     budget = mesh_setup.SetupTransitionBudget.for_setup_timeout(timeout_s)
     # cluster.toml [worker_args] is the base layer; Init-node widgets win.

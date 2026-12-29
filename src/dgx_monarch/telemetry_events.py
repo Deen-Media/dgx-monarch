@@ -19,10 +19,10 @@ _PUBLIC_EVENT_FIELDS = {
     "notice": ("phase", "note", "render_ended_at"),
     "quarantine": ("model", "lever", "origin"),
     "restart_reattach": ("outcome", "verdict", "moved", "teardown", "wall_s"),
-    "swap": ("model", "from", "to", "total_s"),
     "uma_reserve_breach": ("available_gib", "reserve_gib"),
-    "vae_decode": ("family", "entry", "split", "ranks", "units", "local", "fallback", "seconds", "reason",
-                   "budget_waits"),
+    # stopped is there only for a decode that a cancel or an error ended.
+    "vae_decode": ("stopped", "family", "entry", "split", "ranks", "units", "local", "fallback", "seconds",
+                   "reason", "budget_waits"),
     "verify": ("checked", "of"),
 }
 

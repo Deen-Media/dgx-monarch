@@ -223,8 +223,8 @@ _GATE_DONE_DENIED = ("The optimized residency paths stay off for this "
 # The one non-PASS a consent answers (nodes/gate_inconclusive, "capacity_rescue").
 _GATE_DONE_RESCUED = ("Stock residency cannot load this checkpoint, so there is "
                       "no stock reference, and a capacity-rescue consent is "
-                      "active: your render runs on slab residency, byte-verified "
-                      "but with no accuracy verdict (docs/TROUBLESHOOTING.md #5)")
+                      "active: your render runs on slab residency, its weights "
+                      "checked by samples but with no accuracy verdict (docs/TROUBLESHOOTING.md #5)")
 
 
 # nodes/gate_inconclusive.BASIS_KEY, spelled here so this leaf imports no node

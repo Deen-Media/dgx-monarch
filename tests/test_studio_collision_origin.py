@@ -236,10 +236,11 @@ def test_other_file_exists_errors_preserve_the_first_failure(box, caller, point,
         else:
             publish(box, prior)
     error = failure.value
-    if caller == "private" or isinstance(error, OSError):
+    if caller == "private":
         assert error is box.fault
     else:
-        assert error.__cause__ is box.fault
+        assert isinstance(error, StudioError) and error.__cause__ is box.fault
+        assert "Studio could not confirm the private file write (EEXIST)." in str(error)
     assert box.fault.errno == errno.EEXIST
     assert "File exists" in report(box.fault)
     text = report(error)

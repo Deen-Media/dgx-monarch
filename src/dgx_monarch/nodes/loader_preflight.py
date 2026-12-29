@@ -29,12 +29,14 @@ from .. import (
     ltx25_degree,
     mesh_safety,
     residency_mode,
+    safetensors_header,
     upstream_gate,
 )
 from ..adapters.base import UnsupportedModelError
 from ..log import get_logger
 from ..refusal import PanelAction, RefusalClass, refusal
-from . import consent_projection, consent_rescue, graph_load_price, loader_relief
+from . import consent_projection, consent_rescue, fsdp_load_price, graph_load_price, loader_relief
+from .fsdp_load_price import fsdp_shard_world
 from .graph_load_price import WINDOW_SETTLED, WINDOW_TRANSIENT, fits_box, loader_refusal
 from .loader_graph import (
     DriverStackTerms,
@@ -106,10 +108,7 @@ def _gib(value: float) -> str:
 
 
 def _slab_capable_path(path: str) -> bool:
-    """Return whether the worker slab loader can open this checkpoint path.
-
-    The predicate is local to avoid importing the torch-backed model store.
-    """
+    """``model_store``'s predicate, without the torch import."""
     return path.lower().endswith((".safetensors", ".sft"))
 
 
@@ -170,53 +169,7 @@ def _effective_slab(worker_args: Mapping[str, Any] | None, family: str, *, cast:
         memo = None if family_select.override_from_worker_args(worker_args) else family
         if compile_policy.compile_dit_blocks_slab(memo, bool(worker_args.get("compile_dit"))):
             return False
-    requested = residency_mode.slab_request(worker_args)
-    return requested if isinstance(requested, bool) else family in capacity_fit.SLAB_VOUCHED_FAMILIES
-
-
-def fsdp_shard_world(mesh: Any, worker_args: Mapping[str, Any] | None,
-                     quant_kind: str) -> int:
-    """The world of the streaming shard build this load will run, or 0.
-
-    0 is the whole-file price, so every unknown keeps the refusing number. Only
-    the price moves: a refusal still reaches the same rescue, quarantine and
-    consent arms. The render site's checks ask this same rule for the same load.
-    """
-    try:
-        from ..topology import declares_fsdp
-
-        if not declares_fsdp(getattr(mesh, "topology_preset", "auto")):
-            return 0
-        if residency_mode.requested(worker_args):
-            return 0  # comfy-managed owns the weights, and is refused above
-        # Only a full-precision file takes the streaming build. A quantized
-        # one takes FSDP2's direct wrap, where each block moves at full size,
-        # and the block-scaled kinds shard nothing at all (adapters/fsdp.py),
-        # so both keep the whole-file price. Slab policy does not enter this:
-        # ``worker_env.slab_mode_effective`` is False under FSDP, so a sharded
-        # rank takes no slab whatever it asked for. Two 61.7 GiB bf16 H3 legs at
-        # uly2+fsdp built shards with slab_weights on (2026-09-05, 2026-09-07).
-        from ..adapters.fsdp import (
-            FSDP_ADMITTED_CHECKPOINT_KINDS,
-            FSDP_ADMITTED_QUANT_KINDS,
-        )
-
-        if quant_kind not in FSDP_ADMITTED_CHECKPOINT_KINDS - FSDP_ADMITTED_QUANT_KINDS:
-            return 0
-        world = getattr(mesh, "world", None)
-        if isinstance(world, bool) or not isinstance(world, int) or world < 2:
-            return 0
-        # The documented streaming discount requires exactly one local shard
-        # on the first host. A later local Worker still incurs the full price.
-        handle = box_names.pricing_handle(mesh)
-        per_host = getattr(handle, "gpus_per_host", None)
-        if type(per_host) is not int or per_host != 1 or not driver_footprint.rank0_co_resident(mesh):
-            return 0
-        if hasattr(handle, "world") and (handle.world != world or box_names.local_actor_indices(handle) != (0,)):
-            return 0
-        return world
-    except Exception:  # every unknown keeps the whole-file price
-        return 0
+    return bool(residency_mode.slab_expected(worker_args, family))
 
 
 def _register_offer(descriptor: Mapping[str, Any]) -> None:
@@ -400,7 +353,8 @@ def preflight_loader_footprint(
         # A declared FSDP topology shards the checkpoint, so the whole file is
         # the price of a stock load this build never makes.
         fsdp_world = fsdp_shard_world(mesh, worker_args, quant_kind)
-        effective_slab = _effective_slab(worker_args, family, cast=driver_footprint.dtype_cast_requested(options))
+        effective_slab = fsdp_load_price.placed_as(mesh, worker_args, quant_kind, _effective_slab(
+            worker_args, family, cast=driver_footprint.dtype_cast_requested(options)))
         # A cast is priced at its copy where the load runs stock, as the
         # Worker's stock rung prices it; elsewhere no price claims it.
         cast_bytes = graph_load_price.cast_copy_bytes(path, options, mesh=mesh,
@@ -472,11 +426,12 @@ def preflight_loader_footprint(
         def current_words() -> dict[str, Any]:
             return {**words, "lead": words["lead"] + relief.checked().sentence(unet_name, unloaded)}
 
-        blocked = consent_projection.projection_blocker(worker_args)
+        blocked = consent_projection.projection_blocker(worker_args, mesh)
         rescue_transient, rescue_settled = _windows(shape, slab=True)
         # A slab under a cast keeps the cast copy beside the file and saves nothing.
         rescue = (rescue_settled if fits_box(rescue_transient) and fits_box(rescue_settled)
-                  and effective_slab is not True and not cast_bytes and not blocked else None)
+                  and effective_slab is not True and not cast_bytes and safetensors_header.slab_can_wrap(path)
+                  and not blocked else None)
         try:
             combo, artifacts = _combo_identity(unet_name, options, path)
         except gate_artifacts.UnresolvedArtifactIdentityError as exc:
@@ -588,6 +543,6 @@ def preflight_loader_footprint(
         # override rejecting a checkpoint it cannot admit, and it must reach
         # the user instead of degrading to a no-op.
         raise
-    except Exception:  # a broken estimator never blocks a load
-        return None
+    except Exception as exc:  # a broken estimator never blocks a load
+        driver_footprint.unpriced("the load", unet_name, exc)
     return None

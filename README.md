@@ -25,7 +25,7 @@ DGX Monarch provides model loaders, samplers, memory controls, and 75 example wo
 - **Avoid unnecessary model copies.** Slab residency and low-RSS LoRA handling reduce duplicate weights in shared memory. Built-in checks compare these paths with stock residency before reuse.
 - **Start with a model workflow.** Choose a template, select your files, and queue it. Automatic selection chooses a supported GPU layout for the model; the model guide explains the manual options.
 - **See what the pair is doing.** The ComfyUI sidebar and `dgxm top` show memory use, render progress, connection state, and errors.
-- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` the stock VAE decode nodes split a video decode over the Workers, byte-identical to ComfyUI's tiled decode. A decode too small to get faster stays on one Spark. The option stays off by default. On 2026-12-27 the split of this release gave the same frames as one Spark for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5; other families passed on development builds before it. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
+- **Decode video on both GPUs (opt-in).** With `worker_vae_decode = "auto"` ComfyUI's VAE Decode (Tiled) node splits a video decode over the Workers, byte-identical to its decode on one Spark. On MiniMax H3 plain VAE Decode splits too; on every other family it stays on one Spark. A decode too small to get faster stays on one Spark. The option stays off by default. On 2026-12-27 the split of this release gave the same frames as one Spark for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5; other families passed on development builds before it. ([Model support](docs/MODELS.md#worker-assisted-vae-decode)).
 
 ## Studio
 
@@ -75,7 +75,7 @@ Image generation, with LoRA support and several ways to split work across the pa
 <td width="50%" valign="top">
 <a href="example_workflows/dgx-monarch-minimax-h3-t2va.json"><img src="example_workflows/dgx-monarch-minimax-h3-t2va.jpg" alt="MiniMax H3 workflow" width="360"></a><br>
 <strong>MiniMax H3</strong><br>
-Video with audio, plus image-guide and reference-video workflows.
+Video with audio, from text or from guide images, and still images with editing. In a graph of your own it also takes reference images and videos.
 </td>
 </tr>
 <tr>
@@ -111,11 +111,13 @@ Recorded renders on two DGX Sparks connected over ConnectX-7 200G:
 |---|---:|---:|---:|
 | Krea2 RAW BF16, 1536×1536, 8 steps, CFG++ sampler, Ulysses | 74.1 s | 48.1 s | 1.54× |
 | Ideogram4 FP8, dual-model, 1024×1024, 20 steps, Ulysses | 36.0 s | 26.0 s | 1.38× |
-| MiniMax H3 INT8 ConvRot, 1280×720, 241 frames, 20 steps, Ulysses | 42m 03s | 23m 07s | 1.82× |
+| MiniMax H3 INT8 ConvRot, 1280×720, 241 frames, 20 steps, Ulysses, sampling only | 41m 55s | 23m 07s | 1.81× |
 
-Krea2 and Ideogram4 timings are warm renders of matching graphs. Their separate one-step output checks matched one GPU; those checks do not prove equality at every step of a full render. Automatic selection now takes cfg2 for the Krea2 graph: on 2026-10-14 cfg2 was bit-identical to one GPU and ran the sampler 1.23× faster than Ulysses (36.3 s against 44.8 s; one GPU 72.9 s). Those are sampler times from [Campaign K](docs/BENCHMARKS.md#campaign-k-cfg2-against-uly2-2026-10-14-head-capped), with the first Spark capped at 2100 MHz, so compare them with each other, not with the table. H3 uses exact attention: the one-GPU timing is stock ComfyUI, while one Monarch worker took 42m 20s and matched the pair's output. Results depend on the settings and hardware; [benchmark details](docs/BENCHMARKS.md#selected-results) describe each comparison.
+These are records of earlier builds, not of this release. Krea2 and Ideogram4 ran on 2026-10-06 with ComfyUI 0.37.0, and their times are whole warm renders of matching graphs. H3 ran on 2026-08-15 with ComfyUI 0.33.0, and its times are the sampling of a first render: loading the model, encoding the prompt and decoding the video come on top.
 
-**Qwen Image 2.1:** 12 model formats matched native ComfyUI output in one-step tests. Separate full 25-step generation and editing tests also matched, including ten-reference editing. With its prefix cache, 25 steps sampled in 15.7 s on two Sparks and 24.7 s on one. [Qwen test results](docs/VALIDATION.md#evidence-qwen-image-2-1).
+The separate one-step output checks of Krea2 and Ideogram4 matched one GPU; those checks do not prove equality at every step of a full render. Automatic selection now takes cfg2 for the Krea2 graph: on 2026-10-14 cfg2 was bit-identical to one GPU and ran the sampler 1.23× faster than Ulysses (36.3 s against 44.8 s; one GPU 72.9 s). Those are sampler times from [Campaign K](docs/BENCHMARKS.md#campaign-k-cfg2-against-uly2-2026-10-14-head-capped), without text encoding and VAE decode, so compare them with each other, not with the table. On both of these dates the first Spark was capped at 2100 MHz; the H3 runs came before that cap. H3 uses exact attention: the one-GPU timing is stock ComfyUI, while one Monarch worker took 42m 20s, and every byte of its video and audio latents equalled the pair's. Results depend on the settings and hardware; [benchmark details](docs/BENCHMARKS.md#selected-results) describe each comparison.
+
+**Qwen Image 2.1:** 12 model formats matched native ComfyUI output in one-step tests. Separate full 25-step generation and editing tests also matched, including ten-reference editing. Those tests ran without the optional prefix cache or compared renders that both used it. The cache is approximate: at 25 steps two renders read NRMS 0.0200 and 0.0461 against the same renders without it. With it, 25 steps sampled in 15.7 s on two Sparks and 24.7 s on one. [Qwen test results](docs/VALIDATION.md#evidence-qwen-image-2-1).
 
 [Full benchmarks](docs/BENCHMARKS.md) include slower configurations. [Validation](docs/VALIDATION.md) explains output comparisons and remaining gaps. [Campaign results](docs/CAMPAIGN_RESULTS.md) provide the detailed measurements.
 
@@ -126,6 +128,19 @@ Run `dgxm top` to see memory use, render progress, GPU activity, and connection 
 [![DGX Monarch terminal dashboard with sample data](docs/media/dgxm-top.png)](docs/TUI.md)
 
 Dashboard shown with sample data. See the [TUI guide](docs/TUI.md) for setup, keyboard controls, and recording.
+
+## When not to use it
+
+- **You have one small GPU.** A single GPU cannot split a render. The records
+  here come from DGX Sparks; other GPUs have no recorded run.
+- **The model already fits and is fast enough.** Splitting helps large images
+  and video. On the pair PixelDiT took 10.0 s against 12.0 on one Spark, and the
+  PiD 4K upscale 34.0 s against 34.2 ([Benchmarks](docs/BENCHMARKS.md)).
+- **You make quick, small images.** The shorter a render, the more the pack's
+  own work counts: an 8-step Krea2 render at 1536×1536 took 70.2 s through it on
+  one Spark against 64.1 s in plain ComfyUI, and 48.0 s on two. A shorter render
+  may gain nothing from a second Spark; [Fleet](docs/CONCEPTS.md#rendering-across-gpus-topologies) renders two
+  prompts at once instead.
 
 ## Set up with a coding agent
 
@@ -157,7 +172,7 @@ for the tested setup and its limits.
 
 You need an existing ComfyUI installation. For the tested two-Spark setup, both hosts need matching software and model files, plus an isolated, source-restricted fabric connection. Read the [fabric requirements](SECURITY.md#fabric-trust-boundary) before setup: the attach API has no peer authentication, and restricting the Worker port alone is insufficient.
 
-1. Follow [INSTALL](docs/INSTALL.md) using the Python that starts ComfyUI. Keep its CUDA torch build and install this checkout under `custom_nodes`.
+1. Follow [INSTALL](docs/INSTALL.md) using the Python that starts ComfyUI. Keep its CUDA torch build, unless it is torch 2.16, on which [this release does not run](docs/INSTALL.md#torch-2-16), and install this checkout under `custom_nodes`.
 2. Configure the pair with [guided setup](docs/INSTALL.md#guided-multi-node-setup), then check `dgxm doctor` and `dgxm status`.
 3. Keep ComfyUI in a foreground terminal. Open **Workflow → Browse Templates → dgx-monarch** and choose a supported workflow for your model. [QUICKSTART](docs/QUICKSTART.md#first-distributed-render) explains the choice and includes an optional Chroma recipe.
 4. Queue the graph. See [QUICKSTART](docs/QUICKSTART.md) for the node layout and first-run checks.
@@ -172,7 +187,7 @@ With the default `auto_gate=first_use`, a new combination using slab and low-RSS
 
 If the comparison fails, supported resident paths use stock residency with the memory optimizations disabled. FSDP has no stock fallback and refuses. Some large FSDP checkpoints cannot fit the gate's reload; [the model guide](docs/MODELS.md) and [troubleshooting](docs/TROUBLESHOOTING.md) explain the available choices.
 
-Native latent RDMA is **off by default**. [Selected-rail return checks](docs/VALIDATION.md#native-rdma) have limited recorded coverage; positive-step qualification is limited to the recorded at-threshold case. Latents return through actor messages; this does not disable NCCL rendering across the pair. [`comfy_managed` residency](docs/TROUBLESHOOTING.md#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses) is opt-in and has additional memory and LoRA restrictions. Smaller jobs may gain little from using two GPUs.
+Native latent RDMA is **off by default**. [Selected-rail return checks](docs/VALIDATION.md#native-rdma) have limited recorded coverage; positive-step qualification is limited to the recorded at-threshold case and one full render. Latents return through actor messages; this does not disable NCCL rendering across the pair. [`comfy_managed` residency](docs/TROUBLESHOOTING.md#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses) is opt-in and has additional memory and LoRA restrictions. Smaller jobs may gain little from using two GPUs.
 
 ## Updating
 

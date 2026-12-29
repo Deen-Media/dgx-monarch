@@ -205,8 +205,8 @@ test('a fixed review names its seed source, and text without styles shows once',
   assert.equal(summary.seeds, 'Seeds 8.seed = 0, 13.noise_seed = 5');
   assert.equal(summary.seedSource, 'Taken from your seed fields by the Fixed policy.');
   assert.deepEqual(summary.texts, [
-    { label: 'Prompt · node 6', text: 'cat' },
-    { label: 'text · node 7', text: 'blur' },
+    { label: 'Prompt · node 6', text: 'cat', note: 'Sent as typed.' },
+    { label: 'text · node 7', text: 'blur', note: 'Sent as typed.' },
   ]);
   assert.equal(summary.styles, '');
   assert.deepEqual(summary.warnings, [
@@ -282,7 +282,7 @@ const appSubmit = new Function(
   'submission',
   `'use strict';
   let pendingActions = 0, busy = false, error = '', notice = '', dirty = true;
-  const owned = [];
+  const owned = [], draft = {};
   const tracker = { own: (id) => owned.push(id) };
   const connection = { fromLink: false };
   const errorText = (cause) => cause.message;

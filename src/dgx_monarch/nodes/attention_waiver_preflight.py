@@ -16,6 +16,7 @@ from .. import (
     attention_pins,
     consent_observe,
     family_select,
+    render_models,
 )
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
@@ -28,13 +29,14 @@ _SOL_ATTN_H3_GUARD = "sol_attn:minimax_h3"
 _SOL_ATTN_PIN_GUARD = "sol_attn:checkpoint_pin"
 
 
-def _sniff_family(model: Any) -> str | None:
+def _sniff_family(model: Any, unet_name: str | None = None) -> str | None:
+    """The family of the render's model, or of the second one that ``unet_name`` names."""
     try:
         import folder_paths
 
         from ..adapters.detect import sniff_checkpoint
 
-        unet_name = getattr(model, "unet_name", None)
+        unet_name = unet_name or getattr(model, "unet_name", None)
         if not isinstance(unet_name, str) or not unet_name:
             return None
         path = folder_paths.get_full_path("diffusion_models", unet_name)
@@ -81,13 +83,23 @@ def sol_guard_waived_for(
         return False
 
 
-def _preflight_widget_sol(model: Any, topo: Any, resolved_attention: str, world: object) -> None:
+def _preflight_widget_sol(
+    model: Any, request: Mapping[str, Any] | None, topo: Any, resolved_attention: str, world: object,
+) -> None:
+    """Ask for each model the render runs: the Init widget's kernel serves them all."""
     if not attention_pin_scope.is_widget_sol_kernel(resolved_attention):
         return
     sp = int(getattr(topo, "ulysses", 1) or 1) * int(getattr(topo, "ring", 1) or 1)
     if sp < 2:
         return
-    family = _sniff_family(model)
+    for item in render_models.models_that_run(model, request):
+        _require_widget_waiver(model, item, topo, resolved_attention, world)
+
+
+def _require_widget_waiver(
+    model: Any, item: render_models.RenderModel, topo: Any, resolved_attention: str, world: object,
+) -> None:
+    family = _sniff_family(model) if item.slot == "cond" else _sniff_family(model, item.unet_name)
     if family not in _SOL_ATTN_FAMILIES:
         return
     try:
@@ -101,6 +113,7 @@ def _preflight_widget_sol(model: Any, topo: Any, resolved_attention: str, world:
         return
     if sol_guard_waived_for(
         model, topo, world, guard=_SOL_ATTN_H3_GUARD, kernel=kernel_scope,
+        unet_name=item.unet_name, options=item.options, loras=item.loras,
     ):
         return
     from ..adapters.base import UnsupportedModelError
@@ -115,19 +128,21 @@ def _preflight_widget_sol(model: Any, topo: Any, resolved_attention: str, world:
             "composition from the same seed under exact attention (2026-08-15). "
             "No tau has passed a render ceremony, so this is known-wrong math and "
             "refuses by default. Render it under an accuracy waiver, which stamps "
-            "the output, or pick a SAGE_* kernel or TORCH_FLASH for exact framing.",
+            "the output, or pick a SAGE_* kernel or TORCH_FLASH for exact framing."
+            f"{render_models.whose(item.slot, item.unet_name)}",
             guard=_SOL_ATTN_H3_GUARD,
             waivable=True,
             panel_action=accuracy_waiver.panel_action(_SOL_ATTN_H3_GUARD),
             troubleshooting=84,
         ) + accuracy_waiver.card_tail_for(
             _SOL_ATTN_H3_GUARD,
-            unet_name=str(getattr(model, "unet_name", "")),
-            options=getattr(model, "options", None),
-            lora_stack=list(getattr(model, "loras", ()) or ()),
+            unet_name=item.unet_name,
+            options=item.options,
+            lora_stack=list(item.loras),
             topology=consent_waiver.topology_wire(topo),
             world=world,
             family_hint=family,
+            detail="the unconditional model of the render" if item.slot == "uncond" else None,
             kernel=kernel_scope,
         ))
     except UnsupportedModelError as exc:
@@ -222,7 +237,7 @@ def preflight_attention_waivers(
     world: object,
 ) -> None:
     """Refuse known uncovered approximate attention kernels before setup or Worker load."""
-    _preflight_widget_sol(model, topo, resolved_attention, world)
+    _preflight_widget_sol(model, request, topo, resolved_attention, world)
     _preflight_pinned_attention(model, request, topo, world)
 
 
@@ -248,6 +263,28 @@ def _has_preflight_candidates(
         if path or lora_paths:
             return True
     return False
+
+
+def _refuse_what_no_waiver_clears(
+    model: Any, request: Mapping[str, Any], latent: Mapping[str, Any], topo: Any, resolved_attention: str,
+) -> None:
+    """Ask the submit's class P checks before a card: a grant for a render that cannot run helps nobody.
+
+    ``render_submit`` runs them again, in this order, with the topology it resolves.
+    The one left out is a Sol-Attn kernel missing on a box: the Workers' report can
+    be older than the install, and only the submit's setup reports anew.
+    """
+    from . import render_preflight, render_validation
+
+    references = request.get("_dgxm_krea2_ref_preflight")
+    render_preflight.preflight_krea2_reference_latents(model, references, topo)
+    model_patch_preflight.preflight_moss_image_reference_images(model, references, topo)
+    model_patch_preflight.preflight_moss_image_attention_bias(model, request, topo)
+    model_patch_preflight.preflight_flux_views(model, request, topo)
+    render_preflight.preflight_minimax_h3_topology(model, topo)
+    model_patch_preflight.preflight_model_patches(model, topo, {**request, "latent": latent}, False)
+    render_preflight.preflight_sol_attention(model, topo, resolved_attention)
+    render_validation.validate_render_topology(model, topo, latent["samples"], request, latent.get("batch_index"))
 
 
 def preflight_before_gate(
@@ -279,6 +316,8 @@ def preflight_before_gate(
         resolved_attention = resolve_sample_attention(getattr(effective_mesh, "attention", ""), sage)
     except Exception:
         return
+    if isinstance(request, Mapping):
+        _refuse_what_no_waiver_clears(effective_model, request, latent, topo, resolved_attention)
     preflight_attention_waivers(effective_model, request, topo, resolved_attention, world)
 
 

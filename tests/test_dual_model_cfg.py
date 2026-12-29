@@ -386,8 +386,25 @@ def test_worker_inject_installs_wrapper_for_batched_family(monkeypatch):
     assert CFG_DISPATCH_WRAPPER_KEY in base_patcher.model_options
 
 
-def _run_sample_stage2(monkeypatch, slot, rank):
-    """Drive run_sample under a stubbed dm-cfg2 slot, capturing the wiring."""
+class _Sampling:
+    """A model_sampling object as ComfyUI's flow kind keeps it: its numbers and one table."""
+
+    def __init__(self, shift=1.0, multiplier=1.0, noise_scale=1.0):
+        self.shift, self.multiplier, self.noise_scale = shift, multiplier, noise_scale
+        steps = torch.arange(1, 9) / 8
+        self.sigmas = shift * steps / (1 + (shift - 1) * steps)
+
+
+def _aura(shift):
+    return None if shift is None else {"kind": "aura_flow", "shift": shift, "sampling": "flow"}
+
+
+def _run_sample_stage2(monkeypatch, slot, rank, shifts=(3.0, 3.0), own=None):
+    """Drive run_sample under a stubbed dm-cfg2 slot, capturing the wiring.
+
+    ``shifts`` are the two models' sampling nodes, None for none; ``own`` is what
+    the loaded models sample with when they have no node.
+    """
     import dgx_monarch.adapters as adapters_pkg
     from dgx_monarch.actor import sample_protocol, sampling, worker_env
 
@@ -399,7 +416,10 @@ def _run_sample_stage2(monkeypatch, slot, rank):
 
     def fake_clone(patcher, sampling_value):
         rec["clone"].append((patcher, sampling_value))
-        return types.SimpleNamespace(model=patcher.model, cloned_from=patcher)
+        sampled = ((own or {}).get(patcher.model.name, _Sampling()) if sampling_value is None
+                   else _Sampling(sampling_value["shift"]))
+        return types.SimpleNamespace(model=patcher.model, cloned_from=patcher,
+                                     get_model_object=lambda name: {"model_sampling": sampled}[name])
 
     def fake_run_custom(render_patcher, request, uncond_patcher=None, progress_port=None,
                         cancel_event=None, dp_cond_exempt_keys=frozenset()):
@@ -425,8 +445,8 @@ def _run_sample_stage2(monkeypatch, slot, rank):
         _attn=None, _inject_for_topology=object(), _check_uma_reserve=lambda: None)
     request = {
         "kind": "custom",
-        "model": {"unet_name": "cond.sft", "model_sampling": {"kind": "sd3", "shift": 3.0}},
-        "uncond_model": {"unet_name": "unc.sft", "model_sampling": {"kind": "sd3", "shift": 5.0}},
+        "model": {"unet_name": "cond.sft", "model_sampling": _aura(shifts[0])},
+        "uncond_model": {"unet_name": "unc.sft", "model_sampling": _aura(shifts[1])},
         "guider": {"kind": "dual_model", "positive": [[None, {}]], "negative": None, "cfg": 7.0},
         "latent": {"samples": torch.zeros(1, 4, 8, 8)},
     }
@@ -442,21 +462,103 @@ def _run_sample_stage2(monkeypatch, slot, rank):
 
 
 def test_stage2_rank0_ensures_cond_only_and_runs_it_as_primary(monkeypatch):
-    rec = _run_sample_stage2(monkeypatch, slot="cond", rank=0)
+    rec = _run_sample_stage2(monkeypatch, slot="cond", rank=0, shifts=(3.0, 5.0))
     assert rec["ensure"] == ["cond"]  # the uncond checkpoint never loads here
     assert rec["identity"] == [("cond", {"id": "cond"})]
     assert rec["custom"][0]["uncond"] is None  # no second model on this rank
     assert rec["custom"][0]["render"].cloned_from.model.name == "cond"
-    assert rec["clone"][0][1] == {"kind": "sd3", "shift": 3.0}  # cond's model_sampling
+    assert rec["clone"][-1][1] == _aura(3.0)  # cond's model_sampling
 
 
 def test_stage2_rank1_ensures_uncond_only_and_runs_it_as_primary(monkeypatch):
-    rec = _run_sample_stage2(monkeypatch, slot="uncond", rank=1)
+    # Two shifts tell the nodes apart; with no process group no other rank objects to them.
+    rec = _run_sample_stage2(monkeypatch, slot="uncond", rank=1, shifts=(3.0, 5.0))
     assert rec["ensure"] == ["uncond"]  # the cond checkpoint never loads here
     assert rec["identity"] == [("uncond", {"id": "uncond"})]
     assert rec["custom"][0]["uncond"] is None
     assert rec["custom"][0]["render"].cloned_from.model.name == "uncond"
-    assert rec["clone"][0][1] == {"kind": "sd3", "shift": 5.0}  # uncond's model_sampling
+    assert rec["clone"][-1][1] == _aura(5.0)  # uncond's model_sampling
+
+
+@pytest.mark.parametrize("shifts, own, same", [
+    ((3.0, 5.0), None, False),
+    ((3.0, 3.0), None, True),
+    ((None, None), None, True),
+    ((3.0, None), None, False),
+    ((None, 3.0), None, False),
+    # A node that repeats what the model has without one is no difference, whichever side it is on.
+    ((1.0, None), None, True),
+    ((None, 1.0), None, True),
+    ((None, None), {"cond": _Sampling(multiplier=1000)}, False),
+    ((None, None), {"uncond": _Sampling(noise_scale=0.8)}, False),
+])
+def test_both_ranks_refuse_two_models_that_sample_with_different_settings(monkeypatch, shifts, own, same):
+    """Each rank's sampler reads its own model, so the two must say the same before the first step.
+
+    The first pass records what each rank puts on the wire, the second answers both with the smallest."""
+    from dgx_monarch.actor import partial_load_guard
+    from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
+
+    sent: dict[str, list[list[int]]] = {"cond": [], "uncond": []}
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda ready: ready)
+    for rank, slot in enumerate(sent):
+        monkeypatch.setattr(partial_load_guard, "all_ranks_min",
+                            lambda words, slot=slot: sent[slot].append(words) or words)
+        _run_sample_stage2(monkeypatch, slot, rank, shifts, own)
+    assert len(sent["cond"]) == len(sent["uncond"]) == 2  # the shared scale, then the sampling
+    refused = []
+    for rank, slot in enumerate(sent):
+        answers = iter([[min(pair) for pair in zip(*words, strict=True)] for words in zip(*sent.values(), strict=True)])
+        monkeypatch.setattr(partial_load_guard, "all_ranks_min", lambda _words, answers=answers: next(answers))
+        if same:
+            assert _run_sample_stage2(monkeypatch, slot, rank, shifts, own)["custom"]
+            continue
+        with pytest.raises(UnsupportedModelError) as caught:
+            _run_sample_stage2(monkeypatch, slot, rank, shifts, own)
+        refused.append(str(caught.value))
+    if not same:
+        assert refused[0] == refused[1] and "Use topology uly2" in refused[0] and "can change the picture" in refused[0]
+        assert parse_leading_refusal_tag(refused[0]).refusal_class is RefusalClass.PHYSICS
+
+
+def test_a_render_that_failed_its_load_leaves_no_sampling_note_for_the_next(monkeypatch):
+    from dgx_monarch.actor import effective_sampling, partial_load_guard, rank_readiness
+
+    monkeypatch.setattr(partial_load_guard, "all_ranks_true", lambda _ready: False)
+    model = types.SimpleNamespace(get_model_object=lambda _name: _Sampling())
+    effective_sampling.note(lambda patcher, _sampling: patcher, model, None)
+    assert rank_readiness.exchange_ready(False) is False
+    assert effective_sampling.take() is None
+
+
+@pytest.mark.parametrize("preset, shifts, family, refuses", [
+    ("cfg2", (3.0, 5.0), "ideogram4", True),
+    ("cfg2", (3.0, 3.0), "ideogram4", False),
+    ("cfg2", (3.0, None), "ideogram4", False),  # the Workers know what the other one samples with
+    ("cfg2", (None, None), "ideogram4", False),
+    ("cfg2", (3.0, 5.0), "krea2", False),  # this family has its own refusal on cfg2
+    ("cfg2", (3.0, 5.0), None, False),
+    ("uly2", (3.0, 5.0), "ideogram4", False),
+])
+def test_the_driver_refuses_two_different_sampling_nodes_on_cfg2_before_any_load(
+    monkeypatch, preset, shifts, family, refuses,
+):
+    from dgx_monarch.nodes import auto_streams, model_patch_preflight
+    from dgx_monarch.topology import topology_from_preset
+
+    monkeypatch.setattr(model_patch_preflight, "_sniffed_family", lambda _model: family)
+    monkeypatch.setattr(model_patch_preflight, "_sniffed_checkpoint", lambda *_args: None)
+    monkeypatch.setattr(auto_streams, "preflight_explicit_ulysses_dual_heads", lambda *_args: None)
+    model = types.SimpleNamespace(unet_name="cond.sft", model_sampling=_aura(shifts[0]), mesh=None, loras=())
+    request = {"kind": "custom", "guider": {"kind": "dual_model"},
+               "uncond_model": {"unet_name": "unc.sft", "model_sampling": _aura(shifts[1])}}
+    ask = lambda: model_patch_preflight.preflight_model_patches(  # noqa: E731
+        model, topology_from_preset(preset, 2), request)
+    if refuses:
+        with pytest.raises(UnsupportedModelError, match="Use topology uly2"):
+            ask()
+    else:
+        ask()
 
 
 def _defer_result(monkeypatch, loader_cls, *, topo, family="ideogram4",
@@ -507,6 +609,9 @@ def test_defer_trigger_false_off_the_dm2_shape(monkeypatch, loader_name):
     # Wrong topology (uly2, not cfg2): short-circuits before any sniff.
     wrong_topo = Topology(ulysses=2, ring=1, cfg=1, dp=1, world=2)
     assert _defer_result(monkeypatch, loader_cls, topo=wrong_topo) is False
+    # The Worker takes the split only without FSDP, so there both checkpoints load at the loader.
+    sharded = Topology(ulysses=1, ring=1, cfg=2, dp=1, world=2, fsdp=True)
+    assert _defer_result(monkeypatch, loader_cls, topo=sharded) is False
     # Right topology, non-dm family: the eager both-resident load stands.
     assert _defer_result(
         monkeypatch, loader_cls, topo=_dm2_topology(), family="krea2") is False
@@ -585,8 +690,8 @@ def _dm2_worker(rank=0, topology=None):
 def _dm2_request():
     return {
         "kind": "custom",
-        "model": {"unet_name": "cond.sft", "model_sampling": {"kind": "sd3", "shift": 3.0}},
-        "uncond_model": {"unet_name": "unc.sft", "model_sampling": {"kind": "sd3", "shift": 5.0}},
+        "model": {"unet_name": "cond.sft", "model_sampling": _aura(3.0)},
+        "uncond_model": {"unet_name": "unc.sft", "model_sampling": _aura(3.0)},
         "guider": {"kind": "dual_model", "positive": [[None, {}]], "negative": None, "cfg": 7.0},
         "latent": {"samples": torch.zeros(1, 4, 8, 8)},
     }
@@ -597,7 +702,7 @@ def _run(sample_protocol, worker, request):
         worker, request, None, None,
         equalize_cond_lengths=lambda *a: (None, None),
         model_sampling_render_clone=lambda pat, s: types.SimpleNamespace(
-            model=pat.model, cloned_from=pat),
+            model=pat.model, cloned_from=pat, get_model_object=lambda _name: _Sampling(s["shift"])),
         request_artifact_identity=lambda name, loras: {"id": name},
         run_ksampler=lambda *a, **k: (torch.zeros(1, 2), None),
         run_custom=lambda *a, **k: (torch.zeros(1, 2), None),
@@ -670,7 +775,7 @@ def test_run_sample_non_dm2_load_failure_skips_the_exchange(monkeypatch):
     assert calls == []  # uly2 takes rank_readiness's exchange, never dm-cfg2's
 
 
-def test_run_sample_cancellation_bypasses_the_exchange(monkeypatch):
+def test_run_sample_cancellation_crosses_its_own_value_and_takes_no_ready_flag(monkeypatch):
     sample_protocol = _base_run_sample_env(monkeypatch)
     from dgx_monarch.actor import dm_cfg2_residency as dm2r
     from dgx_monarch.actor.sampling import RenderCancelledError
@@ -684,9 +789,12 @@ def test_run_sample_cancellation_bypasses_the_exchange(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(dm2r, "ready_or_raise", lambda: calls.append("ready"))
     monkeypatch.setattr(dm2r, "not_ready", lambda e: calls.append("not_ready"))
+    monkeypatch.setattr(sample_protocol.cancel_agreement, "cross_cancel",
+                        lambda _worker, exc=None: calls.append(f"cancelled: {exc}"))
     with pytest.raises(RenderCancelledError, match="cancelled mid-load"):
         _run(sample_protocol, _dm2_worker(rank=0), _dm2_request())
-    assert calls == []  # a cancel never routes through the ready flag
+    # The peers read it as their cancel. A ready flag would tell them of a failed load.
+    assert calls == ["cancelled: cancelled mid-load"]
 
 
 class _HeadedModel(torch.nn.Module):

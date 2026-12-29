@@ -1,4 +1,4 @@
-"""Verified-update receipts timed over the whole run, and the receipt an interrupting exception carries."""
+"""Verified-update receipts timed over the whole run, and the result an interrupting exception carries."""
 from __future__ import annotations
 
 import time
@@ -11,6 +11,7 @@ from .operator_receipt import (
     ReceiptStatus,
     ReceiptStepStatus,
 )
+from .update_types import UpdateResult
 
 
 class ReceiptStep(Protocol):
@@ -54,21 +55,25 @@ class UpdateReceipt:
         return builder.finish(status, notes=notes)
 
 
-_INTERRUPTED_RECEIPT = "_dgxm_interrupted_update_receipt"
+_INTERRUPTED_RESULT = "_dgxm_interrupted_update_result"
 
 
-def attach_interrupted_receipt(
-    error: BaseException, receipt: Mapping[str, object]
-) -> None:
+def attach_interrupted_result(error: BaseException, result: UpdateResult) -> None:
     try:
-        object.__setattr__(error, _INTERRUPTED_RECEIPT, receipt)
+        object.__setattr__(error, _INTERRUPTED_RESULT, result)
     except BaseException:
         pass
 
 
-def interrupted_receipt(error: BaseException) -> Mapping[str, object] | None:
+def interrupted_result(error: BaseException) -> UpdateResult | None:
+    """How the update that ``error`` interrupted ended, as it would have been returned; None before it began."""
     try:
-        value = object.__getattribute__(error, _INTERRUPTED_RECEIPT)
+        value = object.__getattribute__(error, _INTERRUPTED_RESULT)
     except BaseException:
         return None
-    return value if isinstance(value, Mapping) else None
+    return value if isinstance(value, UpdateResult) else None
+
+
+def interrupted_receipt(error: BaseException) -> Mapping[str, object] | None:
+    result = interrupted_result(error)
+    return None if result is None else result.receipt

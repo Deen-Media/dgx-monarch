@@ -38,9 +38,13 @@ export function startTimelineRecording() {
     listening = true;
     try {
         api.addEventListener("execution_start",
-            (event) => recorder.open(event.detail?.prompt_id ?? null));
+            (event) => recorder.open(event.detail?.prompt_id));
+        api.addEventListener("progress_state",
+            (event) => recorder.progress(event.detail?.prompt_id));
         api.addEventListener("executing", (event) => recorder.executing(event.detail));
-        for (const name of EVENT_END) api.addEventListener(name, () => recorder.end());
+        for (const name of EVENT_END) {
+            api.addEventListener(name, (event) => recorder.end(event.detail?.prompt_id));
+        }
     } catch (e) {
         listening = false;
     }

@@ -6,6 +6,7 @@
   import type { Capabilities, OperationRecord, OperationRequest } from '../contracts';
   import { CONSENT_HELP, CONSENT_OPERATION, consentMatch, type PendingCard } from '../jobFailure';
   import OperationReceipt from './OperationReceipt.svelte';
+  import PlanChanges from './PlanChanges.svelte';
   import OperationField from './OperationField.svelte';
   import { formatTime } from '../model';
   import { readExactJSON, showExactJSON, writeBody } from '../exactJson';
@@ -133,11 +134,13 @@
       preview.available === false
     );
   }
+  /** What the browser's storage said about the saved review: no operation's own message. */
+  let storageWarning = '';
   /** Bring back the review this tab saved: its plan belongs to the selection it restores. */
   function restoreReview() {
     const restored = restoreSession(reviewStorageKey, validOperation, readExactJSON);
     recoveryBlocked = restored.blocked;
-    if (restored.warning) error = restored.warning;
+    if (restored.warning) error = storageWarning = restored.warning;
     const saved = restored.value;
     if (saved && keepsReview(saved, request, options)) {
       if (!offered(saved.action, saved.parameters)) {
@@ -147,7 +150,8 @@
       }
       ({ action, parameters, preview, requestKey, pending } = saved);
       reviewedFor = selection();
-      appliedId = request?.id ?? '';
+      // A pending outcome comes back whatever was asked since: a newer request waits for it.
+      appliedId = (saved.pending ? saved.request : request?.id) ?? '';
       // The request that made this review brings its consent context back with it.
       if (request && saved.request === request.id) consent = request.consent ?? null;
     }
@@ -159,9 +163,22 @@
     departed = true;
     reviewTicket++;
   });
-  /** Choose the requested operation and fill its fields, once per request. */
-  function open(next: OperationRequest) {
+  /** Another operation from the list: its own fields, and nothing the last one left. */
+  function pick() {
+    preview = null;
+    confirmed = false;
+    unsettled = {};
+    parameters = defaults(action);
+    if (action !== CONSENT_OPERATION) consent = null;
+    if (error !== storageWarning) error = '';
+  }
+  /**
+   * Choose the requested operation and fill its fields, once per request. What the page said of
+   * the pending operation this request waited for stays on show.
+   */
+  function open(next: OperationRequest, waited = false) {
     appliedId = next.id;
+    held = false;
     // Choosing the open operation again from the palette keeps its fields and review.
     if (next.action === action && !next.consent) return;
     // A review still on its way was asked for the earlier selection: its plan is dropped when it
@@ -175,10 +192,16 @@
     preview = null;
     confirmed = false;
     consent = next.consent ?? null;
+    if (error !== storageWarning && !waited) error = '';
   }
-  $effect(() => {
-    if (request && request.id !== appliedId && !pending) open(request);
-  });
+  /** Whether the latest request waits for a pending outcome. */
+  let held = false;
+  function takeRequest() {
+    if (!request || request.id === appliedId) return;
+    if (pending) held = true;
+    else open(request, held);
+  }
+  $effect(takeRequest);
   async function review() {
     if (recoveryBlocked || pending || busy || Object.keys(unsettled).length > 0 || !offered())
       return;
@@ -349,16 +372,7 @@
     <div class="surface">
       <fieldset disabled={recoveryBlocked || busy || pending}>
         <label for="operation">Supported operation</label>
-        <select
-          id="operation"
-          bind:value={action}
-          onchange={() => {
-            preview = null;
-            confirmed = false;
-            unsettled = {};
-            parameters = defaults(action);
-            if (action !== CONSENT_OPERATION) consent = null;
-          }}
+        <select id="operation" bind:value={action} onchange={pick}
           ><option value="">Choose an operation</option>{#each options as option}<option
               value={option.id}
               >{option.label ?? option.id}{option.available === false
@@ -446,6 +460,7 @@
               No pending request carries the consent id of job {consent.jobId}. Retry the job to ask
               again.
             </p>{/if}{/if}
+        <PlanChanges plan={preview} />
         <pre>{planText()}</pre>
         {#if preview.requires_confirmation}<label class="check-line"
             ><input type="checkbox" bind:checked={confirmed} /> I reviewed this exact plan and authorize

@@ -56,7 +56,7 @@ def recover_mesh() -> dict[str, object]:
         "manual",
         reversible=False,
         requires_confirmation=True,
-        docs_ref="docs/TROUBLESHOOTING.md#65",
+        docs_ref="docs/TROUBLESHOOTING.md#65-dgxm-status-and-dgxm-doctor-are-green-and-every-attach-still-fails",
     )
 
 

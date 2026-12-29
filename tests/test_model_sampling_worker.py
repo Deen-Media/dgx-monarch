@@ -208,7 +208,9 @@ def test_sample_observes_cancellation_at_model_load_boundaries(
         lambda *_args, **_kwargs: pytest.fail(
             "cancelled load reached pre-denoise evidence construction"),
     )
-    request = {"kind": "ksampler", "model": _model("primary", None)}
+    # With the key the driver asks for evidence; without it the Worker builds none.
+    request = {"kind": "ksampler", "model": _model("primary", None),
+               adoption_evidence.CONTEXT_REQUEST_KEY: {}}
     if with_uncond:
         request["uncond_model"] = _model("negative", None)
 
@@ -387,6 +389,26 @@ def test_ksampler_and_custom_receive_primary_and_uncond_render_clones(monkeypatc
     assert clones[0].model_sampling == {"kind": "sd3", "shift": 3.0}
     assert clones[1].model_sampling == {"kind": "sd3", "shift": 5.0}
     assert clones[2].model_sampling is None
+
+
+@pytest.mark.parametrize("dp_world", [1, 2])
+@pytest.mark.parametrize("kind", ["ksampler", "custom"])
+def test_a_dp_render_hands_each_sampler_the_familys_exempt_keys(monkeypatch, kind, dp_world):
+    """The conditioning keys a family keeps whole across dp slices; a render with one slice splits nothing."""
+    worker = _worker(monkeypatch)
+    monkeypatch.setattr("dgx_monarch.actor.sampling._dp_info", lambda: (0, dp_world))
+    monkeypatch.setattr("dgx_monarch.adapters.adapter_for", lambda _model, _override: types.SimpleNamespace(
+        dp_cond_exempt_keys=frozenset({"whole"})))
+    handed = []
+
+    def stop(*_args, dp_cond_exempt_keys, **_kwargs):
+        handed.append(dp_cond_exempt_keys)
+        raise RuntimeError("the denoise loop is out of scope here")
+
+    monkeypatch.setattr(worker_mod, f"run_{kind}", stop)
+    with pytest.raises(RuntimeError, match="out of scope"):
+        worker_mod.GPUWorker._sample_impl.__wrapped__(worker, {"kind": kind, "model": _model("primary", None)})
+    assert handed == [frozenset({"whole"}) if dp_world > 1 else frozenset()]
 
 
 def test_worker_keeps_packed_primary_and_denoised_on_message_transport(monkeypatch):

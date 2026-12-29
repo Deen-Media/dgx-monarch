@@ -52,7 +52,7 @@ def _assert_comfy_managed_supported(worker, args, kwargs) -> None:
             f"comfy-managed residency is on for this worker and this render carries "
             f"{count} LoRA(s). dgx-monarch keeps ComfyUI's memory manager out of every "
             "LoRA swap path: under pool pressure that manager un-patched a model mid-load "
-            "and wrote a sentinel over a real weight (docs/VALIDATION.md, 2026-07-07), "
+            "and wrote a sentinel over a real weight (docs/VALIDATION.md, Memory calibration), "
             "and comfy's ModelPatcherDynamic replaces exactly the patch, unpatch, load "
             "and backup methods that path depends on. No LoRA render has been proven "
             "under it on this hardware. Nothing was loaded and nothing was quarantined. "

@@ -63,6 +63,12 @@ and a header it could not read
 The matrix calls the gate itself (`upstream_gate.refusal_for`), so the label
 and the runtime read the same header rule.
 
+A cfg2 cell of a pixel-space graph, one with an
+EmptyChromaRadianceLatentImage node, reads `refuse:P`, basis `guard`, where the Worker would refuse its two
+prompts for their unequal lengths, and an `auto` cell of that graph passes over
+the cfg rows as the runtime does. The matrix asks the runtime's own rule
+(`auto_streams.cfg_pair_refused`).
+
 Class C never appears as a label. A capacity check compares the required bytes with available
 memory, which the matrix cannot predict, so a cell that may meet one is flagged
 `capacity_risk`, and on it a class C answer or a message from either memory
@@ -241,10 +247,10 @@ hardware gate.
 
 A family added without sweep cells is a coverage gap to close, not an
 exception to the rule. Mage Flow, Qwen
-Image 2.1 and Wan Animate 2 were tested with dedicated hardware scripts, and no
-matrix-derived sweep cell of the three has run. Their support in MODELS.md is limited to
-those tests, recorded in VALIDATION.md. Their templates still need scoped
-sweeps.
+Image 2.1, Wan Animate 2 and MiniMax-H3-Image were tested with dedicated
+hardware scripts, and no matrix-derived sweep cell of the four has run. Their
+support in MODELS.md is limited to those tests, recorded in VALIDATION.md.
+Their templates still need scoped sweeps.
 
 The scoped sweep of FLUX.3 Klein's four public templates ran on 2026-10-16
 at dgx-monarch `70fb8997e3ea`. The local session ran 36 single-GPU reference
@@ -310,9 +316,14 @@ again.
    and a bypassed node the way Studio does: an edge through a Reroute reads
    its one input, an edge through a bypassed node reads that node's one
    linked input of the output's type, and a PrimitiveNode's value is folded
-   into the widget it feeds. A muted node that feeds a node which runs, a
-   bypass with no such input or with several, or a PrimitiveNode holding more
-   than one value and a seed control fails conversion with the node named.
+   into the widget it feeds. A PrimitiveNode may hold that value, its control word
+   and, on a combo, the text that filters the choices; one that holds more, or a
+   muted node that feeds a node which runs, fails conversion with the node named.
+   So does a bypass whose input the page picks by the node's schema, which the
+   sweep does not have: one with no such input or with several, an input that
+   takes any type counted among them, one whose input has no wire, and one that
+   feeds an input of any type from another place. A PrimitiveNode's value does not
+   pass a bypassed node either.
 3. Read the derived cells for the new template in `cells.jsonl` and the counts
    table in `cells_counts.md`. Every cut the derivation made is printed in the
    pruned block, so a template that derived nothing says why.
@@ -333,6 +344,19 @@ a count that arrives on a link, is caught: it drops the probe for the whole
 graph and names the node type. Tests pin that every shipped and testing-only
 template carries a step count the rewrite can set, so a template that loses its
 probe leg fails on CPU before it reaches the rig.
+
+One step of `uni_pc`, `uni_pc_bh2`, `dpm_fast` or `dpm_adaptive` returns the
+starting noise whatever the model answers, so both legs of a compare would agree
+however the model was split. A one-step probe of a graph with one of them samples
+with `euler` in its place, in the cell and in its reference alike, and the pruned
+block names the template.
+
+A graph that saves only a video saves no frame to score. The runner puts a Save
+Image node in the place of its Save Video node, on the frames wired into its
+Create Video node, so it scores what the encoder would have been given and the
+encoder does not run. A graph whose video does not come from a Create Video node
+with wired frames is a rejected template, with the reason; the other templates
+of the wave still run.
 
 A staged graph takes the probe count in every stage, so a two-stage probe is
 two sampler steps. The step-nrms floor is a one-step number. Re-run the null
@@ -363,7 +387,12 @@ whatever the expander wrote on each arm, so record its caption and score
 identity on the graph as shipped. The two shipped templates carry this
 project's expander texts in their task prompt and system prompt boxes, so
 their switch is all that stands between a cell and a sampled language model:
-leave it false in any graph a sweep scores. The testing graph
+leave it false in any graph a sweep scores. One shipped graph is an exception:
+`dgx-monarch-p-h3-image` has the same kind of switch and ships it true. Its
+Generate Text runs with sampling off, so one request should give both arms the
+same caption, but its cells then measure that caption and not the request. Set
+its switch to false in a copy, as the recorded runs of this graph did, before a
+sweep scores it. The testing graph
 `dgx-monarch-test-minimax-h3-image-grid` keeps both boxes empty as well as
 its switch off, so with its switch on the loader refuses class P before the
 DiT loads
@@ -520,7 +549,7 @@ image renders on Torch Flash, cuDNN and SAGE_AUTO, LoRA image cells, and a
 | PASS | the observed class matched the label, and any bar the cell carries held |
 | PASS-capacity | a memory-capacity check refused the run first on a cell flagged `capacity_risk`; that is not a fault of the cell |
 | CHECK | a measured difference above its limit, a full-render difference, or a measurement the harness could not prove, on a cell that otherwise passed |
-| FINDING | an expected refusal rendered, an expected render refused, a leg crashed or timed out, a warm leg, probe leg or waived leg did not render, a resident twin did not render for a reason other than capacity, a leg after the cold one rendered and saved no frame, or a `bit-identical` comparison differed |
+| FINDING | an expected refusal rendered, an expected render refused, a leg crashed or timed out, a warm leg, probe leg or waived leg did not render (except a warm or probe leg that refuses class K again after the cell's waiver was granted, which is a note: the record can stay PASS), a resident twin did not render for a reason other than capacity, a leg after the cold one rendered and saved no frame, or a `bit-identical` comparison differed |
 
 A typed refusal the matrix predicted is a PASS. No PASS survives a finding
 filed against the same cell: the findings list is the defect list. Two kinds
@@ -529,7 +558,11 @@ reference compare the harness could not make (no reference record, a reference
 rendered on another build, reference files its record does not name, missing
 or unequal frames, a frame mode it does not score, audio files that differ
 in count, sample rate, channel count or length, an audio envelope it could not
-correlate) and a warm leg the execution cache may have served.
+correlate) and a warm leg the execution cache may have served. The records of the
+sweep of 2026-09-01 to 2026-09-11 do not all follow these rules: 21 of its 2,560
+PASS records hold a finding. In 20 the execution cache probably served the warm leg,
+and in one the render crashed after its waiver was granted. The export keeps them as
+they were written.
 
 Every wave saves into ComfyUI's one output folder, and a cell has the same id
 in every out directory, so another wave, or a later run of the reference,
@@ -658,8 +691,9 @@ the shipped BF16 uly2 template measured 0.150, while equal prompts measured
 0.031 on the same build and kernels. Follow-up tests in
 `benchmark/reports/chroma_cfg_amplification_matrix.toml` measured small
 differences, so independent rounding and the short negative prompt did not
-explain the original gap. After the text projection fix, pure Ulysses BF16
-matched one GPU exactly. [VALIDATION.md](VALIDATION.md) records those tests.
+explain the original gap; the head of that file holds their four readings. After
+the text projection fix, pure Ulysses BF16 matched one GPU exactly
+([VALIDATION.md](VALIDATION.md#evidence-chroma)).
 Compare probe results only with their prompt and CFG settings in mind.
 
 **The record.** One JSON per cell under `cells/<id>.json` in the output
@@ -704,7 +738,9 @@ redacted the same way: private paths, this box's host name, the driver's and
 the sibling's hosts as the config names them, the driver each record names,
 and any private IPv4 address (10/8, 172.16/12, 192.168/16, 100.64/10,
 169.254/16) or private IPv6 address (fc00::/7, fe80::/10, in either case)
-become placeholders, while loopback stays. A host name matches whole and in
+become placeholders, while loopback stays. A LoRA that the config or a record
+names reads `lora_1`, `lora_2` and so on, the same number in every file of one
+sweep for those the config names. A host or LoRA name matches whole and in
 any case, so one inside a longer name, such as a template's, stays. Both are checked before
 either is written, and neither is written if a private value remains in
 either. The counts table `cells_counts.md` passes the same redaction. The
@@ -727,6 +763,11 @@ written, is passed over and counted as an unreadable row in the heading. Two
 directories are only comparable when their pins agree, which is why every
 record carries one.
 
+**A fault of the runner.** Any other error in the runner itself still ends in the
+session's close: it prints the traceback, recycles the fleet, writes the reason
+under `failed` in the summary and exits 1. A frame comparison that breaks is no
+such end: the cell keeps its record, with the error as a finding.
+
 **Wedge signals.** A wedged driver answers every later cell in about two
 seconds, so a runner that kept going would file findings against cells that
 never ran. Two signals say the rig, not the cell, is the answer: a recycle the
@@ -736,7 +777,9 @@ session too: a clear graph or leg, the waived retry among them, whose queue
 will not drain, a cache reset before a waived, resident or probe leg that does
 not leave the queue idle, a prompt submission whose response is lost, a
 recycle still rate limited after three tries, and a transport probe that
-cannot open the session's mesh. The runner writes the reason into `run_summary_<session>.json`
+cannot open the session's mesh. A clear graph that the driver rejects with an
+HTTP error is not one of these: the runner replaces the fleet without it, and the
+record's `clear_state` says so. The runner writes the reason into `run_summary_<session>.json`
 beside the records and exits non-zero, so the shell around it can restart the
 driver and the worker loops. Restarting both is what clears it. One answer of
 the drain (after a leg, the clear graph or the transport probe) and of the

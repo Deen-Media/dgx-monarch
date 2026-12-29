@@ -38,9 +38,9 @@ def test_large_history_shrinks_window_and_reconciles_older_known_jobs(tmp_path):
             return web.json_response({"queue_running": [[0, "active", {}, {}]], "queue_pending": []})
 
         app = web.Application()
-        app.router.add_get("/queue", queue)
-        app.router.add_get("/history", recent)
-        app.router.add_get("/history/{identity}", older)
+        app.router.add_get("/api/queue", queue)
+        app.router.add_get("/api/history", recent)
+        app.router.add_get("/api/history/{identity}", older)
         with_store = Store(tmp_path / "state")
         async with TestServer(app) as upstream:
             client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))

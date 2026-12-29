@@ -141,11 +141,18 @@ def test_the_same_file_card_needs_room_for_the_price_a_fresh_fleet_pays():
             "cleared box would have about 62.8 GiB. That is the whole price") in text
 
 
-def test_b2_state_is_admitted_and_raises_nothing():
-    """B2's swap was admitted on both ranks: 56.7 GiB on the head, 74.8 on the sibling."""
-    answers = [RankAnswer(0, "host0", (_row(int(56.7 * _GIB), "fits"),), box=box_names.HEAD),
-               RankAnswer(1, "host1", (_row(int(74.8 * _GIB), "fits"),), box=box_names.SIBLING)]
-    decide(answers, 2, unet_name=BASE, keep=frozenset({BASE}))
+def test_b2_state_is_admitted_and_raises_nothing(monkeypatch, tmp_path):
+    """B2's swap was admitted on both ranks: 56.7 GiB on the head, 74.8 on the sibling.
+
+    The Worker's own quote weighs both readings, for a LoRA added to the bare base it holds."""
+    head, sibling, short = (
+        _worker_quote(monkeypatch, tmp_path, held=(), strength=1.0, available=int(gib * _GIB))
+        for gib in (56.7, 74.8, 1.0))
+    assert (head.would_load, head.verdict, sibling.verdict) == ("swap", "fits", "fits")
+    assert short.verdict == "refuse", "the reading is what decides"
+    decide([RankAnswer(0, "host0", (head,), box=box_names.HEAD),
+            RankAnswer(1, "host1", (sibling,), box=box_names.SIBLING)],
+           2, unet_name=BASE, keep=frozenset({BASE}))
 
 
 @pytest.mark.parametrize(("quote", "unet_name", "expected", "why"), [
@@ -162,20 +169,19 @@ def test_only_the_slot_a_row_changes_in_place_leaves_the_kept_set(quote, unet_na
     assert old_model.changes_in_place(reuse, unet_name) is False, "a reuse is never a change"
 
 
-def test_the_worker_quote_for_b3s_state_reaches_the_card(monkeypatch, tmp_path):
-    """End to end on one rank: a real store holding base plus LoRA, a strength change."""
+def _worker_quote(monkeypatch, tmp_path, *, held, strength: float, available: int) -> cq.RankPrice:
+    """The Worker's own row for ``LORA`` at ``strength``: a real store holding the base with ``held``."""
     from dgx_monarch.actor.store_detect import LivePrecisionEvidence
     from dgx_monarch.actor.stored_model import StoredModel
 
     store = ms.ModelStore()
     store.lora_low_rss = False
     store.slab_weights = False
-    held_sig = ((LORA, 1.0),)
     store.current = StoredModel(
-        base_key=(BASE, ()), request_key=(BASE, (), held_sig, "bf16"), base_patcher=object(),
+        base_key=(BASE, ()), request_key=(BASE, (), held, "bf16"), base_patcher=object(),
         active_patcher=object(), quant_kind="bf16",
         precision_evidence=LivePrecisionEvidence("bf16", "bf16"), family="wan_animate2",
-        artifact_identity={}, lora_sig=held_sig, residency_rung=cq.RUNG_EXPLICIT_STOCK)
+        artifact_identity={}, lora_sig=held, residency_rung=cq.RUNG_EXPLICIT_STOCK)
     checkpoint = tmp_path / BASE
     with open(checkpoint, "wb") as handle:
         handle.truncate(BF16_BYTES)
@@ -184,7 +190,7 @@ def test_the_worker_quote_for_b3s_state_reaches_the_card(monkeypatch, tmp_path):
     monkeypatch.setattr(ms, "_to_comfy_model_options", lambda options: dict(options or {}))
     monkeypatch.setattr(worker_capacity, "_pinned_staging", lambda: False)
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
-    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: HEAD_AVAILABLE)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: available)
     monkeypatch.setattr(actor_footprint, "arena_bytes", lambda *_a: HEAD_ARENA)
     worker = types.SimpleNamespace(rank=0, world=2, topology={}, _setup_key=("ready",),
                                    store=store, uma_reserve_gb=0.0)
@@ -192,9 +198,14 @@ def test_the_worker_quote_for_b3s_state_reaches_the_card(monkeypatch, tmp_path):
     # Without it the fresh load pays the classic bake too, and no clear would make room here
     # (tests/test_lora_backup_credit.py::test_a_card_never_offers_a_clear_the_fresh_fleet_then_refuses).
     envelope = worker_capacity.quote(worker, {"specs": [
-        {"unet_name": BASE, "options": {}, "loras": [{"name": LORA, "strength": 0.8}],
+        {"unet_name": BASE, "options": {}, "loras": [{"name": LORA, "strength": strength}],
          "slot": "cond"}], "rescue_consent": None, "in_place_bake_proven": True})
-    head = cq.RankPrice.from_row(envelope["quotes"][0])
+    return cq.RankPrice.from_row(envelope["quotes"][0])
+
+
+def test_the_worker_quote_for_b3s_state_reaches_the_card(monkeypatch, tmp_path):
+    """End to end on one rank: a real store holding base plus LoRA, a strength change."""
+    head = _worker_quote(monkeypatch, tmp_path, held=((LORA, 1.0),), strength=0.8, available=HEAD_AVAILABLE)
     assert (head.would_load, head.verdict) == ("swap", "refuse")
     assert head.measured["credit_bytes"] == BF16_BYTES and head.measured["headroom_gib"] == -14.3
     assert head.resident_names["cond"] == BASE and head.resident_bytes["cond"] == BF16_BYTES

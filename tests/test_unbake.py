@@ -7,8 +7,10 @@ the wrapper rebuild), and every guard that must force the full-reload fallback
 raises."""
 import json
 import os
+import queue
 import struct
 import sys
+import threading
 import time
 import types
 from types import SimpleNamespace
@@ -27,7 +29,7 @@ from dgx_monarch.actor.unbake import (
 )
 
 _TAG = {torch.bfloat16: "BF16", torch.float32: "F32",
-        torch.float8_e4m3fn: "F8_E4M3", torch.uint8: "U8",
+        torch.float8_e4m3fn: "F8_E4M3", torch.float8_e5m2: "F8_E5M2", torch.uint8: "U8",
         torch.int8: "I8"}
 
 
@@ -227,6 +229,7 @@ def test_capture_refuses_a_ctime_only_change_during_component_reads(rig, monkeyp
         if not changed:
             changed = True
             before = os.stat(path)
+            time.sleep(0.05)    # past a coarse timestamp tick, so the chmod's change time differs
             os.chmod(path, (before.st_mode & 0o777) ^ 0o100)
             after = os.stat(path)
             assert (
@@ -496,6 +499,44 @@ def test_open_race_surfaces_reader_error_instead_of_hanging(rig, monkeypatch):
         restore_pristine(model, record)
 
 
+def test_a_reader_that_ends_between_the_wait_and_the_look_has_delivered(rig, monkeypatch):
+    """The wait runs out, then the reader puts its last item and ends: what it delivered counts."""
+    model, path, tensors = rig
+    record = capture_unbake_record(model, KEYS, path)
+    _bake(model)
+    at_end, waited, readers, ended_late = threading.Event(), threading.Event(), [], []
+
+    class Reader(threading.Thread):
+        def start(self):
+            readers.append(self)
+            super().start()
+
+    class Queue(queue.Queue):
+        def put(self, item, block=True, timeout=None):
+            if isinstance(item, tuple) and item[0] == "done":
+                at_end.set()
+                assert waited.wait(30)
+            super().put(item, block, timeout)
+
+        def get(self, block=True, timeout=None):
+            try:
+                return super().get(block, timeout)
+            except queue.Empty:
+                # An earlier wait that ran out, on a slow disk, is not the one this test is about.
+                if threading.current_thread() is not readers[0] and timeout and at_end.is_set() and self.empty():
+                    waited.set()
+                    readers[0].join(30)
+                    ended_late.append(not readers[0].is_alive())
+                raise
+
+    monkeypatch.setattr(threading, "Thread", Reader)
+    monkeypatch.setattr(queue, "Queue", Queue)
+    restore_pristine(model, record)
+    assert ended_late[-1], "the reader had not ended at the look"
+    for key, want in tensors.items():
+        assert torch.equal(ub.live_tensor(model, f"diffusion_model.{key}"), want), key
+
+
 def test_mutation_during_restore_reads_is_rejected(rig, monkeypatch):
     model, path, _ = rig
     record = capture_unbake_record(model, KEYS, path)
@@ -513,6 +554,7 @@ def test_mutation_during_restore_reads_is_rejected(rig, monkeypatch):
         real_pread(fd, offset, nbytes, scratch, dst_off)
         if not mutated:
             mutated = True
+            time.sleep(0.05)    # past a coarse timestamp tick, so the write's times differ
             with open(path, "r+b", buffering=0) as stream:
                 stream.seek(-1, os.SEEK_END)
                 value = stream.read(1)
@@ -603,6 +645,15 @@ def quant_rig(tmp_path, monkeypatch):
         "float8_e4m3fn": {
             "storage_t": torch.float8_e4m3fn,
             "comfy_tensor_layout": "TensorCoreFP8E4M3Layout"},
+        "float8_e5m2": {
+            "storage_t": torch.float8_e5m2,
+            "comfy_tensor_layout": "TensorCoreFP8E5M2Layout"},
+        "nvfp4": {
+            "storage_t": torch.uint8,
+            "comfy_tensor_layout": "TensorCoreNVFP4Layout"},
+        "mxfp8": {
+            "storage_t": torch.float8_e4m3fn,
+            "comfy_tensor_layout": "TensorCoreMXFP8Layout"},
         "int8_tensorwise": {
             "storage_t": torch.int8,
             "comfy_tensor_layout": "TensorWiseINT8Layout"}}
@@ -633,6 +684,44 @@ def test_quant_capture_and_rebuild(quant_rig):
     assert recorded["layout_type"] == "TensorCoreFP8E4M3Layout"
     assert torch.equal(recorded["params"].scale, scale)
     assert recorded["params"].orig_shape == (8, 8)
+
+
+def _bytes(shape, seed: int) -> torch.Tensor:
+    # Below 0x7c every byte is a finite value in each of the 8-bit float formats.
+    return torch.randint(1, 0x7a, shape, dtype=torch.uint8, generator=torch.Generator().manual_seed(seed))
+
+
+@pytest.mark.parametrize("fmt,layout,tensors,params", [
+    ("float8_e5m2", "TensorCoreFP8E5M2Layout",
+     {"weight": _bytes((8, 8), 1).view(torch.float8_e5m2), "weight_scale": torch.tensor(0.0123)},
+     {"scale": ("weight_scale", torch.float32)}),
+    ("mxfp8", "TensorCoreMXFP8Layout",
+     {"weight": _bytes((8, 64), 2).view(torch.float8_e4m3fn), "weight_scale": _bytes((8, 2), 3)},
+     {"scale": ("weight_scale", torch.float8_e8m0fnu)}),
+    ("nvfp4", "TensorCoreNVFP4Layout",
+     {"weight": _bytes((8, 32), 4), "weight_scale": _bytes((8, 4), 5), "weight_scale_2": torch.tensor(0.0456)},
+     {"scale": ("weight_scale_2", torch.float32), "block_scale": ("weight_scale", torch.float8_e4m3fn)}),
+], ids=["float8_e5m2", "mxfp8", "nvfp4"])
+def test_each_format_gets_its_own_scales_back_as_comfy_reads_them(quant_rig, tmp_path, fmt, layout, tensors, params):
+    """What comfy/ops.py builds each layout from when it loads the same file: which tensor is which
+    scale, and the type its bytes are read as. nvfp4 has two, one a block and one for the whole weight."""
+    model, module, _path, _qdata, _scale, recorded = quant_rig
+    path = str(tmp_path / f"{fmt}.safetensors")
+    write_safetensors(path, {f"blk.{name}": tensor.clone() for name, tensor in tensors.items()}, metadata={
+        "_quantization_metadata": json.dumps({"layers": {"blk": {"format": fmt}}})})
+    module.quant_format, module.qdata = fmt, tensors["weight"].clone()
+    module.state_dict = lambda *_a, **_k: {**tensors, "comfy_quant": _quant_marker({"format": fmt})}
+    record = capture_unbake_record(model, ["diffusion_model.blk.weight"], path)
+    assert set(record.quant["diffusion_model.blk.weight"].components) == set(tensors)
+    restore_pristine(model, record)
+    rebuilt = module.rebuilt.data
+    assert rebuilt.dtype == tensors["weight"].dtype and recorded["layout_type"] == layout
+    assert _to_bytes(rebuilt) == _to_bytes(tensors["weight"])
+    built = vars(recorded["params"])
+    assert set(built) == {*params, "orig_dtype", "orig_shape"}
+    for name, (source, dtype) in params.items():
+        assert built[name].dtype == dtype, name
+        assert _to_bytes(built[name]) == _to_bytes(tensors[source]), name
 
 
 def test_a_cpu_restore_to_an_empty_stack_keeps_each_keys_own_bytes(quant_rig, tmp_path):
@@ -736,6 +825,65 @@ def test_per_layer_quant_marker_binds_supported_namespace(quant_rig, tmp_path):
         "weight",
         "weight_scale",
     }
+
+
+@pytest.mark.parametrize("prefix", ["net.", "model.model."])
+@pytest.mark.parametrize("marks", ["direct", "legacy", "embedded"])
+def test_a_quantized_key_is_found_under_the_other_prefixes_comfy_strips(
+        quant_rig, tmp_path, monkeypatch, prefix, marks):
+    """Its tensor, its scale and its quantization marks all lie under that prefix."""
+    model, _module, _path, qdata, scale, recorded = quant_rig
+    detection = types.ModuleType("comfy.model_detection")
+    detection.unet_prefix_from_state_dict = lambda _names: prefix
+    monkeypatch.setitem(sys.modules, "comfy.model_detection", detection)
+    model.model_config = SimpleNamespace(process_unet_state_dict=lambda names: names)
+    conf = {"format": "float8_e4m3fn"}
+    scale_name = "scale_weight" if marks == "legacy" else "weight_scale"
+    tensors = {f"{prefix}blk.weight": qdata.clone(), f"{prefix}blk.{scale_name}": scale.clone()}
+    if marks == "direct":
+        tensors[f"{prefix}blk.comfy_quant"] = _quant_marker(conf)
+    elif marks == "legacy":
+        tensors[f"{prefix}scaled_fp8"] = torch.ones(1, dtype=torch.float8_e4m3fn)
+    metadata = {"_quantization_metadata": json.dumps({"layers": {f"{prefix}blk": conf}})}
+    path = str(tmp_path / "published.safetensors")
+    write_safetensors(path, tensors, metadata=metadata if marks == "embedded" else None)
+
+    record = capture_unbake_record(model, ["diffusion_model.blk.weight"], path)
+    assert set(record.quant["diffusion_model.blk.weight"].components) == {"weight", "weight_scale"}
+    assert record.resident_count == 0
+    restore_pristine(model, record)
+    assert torch.equal(recorded["params"].scale, scale)
+
+
+@pytest.mark.parametrize("marks", ["direct", "legacy", "embedded"])
+def test_a_quantized_key_of_a_module_the_config_renames_is_restored_from_the_file(quant_rig, tmp_path, monkeypatch, marks):
+    """A file in its publisher's names, as HunyuanVideo's ``img_attn_qkv.`` that ComfyUI loads as ``img_attn.qkv.``.
+
+    Without the rename the capture was given up whole, so each later LoRA change loaded the model from disk.
+    """
+    model, _module, _path, qdata, scale, recorded = quant_rig
+    detection = types.ModuleType("comfy.model_detection")
+    detection.unet_prefix_from_state_dict = lambda _names: "model.diffusion_model."
+    monkeypatch.setitem(sys.modules, "comfy.model_detection", detection)
+    model.model_config = SimpleNamespace(process_unet_state_dict=lambda sd: {
+        name.replace("published_blk.", "blk."): value for name, value in sd.items()})
+    conf = {"format": "float8_e4m3fn"}
+    layer = "model.diffusion_model.published_blk"
+    tensors = {f"{layer}.weight": qdata.clone(),
+               f"{layer}.{'scale_weight' if marks == 'legacy' else 'weight_scale'}": scale.clone()}
+    if marks == "direct":
+        tensors[f"{layer}.comfy_quant"] = _quant_marker(conf)
+    elif marks == "legacy":
+        tensors["model.diffusion_model.scaled_fp8"] = torch.ones(1, dtype=torch.float8_e4m3fn)
+    metadata = {"_quantization_metadata": json.dumps({"layers": {layer: conf}})}
+    path = str(tmp_path / "published.safetensors")
+    write_safetensors(path, tensors, metadata=metadata if marks == "embedded" else None)
+
+    record = capture_unbake_record(model, ["diffusion_model.blk.weight"], path)
+    assert record.quant["diffusion_model.blk.weight"].components.keys() == {"weight", "weight_scale"}
+    assert record.resident_count == 0
+    restore_pristine(model, record)
+    assert torch.equal(recorded["params"].scale, scale)
 
 
 @pytest.mark.parametrize(
@@ -1864,11 +2012,12 @@ def test_direct_read_alignment_math(tmp_path):
 
 
 def test_unknown_quant_format_aborts_capture(quant_rig, tmp_path):
-    model, _module, _path, qdata, scale, _ = quant_rig
+    model, module, _path, qdata, scale, _ = quant_rig
     meta = {"_quantization_metadata": json.dumps(
         {"layers": {"blk": {"format": "int4_hypothetical"}}})}
+    module.quant_format = "int4_hypothetical"  # ComfyUI loaded it; only the restore does not know it
     path = str(tmp_path / "future.safetensors")
     write_safetensors(path, {"blk.weight": qdata.clone(),
                              "blk.weight_scale": scale.clone()}, metadata=meta)
-    with pytest.raises(CaptureAborted):
+    with pytest.raises(CaptureAborted, match="has no exact restore recipe yet"):
         capture_unbake_record(model, ["diffusion_model.blk.weight"], path)

@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import chroma_text, qwen_image
 from dgx_monarch.adapters.base import pad_seq_to_multiple
 from test_qwen_image_order import (
@@ -353,7 +354,7 @@ def comfy_ops_and_qwen():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            qwen_model = pytest.importorskip("comfy.ldm.qwen_image.model")
+            qwen_model = stock_module("comfy.ldm.qwen_image.model")
         finally:
             sys.argv = original_argv
         yield ops, qwen_model

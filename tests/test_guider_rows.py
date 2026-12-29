@@ -125,12 +125,12 @@ def _priced(monkeypatch, model, node: str, sampler_name: str = "euler") -> h3_ro
 
 def test_a_sampler_object_at_cfg_one_is_priced_with_its_negative(monkeypatch, tmp_path):
     """At CFG 1.0 ComfyUI drops the negative's model call unless the sampler
-    keeps it, as every cfg++ sampler does. The KSampler names its sampler, so
+    keeps it, as the ``_cfg_pp`` samplers do. The KSampler names its sampler, so
     the price counts the negative only for one that keeps the pass. Sampler
-    Custom passes an object whose sampling function the driver does not
-    inspect, so the price counts the negative there. It
-    counted the positive alone, an under-charge for a cfg++ sampler whenever
-    the negative is the larger call."""
+    Custom passes an object. The price leaves the negative out only for the two
+    stock samplers whose cfg++ switch it can read as off (custom_guidance.py);
+    this object is neither, so its negative counts. Leaving it out would charge
+    a cfg++ sampler too little whenever the negative is the larger call."""
     rig_ = _h3_rig(monkeypatch, tmp_path, preset="uly2")
     model = ModelSpec(mesh=rig_.model.mesh, unet_name=rig_.model.unet_name)
     assert _priced(monkeypatch, model, "ksampler", "euler").ref == 0

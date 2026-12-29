@@ -57,7 +57,7 @@ from .memory_amounts import refused_gap_gib
 from .mesh_safety import StockLoadCapacityError
 from .refusal import PanelAction, RefusalClass, refusal
 from .sigma_price import agree_sigma_load as agree_sigma_load
-from .stock_words import bake_sentences, slab_second_term
+from .stock_words import bake_sentences, other_model_first, shown, slab_second_term
 from .transfer_utils import failure_summary, safe_call, safe_note
 
 log = get_logger(__name__)
@@ -170,8 +170,12 @@ def _pairs(answers: list[RankAnswer], verdict: str) -> list[tuple[RankAnswer, Ra
 
 
 def _priced_sentence(answer: RankAnswer, quote: RankPrice, unet_name: str) -> str:
+    return _own_numbers(answer, quote, unet_name) + other_model_first(answer.quotes, quote)
+
+
+def _own_numbers(answer: RankAnswer, quote: RankPrice, unet_name: str) -> str:
     """The refusing rank's own numbers, formatted rather than re-derived."""
-    measured = _block(quote)
+    measured = shown(_block(quote))
     where = box_names.opening(answer.where)
     if quote.slot == "uncond":
         # A dual request supplies the conditional checkpoint as the agreement name.
@@ -325,11 +329,10 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice,
                   offer: old_model.ClearOffer | None = None) -> NoReturn:
     """Raise the existing offer earlier, with the leanest rank's numbers.
 
-    Ranks agree on the rank-invariant half of a descriptor and never on the
-    measured half: the host name and every availability figure are per box, so
-    an equality check across ranks would refuse every world-2 rescue, the
-    remedy class C capacity refusals rely on. The offer carries one rank's
-    descriptor whole.
+    The offer carries one rank's descriptor whole, and none is compared with
+    another's: the file identity, the consent id made from it, the host name and
+    every availability figure are per box, so an equality check would refuse
+    every world-2 rescue, the remedy class C capacity refusals rely on.
     """
     from . import consent_descriptor
     from .consent_kinds import KIND_SPECS
@@ -354,7 +357,7 @@ def _offer_rescue(answer: RankAnswer, quote: RankPrice,
         RefusalClass.CAPACITY,
         f"capacity rescue available for {descriptor.unet_name}: "
         f"{descriptor.human_reason} Every rank must hold this checkpoint and "
-        f"{answer.where} is the leanest, so its price governs the fleet."
+        f"{answer.where} is the leanest, so its price governs the fleet.{other_model_first(answer.quotes, quote)}"
         + (f" {held}" if held else "")
         + f" Nothing {capacity_lora_change.more_word(quote)}was loaded and nothing was quarantined.",
         guard=RESCUE_GUARD, waivable=True, troubleshooting=TROUBLESHOOTING,

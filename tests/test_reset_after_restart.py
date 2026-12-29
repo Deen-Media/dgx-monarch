@@ -132,6 +132,17 @@ def test_a_reset_after_every_loop_restarted_ends_on_the_liveness_proof(fleet):
     assert handle._supervision_death_report.startswith("worker restart: ")
 
 
+def test_a_reset_reads_the_ids_its_own_fleet_dialed(fleet, monkeypatch):
+    """Another fleet on the same loops attached again after the restart, so this process's
+    last dial already names the new ids."""
+    monkeypatch.setattr(mesh_attach, "_LAST_DIALED", dict(NEW))
+    handle = _handle()
+    handle.dialed_ids = dict(OLD)
+    outcome, _calls = _reset(fleet, handle)
+    assert outcome.status is RecycleStatus.RECYCLED, outcome.detail
+    assert handle._supervision_death_report.startswith("worker restart: ")
+
+
 def test_a_reset_whose_stop_times_out_after_a_restart_is_released_by_the_proof(fleet):
     """The proof never read gone inside the stop; Monarch ended it with a timeout.
     That timeout has the restart behind it, so the proof the Reset asks next releases it."""

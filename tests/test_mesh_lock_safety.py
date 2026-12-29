@@ -69,7 +69,7 @@ def _fake_handle(calls):
 
 
 def test_defunct_under_held_lock_returns_fast_and_reconciles_off_thread():
-    """A synchronous reconcile stop here would stall for the 90 s scratch-thread
+    """A synchronous reconcile stop here would stall in the scratch-thread
     join: the on-loop caller holds handle.lock while shutdown()'s scratch
     thread waits on it, and an RLock reenters on its own thread only."""
     calls = []
@@ -351,6 +351,8 @@ def _attach_fakes(monkeypatch):
     from dgx_monarch import monarch_launch
 
     monkeypatch.setattr(mesh_mod.mesh_attach, "settings_refusal", lambda _config, _bound: None)
+    # The real one starts a thread that renews every mesh in the cache until the process ends.
+    monkeypatch.setattr(mesh_helpers, "start_client_lease", lambda: True)
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _v: "/fake/comfy")
     monkeypatch.setattr(mesh_mod, "_visible_gpu_count", lambda: 1)
@@ -796,7 +798,6 @@ def test_safe_claim_registration_failure_allows_opposite_transport(
     monkeypatch.setattr(
         mesh_mod, "spawn_worker_fleet",
         lambda *_args: (object(), object(), object(), True))
-    monkeypatch.setattr(mesh_helpers, "start_client_lease", lambda: True)
     handle = mesh_mod.get_mesh(
         mode="cluster", config_path="/fake/cluster.toml")
     assert isinstance(handle, MeshHandle)
@@ -1120,7 +1121,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
     ("mesh_stop.py", "stop_with_reason"):
         "called only inside the dgxm-recycle, dgxm-shutdown and dgxm-setup-rollback scratch threads",
     ("mesh_stop.py", "stop_procs.wait"):
-        "the dgxm-proc-stop-wait thread body, started from stop_with_reason inside those threads",
+        "the body of the thread stop_procs starts for this wait, whoever asks for the stop; the "
+        "caller runs it only where the interpreter is shutting down and starts no thread",
     ("monarch_surface.py", "_probe_future_get_asyncio.probe"):
         "deliberate on-loop pin of monarch's own semantics",
     ("progress.py", "ProgressReceiver.__enter__.pump"):
@@ -1131,6 +1133,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "pool thread under dgxm-latent-read",
     ("rdma_receiver.py", "_read_and_release_owned.drive"):
         "the dgxm-latent-read scratch-thread body",
+    ("cli/setup_services_report.py", "say_dropins"):
+        "ContextVar read, not a monarch future",
     ("actor/dual_bake_receipts.py", "measurement"):
         "ContextVar read, not a monarch future",
     ("actor/dual_bake_receipts.py", "prequote"):
@@ -1226,6 +1230,8 @@ _OFF_LOOP_BY_CONSTRUCTION = {
     ("old_model.py", "graph_names"):
         "ContextVar read, not a monarch future",
     ("swap_credit.py", "credited"):
+        "ContextVar read, not a monarch future",
+    ("swap_credit.py", "next_price"):
         "ContextVar read, not a monarch future",
     ("vae_decode_route.py", "_entry_wrapper.decode"):
         "ContextVar read, not a monarch future",

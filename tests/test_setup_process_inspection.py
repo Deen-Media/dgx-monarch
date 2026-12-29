@@ -48,6 +48,8 @@ def test_checked_report_accepts_only_fresh_same_identity_facts():
     assert subject._checked_process_report(report, UID, BOOT_ID, SOURCE, 100, 200) is report
     edge = _report(start_monotonic_ns=100, end_monotonic_ns=100)
     assert subject._checked_process_report(edge, UID, BOOT_ID, SOURCE, 100, 5_000_000_100) is edge
+    with pytest.raises(ValueError, match="stale"):  # one nanosecond past five seconds
+        subject._checked_process_report(edge, UID, BOOT_ID, SOURCE, 100, 5_000_000_101)
 
 
 @pytest.mark.parametrize(
@@ -57,7 +59,7 @@ def test_checked_report_accepts_only_fresh_same_identity_facts():
         ({"uid": True}, "identity"),
         ({"boot_id": "other"}, "identity"),
         ({"source_sha256": "b" * 64}, "identity"),
-        ({"end_monotonic_ns": 200 - 5_000_000_001}, "stale"),
+        ({"end_monotonic_ns": 99}, "stale"),
         ({"start_monotonic_ns": 99}, "stale"),
         ({"unknown_count": True}, "certainty"),
         ({"status": "unknown"}, "certainty"),
@@ -158,20 +160,23 @@ def _expired_clock():
     return lambda: next(values)
 
 
-def _wire_request(monkeypatch, report, *, peer_uid=0, chunks=None, drift=False, monotonic=None):
+def _wire_request(monkeypatch, report, *, peer_uid=0, chunks=None, drift=False, monotonic=None,
+                  uid=UID, changed=None):
     root = SimpleNamespace(st_mode=_mode(stat.S_IFDIR, 0o755), st_uid=0)
     helper = SimpleNamespace(st_mode=_mode(stat.S_IFDIR, 0o711), st_uid=0)
     socket_infos = [
         SimpleNamespace(st_mode=_mode(stat.S_IFSOCK, 0o600), st_uid=UID, st_dev=1, st_ino=2),
         SimpleNamespace(st_mode=_mode(stat.S_IFSOCK, 0o600), st_uid=UID, st_dev=1, st_ino=3 if drift else 2),
     ]
+    for name, facts in (changed or {}).items():
+        vars({"run": root, "folder": helper, "socket": socket_infos[0]}[name]).update(facts)
     paths = {
         "/run": _Path(root),
         "/run/dgxm-process-inspection": _Path(helper),
         f"/run/dgxm-process-inspection/{UID}.sock": _Path(socket_infos),
         "/proc/sys/kernel/random/boot_id": _Path(root, BOOT_ID + "\n"),
     }
-    monkeypatch.setattr(subject.os, "geteuid", lambda: UID)
+    monkeypatch.setattr(subject.os, "geteuid", lambda: uid)
     monkeypatch.setattr(subject.pathlib, "Path", lambda value: paths[str(value)])
     connection = _Connection(chunks if chunks is not None else [json.dumps(report).encode()], peer_uid)
     monkeypatch.setattr(subject.socket, "socket", lambda *_args: connection)
@@ -195,6 +200,35 @@ def test_request_rejects_non_root_peer(monkeypatch):
 
     with pytest.raises(ValueError, match="not root"):
         subject._request_process_report(SOURCE)
+
+
+@pytest.mark.parametrize(
+    ("changed", "words"),
+    [
+        ({"run": {"st_mode": _mode(stat.S_IFDIR, 0o775)}}, "unsafe inspection directory"),
+        ({"run": {"st_uid": UID}}, "unsafe inspection directory"),
+        ({"folder": {"st_mode": _mode(stat.S_IFDIR, 0o713)}}, "unsafe inspection directory"),
+        ({"folder": {"st_uid": UID}}, "unsafe inspection directory"),
+        ({"folder": {"st_mode": _mode(stat.S_IFLNK, 0o755)}}, "unsafe inspection directory"),
+        ({"socket": {"st_mode": _mode(stat.S_IFSOCK, 0o660)}}, "unsafe inspection socket"),
+        ({"socket": {"st_uid": 0}}, "unsafe inspection socket"),
+        ({"socket": {"st_mode": _mode(stat.S_IFREG, 0o600)}}, "unsafe inspection socket"),
+    ],
+)
+def test_request_refuses_a_path_another_account_could_have_made(monkeypatch, changed, words):
+    connection = _wire_request(monkeypatch, _report(), changed=changed)
+
+    with pytest.raises(ValueError, match=words):
+        subject._request_process_report(SOURCE)
+    assert connection.sent == b""
+
+
+def test_request_refuses_to_ask_for_root(monkeypatch):
+    connection = _wire_request(monkeypatch, _report(), uid=0)
+
+    with pytest.raises(ValueError, match="non-root target user"):
+        subject._request_process_report(SOURCE)
+    assert connection.sent == b""
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from dgx_monarch.studio.drafts import DraftError, apply_preset, apply_styles, expand_grid, undo_preset
+from dgx_monarch.studio.drafts import DraftError, apply_styles, expand_grid
 from dgx_monarch.studio.workflows import (
     WorkflowError,
     binding_id,
@@ -271,12 +271,7 @@ def test_malformed_graph_metadata_returns_typed_refusal(workflow, info, mutation
         inspect_workflow(workflow, info)
 
 
-def test_presets_undo_and_ordered_styles():
-    draft = {"prompt": "cat", "seed": 4, "loras": [{"id": "a", "enabled": False}]}
-    applied = apply_preset(draft, {"fields": {"seed": 8}})
-    assert applied["draft"]["loras"] == draft["loras"]
-    assert applied["replaced_fields"] == ["seed"]
-    assert undo_preset(applied) == draft
+def test_styles_apply_in_order_and_keep_the_unexpanded_text():
     styles = [{"id": "a", "prompt": "painting of {prompt}"}, {"id": "b", "prompt": "framed {prompt}"}]
     transformed = apply_styles("cat", "bad", styles)
     assert transformed["prompt"] == "framed painting of cat"

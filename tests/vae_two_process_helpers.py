@@ -370,13 +370,13 @@ def _serve(line, comfy_dir):
              "call": lambda function, *args: function(*args), "drop": lambda: vae_decode.drop_resident(worker)}
     while True:
         try:
-            name, args = pickle.loads(line.recv_bytes())  # noqa: S301 - the test process it was started by
+            number, name, args = pickle.loads(line.recv_bytes())  # noqa: S301 - the test process it was started by
         except EOFError:
             return
         try:
-            reply = True, calls[name](*args)
+            reply = number, True, calls[name](*args)
         except Exception as exc:
-            reply = False, f"{type(exc).__name__}: {exc}"
+            reply = number, False, f"{type(exc).__name__}: {exc}"
         line.send_bytes(pickle.dumps(reply))
 
 
@@ -390,13 +390,17 @@ class WorkerProcess:
         self._process.start()
         theirs.close()
         self._lock = threading.Lock()
+        self._asked = 0
 
     def ask(self, name, *args):
         with self._lock:
-            self._line.send_bytes(pickle.dumps((name, args)))
-            if not self._line.poll(300):
-                raise TimeoutError(f"the Worker's process did not answer {name}")
-            done, value = pickle.loads(self._line.recv_bytes())  # noqa: S301 - its own child
+            self._asked += 1
+            self._line.send_bytes(pickle.dumps((self._asked, name, args)))
+            number = None
+            while number != self._asked:  # a late answer to a call that ran out of time is not this one's
+                if not self._line.poll(300):
+                    raise TimeoutError(f"the Worker's process did not answer {name}")
+                number, done, value = pickle.loads(self._line.recv_bytes())  # noqa: S301 - its own child
         if not done:
             raise RuntimeError(f"the Worker's process failed: {value}")
         return value

@@ -32,12 +32,13 @@ def check_tensor_state(
      dual_props, b_globals, native_mut_attrs, store_attrs, ho_attrs, mut_op_attrs) = collect_callee_aliases(
         classes, mod_callees, all_fns, g_bufs, ro_rope_ids, safe_ids)
     ops_vars = vars(ops_mod) if is_plain_module(ops_mod := sys.modules.get("comfy.ops")) else None
+    properties = {name for names in (*prop_getters.values(), *dual_props.values()) for name in names}
     t_kw: dict[str, Any] = {
         "bound_methods": frozenset(b_methods), "inst_methods": frozenset(i_methods), "bound_globals": frozenset(b_globals),
         "safe_output_ids": safe_ids, "ro_rope_ids": ro_rope_ids, "py_under_ids": py_under_ids,
         "native_mut_attrs": frozenset(native_mut_attrs), "store_attrs": frozenset(store_attrs),
         "ho_attrs": ho_attrs, "mut_op_attrs": mut_op_attrs,
-        "own_operators": METHODS & {*(c.co_name for fn in all_fns for c in nested(fn.__code__)), *(n for a in fn_ext_aliases.values() for n, _ in a), *native_mut_attrs, *store_attrs},
+        "own_operators": METHODS & {*(c.co_name for fn in all_fns for c in nested(fn.__code__)), *(n for a in fn_ext_aliases.values() for n, _ in a), *native_mut_attrs, *store_attrs} | properties,
     }
     def native_mut_chk(v: Any) -> bool:
         return is_native_tensor_mutator(v, ro_rope_ids) or id(v) in ro_rope_ids

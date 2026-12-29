@@ -54,6 +54,26 @@ def test_a_render_says_when_its_request_was_first_heard_from(driver):
     assert driver.progress.snapshot()["request_since"] == 210.0
 
 
+def test_a_prompt_id_that_comes_twice_starts_a_new_time(driver, monkeypatch):
+    """ComfyUI keeps a client's own prompt id, so a cancelled request between the two queues
+    of one id left its stages in the run of the second."""
+    queue = SimpleNamespace(currently_running={}, task_counter=0, mutex=None)
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(
+        PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue))))
+
+    def run(prompt: str, at: float) -> float:
+        queue.currently_running = {queue.task_counter: (0, prompt, {}, {}, [])}
+        queue.task_counter += 1
+        driver.progress.finish(_start(driver, prompt, at))
+        return driver.progress.snapshot()["last"]["request_since"]
+
+    assert run("client's own", 100.0) == 100.0
+    driver.prompt, driver.now = "client's own", 105.0
+    assert telemetry_request.since() == 100.0  # the same run, a later sampler
+    assert run("another, cancelled", 110.0) == 110.0
+    assert run("client's own", 120.0) == 120.0
+
+
 def test_the_time_is_never_later_than_the_requests_first_notice(monkeypatch):
     monkeypatch.setattr(telemetry_request, "_SINCE", {})
     monkeypatch.setattr(telemetry_request, "raising_prompt_id", lambda: "real clock")

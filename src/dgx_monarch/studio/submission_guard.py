@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .contracts import StudioError, digest
+from .contracts import StudioError, digest, fault_reason
 from .store import Store
 from .workflows import WorkflowError, node_inputs
 
@@ -191,28 +191,47 @@ def _short(value: Any) -> str | None:
     return cleaned[:NODE_ERROR_TEXT]
 
 
-def node_error_summary(value: Any) -> list[dict[str, str | None]]:
-    """Name the failing node, class, input and error type; drop messages, values and paths."""
+def first_node_errors(holder: Any, limit: int) -> None:
+    """Keep the first refused inputs of a stored error or warning; node_errors_omitted counts all that are left out."""
+    rows = holder.get("node_errors") if isinstance(holder, dict) else None
+    if isinstance(rows, list) and len(rows) > limit:
+        holder.update(node_errors=rows[:limit],
+                      node_errors_omitted=len(rows) - limit + (holder.get("node_errors_omitted") or 0))
+
+
+def node_error_summary(value: Any, omitted: int = 0) -> dict[str, Any]:
+    """The node_errors of a stored error or warning: the failing node, class, input and error type.
+
+    Messages, values and paths are dropped, but for the reason ComfyUI gives for a check that failed by
+    itself. node_errors_omitted, there only when it counts any, adds those past the bound to ``omitted``.
+    """
     rows: list[dict[str, str | None]] = []
     if isinstance(value, list):
         # The transport already reduced a refusal body to these rows (contract C1).
-        for row in value:
-            if isinstance(row, dict) and len(rows) < NODE_ERROR_ROWS:
-                rows.append({key: _short(row.get(key)) for key in ("node_id", "class_type", "input_name", "type")})
-        return rows
-    if not isinstance(value, dict):
-        return rows
+        rows = [{**{key: _short(row.get(key)) for key in ("node_id", "class_type", "input_name", "type")},
+                 **({"reason": row["reason"]} if isinstance(row.get("reason"), str) else {})}
+                for row in value if isinstance(row, dict)]
+    elif isinstance(value, dict):
+        rows = _node_error_rows(value)
+    summary: dict[str, Any] = {"node_errors": rows, "node_errors_omitted": omitted}
+    first_node_errors(summary, NODE_ERROR_ROWS)
+    if not summary["node_errors_omitted"]:
+        del summary["node_errors_omitted"]
+    return summary
+
+
+def _node_error_rows(value: dict[str, Any]) -> list[dict[str, str | None]]:
+    rows: list[dict[str, str | None]] = []
     for node_id, record in value.items():
         if not isinstance(record, dict):
             continue
         listed = record.get("errors")
         errors: list[Any] = listed if isinstance(listed, list) and listed else [{}]
         for item in errors:
-            if len(rows) >= NODE_ERROR_ROWS:
-                return rows
             error: dict[str, Any] = item if isinstance(item, dict) else {}
             info = error.get("extra_info")
             extra: dict[str, Any] = info if isinstance(info, dict) else {}
             rows.append({"node_id": _short(node_id), "class_type": _short(record.get("class_type")),
-                         "input_name": _short(extra.get("input_name")), "type": _short(error.get("type"))})
+                         "input_name": _short(extra.get("input_name")), "type": _short(error.get("type")),
+                         **fault_reason(error)})
     return rows

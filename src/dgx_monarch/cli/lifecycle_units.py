@@ -385,6 +385,9 @@ def uninstall_systemd(config: ClusterConfig) -> LifecycleResult:
                       f"start or install refuses it; on that host, remove the link alone with: rm ~/{MANAGED_SRC_REL}")
         elif _refused(result.stdout):
             print(f"  {host.name}: {_unit_refusal(result.stdout)}")
+        elif "FAILED_STILL_PRESENT" in result.stdout.splitlines():
+            print(f"  {host.name}: FAILED removing unit (a {UNIT_NAME} is still there or still runs on that host, "
+                  f"perhaps from another unit folder; systemctl --user status {UNIT_NAME} names its file)")
         else:
             print(f"  {host.name}: FAILED removing unit ({_exit_detail(result)})")
     return ok

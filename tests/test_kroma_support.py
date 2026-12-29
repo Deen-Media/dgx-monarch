@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import stock_module
 from dgx_monarch import family_select, latent_scale
 from dgx_monarch.adapters.detect import (
     fsdp_lora_admission_property,
@@ -161,9 +162,9 @@ def test_kroma_int8_keeps_convrot_metadata_and_fsdp_lora_refusal(tmp_path):
 
 def test_kroma_native_comfy_sampling_needs_no_shift_patch(comfy_krea2):
     """Exercise upstream model construction and schedule, without allocating a DiT."""
-    model_base = pytest.importorskip("comfy.model_base")
-    supported = pytest.importorskip("comfy.supported_models")
-    sampling = pytest.importorskip("comfy.model_sampling")
+    model_base = stock_module("comfy.model_base")
+    supported = stock_module("comfy.supported_models")
+    sampling = stock_module("comfy.model_sampling")
     config = supported.Krea2({"image_model": "krea2", "disable_unet_model_creation": True})
     model = config.get_model({}, device=torch.device("cpu"))
     assert model.model_type is model_base.ModelType.FLUX

@@ -158,7 +158,7 @@ def rig(monkeypatch):
 
     class _Loaded:
         """ComfyUI's record of one loaded model. A drop unloads only its own model's
-        records (``resident_ledger.unload_without_offload``), through ``model_unload``.
+        records (``resident_ledger.unload_dropped``), through ``model_unload``.
         That step runs the stub's ``unload_all_models``, read when it is called, so a
         test that replaces that function still fails or records the store's unload."""
 

@@ -77,7 +77,7 @@ const walk = (node) => [node, ...node.children.flatMap(walk)];
 const text = (node) => walk(node).map((n) => n.textContent).filter(Boolean).join(' | ');
 
 const tabBtn = new Node('button');
-tabBtn.setAttribute('aria-label', 'DGX Monarch cluster status');
+tabBtn.setAttribute('data-testid', 'dgx-monarch-tab-button');
 const listeners = new Map();
 const doc = {
   hidden: false,
@@ -85,7 +85,7 @@ const doc = {
   createElement: (tag) => new Node(tag),
   createTextNode: (t) => { const n = new Node('#text'); n.textContent = String(t); return n; },
   createDocumentFragment: () => new Node('#fragment'),
-  querySelectorAll: (sel) => (sel.includes('DGX Monarch cluster status') ? [tabBtn] : []),
+  querySelectorAll: (sel) => (sel === 'button[data-testid="dgx-monarch-tab-button"]' ? [tabBtn] : []),
   addEventListener: (ev, fn) => {
     if (!listeners.has(ev)) listeners.set(ev, []);
     listeners.get(ev).push(fn);
@@ -316,6 +316,37 @@ if (scenario === 'reopen_during_fetch') {
   await settle();
   const row = walk(root).find((n) => n.textContent.includes('sample note')).textContent;
   process.stdout.write(JSON.stringify({ row }));
+} else if (scenario === 'recent_events') {
+  telemetryHandler = () => Promise.resolve(okResp({ ...TELEMETRY('0.50.0'), ...JSON.parse(process.argv[3]) }));
+  const root = new Node('div');
+  sidebar.render(root);
+  await settle();
+  const rows = walk(root).filter((n) => / {2}(notice|gate|quarantine|audit_fail|uma_reserve_breach|swap) {2}/.test(n.textContent));
+  process.stdout.write(JSON.stringify(rows.map((n) => [n.textContent.split('  ').slice(1).join('  '), n.style.cssText ?? ''])));
+} else if (scenario === 'refused') {
+  const [status, body] = JSON.parse(process.argv[3]);
+  telemetryHandler = () => Promise.resolve(new Response(body, { status }));
+  const root = new Node('div');
+  sidebar.render(root);
+  await settle();
+  process.stdout.write(JSON.stringify(text(root)));
+} else if (scenario === 'waits') {
+  const waits = {};
+  const timeout = AbortSignal.timeout;
+  let latest = 0;
+  AbortSignal.timeout = (ms) => { latest = ms; return timeout.call(AbortSignal, ms); };
+  telemetryHandler = () => { waits.telemetry = latest; return Promise.resolve(okResp(TELEMETRY('0.50.0'))); };
+  recycleHandler = () => { waits.recycle = latest; return Promise.resolve(new Response(process.argv[3].slice(1, -1), { status: 403 })); };
+  const root = new Node('div');
+  sidebar.render(root);
+  await settle();
+  walk(root).find((n) => n.tag === 'button' && n.textContent === 'Reset attached mesh').onclick();
+  await settle();
+  const shown = text(root);
+  recycleHandler = () => Promise.resolve(okResp({ ok: true }));
+  walk(root).find((n) => n.tag === 'button' && n.textContent === 'mesh reset refused').onclick();
+  await settle();
+  process.stdout.write(JSON.stringify({ waits, shown, after: text(root) }));
 } else if (scenario === 'worker_cards') {
   // Each poll shows one Worker, which sends one of these readings; the clock moves only between polls.
   const polls = JSON.parse(process.argv[3]);
@@ -428,3 +459,46 @@ def test_a_card_shows_a_verify_count_only_when_the_worker_sent_one():
         "low_rss \u00b7 unbake 1.2 GiB file-backed \u00b7 verify fails 3", "n/a \u00b7 verify fails unknown"]
     green, red, plain = (card["style"] for card in cards[2:])
     assert "color:#4ade80" in green and "color:#f87171" in red and "color" not in plain
+
+
+def test_a_workers_alerts_stand_among_the_drivers_events_in_red():
+    out = _run_panel_dom("recent_events", {
+        "events": [{"t": at, "kind": "notice", "note": f"n{at}"} for at in (1, 2, 3, 4, 9)],
+        "workers": [
+            {"host": {"host": "box-a"}, "events": [
+                {"t": 5, "kind": "swap", "model": "m"},
+                {"t": 6, "kind": "audit_fail", "key": "k", "actual": "a", "expected": "e"}]},
+            {"host": {"host": "box-b"}, "events": [
+                {"t": 8, "kind": "uma_reserve_breach", "available_gib": 3.2, "reserve_gib": 8.0}]},
+            {"status_error": "TimeoutError"}],
+    })
+    assert [row for row, _ in out] == [
+        "notice  note=n9", "uma_reserve_breach  available_gib=3.2 reserve_gib=8 host=box-b",
+        "audit_fail  key=k actual=a expected=e host=box-a", "notice  note=n4", "notice  note=n3"]
+    assert ["color:#f87171" in style for _, style in out] == [False, True, True, False, False]
+
+
+def test_a_driver_that_reaches_its_time_limit_still_shows_the_state_of_the_mesh():
+    mesh = {"state": "dirty", "verdict": "unresolved", "active_leases": 0, "abandoned_samples": 1}
+    late = {"t": 1.0, "workers": [], "telemetry_error": "TimeoutError", "mesh": mesh}
+    shown = _run_panel_dom("refused", [503, json.dumps(late)])
+    assert "the driver answered, but did not finish reading its telemetry in time" in shown
+    assert "The attached mesh is not safe to reuse." in shown
+    # As in the server's rule, what is known to be blocked outranks what is not known, in the heading too.
+    assert "Readiness  | BLOCKED |" in shown
+    assert "older telemetry" not in shown and "unreachable" not in shown
+    # Any other refusal says nothing about the mesh.
+    for body in ("<html>", json.dumps({"mesh": mesh})):
+        other = _run_panel_dom("refused", [502, body])
+        assert "telemetry unreachable or malformed" in other and "BLOCKED" not in other
+
+
+def test_the_panel_waits_longer_than_a_route_may_take_and_shows_an_origin_refusal():
+    from dgx_monarch.nodes import routes
+
+    reason = "recycle Origin does not match the request Host"
+    out = _run_panel_dom("waits", reason)
+    assert out["waits"]["telemetry"] > routes._TELEMETRY_TIMEOUT_S * 1000
+    assert out["waits"]["recycle"] > routes._RECYCLE_TIMEOUT_S * 1000
+    assert "mesh reset refused" in out["shown"] and reason in out["shown"]
+    assert reason not in out["after"]

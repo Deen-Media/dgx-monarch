@@ -139,11 +139,12 @@ def test_an_overlapping_render_never_publishes_another_renders_sampler_wall():
 
 
 def test_a_sampler_wall_keeps_its_own_renders_step_count():
-    # Render b's mean divides by b's 20 steps even though a later start, whose
-    # facts the record carries, ran 8.
+    # Render b, the last start, ran 8 steps. A step of render a, which runs 20,
+    # changes neither the count nor the mean that the record gives for b.
     progress = RenderProgress()
     first = progress.start(20, {"model": "a"}, token=object())
     second = progress.start(8, {"model": "b"}, token=object())
+    progress.step(1, 20, token=first)
     progress.note_sample(40.0, token=first)
     progress.note_sample(16.0, token=second)
     progress.finish(second)
@@ -151,6 +152,94 @@ def test_a_sampler_wall_keeps_its_own_renders_step_count():
     last = progress.snapshot()["last"]
     assert (last["model"], last["steps"]) == ("b", 8)
     assert (last["sample_s"], last["mean_step_s"]) == (16.0, 2.0)
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_the_summary_counts_the_steps_that_ran_not_the_steps_asked_for(keyed):
+    # KSampler Advanced at 20 steps with end_at_step 10: the start knows 20, the Worker reports ComfyUI's own total.
+    progress = RenderProgress()
+    token = progress.start(20, {"model": "m"}, token=object())
+    for step in range(1, 11):
+        progress.step(step, 10, token=token if keyed else None)
+    progress.note_sample(10.0, token=token)
+    progress.finish(token)
+    last = progress.snapshot()["last"]
+    assert (last["steps"], last["mean_step_s"]) == (10, 1.0)
+
+
+def test_a_step_that_arrives_after_the_results_still_counts_in_the_mean():
+    # The step messages and the results take two ways to the driver, so a short render's can cross.
+    progress = RenderProgress()
+    token = progress.start(4, {"model": "m"}, token=object())
+    progress.note_sample(3.0, token=token)
+    progress.step(1, 1, token=token)
+    progress.finish(token)
+    last = progress.snapshot()["last"]
+    assert (last["steps"], last["mean_step_s"]) == (1, 3.0)
+
+
+def test_overlapping_renders_each_keep_the_total_the_worker_reported():
+    # Render b, the last start, asked for 8 steps and ran 4; render a asked for 20, ran 10 and steps last.
+    progress = RenderProgress()
+    first = progress.start(20, {"model": "a"}, token=object())
+    second = progress.start(8, {"model": "b"}, token=object())
+    for step in range(1, 5):
+        progress.step(step, 4, token=second)
+        progress.step(step, 10, token=first)
+    progress.note_sample(16.0, token=second)
+    progress.note_sample(40.0, token=first)
+    progress.finish(second)
+    assert progress.snapshot()["steps"] == 10
+    progress.finish(first)
+    last = progress.snapshot()["last"]
+    assert (last["model"], last["steps"], last["mean_step_s"]) == ("b", 4, 4.0)
+
+
+def test_a_render_cancelled_half_way_leaves_no_step_count_behind():
+    progress = RenderProgress()
+    finished = progress.start(20, {"model": "a"}, token=object())
+    progress.step(1, 10, token=finished)
+    progress.note_sample(10.0, token=finished)
+    progress.finish(finished)
+    before = progress.snapshot()["last"]
+
+    cancelled = progress.start(30, {"model": "b"}, token=object())
+    progress.step(3, 15, token=cancelled)
+    progress.stopped(cancelled)
+    progress.finish(cancelled)
+    assert progress.snapshot()["last"] == before
+
+    # The next render reports no step, so its own start's count stands.
+    following = progress.start(6, {"model": "c"}, token=object())
+    progress.note_sample(12.0, token=following)
+    progress.finish(following)
+    last = progress.snapshot()["last"]
+    assert (last["model"], last["steps"], last["mean_step_s"]) == ("c", 6, 2.0)
+
+
+def test_a_queue_that_never_pauses_keeps_the_records_of_its_live_renders_only():
+    """Each start overlaps the render before it, as in a long Pipeline sweep: nothing grows with the queue."""
+    progress, pins = RenderProgress(), {"attention_pins": {"sol": 1}}
+    running = progress.start(4, {"model": "first"}, token=object())
+    for _render in range(50):
+        following = progress.start(4, {"model": "next"}, token=object())
+        for token, wall in ((running, 8.0), (following, 12.0)):
+            progress.note_sample(wall, token=token)
+            progress.note_pins(pins, token=token)
+        progress.finish(running)
+        running = following
+    held = progress._state
+    assert {name: list(held[name]) for name in ("_render_steps", "_samples", "_pins", "_step_marks")} == {
+        name: [running] for name in ("_render_steps", "_samples", "_pins", "_step_marks")}
+    # The last start may end first; the summary still has its facts, its sampler wall and its pins.
+    last = progress.start(2, {"model": "last"}, token=object())
+    progress.note_sample(6.0, token=last)
+    progress.note_pins(pins, token=last)
+    progress.finish(last)
+    progress.finish(running)
+    summary = progress.snapshot()["last"]
+    assert (summary["model"], summary["sample_s"], summary["mean_step_s"]) == ("last", 6.0, 3.0)
+    assert summary["attention_pins"] == {"sol": 1}
 
 
 def test_a_late_sampler_wall_for_a_finished_render_is_dropped():
@@ -750,8 +839,8 @@ def test_the_recorder_reads_the_detail_shape_comfy_actually_sends():
         'recorder.open("abc");\n'
         'recorder.executing("4");\n'
         'recorder.executing("7");\n'
+        'recorder.end("abc");\n'
         "recorder.executing(null);\n"
-        "recorder.end();\n"
     )
     assert recorded["truncated"] is False
     assert [row["label"] for row in recorded["rows"]] == ["node 4", "node 7"]
@@ -771,9 +860,78 @@ def test_a_prompt_that_ran_no_nodes_leaves_the_previous_timeline_alone():
     recorded = _drive_recorder(
         'recorder.open("first");\n'
         'recorder.executing("3");\n'
-        "recorder.end();\n"
+        'recorder.end("first");\n'
         'recorder.open("cached");\n'
+        'recorder.end("cached");\n'
         "recorder.executing(null);\n"
-        "recorder.end();\n"
     )
     assert [row["label"] for row in recorded["rows"]] == ["node 3"]
+
+
+def _drive_timeline(events: list) -> list:
+    """Send one tab's events, in ComfyUI's order, through the shipped listener; its timeline after each."""
+    node = shutil.which("node")
+    if node is None:  # pragma: no cover - environment dependent
+        pytest.skip("node not installed; JS recorder check skipped")
+    driver = f"""
+import {{ registerHooks }} from 'node:module';
+registerHooks({{ resolve(specifier, context, next) {{
+  const name = specifier.match(/\\/scripts\\/(app|api)\\.js$/)?.[1];
+  return name ? {{ url: `data:text/javascript,export const ${{name}} = globalThis.fake_${{name}};`,
+                  shortCircuit: true }} : next(specifier, context);
+}} }});
+let clock = 0;
+globalThis.performance = {{ now: () => clock }};
+globalThis.fake_app = {{ graph: {{ getNodeById: () => null }} }};
+globalThis.fake_api = new EventTarget();
+const {{ lastTimeline, startTimelineRecording }} = await import({json.dumps(TIMELINE.as_uri())});
+startTimelineRecording();
+const seen = [];
+for (const [at, name, detail] of {json.dumps(events)}) {{
+  clock = at * 1000;
+  fake_api.dispatchEvent(new CustomEvent(name, {{ detail }}));
+  seen.push(lastTimeline()?.rows.map((row) => [row.label, row.seconds]) ?? null);
+}}
+process.stdout.write(JSON.stringify(seen));
+"""
+    result = subprocess.run([node, "--input-type=module", "-e", driver],
+                            capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode != 0:  # pragma: no cover - surfaced only on a real break
+        if "registerHooks" in result.stderr:
+            pytest.skip("node lacks module.registerHooks (Node 22.15 or later)")
+        raise AssertionError(f"node driver failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def _node_starts(at: float, prompt: str, node: str) -> list:
+    # execution.py sends the pair in one go: the progress report names the prompt, `executing` only the node.
+    running = {node: {"state": "running", "value": 0, "max": 1, "node_id": node, "prompt_id": prompt}}
+    return [[at, "progress_state", {"prompt_id": prompt, "nodes": running}], [at, "executing", node]]
+
+
+def test_two_prompts_at_once_keep_their_own_rows():
+    # --max-concurrent-workflows 2: B runs while A waits for its API node, and A ends first.
+    events = [
+        [0, "execution_start", {"prompt_id": "A"}], *_node_starts(0, "A", "api"),
+        [1, "execution_start", {"prompt_id": "B"}], *_node_starts(1, "B", "load"), *_node_starts(2, "B", "sample"),
+        [3, "progress_state", {"prompt_id": "A", "nodes": {}}], *_node_starts(3, "A", "save"),
+        [4, "execution_success", {"prompt_id": "A"}], [4, "executing", None],
+        *_node_starts(8, "B", "decode"),
+        [9, "execution_success", {"prompt_id": "B"}], [9, "executing", None],
+    ]
+    seen = _drive_timeline(events)
+    first = [["node api", 3], ["node save", 1]]
+    assert seen[events.index([4, "execution_success", {"prompt_id": "A"}])] == first
+    assert seen[-3] == first  # B still runs
+    assert seen[-1] == [["node load", 1], ["node sample", 6], ["node decode", 1]]
+
+
+def test_another_tabs_interrupted_prompt_does_not_end_this_tabs_recording():
+    # ComfyUI sends execution_interrupted to every tab.
+    seen = _drive_timeline([
+        [0, "execution_start", {"prompt_id": "mine"}], *_node_starts(0, "mine", "sample"),
+        [2, "execution_interrupted", {"prompt_id": "other"}],
+        [5, "execution_success", {"prompt_id": "mine"}],
+    ])
+    assert seen[-2] is None
+    assert seen[-1] == [["node sample", 5]]

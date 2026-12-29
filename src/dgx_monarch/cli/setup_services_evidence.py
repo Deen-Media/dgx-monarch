@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .lifecycle_systemd import dropin_removal
+from .setup_services_report import say_dropins
 
 
 class ServiceCertainty(StrEnum):
@@ -129,7 +129,6 @@ def ownership_from_reply(stdout: str, ordinal: int, host_name: str, marker: str)
     if paths:
         printable = ["".join(char if char.isprintable() else "?" for char in path)[:300] for path in paths]
         named = dict(zip(paths, printable, strict=True))
-        print(f"  {host_name}: drop-ins systemd would read for dgxm-worker.service, which setup "
-              f"refuses: {', '.join(printable)}; "
-              + dropin_removal(printable, {named[path] for path in not_owned}))
+        say_dropins(host_name, ordinal, "drop-ins systemd would read for dgxm-worker.service, which setup refuses",
+                    printable, {named[path] for path in not_owned})
     return HostOwnership(ordinal, *(payload[name] for name in _OWNERSHIP_NAMES))

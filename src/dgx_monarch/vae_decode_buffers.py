@@ -438,7 +438,7 @@ def _trace_taint(
                 stk.append((any_t, None, None, None, None, any_t))
             else:
                 step(nm, op, stk, EMPTY_SLOT)
-            if given and stk and not nm.startswith(("STORE_", "DELETE_")):  # an own operator method gives back what it got
+            if given and stk and not nm.startswith(("STORE_", "DELETE_", "SET_", "LIST_", "DICT_", "MAP_")):  # it gives back what it got
                 stk[-1] = (True, None, None, None, None, given_c or stk[-1][5])
             _push(idx + 1, stk, kw_names)
         after = (len(tainted_locals), len(inplace_locals), len(container_locals), len(own_locals),

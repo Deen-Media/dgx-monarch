@@ -48,6 +48,22 @@ def test_a_satisfied_target_passes_without_a_word(monkeypatch, capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_an_installed_prerelease_inside_the_bound_satisfies_it(monkeypatch, capsys, tmp_path):
+    package = tmp_path / "dgxm_prerelease-2.0rc1.dist-info"
+    package.mkdir()
+    (package / "METADATA").write_text("Metadata-Version: 2.1\nName: dgxm-prerelease\nVersion: 2.0rc1\n")
+    # A pip before 26 leaves a prerelease out unless it is asked not to; the one of each child is made to here.
+    (tmp_path / "sitecustomize.py").write_text(
+        "from pip._vendor.packaging.specifiers import SpecifierSet\n"
+        "contains = SpecifierSet.contains\n"
+        "SpecifierSet.contains = lambda self, item, prereleases=None: contains(self, item, prereleases=bool(prereleases))\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    config = _hosts(monkeypatch, 1)
+    assert update_support.dependencies_available(config, ["dgxm-prerelease>=1.0"], _run) is True
+    assert update_support.dependencies_available(config, ["dgxm-prerelease~=2.0"], _run) is False
+    assert "  driver: dgxm-prerelease: installed 2.0rc1, requires ~=2.0" in capsys.readouterr().err
+
+
 def test_a_host_the_check_cannot_reach_is_named(monkeypatch, capsys):
     def unreachable(*_args, **_kwargs):
         raise subprocess.TimeoutExpired("ssh", 60)

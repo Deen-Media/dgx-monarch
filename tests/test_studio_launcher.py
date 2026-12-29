@@ -136,6 +136,12 @@ def test_launcher_binds_the_loopback_literal_and_allows_only_its_own_host(tmp_pa
     assert len(launch.token) >= 32
 
 
+@pytest.mark.parametrize(("host", "named"), [("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")])
+def test_on_the_http_port_a_host_without_a_port_is_the_companions_own(tmp_path, launch, host, named):
+    assert launcher.main(["--host", host, "--port", "80", "--state-dir", str(tmp_path / "state")]) == 0
+    assert launch.allowed_hosts == {named, f"{named}:80"}
+
+
 def test_launcher_holds_the_state_lock_while_serving_and_refuses_a_second_owner(tmp_path, launch):
     state = private(tmp_path / "state")
     observed = []
@@ -396,11 +402,12 @@ def test_a_start_keeps_a_file_of_another_shape_where_the_page_would_be(tmp_path,
     assert (state / sign_in.SIGN_IN_FILE).read_text() == "notes\n"
 
 
-def test_an_uncompressed_ipv6_loopback_host_is_read_as_its_short_form(tmp_path, launch, capsys):
+@pytest.mark.parametrize("spelled", ["0:0::1", "::1%lo"])
+def test_an_ipv6_loopback_host_is_read_as_its_short_form(tmp_path, launch, capsys, spelled):
     state = tmp_path / "state"
     seen = {}
     launch.during = lambda: seen.update(page=sign_in.read_sign_in_page(state / sign_in.SIGN_IN_FILE))
-    assert launcher.main(["--host", "0:0::1", "--port", "18220", "--state-dir", str(state)]) == 0
+    assert launcher.main(["--host", spelled, "--port", "18220", "--state-dir", str(state)]) == 0
     assert launch.allowed_hosts == {"[::1]:18220"}
     assert launch.bound == [("::1", 18220)]
     assert seen["page"][0] == f"http://[::1]:18220/#token={launch.token}"
@@ -524,7 +531,7 @@ def test_relative_xdg_state_home_is_refused(tmp_path, launch, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as stopped:
         launcher.main([])
-    assert stopped.value.code == "XDG_STATE_HOME must be an absolute path; unset it or pass an absolute --state-dir."
+    assert stopped.value.code == "XDG_STATE_HOME must be an absolute path; unset it or pass --state-dir with an absolute path."
     assert list(tmp_path.iterdir()) == []
 
 
@@ -692,7 +699,7 @@ def test_a_driver_binding_refusal_happens_before_the_bind_and_names_both_origins
     assert isinstance(code, str)
     refusal, *extra = code.splitlines()
     assert refusal == ("This state directory belongs to a different driver origin. "
-                       "Use its original driver or choose a separate --state-dir.")
+                       "Use its original driver, or pass --state-dir with a separate directory.")
     assert extra == launch_module.mismatch_lines(state, "http://127.0.0.1:8188", "http://127.0.0.1:8191")
     assert len(extra) == 2
     assert "http://127.0.0.1:8188" in extra[0] and "http://127.0.0.1:8191" in extra[0]

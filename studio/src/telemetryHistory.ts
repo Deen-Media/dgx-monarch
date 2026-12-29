@@ -70,6 +70,8 @@ export function slabReading(worker: unknown): number | null {
 }
 /** Host clocks may run slightly ahead of the companion that fetched their sample. */
 export const SAMPLE_CLOCK_MARGIN_S = 5;
+/** How far a chart reaches back from its newest point, as the companion's `chart_seconds` says. */
+export const CHART_SECONDS = 3600;
 export function appendTelemetry(
   history: MetricSeries[],
   telemetry: Telemetry,
@@ -84,12 +86,14 @@ export function appendTelemetry(
   // every later point at the order check below, so each host and rail time takes it too.
   const latest = (number(telemetry.observed_at) ?? Date.now() / 1000) + SAMPLE_CLOCK_MARGIN_S;
   if (sourceTime === null || sourceTime > latest) return history;
+  // A Worker before its setup sends its host name as text and no readings, and a failed status
+  // request leaves a row without a host. Neither is a host to chart, so both are left out.
   const hosts: Record<string, unknown>[] = [
     record(sample.driver_host),
     ...(Array.isArray(sample.workers)
       ? sample.workers.map((worker) => ({ ...record(record(worker).host), worker }))
       : []),
-  ];
+  ].filter((scope: Record<string, unknown>) => typeof scope.host === 'string' && scope.host);
   const updates: { host: string; metric: MetricDefinition; time: number; value: number | null }[] =
     [];
   const workerHosts = new Set(
@@ -153,7 +157,9 @@ export function appendTelemetry(
       id,
       host: item.host,
       metric: item.metric,
-      points: [...(prior?.points ?? []), { time: item.time, value }].slice(-limit),
+      points: [...(prior?.points ?? []), { time: item.time, value }]
+        .filter((point) => point.time >= item.time - CHART_SECONDS)
+        .slice(-limit),
       ...(rate ? { counter: item.value } : {}),
     });
   }

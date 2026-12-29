@@ -15,6 +15,7 @@ Covers three invariants end to end:
 """
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -37,6 +38,7 @@ from dgx_monarch import (
     consent_pending,
     consent_record,
     consent_store,
+    render_models,
 )
 from dgx_monarch.actor import capacity_quote, store_residency
 from dgx_monarch.adapters import sol_attention
@@ -59,6 +61,7 @@ from dgx_monarch.nodes import (
     sigma_load,
 )
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
+from dgx_monarch.nodes.skip_layer_guidance import DGXMonarchSkipLayerGuidance
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from dgx_monarch.topology import Topology, topology_from_preset
 
@@ -488,6 +491,25 @@ def test_capacity_agreement_and_pending_render_forward_residency_mode_to_observe
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("fault", ["gone", "its folder is a file now"])
+@pytest.mark.parametrize("which", ["ckpt", "lora_b"])
+def test_a_card_whose_file_is_gone_ends_with_the_reason_and_no_path(env_rig, tmp_path, which, fault):
+    """A checkpoint and a LoRA alike: a conflict that says what to do, and no dead card to click again."""
+    loras = [{"name": env_rig.lora_a.name, "strength": 1.0}, {"name": env_rig.lora_b.name, "strength": 0.5}]
+    _row, exc = _synthetic_capacity_offer(env_rig.ckpt, loras)
+    card = consent_observe.observe_refusal(exc, {"slab_weights": "auto", "lora_low_rss": True}, auto_gate="off")
+    path = getattr(env_rig, which)
+    if fault == "gone":
+        path.unlink()
+    else:
+        path.parent.rename(tmp_path / "moved")
+        path.parent.write_text("")
+    status, payload = consent_routes.handle_action({"action": "accept", "key": card["key"], "id": card["id"]})
+    assert status == 409 and "queue the render again" in payload["detail"]
+    assert str(path.parent) not in payload["detail"]
+    assert consent_pending.pending_cards() == [] and consent_store.read()["consents"] == {}
+
+
 @pytest.mark.parametrize("mutation", ["unchanged", "equal_size_rewrite", "replace_inode"])
 def test_lora_file_identity_at_registration_click_and_use(env_rig, mutation):
     loras = (
@@ -891,6 +913,22 @@ def test_a_lora_pin_key_comfyui_stages_still_asks(env_rig):
     assert graph_twins._loras_pin((lora.name,))
 
 
+@pytest.mark.parametrize("suffix", [".pt", ".ckpt", ".bin"])
+def test_a_lora_without_a_safetensors_header_is_judged_alike_by_the_loader_and_the_prediction(env_rig, suffix):
+    """ComfyUI lists such LoRAs too. Neither can read a pin there, so the load is not put off for one."""
+    lora = env_rig.lora_dir / f"older{suffix}"
+    lora.write_bytes(b"a pickle, not a header")
+    model = _model_spec(env_rig.ckpt, ({"name": lora.name, "strength": 1.0},), topology_preset="cfg2", world=2)
+    topo = topology_from_preset("cfg2", 2)
+    assert attention_pin_scope.predict_request_pin_scopes(model, {}, topo, 2) == []
+    bare = _model_spec(env_rig.ckpt, (), topology_preset="cfg2", world=2)
+    assert not attention_pin_scope.loader_defers_for_waiver_preflight(bare, topo, 2, lora_names=(lora.name,))
+    assert not graph_twins._loras_pin((lora.name,))
+    damaged = env_rig.lora_dir / "damaged.safetensors"
+    damaged.write_bytes(b"no header either")
+    assert attention_pin_scope.loader_defers_for_waiver_preflight(bare, topo, 2, lora_names=(damaged.name,))
+
+
 @pytest.mark.parametrize("keys", CONTROL_FORMATS.values(), ids=CONTROL_FORMATS)
 def test_in_a_control_lora_the_bare_pin_key_is_the_one_that_asks(env_rig, keys):
     """convert_lora puts ``diffusion_model.`` before every key there, one that has it already included."""
@@ -1135,6 +1173,146 @@ def test_dual_model_distinct_and_identical_slot_pins_bind_identity_and_audit_bot
             CFG2, pinned_by=same_uncond.name, slot="uncond", card_model=same_req["uncond_model"], world=2,
         )
     consent_waiver.retire_audit("run-dm-same-only-cond")
+
+
+WIDGET_07 = "widget:sol_attn:tau=0.7"
+
+
+def _two_h3_models(env_rig, monkeypatch):
+    """A render of two H3 checkpoints on uly2 whose Init widget picks Sol-Attn; the second has a LoRA."""
+    second = env_rig.diff_dir / "h3_uncond.safetensors"
+    lora = env_rig.lora_dir / "h3_uncond_lora.safetensors"
+    _write_safetensors(second, {"blocks.0.w": _dummy_weight(51)})
+    _write_safetensors(lora, {"blocks.0.lora_A.weight": _dummy_weight(52)})
+    monkeypatch.setattr(attention_waiver_preflight, "_sniff_family", lambda _m, _name=None: "minimax_h3")
+    spec = {"unet_name": second.name, "options": {"weight_dtype": "default"},
+            "loras": [{"name": lora.name, "strength": 1.0}]}
+    request: dict[str, object] = {"_dgxm_render_id": "run-widget", "uncond_model": spec,
+                                  "guider": {"kind": "dual_model", "cfg": 4.0}}
+    model = _model_spec(env_rig.ckpt, (), topology_preset="uly2", attention="SOL_ATTN_TAU0.7", world=2)
+    return types.SimpleNamespace(model=model, request=request, spec=spec, second=second, lora=lora,
+                                 topo=topology_from_preset("uly2", 2))
+
+
+def _widget_preflight(two):
+    attention_waiver_preflight.preflight_attention_waivers(
+        two.model, two.request, two.topo, "SOL_ATTN_TAU0.7", 2)
+
+
+def _accept_the_card(artifact: str) -> str:
+    """Accept the one open card; returns the id of the consent it saved."""
+    before = set(consent_store.read()["consents"])
+    cards = consent_pending.pending_cards()
+    assert [card["artifact"] for card in cards] == [artifact]
+    assert consent_routes.handle_action(
+        {"action": "accept", "key": cards[0]["key"], "id": cards[0]["id"]})[0] == 200
+    (saved,) = (record for key, record in consent_store.read()["consents"].items() if key not in before)
+    return saved["id"]
+
+
+def _runs_as(slot, spec=None):
+    """A loaded diffusion model, marked as the Worker marks each model of a render."""
+    patcher = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=torch.nn.Module()))
+    render_models.mark(patcher, render_models.RunsAs(slot, spec, ULY2, 2))
+    return patcher.model.diffusion_model
+
+
+def _run_widget_sol(env_rig, request, diffusion_model) -> list[dict[str, object]]:
+    accuracy_waiver.activate(request)
+    accuracy_waiver.bind_model(env_rig.ckpt.name, {}, [], ULY2, 2, dispatch=True)
+    with sol_attention.sol_sink_scope(1, diffusion_model):
+        sol_attention._assert_waived("minimax_h3", 0.7)
+    return accuracy_waiver.stamps()
+
+
+def test_a_widget_kernel_asks_for_each_model_of_the_render(env_rig, monkeypatch):
+    two = _two_h3_models(env_rig, monkeypatch)
+    with pytest.raises(UnsupportedModelError) as first:
+        _widget_preflight(two)
+    assert "unconditional model" not in str(first.value)
+    cond_id = _accept_the_card(env_rig.ckpt.name)
+
+    with pytest.raises(UnsupportedModelError, match=f"asks for the unconditional model {two.second.name}") as asked:
+        _widget_preflight(two)
+    card = consent_descriptor.parse(str(asked.value))
+    assert card.unet_name == two.second.name and card.memo_context["kernel"] == WIDGET_07
+    uncond_id = _accept_the_card(two.second.name)
+    assert uncond_id != cond_id
+
+    _widget_preflight(two)
+    assert consent_waiver.stamp_request(two.request, two.model, two.topo, 2, "run-widget") == 2
+    results = [{accuracy_waiver.RESULT_KEY: _run_widget_sol(env_rig, two.request, loaded)}
+               for loaded in (_runs_as("cond"), _runs_as("uncond", two.spec))]
+    out: dict[str, object] = {}
+    consent_waiver.stamp_result(out, results, expected_run_id="run-widget")
+    assert {(e["slot"], e["consent_id"]) for e in out[consent_waiver.STAMPED_RESULT_KEY]} == {
+        ("cond", cond_id), ("uncond", uncond_id)}
+    used = [row for row in env_rig.ledger.entries() if row.get("verdict") == "WAIVER" and row.get("action") == "use"]
+    assert {row["unet_name"]: row["loras"] for row in used} == {env_rig.ckpt.name: 0, two.second.name: 1}
+
+    # Another file under the second model's LoRA name: only that model asks again.
+    _replace_inode_same_size(two.lora)
+    with pytest.raises(UnsupportedModelError, match="asks for the unconditional model"):
+        _widget_preflight(two)
+
+
+def test_a_widget_waiver_of_one_model_never_answers_for_the_other(env_rig, monkeypatch):
+    two = _two_h3_models(env_rig, monkeypatch)
+    with pytest.raises(UnsupportedModelError):
+        _widget_preflight(two)
+    _accept_the_card(env_rig.ckpt.name)
+    assert consent_waiver.stamp_request(two.request, two.model, two.topo, 2, "run-widget") == 1
+    assert [e["slot"] for e in _run_widget_sol(env_rig, two.request, _runs_as("cond"))] == ["cond"]
+
+    with pytest.raises(UnsupportedModelError, match="asks for the unconditional model") as refused:
+        _run_widget_sol(env_rig, two.request, _runs_as("uncond", two.spec))
+    card = consent_descriptor.parse(str(refused.value))
+    assert card.unet_name == two.second.name and card.lora_names == [two.lora.name]
+    with pytest.raises(UnsupportedModelError):  # a model that cannot say which of the two it is
+        _run_widget_sol(env_rig, two.request, torch.nn.Module())
+    consent_waiver.retire_audit("run-widget")
+
+
+@pytest.mark.parametrize("cfg, asks", [(1.0, False), (1.5, True), (None, True)])
+def test_a_second_model_that_does_not_run_asks_for_nothing(env_rig, monkeypatch, cfg, asks):
+    """ComfyUI's two-model guider leaves the second model out at CFG 1.0."""
+    two = _two_h3_models(env_rig, monkeypatch)
+    two.request["guider"]["cfg"] = cfg
+    with pytest.raises(UnsupportedModelError):
+        _widget_preflight(two)
+    _accept_the_card(env_rig.ckpt.name)
+    if asks:
+        with pytest.raises(UnsupportedModelError, match="asks for the unconditional model"):
+            _widget_preflight(two)
+    else:
+        _widget_preflight(two)
+
+
+@pytest.mark.parametrize("cfg, asks", [(1.0, False), (1.5, True), (None, True)])
+def test_a_second_model_that_does_not_run_asks_for_nothing_by_its_pins(env_rig, cfg, asks):
+    pinned = env_rig.diff_dir / "pinned_second.safetensors"
+    _write_safetensors(pinned, {"blocks.0.w": _dummy_weight(61), PIN_KEY: _pin_entry(INT8)})
+    model = _model_spec(env_rig.ckpt, (), topology_preset="dp2", world=2)
+    topo = topology_from_preset("dp2", 2)
+    request = {"uncond_model": {"unet_name": pinned.name, "options": {}, "loras": []},
+               "guider": {"kind": "dual_model", "cfg": cfg}}
+    targets = attention_pin_scope.predicted_request_sol_targets(model, request, topo, 2)
+    assert [target[:2] for target in targets] == ([("uncond", pinned.name)] if asks else [])
+    if asks:
+        with pytest.raises(UnsupportedModelError, match="unconditional checkpoint"):
+            attention_waiver_preflight.preflight_attention_waivers(model, request, topo, "TORCH_FLASH", 2)
+    else:
+        attention_waiver_preflight.preflight_attention_waivers(model, request, topo, "TORCH_FLASH", 2)
+
+
+def test_an_environment_grant_covers_both_models_of_a_widget_kernel(env_rig, monkeypatch):
+    two = _two_h3_models(env_rig, monkeypatch)
+    monkeypatch.setenv("DGXM_WAIVE_KNOWN_WRONG", "sol_attn")
+    _widget_preflight(two)
+    assert consent_waiver.stamp_request(two.request, two.model, two.topo, 2, "run-widget") == 2
+    for slot, loaded in (("cond", _runs_as("cond")), ("uncond", _runs_as("uncond", two.spec))):
+        assert [e["slot"] for e in _run_widget_sol(env_rig, two.request, loaded)] == [slot]
+    consent_waiver.retire_audit("run-widget")
 
 
 def test_graph_twins_distinguishes_approximate_exact_and_unreadable_pins(env_rig, monkeypatch):
@@ -1624,6 +1802,12 @@ def test_worker_both_resident_dual_model_sample_protocol_enforces_slots_and_repo
     assert desc is not None and desc.unet_name == uncond_ckpt.name
     assert desc.memo_context.get("kernel") == "pin:comfy_kitchen_int8"
 
+    # At CFG 1.0 the second model does not run: nothing asks for it, stamps it or counts its pins.
+    result = _run_both({**base_request, "guider": {"kind": "dual_model", "cfg": 1.0},
+                        accuracy_waiver.REQUEST_KEY: {SOL_KIND: cond_wire}})
+    assert result[attention_pins.RESULT_KEY]["attention_pins"] == {"comfy_kitchen_sol tau=0.7": 1}
+    assert [stamp["slot"] for stamp in result[accuracy_waiver.RESULT_KEY]] == ["cond"]
+
     # With both slot waivers installed, execution succeeds and reports aggregate attention pins + both stamps.
     full_req = {
         **base_request,
@@ -1637,6 +1821,9 @@ def test_worker_both_resident_dual_model_sample_protocol_enforces_slots_and_repo
         "attention_pins_dropped": None,
     }
     assert {s["slot"] for s in result[accuracy_waiver.RESULT_KEY]} == {"cond", "uncond"}
+    # Each loaded model carries its slot, for a kernel that asks inside the forward.
+    marks = [render_models.runs_as(p.model.diffusion_model) for p in (cond_patcher, uncond_patcher)]
+    assert [(mark.slot, mark.spec) for mark in marks] == [("cond", None), ("uncond", base_request["uncond_model"])]
 
 
 @pytest.mark.parametrize("same_bytes", [True, False])
@@ -1890,8 +2077,21 @@ def test_accuracy_waiver_dispatch_rejects_resolver_drift_and_primary_slot_tamper
         with pytest.raises(mesh_safety.ArtifactBindingError, match="changed after dispatch stamping"):
             mesh_rpc.verify_request_artifacts(handle, mutated_payload)
 
-    # 7. Binding table capacity matches the 512-entry audit window without silently evicting live entries.
-    assert consent_stack_identity._DISPATCH_BINDING_LIMIT == consent_waiver._PENDING_AUDIT_LIMIT == 512
+    # 7. The binding table is as large as the audit window, and a full one refuses a new
+    #    render and keeps every live entry.
+    limit = consent_stack_identity._DISPATCH_BINDING_LIMIT
+    assert limit == consent_waiver._PENDING_AUDIT_LIMIT == 512
+    consent_stack_identity.clear_dispatch_waivers()
+    try:
+        assert all(consent_stack_identity.bind_dispatch_waivers(f"r-{n}", {}) for n in range(limit))
+        assert consent_stack_identity.bind_dispatch_waivers("one-more", {}) is False
+        assert not consent_stack_identity.has_dispatch_waivers("one-more")
+        assert all(consent_stack_identity.has_dispatch_waivers(f"r-{n}") for n in range(limit))
+        assert consent_stack_identity.bind_dispatch_waivers("r-0", {}) is True  # its own entry, again
+        consent_stack_identity.retire_dispatch_waivers("r-0")
+        assert consent_stack_identity.bind_dispatch_waivers("one-more", {}) is True
+    finally:
+        consent_stack_identity.clear_dispatch_waivers()
 
 
 def test_preflight_before_gate_skips_topology_resolution_without_candidates_and_fails_closed(
@@ -1940,6 +2140,67 @@ def test_preflight_before_gate_skips_topology_resolution_without_candidates_and_
     with pytest.raises(UnsupportedModelError, match="comfy_attention pin metadata"):
         attention_waiver_preflight.preflight_before_gate(model, {"kind": "ksampler"}, latent, 7.5)
     assert resolved_calls == [1]
+
+
+def _checks_called(path: str, function: str) -> list[str]:
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "src/dgx_monarch/nodes" / path).read_text())
+    body = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
+    calls = [ast.unparse(n.func) for n in ast.walk(body) if isinstance(n, ast.Call)]
+    return [c for c in calls if c.rpartition(".")[2].startswith(("preflight_", "validate_render_topology"))]
+
+
+def test_a_refusal_no_consent_clears_comes_before_the_card_for_a_pinned_kernel(env_rig):
+    """The guide's pinned INT8 MOSS-Image file with its layer skip, on the one layout that cannot carry a skip."""
+    pinned = env_rig.diff_dir / "moss_image_sft_int8_convrot.safetensors"
+    keys = ("shared_block_modulation.weight", "layers.0.proj.ffn_up_gate.weight")
+    _write_safetensors(pinned, {
+        **{key: ("I8", [2, 2], bytes(4)) for key in keys},
+        "double_blocks.0.attn.comfy_attention.config": _pin_entry(INT8),
+    })
+    latent = {"samples": torch.zeros(1, 16, 128, 128)}
+    plain = _model_spec(pinned, (), topology_preset="cfg2", world=2)
+    skipping, = DGXMonarchSkipLayerGuidance().patch(
+        plain, double_layers="", single_layers="22", start_percent=0.0, end_percent=1.0)
+
+    with pytest.raises(UnsupportedModelError, match="Skip Layer Guidance") as refused:
+        attention_waiver_preflight.preflight_before_gate(skipping, {"kind": "ksampler"}, latent, 3.0)
+    assert parse_leading_refusal_tag(str(refused.value)).refusal_class is RefusalClass.PHYSICS
+    assert consent_pending.pending_cards() == []
+
+    with pytest.raises(UnsupportedModelError, match="comfy_kitchen_int8") as asked:
+        attention_waiver_preflight.preflight_before_gate(plain, {"kind": "ksampler"}, latent, 3.0)
+    assert parse_leading_refusal_tag(str(asked.value)).refusal_class is RefusalClass.KNOWN_WRONG
+    assert len(consent_pending.pending_cards()) == 1
+
+
+def test_a_batch_that_dp2_cannot_divide_refuses_before_the_card_for_a_pinned_kernel(env_rig):
+    pinned = env_rig.diff_dir / "pinned_dp2.safetensors"
+    _write_safetensors(pinned, {"blocks.0.w": _dummy_weight(62), PIN_KEY: _pin_entry(INT8)})
+    model = _model_spec(pinned, (), topology_preset="dp2", world=2)
+    with pytest.raises(ValueError, match="batch 1 is not divisible by 2") as refused:
+        attention_waiver_preflight.preflight_before_gate(
+            model, {"kind": "ksampler"}, {"samples": torch.zeros(1, 4, 8, 8)}, 1.0)
+    assert parse_leading_refusal_tag(str(refused.value)).refusal_class is RefusalClass.PHYSICS
+    assert consent_pending.pending_cards() == []
+    with pytest.raises(UnsupportedModelError, match="comfy_kitchen_int8"):
+        attention_waiver_preflight.preflight_before_gate(
+            model, {"kind": "ksampler"}, {"samples": torch.zeros(2, 4, 8, 8)}, 1.0)
+    assert len(consent_pending.pending_cards()) == 1
+
+
+def test_every_topology_check_of_the_submit_is_asked_before_a_card():
+    """A check that joins the submit joins the list before the cards, in the same order."""
+    submit = _checks_called("render_submit.py", "_submit_render_guarded")
+    before_cards = _checks_called("attention_waiver_preflight.py", "_refuse_what_no_waiver_clears")
+    takes_no_topology = {"model_patch_preflight.preflight_h3_sigma_shift"}  # asked first of all, for every model
+    cards = {"attention_waiver_preflight.preflight_attention_waivers"}
+    asked = [c for c in submit[:submit.index(*cards)] if c not in takes_no_topology]
+    assert [c.rpartition(".")[2] for c in before_cards] == [c.rpartition(".")[2] for c in asked]
+    assert not [c for c in submit[submit.index(*cards) + 1:] if c not in takes_no_topology]
+
+    entered = _checks_called("pipeline.py", "_push_bound")
+    assert entered.index("attention_waiver_preflight.preflight_before_gate") < entered.index(
+        "h3_ring_pad.preflight_for_render")
 
 
 def test_observe_for_dispatch_forwards_accepted_context_and_supports_legacy_stubs():
@@ -2027,13 +2288,18 @@ def test_header_preflight_respects_installed_comfy_spark_support(env_rig, monkey
         model_cfg2, {}, topo_cfg2, "TORCH_FLASH", 2,
     )
 
-    # A Spark-only LoRA on 0.45-style ComfyUI pins nothing and clears the checkpoint pin.
+    # A Spark-only LoRA on 0.45-style ComfyUI pins nothing and clears the checkpoint's pin of
+    # the same block: the pinned checkpoint of above needs no waiver under it, though the
+    # grant above does not cover this stack.
+    cleared_pins, checkpoint_only = attention_pin_scope._slot_header_pins(
+        str(fallback_ckpt), [str(spark_only_lora)], fsdp=False, quant_kind="")
+    assert cleared_pins == {} and checkpoint_only is False
     model_spark_lora_only = _model_spec(
-        env_rig.ckpt, ({"name": spark_only_lora.name, "strength": 1.0},),
-        topology_preset="single", world=1,
+        fallback_ckpt, ({"name": spark_only_lora.name, "strength": 1.0},),
+        topology_preset="cfg2", world=2,
     )
     attention_waiver_preflight.preflight_attention_waivers(
-        model_spark_lora_only, {}, topology_from_preset("single", 1), "TORCH_FLASH", 1,
+        model_spark_lora_only, {}, topo_cfg2, "TORCH_FLASH", 2,
     )
     model_override_lora = _model_spec(
         fallback_ckpt, ({"name": fallback_lora.name, "strength": 1.0},),

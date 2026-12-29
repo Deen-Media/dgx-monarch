@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Literal
 
-from .update_end_state import end_sentence
-from .update_receipt import UpdateReceipt, attach_interrupted_receipt
+from .update_end_state import NOT_SENT, activation_stop, because, end_sentence
+from .update_receipt import UpdateReceipt, attach_interrupted_result
 from .update_retirement import retire_after_finalize, retirement_status
 from .update_stage_failure import StageFailure, interrupted_stage_cleanup
 from .update_types import (
@@ -175,13 +176,21 @@ def _operation_status(result: OperationResult) -> Literal[
     return "unknown"
 
 
+def _settle(steps: list[_Step], name: str, operation: Callable[[], OperationResult]) -> Certainty:
+    """Attempt one step of a stop or a restore, and record it: one that an interrupt cut short is unknown."""
+    result = OperationResult(Certainty.UNKNOWN)
+    try:
+        result = _attempt(operation)
+    finally:
+        steps.append(_Step(name, _operation_status(result)))
+    return result.certainty
+
+
 def _fail_closed_stop(
     ops: UpdateOps, staged: StagedRelease, steps: list[_Step]
 ) -> bool:
     """Attempt a Worker stop only; do not roll back or restart the release."""
-    stopped = _attempt(lambda: ops.stop_started_workers(staged))
-    steps.append(_Step("fail_closed_stop", _operation_status(stopped)))
-    return stopped.certainty == Certainty.SUCCEEDED
+    return _settle(steps, "fail_closed_stop", lambda: ops.stop_started_workers(staged)) == Certainty.SUCCEEDED
 
 
 def _restore_prior_release(
@@ -189,25 +198,17 @@ def _restore_prior_release(
     *, require_driver_prior: bool = False,
 ) -> bool:
     """Stop the new release, then restore the prior release only after confirming shutdown."""
-    stopped = _attempt(lambda: ops.stop_started_workers(staged))
-    steps.append(_Step("fail_closed_stop", _operation_status(stopped)))
-    if stopped.certainty != Certainty.SUCCEEDED:
+    if not _fail_closed_stop(ops, staged, steps):
         return False
-    if require_driver_prior:
-        prior = _attempt(lambda: ops.prior_driver_readback(staged))
-        steps.append(_Step("driver_prior_readback", _operation_status(prior)))
-        if prior.certainty != Certainty.SUCCEEDED:
-            return False
-    compensated = _attempt(lambda: ops.compensate(staged))
-    steps.append(_Step("post_activation_compensation", _operation_status(compensated)))
-    if compensated.certainty != Certainty.SUCCEEDED:
+    if require_driver_prior and _settle(
+            steps, "driver_prior_readback", lambda: ops.prior_driver_readback(staged)) != Certainty.SUCCEEDED:
         return False
-    restored = _attempt(lambda: ops.start_prior_workers(staged))
-    steps.append(_Step("prior_release_start", _operation_status(restored)))
-    if restored.certainty == Certainty.FAILED:
-        stopped_again = _attempt(lambda: ops.stop_started_workers(staged))
-        steps.append(_Step("fail_closed_stop", _operation_status(stopped_again)))
-    return restored.certainty == Certainty.SUCCEEDED
+    if _settle(steps, "post_activation_compensation", lambda: ops.compensate(staged)) != Certainty.SUCCEEDED:
+        return False
+    restored = _settle(steps, "prior_release_start", lambda: ops.start_prior_workers(staged))
+    if restored == Certainty.FAILED:
+        _fail_closed_stop(ops, staged, steps)
+    return restored == Certainty.SUCCEEDED
 
 
 def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateResult:
@@ -273,26 +274,21 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
         activation = ops.activate(staged)
         activation_counts = _result_counts(activation)
         if activation.certainty == Certainty.UNKNOWN:
-            steps.append(_Step("activation", "unknown", counts=activation_counts))
-            raise _Abort(
-                "activation_unknown",
-                "activation could not be read back on one host and no later host was switched; "
-                "the update did not roll back or start workers",
-            )
+            unsent = activation.cause in NOT_SENT
+            steps.append(_Step("activation", "failed" if unsent else "unknown", counts=activation_counts,
+                               notes=(activation.cause,) if unsent else ()))
+            raise _Abort(*activation_stop(activation.cause))
         if activation.certainty == Certainty.FAILED:
             steps.append(_Step("activation", "failed", counts=activation_counts))
-            compensation = ops.compensate(staged)
-            steps.append(_Step("compensation", _operation_status(compensation)))
-            if compensation.certainty == Certainty.SUCCEEDED:
-                restored = ops.start_prior_workers(staged)
-                steps.append(_Step("prior_release_start", _operation_status(restored)))
-                settled = restored.certainty == Certainty.SUCCEEDED
+            compensated = _settle(steps, "compensation", lambda: ops.compensate(staged))
+            if compensated == Certainty.SUCCEEDED:
+                restored = _settle(steps, "prior_release_start", lambda: ops.start_prior_workers(staged))
+                settled = restored == Certainty.SUCCEEDED
                 cleanup_allowed = settled
-                if restored.certainty == Certainty.FAILED:
-                    stopped_again = _attempt(lambda: ops.stop_started_workers(staged))
-                    steps.append(_Step("fail_closed_stop", _operation_status(stopped_again)))
+                if restored == Certainty.FAILED:
+                    _fail_closed_stop(ops, staged, steps)
             raise _Abort("activation_failed", "activation failed" + (
-                "; the hosts it reached were compensated" if compensation.certainty == Certainty.SUCCEEDED
+                "; the hosts it reached were compensated" if compensated == Certainty.SUCCEEDED
                 else " and compensation was not confirmed"))
         steps.append(_Step("activation", "succeeded", counts=activation_counts))
 
@@ -307,7 +303,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             steps.append(_Step("worker_start", "failed"))
             settled = _restore_prior_release(ops, staged, steps)
             cleanup_allowed = settled
-            raise _Abort("start_failed", "new worker service start failed")
+            raise _Abort("start_failed", "new worker service start failed" + because(started.cause))
         steps.append(_Step("worker_start", "succeeded"))
         target_started = True
 
@@ -335,7 +331,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
                         f"{name}_{cause}",
                         f"{name} {FAILURE_CAUSES[cause]}, so it did not verify the activated release",
                     )
-                raise _Abort(f"{name}_failed", f"{name} did not verify the activated release")
+                raise _Abort(f"{name}_failed", f"{name} did not verify the activated release{because(check.cause)}")
             steps.append(_Step(name, "succeeded"))
 
         readback = ops.exact_readback(staged)
@@ -356,7 +352,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             target_settlement_attempted = True
             settled = _restore_prior_release(ops, staged, steps)
             cleanup_allowed = settled
-            raise _Abort("readback_mismatch", "all-rank exact source readback did not match")
+            raise _Abort("readback_mismatch", "all-rank exact source readback did not match" + because(readback.cause))
         steps.append(_Step("exact_readback", "succeeded", counts={"ranks": readback.ranks_matched}))
 
         committed = _attempt(lambda: ops.commit_driver(staged))
@@ -371,7 +367,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             else:
                 _fail_closed_stop(ops, staged, steps)
             suffix = "unknown" if committed.certainty == Certainty.UNKNOWN else "failed"
-            raise _Abort(f"driver_commit_{suffix}", "live driver commit was not confirmed")
+            raise _Abort(f"driver_commit_{suffix}", "live driver commit was not confirmed" + because(committed.cause))
         steps.append(_Step("driver_commit", "succeeded"))
         driver_committed = True
 
@@ -379,7 +375,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
         if finalized.certainty != Certainty.SUCCEEDED:
             steps.append(_Step("finalize", _operation_status(finalized)))
             suffix = "unknown" if finalized.certainty == Certainty.UNKNOWN else "failed"
-            raise _Abort(f"finalize_{suffix}", "prior release cleanup was not confirmed")
+            raise _Abort(f"finalize_{suffix}", "prior release cleanup was not confirmed" + because(finalized.cause))
         steps.append(_Step("finalize", "succeeded"))
         cleanup_allowed = True
         code, message, exit_code, terminal = "updated", "verified update completed", 0, "succeeded"
@@ -420,14 +416,13 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             try:
                 _fail_closed_stop(ops, staged, steps)
             except BaseException as recovery_error:
-                steps.append(_Step("fail_closed_stop", "unknown"))
                 if not isinstance(recovery_error, Exception):
                     pending_base = recovery_error
     except BaseException as exc:
         pending_base = exc
         terminal = "partial" if mutation_started else "failed"
         code = "operation_interrupted"
-        message = "verified update was interrupted; fail-closed settlement was attempted"
+        message = "verified update was interrupted" + ("" if mutation_started else " before any live change")
         stage_status = interrupted_stage_cleanup(exc)
         if stage_status is not None:
             steps.append(_Step(
@@ -443,10 +438,10 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
             and not target_settlement_attempted
         ):
             target_settlement_attempted = True
-            try:
+            with suppress(BaseException):
                 _fail_closed_stop(ops, staged, steps)
-            except BaseException:
-                steps.append(_Step("fail_closed_stop", "unknown"))
+        if target_settlement_attempted:
+            message += "; fail-closed settlement was attempted"
 
     if staged is not None and cleanup_allowed:
         try:
@@ -485,7 +480,7 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
     try:
         receipt = receipt_builder.finish(
             steps, terminal, target=target, source=source,
-            notes=((code if code == "driver_pin_drift" else message), *ending, GATE_NOTE) + (
+            notes=(code, *(() if code == "driver_pin_drift" else (message,)), *ending, GATE_NOTE) + (
                 ("Privileged process inspection was required for activity guards.",)
                 if getattr(ops, "privileged_process_inspection", False) is True else ())
         )
@@ -493,7 +488,8 @@ def execute_verified_update(request: UpdateRequest, ops: UpdateOps) -> UpdateRes
         if pending_base is not None:
             raise pending_base from None
         raise
+    result = UpdateResult(exit_code=exit_code, code=code, message=". ".join((message, *ending)), receipt=receipt)
     if pending_base is not None:
-        attach_interrupted_receipt(pending_base, receipt)
+        attach_interrupted_result(pending_base, result)
         raise pending_base
-    return UpdateResult(exit_code=exit_code, code=code, message=". ".join((message, *ending)), receipt=receipt)
+    return result

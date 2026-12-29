@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
 """Probe Chroma nvfp4 quantization and unequal-prompt CFG error on one GPU.
 
-Probe A measures layer-level terms behind the uly2 one-step NRMS gap:
-Chroma nvfp4 measured 0.120 with shared activation scale, versus 0.032 at bf16
-and 0.011 for Krea2 nvfp4 (docs/VALIDATION.md, 2026-09-03 and 2026-09-05).
-Per-rank amax accounted for about 0.01. Tap each nvfp4 Linear's first-step
-input and measure:
+Probe A measures layer-level terms behind the uly2 one-step NRMS gap: Chroma
+nvfp4 measured 0.120 with a shared activation scale and 0.131 without one
+(docs/VALIDATION.md, Chroma). In September 2026 bf16 read 0.032, which has no
+entry there. Tap each nvfp4 Linear's first-step input and measure:
 
 * ``shard_amax_ratio``: whole-tensor amax divided by the smallest shard amax;
   this identifies layers affected by independent shard scales.
 * ``nrms_shared_scale``: whole-call quantization versus two shards using the
   shared amax. Plain torch arithmetic gives zero because token sharding leaves
   feature blocks intact. It does not test the packed kernel's row padding or
-  scale swizzle; those need separate measurements in docs/VALIDATION.md.
+  scale swizzle.
 * ``amplification``: output change divided by an input perturbation at bf16
   scale. Compare Chroma with the Krea2 nvfp4 control: similar amplification
   in both families cannot explain their different sharded errors.
 
 ``LayerTerms.nrms_shard_scale`` supplies the per-rank term reported as A2.
 
-Probe B separates two possible causes of Chroma's unequal-prompt result:
-0.150 at bf16 versus 0.031 for the even-token template on the same build
-(docs/VALIDATION.md, 2026-09-06). Separate model calls round independently and
+Probe B separates two possible causes of an unequal-prompt result that a sweep
+read in September 2026: 0.150 at bf16 versus 0.031 for the even-token template
+on the same build (no entry in docs/VALIDATION.md). Separate model calls round
+independently and
 CFG weights them by 3.5 and 2.5; alternatively, the 28-row stream could diverge
 on its own. Analyze the cases in chroma_cfg_amplification_matrix.toml.
 
@@ -41,9 +41,9 @@ Supply measured CFG cases to probe B:
     python benchmark/chroma_numerics_probe.py --dry-run \
         --nrms gate-bf16-cfg35-unequal=0.150 --nrms gate-bf16-cfg35-equal=0.031
 
-docs/VALIDATION.md records acceptance criteria (2026-09-09) and results
-(reconciled 2026-09-11): both families amplified similarly, and every CFG case
-was below the floor.
+ComfyUI is imported from COMFYUI_DIR, or from ~/ComfyUI. No run of probe A on
+a checkpoint is on record. The header of chroma_cfg_amplification_matrix.toml
+holds the one run of probe B's cases.
 """
 from __future__ import annotations
 
@@ -69,8 +69,8 @@ E2M1_LEVELS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 # probe A pushes through the quantizer.
 BF16_RELATIVE_STEP = 4e-3
 
-# Chroma's sharded 1-step readings at uly2: bf16 on 2026-09-03, nvfp4 with the
-# shared scale on 2026-09-05 (docs/VALIDATION.md).
+# Chroma's sharded 1-step readings at uly2: bf16 on 2026-09-03 (no entry in
+# docs/VALIDATION.md), nvfp4 with the shared scale (its Chroma section).
 MEASURED_BF16_NRMS = 0.032
 MEASURED_NVFP4_NRMS = 0.120
 
@@ -356,7 +356,7 @@ def report(terms: list[LayerTerms], legs: list[CfgLeg], cfg: float,
            "test the arithmetic and say nothing about the model. Only a run "
            "on a real checkpoint says anything about the chroma nvfp4 gap.", ""]
           if synthetic else []),
-        "## Probe A, per nvfp4 layer at step one (the chroma nvfp4 gap, docs/VALIDATION.md, 2026-09-09)",
+        "## Probe A, per nvfp4 layer at step one (the chroma nvfp4 gap)",
         "",
         markdown_table(
             ["layer", "tokens", "amax whole", "amax min shard", "ratio",
@@ -366,7 +366,7 @@ def report(terms: list[LayerTerms], legs: list[CfgLeg], cfg: float,
         *[f"* skipped {path}: {reason}" for path, reason in (skipped or [])],
         *[f"* {line}" for line in layer_verdicts(terms, asked_ratio)],
         "",
-        f"## Probe B, the cfg combine at cfg {cfg:g} (the unequal-prompt term, docs/VALIDATION.md, 2026-09-06)",
+        f"## Probe B, the cfg combine at cfg {cfg:g} (the unequal-prompt term)",
         "",
         markdown_table(
             ["leg", "tokens", "model calls", "combine gain", "1-step nrms",
@@ -436,8 +436,7 @@ def capture_layer_inputs(unet: str, te: str, prompt: str, negative: str, *,
     Stock comfy, no mesh and no workers: the shard is emulated from the whole
     tensor afterwards, which is exactly what a ulysses rank holds for a Linear.
     This does not carry the attention reordering, which reaches later layers as
-    a different input; that term needs the cross-box leg, which
-    docs/VALIDATION.md lists as owed.
+    a different input; that term needs a render on two boxes.
 
     The tap keeps each layer's first call. Chroma and krea2 publish their text
     conditioning (`c_crossattn`) as a `CONDRegular`, which folds only an equal
@@ -447,10 +446,15 @@ def capture_layer_inputs(unet: str, te: str, prompt: str, negative: str, *,
     both legs in its batch.
     """
     sys.path.insert(0, str(REPO / "benchmark"))
+    from run_matrix import COMFY_DIR, encode_prompts
+
+    # As run_matrix.py's own main does: a script's folder is the only one Python adds.
+    for folder in (str(REPO / "src"), COMFY_DIR):
+        if folder not in sys.path:
+            sys.path.insert(0, folder)
     import comfy.sd
     import folder_paths
     import nodes
-    from run_matrix import encode_prompts
 
     from dgx_monarch.adapters.quant_activation_scale import SHARD_DEPENDENT_LAYOUTS
 

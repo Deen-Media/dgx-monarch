@@ -8,9 +8,9 @@ tests/fixtures, and against the arithmetic a naive correction would use.
 The corpus is the three followups memory samplers of 2026-08-12 and 2026-09-02,
 the only records that carry MemTotal, MemFree, MemAvailable, Cached, Shmem and
 AnonPages together, with host names stripped and timestamps made relative
-(docs/VALIDATION.md, 2026-09-03 shmem record). The sweep's per-cell sampler
-records two fields per host block and cannot test any of this; it is pinned
-here only as the field-poor shape the probe must abstain on.
+(docs/VALIDATION.md, Memory calibration). Until 2026-09-03 the sweep's
+per-cell sampler recorded two fields per host block, which cannot test any of
+this; that shape is pinned here only as the one the probe must abstain on.
 """
 
 from __future__ import annotations

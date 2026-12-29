@@ -370,7 +370,7 @@ test('Export provenance keeps every digit in the prompt, the seed list and the w
 
 const artifact = { id: 'out', job_id: 'job-1' } as Artifact;
 const NOTE =
-  'A draft field holds whole numbers exactly only up to 9007199254740991, so the draft is unchanged; Copy named inputs in the gallery keeps every digit.';
+  'Studio loads recorded settings only when each whole number in them is from -9007199254740991 to 9007199254740991, so the draft is unchanged; Copy named inputs in the gallery keeps every digit.';
 
 test('Reuse refuses a job with a large whole number, naming each input and its digits', () => {
   assert.throws(

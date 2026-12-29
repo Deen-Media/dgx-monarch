@@ -1,9 +1,9 @@
-"""An INCONCLUSIVE with nothing to prove costs one render, not the session.
+"""An INCONCLUSIVE with nothing to prove takes no residency lever.
 
-A LoRA-free graph with slab residency not engaged reaches INCONCLUSIVE.
-Without the classification (added 2026-08-05), that verdict logs at ERROR
-through the quarantine and turns both residency levers off for every later
-render in the ComfyUI process. The classification separates that outcome from
+A check of a LoRA-free graph with slab residency not engaged ends INCONCLUSIVE.
+Without the classification, that verdict would log at ERROR through the
+quarantine and turn both residency levers off for this combination for the
+rest of the session. The classification separates that outcome from
 a prevented ceremony; every other INCONCLUSIVE keeps the fail-closed path
 unchanged.
 """
@@ -182,7 +182,7 @@ def test_the_no_material_line_is_calm_and_names_what_stayed_on(caplog):
     assert "residency levers unchanged" in message
 
 
-def test_a_prevented_ceremony_keeps_todays_warning_word_for_word(caplog):
+def test_a_prevented_ceremony_says_its_reason_and_blames_no_swap(caplog):
     result = _result(cross_mode={"verdict": "ERROR", "detail": "leg failed"},
                      inconclusive_reasons=["cross-residency reference leg failed"])
     with caplog.at_level("INFO"):
@@ -196,8 +196,7 @@ def test_a_prevented_ceremony_keeps_todays_warning_word_for_word(caplog):
     assert record.levelname == "WARNING"
     assert record.getMessage() == (
         "identity gate INCONCLUSIVE (auto_first_use, minimax_h3.safetensors): "
-        "cross-residency reference leg failed; the swaps did not take the "
-        "lazy path, so there is nothing to compare"
+        "cross-residency reference leg failed"
     )
 
 

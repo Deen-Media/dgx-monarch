@@ -22,7 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from comfy_version_helpers import H3_IMAGE_RELEASE, skip_or_fail
 from dgx_monarch.adapters import (
+    ADAPTERS,
     UnsupportedModelError,
     _ancestry_owner,
     adapter_for,
@@ -30,6 +32,7 @@ from dgx_monarch.adapters import (
 )
 from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 from test_dropped_scale_gate import real_comfy as real_comfy  # the real-ComfyUI fixture
+from test_family_adapter_select import CHILD_AND_PARENT
 
 # The classes a forced family bound although `auto` refused them, by family, as ComfyUI
 # 0.45.0 defines them. A ComfyUI that predates one simply does not hold it.
@@ -85,13 +88,30 @@ def test_forcing_the_owning_family_binds_what_auto_binds_for_every_comfy_class(m
     assert bound["WAN21"] == bound["WAN22"] == "wan" and bound["Chroma"] == "chroma"
 
 
+def test_the_order_test_knows_every_family_whose_class_subclasses_anothers(model_base):
+    """Each adapter is asked alone, so a wrong order in the registry hides no pair."""
+    def takes(adapter, cls):
+        try:
+            return adapter.matches(object.__new__(cls))
+        except UnsupportedModelError:
+            return False
+
+    owners = {cls: adapter.family for cls in vars(model_base).values()
+              if inspect.isclass(cls) and cls.__module__ == model_base.__name__
+              for adapter in ADAPTERS if takes(adapter, cls)}
+    pairs = {(family, owners[parent]) for cls, family in owners.items()
+             for parent in cls.__mro__[1:] if owners.get(parent, family) != family}
+    assert ("chroma", "flux") in pairs
+    assert pairs <= set(CHILD_AND_PARENT), pairs - set(CHILD_AND_PARENT)
+
+
 def test_the_image_adapter_binds_its_own_class_under_a_force_and_h3s_does_not(model_base):
     """MiniMax-H3-Image has an adapter that names its class and registers ahead of
     H3's. A forced ``minimax_h3_image`` binds that class and a derivative of it; a forced
     ``minimax_h3`` refuses it (the image adapter owns it); and neither forced family
     takes the other's model."""
     if not hasattr(model_base, "MiniMaxH3Image"):
-        pytest.skip("this ComfyUI predates MiniMax-H3-Image (ComfyUI 0.45.0 added it)")
+        skip_or_fail(model_base, "comfy.model_base.MiniMaxH3Image", H3_IMAGE_RELEASE)
     image, video = object.__new__(model_base.MiniMaxH3Image), object.__new__(model_base.MiniMaxH3)
     assert type(adapter_for(image, "minimax_h3_image")).__name__ == "MiniMaxH3ImageAdapter"
     assert _auto(image) is adapter_for(image, "minimax_h3_image")

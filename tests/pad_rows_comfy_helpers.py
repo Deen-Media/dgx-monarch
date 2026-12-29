@@ -21,6 +21,7 @@ included: what pure ring2 does with rows it cannot exclude.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import threading
@@ -83,6 +84,28 @@ def nan_pads(monkeypatch) -> None:
         return padded, orig
 
     monkeypatch.setattr(base, "pad_seq_to_multiple", pad)
+
+
+def graph_pauses(monkeypatch) -> Callable[[], bool]:
+    """Note ComfyUI's pauses of its allocation graph: whether this thread is inside one.
+
+    The graph itself needs a GPU. What a forward returns or keeps for the next
+    step has to be made inside a pause, as stock makes it.
+    """
+    import comfy.model_prefetch
+
+    inside = threading.local()
+
+    @contextlib.contextmanager
+    def pause(sync=False):
+        inside.depth = getattr(inside, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            inside.depth -= 1
+
+    monkeypatch.setattr(comfy.model_prefetch, "pause_malloc_graph", pause)
+    return lambda: getattr(inside, "depth", 0) > 0
 
 
 def plain(value):

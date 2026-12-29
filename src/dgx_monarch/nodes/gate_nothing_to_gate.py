@@ -117,8 +117,8 @@ def nothing_to_gate(model: Any, request: Mapping[str, Any], effective: Mapping[s
     - not comfy-managed (``residency_mode.requested``), where the rung itself
       is the lever under proof;
     - no FSDP layout (``fsdp_proof_scope``), which needs its clean-reload proof;
-    - slab off, or ``auto`` on a known family outside ``SLAB_VOUCHED_FAMILIES``
-      (``actor/store_residency.py`` resolves ``auto`` that way); slab on, an
+    - slab off, ``auto`` on a forced family, or ``auto`` on a known family outside
+      ``SLAB_VOUCHED_FAMILIES`` (``residency_mode.slab_expected``); slab on, an
       unknown spelling, or an unread family runs the ceremony;
     - no live capacity-rescue consent.
     """
@@ -133,7 +133,6 @@ def _first_declining_term(model: Any, request: Mapping[str, Any], effective: Map
                           resolved_topology: Any) -> tuple[str | None, str]:
     """(the first term that declines, or None; the slab clause of the reason)."""
     from .. import residency_mode
-    from ..capacity_fit import SLAB_VOUCHED_FAMILIES
     from ..fsdp_proof_scope import topology_requires_fsdp_proof, topology_resolves_fsdp
 
     if request.get("uncond_model") is not None:
@@ -148,14 +147,14 @@ def _first_declining_term(model: Any, request: Mapping[str, Any], effective: Map
     if (topology_resolves_fsdp(resolved_topology)
             or topology_requires_fsdp_proof(resolved_topology, [])):
         return "an FSDP layout", ""
-    slab = effective.get("slab_weights", "auto")
+    slab = residency_mode.slab_request(effective, "auto")  # off wherever lora_low_rss is off
     if slab is False:
         family_clause = "slab residency is off"
     elif slab == "auto":
         family, forced = _family(model)
         if family is None:
             return "the checkpoint header names no family the driver knows", ""
-        if family in SLAB_VOUCHED_FAMILIES:
+        if residency_mode.slab_expected(effective, family):
             return f"family {family} takes slab residency under slab_weights=auto", ""
         family_clause = (f"the forced family {family}" if forced else f"family {family}") + (
             " takes no slab residency under slab_weights=auto")

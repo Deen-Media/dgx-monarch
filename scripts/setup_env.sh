@@ -174,11 +174,12 @@ setup_comfy_layer() {
   # torchvision is not pinned here; its explicit install uses --no-deps and
   # is skipped when requirements already installed it. ComfyUI before v0.38.0
   # lists torchaudio in requirements.txt and imports it at startup; v0.38.0 and
-  # later need none. Only for an older ComfyUI: on aarch64 the cu132 index lacks
-  # a compatible torchaudio build, so copy one from DGXM_TORCHAUDIO_DONOR (the
-  # donor build tested with torch 2.12 was 2.11.0+cu132; docs/INSTALL.md
-  # records torchaudio 2.11.1 beside torch 2.15.0; either way the copy must
-  # import before the layer reports done), and refuse a missing donor rather
+  # later need none. Only for an older ComfyUI: a torchaudio built for another
+  # torch installs and then fails to load (on 2026-11-03 the cu132 index's
+  # 2.11.1+cu132 did so against torch 2.12.0), so copy one that loads from
+  # DGXM_TORCHAUDIO_DONOR (the donor build tested with torch 2.12 was
+  # 2.11.0+cu132; docs/INSTALL.md records torchaudio 2.11.1 beside torch 2.15.0;
+  # either way the copy must import before the layer reports done), and refuse a missing donor rather
   # than leave that ComfyUI unable to start. A newer ComfyUI only
   # gets a warning when torchaudio is missing. A torchaudio that is installed
   # but does not import is never treated as missing: Transformers imports an
@@ -428,7 +429,7 @@ except (OSError, ValueError, csv.Error, RuntimeError, KeyboardInterrupt, MemoryE
       # The closing note must not tell the reader to remove this copy.
       COPIED="torchaudio"
     else
-      echo "FAIL: no working torchaudio (as of 2026-07-02, the cu132 index served only torchaudio 2.2.0 for aarch64)" >&2
+      echo "FAIL: no working torchaudio, and this ComfyUI lists it in requirements.txt or imports it at startup" >&2
       echo "      set DGXM_TORCHAUDIO_DONOR to a venv whose torchaudio loads against" >&2
       echo "      torch $TORCH_DIST_VERSION (docs/INSTALL.md records 2.11.1 beside torch 2.15.0)" >&2
       return 1

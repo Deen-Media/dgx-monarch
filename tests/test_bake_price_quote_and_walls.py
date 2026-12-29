@@ -61,13 +61,15 @@ def classic_load(rig, monkeypatch, tmp_path):
 def test_the_fresh_loads_first_wall_refuses_by_a_price_that_names_the_bake(classic_load, monkeypatch):
     store, calls, box, stock = classic_load
     box.available = stock + GIB  # the stock price alone fits; with the bake's share it does not
-    monkeypatch.setattr(store_residency, "preload_capacity_check",
-                        lambda *_a, **_k: pytest.fail("the first wall admitted this load"))
-    with pytest.raises(Exception) as raised:
-        store.ensure("base.safetensors", {}, STACK)
+    with monkeypatch.context() as walls:
+        walls.setattr(store_residency, "preload_capacity_check",
+                      lambda *_a, **_k: pytest.fail("the first wall admitted this load"))
+        with pytest.raises(Exception) as raised:
+            store.ensure("base.safetensors", {}, STACK)
     assert BAKE_WORDS in str(raised.value) and calls.load == 0
     # The same reading admits the same file with no stack: the bake is what refused it.
-    monkeypatch.undo()
+    store.ensure("base.safetensors", {}, None)
+    assert calls.load == 1
 
 
 def test_the_fresh_loads_second_wall_refuses_by_a_price_that_names_the_bake(classic_load, monkeypatch):

@@ -883,13 +883,21 @@ def test_pipeline_rejects_mixed_batch_index_presence(monkeypatch):
         )
 
 
+def test_pipeline_gives_one_batch_index_to_every_row_it_made_the_noise_of(monkeypatch):
+    """ComfyUI's LatentCutToBatch makes rows of one latent and keeps its one index; the KSampler renders that."""
+    combined = _run_pipeline_result(
+        monkeypatch, [{"samples": torch.zeros(3, 1), "batch_index": [4]} for _ in range(2)])
+    assert combined["samples"].shape[0] == len(combined["batch_index"]) == 6
+    assert set(combined["batch_index"]) == {4}
+
+
 def test_pipeline_rejects_batch_index_length_mismatch(monkeypatch):
-    with pytest.raises(RuntimeError, match="length 1 does not match samples batch 2"):
+    with pytest.raises(RuntimeError, match="length 2 does not match samples batch 3"):
         _run_pipeline_result(
             monkeypatch,
             [
-                {"samples": torch.zeros(2, 1), "batch_index": [0]},
-                {"samples": torch.zeros(2, 1), "batch_index": [0, 1]},
+                {"samples": torch.zeros(3, 1), "batch_index": [0, 1]},
+                {"samples": torch.zeros(3, 1), "batch_index": [0, 1, 2]},
             ],
         )
 

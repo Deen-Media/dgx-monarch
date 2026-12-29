@@ -29,9 +29,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @asynccontextmanager
 async def driver(*routes):
+    """A driver that serves its routes under /api alone, as a ComfyUI without the deprecated bare routes would."""
     app = web.Application()
     for method, path, handler in routes:
-        app.router.add_route(method, path, handler)
+        app.router.add_route(method, path if path == "/ws" else "/api" + path, handler)
     async with TestServer(app) as server:
         client = ComfyClient(str(server.make_url("/")))
         await client.start()
@@ -178,7 +179,7 @@ def test_a_failed_media_read_gives_its_slot_back():
                     await client.media(OUTPUT)
                 assert (caught.value.code, client.media_open) == ("driver_not_running", 0)
             served = web.Application()
-            served.router.add_get("/view", view)
+            served.router.add_get("/api/view", view)
             runner = web.AppRunner(served)
             await runner.setup()
             await web.TCPSite(runner, "127.0.0.1", port).start()
@@ -220,6 +221,44 @@ def test_a_media_request_that_reaches_no_driver_is_a_studio_error():
     assert (error.code, error.status) == ("driver_not_running", 503)
 
 
+def test_every_call_to_the_driver_but_the_event_socket_takes_the_api_prefix():
+    """ComfyUI 0.50.0 calls its routes without the prefix deprecated, so a newer one may answer them with 404."""
+    from dgx_monarch.studio.comfy import GET_PATHS, POST_PATHS
+
+    asked = []
+
+    async def answer(request):
+        asked.append((request.method, request.path))
+        return web.json_response({"cancelled": True})
+
+    async def websocket(request):
+        asked.append((request.method, request.path))
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.receive()
+        await socket.close()
+        return socket
+
+    async def scenario():
+        async with driver(("*", "/{path:.*}", answer), ("GET", "/ws", websocket)) as client:
+            for method, paths in (("GET", GET_PATHS), ("POST", POST_PATHS)):
+                for path in sorted(paths):
+                    await client.request(method, path, {} if method == "POST" else None)
+            await client.execution_events(0)
+            await client.history_prompt("one")
+            await client.cancel_prompt("one")
+            async with client.update_queue():
+                pass
+            (await client.media(OUTPUT)).release()
+            async for _event in client.stream_events("client"):
+                pass
+    asyncio.run(scenario())
+    assert asked == [*(("GET", "/api" + path) for path in sorted(GET_PATHS)),
+                     *(("POST", "/api" + path) for path in sorted(POST_PATHS)),
+                     ("GET", "/api/dgxm/execution-events"), ("GET", "/api/history/one"),
+                     ("POST", "/api/jobs/one/cancel"), ("GET", "/api/queue"), ("GET", "/api/view"), ("GET", "/ws")]
+
+
 def test_atomic_cancel_endpoint_has_no_global_fallback_and_binds_safe_path():
     async def scenario():
         seen = []
@@ -235,7 +274,7 @@ def test_atomic_cancel_endpoint_has_no_global_fallback_and_binds_safe_path():
 
         app = web.Application()
         app.router.add_post("/api/jobs/{id}/cancel", cancel)
-        app.router.add_post("/interrupt", global_interrupt)
+        app.router.add_post("/api/interrupt", global_interrupt)
         async with TestServer(app) as server:
             client = ComfyClient(str(server.make_url("/")))
             await client.start()
@@ -394,6 +433,16 @@ def test_driver_refusals_carry_status_and_cleaned_detail():
                  "node_errors": {str(index): {"errors": [{"type": "required_input_missing",
                                                           "extra_info": {"input_name": "image\n\x1b[2J"}}],
                                               "class_type": "Node"} for index in range(70)}},
+        # As ComfyUI's validate_inputs and validate_prompt write a check that raised.
+        "raised": {"error": {"type": "prompt_outputs_failed_validation"},
+                   "node_errors": {"4": {"class_type": "LoadImage", "errors": [
+                       {"type": "exception_during_inner_validation", "message": "Exception when validating inner node",
+                        "details": "the list is\nempty", "extra_info": {
+                            "input_name": "images", "input_config": ["IMAGE", {}], "exception_message": "the list is\nempty",
+                            "exception_type": "IndexError", "traceback": [private], "linked_node": ["3", 0]}}]},
+                                   "9": {"class_type": "SaveImage", "errors": [
+                       {"type": "exception_during_validation", "message": "Exception when validating node", "details": "y" * 500,
+                        "extra_info": {"exception_type": "ValueError", "traceback": [private]}}]}}},
         "graph": {"error": {"type": "missing_node_type", "message": "Node 'Gone' not found.", "details": "#7",
                             "extra_info": {"node_id": "7", "class_type": "Gone", "node_title": "Gone"}},
                   "node_errors": {}},
@@ -430,10 +479,19 @@ def test_driver_refusals_carry_status_and_cleaned_detail():
             assert "HTTP 400" in str(error) and error.upstream_status == 400
             assert error.upstream_detail == [{"node_id": "3", "class_type": "CheckpointLoaderSimple",
                                               "input_name": "ckpt_name", "type": "value_not_in_list"}]
+            assert "private" not in canonical(error.upstream_detail) and error.upstream_omitted == 0
+            mode["value"] = "raised"
+            error = await refusal("/prompt")
+            assert error.upstream_detail == [
+                {"node_id": "4", "class_type": "LoadImage", "input_name": "images",
+                 "type": "exception_during_inner_validation", "reason": "the list is empty"},
+                {"node_id": "9", "class_type": "SaveImage", "input_name": None,
+                 "type": "exception_during_validation", "reason": "y" * 231 + "... (cut)"}]
             assert "private" not in canonical(error.upstream_detail)
             mode["value"] = "many"
-            rows = (await refusal("/prompt")).upstream_detail
-            assert len(rows) == 64
+            error = await refusal("/prompt")
+            rows = error.upstream_detail
+            assert len(rows) == 64 and error.upstream_omitted == 6
             assert all(row["input_name"] == "image [2J" for row in rows)
             mode["value"] = "graph"
             assert (await refusal("/prompt")).upstream_detail == [
@@ -454,7 +512,7 @@ def test_driver_refusals_carry_status_and_cleaned_detail():
             assert (error.upstream_status, error.upstream_detail) == (404, None)
     asyncio.run(scenario())
     local = StudioError("local", "A companion refusal names no driver status.")
-    assert (local.upstream_status, local.upstream_detail) == (None, None)
+    assert (local.upstream_status, local.upstream_detail, local.upstream_omitted) == (None, None, 0)
 
 
 def test_unreadable_driver_bodies_are_unknown_responses(monkeypatch):
@@ -511,7 +569,7 @@ def test_object_info_has_its_own_published_budget():
 
 
 def test_maintenance_routes_wait_past_the_driver_deadline_and_reads_do_not():
-    """Review F4: each route's bound, read from the request the client actually makes."""
+    """Each route's bound, read from the request the client actually makes."""
     from dgx_monarch.nodes import consent_routes, routes
     from dgx_monarch.studio import comfy
 
@@ -536,9 +594,9 @@ def test_maintenance_routes_wait_past_the_driver_deadline_and_reads_do_not():
 
     seen = asyncio.run(scenario())
     long = routes._RECYCLE_TIMEOUT_S + comfy.MAINTENANCE_MARGIN_S
-    assert seen == {("POST", "/dgxm/recycle"): long, ("POST", "/dgxm/consent"): long,
-                    ("GET", "/dgxm/consents"): 20.0, ("GET", "/queue"): 20.0,
-                    ("POST", "/prompt"): 20.0, ("POST", "/free"): 20.0}
+    assert seen == {("POST", "/api/dgxm/recycle"): long, ("POST", "/api/dgxm/consent"): long,
+                    ("GET", "/api/dgxm/consents"): 20.0, ("GET", "/api/queue"): 20.0,
+                    ("POST", "/api/prompt"): 20.0, ("POST", "/api/free"): 20.0}
     # One deadline for the reset and for a clear-and-retry accept, read from the same value.
     assert comfy.RECYCLE_HTTP_DEADLINE_S == routes._RECYCLE_TIMEOUT_S
     assert comfy.MAINTENANCE_MARGIN_S >= 10.0

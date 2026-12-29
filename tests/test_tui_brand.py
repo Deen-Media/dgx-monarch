@@ -140,6 +140,18 @@ def test_the_header_measures_with_one_console_for_every_frame(monkeypatch):
     assert first.plain == second.plain
 
 
+def test_the_status_beside_the_butterfly_keeps_its_own_colors():
+    from rich.text import Text
+
+    from dgx_monarch.tui import brand
+
+    status = Text("driver ").append("ready", style="bold green").append(" gate ").append("stale", style="yellow")
+    header = brand.header_layout(status, width=120, frame=8, animate=False, paused=False, replay=False,
+                                 active=False, mono=False, unicode=True)
+    styled = {header.plain[span.start:span.end]: str(span.style) for span in header.spans}
+    assert styled["ready"] == "bold green" and styled["stale"] == "yellow"
+
+
 def test_butterfly_has_one_center_axis_and_equal_width_rows():
     from rich.cells import cell_len
 

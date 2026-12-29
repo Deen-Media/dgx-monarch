@@ -199,6 +199,7 @@ def test_fsdp_reloads_same_fingerprint_when_checkpoint_inode_changes(
     )
     first_pin = store.current.fsdp_checkpoint_pin
     first_alias = first_pin.loader_path
+    assert os.path.basename(first_alias) == "model.safetensors", "ComfyUI names this path in its load errors"
     assert first_transition == TRANSITION_LOAD
 
     os.replace(replacement, path)

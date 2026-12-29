@@ -494,7 +494,7 @@ def _chosen(fit: Any, checkpoint_path: str, lora_stack: list, resolve_lora_path:
         return replace(taken, fits=True)
     beside = "" if bare_load else f" beside the {_gib(int(fit.resident_bytes))} GiB loaded copy"
     return replace(classic, in_place_note=f"; baking it in place would need {taken.required_gib} GiB{beside}, "
-                   f"and {taken.avail_gib} GiB {reading_words}")
+                   f"and {_gib(max(int(taken.avail_bytes), 0))} GiB {reading_words}")
 
 
 def probe(lora_stack: list | None, resolve_lora_path: Callable[[str], str], *, held_bytes: int = 0,

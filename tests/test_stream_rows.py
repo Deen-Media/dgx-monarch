@@ -33,6 +33,7 @@ import pytest
 import torch
 
 import test_minimax_h3_image_comfy as hi
+from comfy_version_helpers import H3_IMAGE_RELEASE, fail_if_supported, skip_or_fail
 from dgx_monarch.adapters import base, stream_rows
 from dgx_monarch.adapters.base import InjectionContext
 from pad_rows_comfy_helpers import (
@@ -145,7 +146,7 @@ def _driver_shapes(spec):
     for name in COMFY_CLASS[spec.family]:
         model_class = getattr(supported, name, None)
         if model_class is None:
-            continue
+            fail_if_supported(supported, f"comfy.supported_models.{name}")
         latent_format = model_class.latent_format()
         sampled = tuple(spec.shape)
         if latent_format.latent_dimensions == 2 and len(sampled) == 5:
@@ -153,8 +154,7 @@ def _driver_shapes(spec):
                 continue
             sampled = sampled[:2] + sampled[3:]
         shapes.append(fixed_latent_shape(torch.ones(sampled), latent_format))
-    if not shapes:
-        pytest.skip(f"this ComfyUI has none of {COMFY_CLASS[spec.family]}")
+    assert shapes, f"no class of {COMFY_CLASS[spec.family]} samples the shape {tuple(spec.shape)}"
     return shapes
 
 
@@ -252,12 +252,13 @@ def _flux_spec(comfy, family, hw, text_rows, refs=(), mask=False):
 FLUX_CASES = {
     "flux": [((6, 6), 5, ()), ((6, 8), 6, ()), ((4, 6), 7, ()), ((6, 6), 3, ()),
              ((8, 8), 8, ()), ((6, 6), 7, ((2, 2),)), ((4, 4), 2, ((2, 4), (2, 2))),
+             ((6, 6), 6, ()),  # the joint stream three past a multiple of four
              ((5, 7), 6, ())],  # odd latent sides: stock pads them to the patch
     # Flux 2's text is 512 rows up to 512 (extra_conds), so its text residues sit above.
     "flux2": [((3, 3), 7, ()), ((3, 4), 513, ()), ((2, 3), 514, ()), ((3, 5), 515, ()),
               ((1, 3), 7, ()), ((4, 4), 516, ()), ((3, 3), 515, ((1, 2),))],
     "longcat": [((6, 6), 5, ()), ((6, 8), 6, ()), ((4, 6), 3, ()), ((8, 8), 4, ()),
-                ((6, 10), 7, ()), ((5, 7), 5, ())],
+                ((6, 6), 6, ()), ((6, 10), 7, ()), ((5, 7), 5, ())],
 }
 # The same families with the keep-mask of ones an encoder ships for one prompt.
 FLUX_MASK_CASES = [("flux", ((6, 6), 7, ())), ("flux2", ((3, 3), 515, ())),
@@ -358,7 +359,7 @@ def test_qwen_image(monkeypatch, recorded, hw, text_rows, refs):
 @pytest.mark.parametrize("variant,text_rows,latent", [
     ("1.5", 5, (3, 6, 6)), ("1.5", 6, (1, 6, 10)), ("1.5", 7, (3, 6, 10)), ("1.5", 3, (2, 4, 4)),
     ("1.5", 8, (4, 8, 8)), ("1.0", 5, (2, 6, 10)), ("1.0", 6, (1, 6, 10)), ("1.0", 4, (3, 6, 6)),
-    ("1.5", 5, (3, 5, 7))])
+    ("1.5", 6, (1, 6, 6)), ("1.5", 5, (3, 5, 7))])
 def test_cogvideo(monkeypatch, recorded, variant, text_rows, latent):
     import test_cogvideo_pad_exclusion as cv
     from dgx_monarch.adapters.cogvideo import CogVideoXAdapter
@@ -585,7 +586,8 @@ def test_ernie(monkeypatch, recorded, grid, text_rows):
 @pytest.mark.parametrize("grid,refs,text_rows", [((4, 4), (), 81), ((5, 5), (), 80),
                                                  ((3, 3), (), 82), ((1, 1), (), 83),
                                                  ((4, 4), ((5, 6),), 8), ((3, 4), ((3, 3), (2, 4)), 6),
-                                                 ((2, 2), (), 3), ((2, 3), (), 81), ((3, 5), (), 80)])
+                                                 ((2, 2), (), 3), ((2, 3), (), 81), ((3, 5), (), 80),
+                                                 ((4, 4), (), 8)])  # no stream pads
 def test_flux3(monkeypatch, recorded, grid, refs, text_rows):
     import test_flux3_comfy_exactness as f3
     from dgx_monarch.adapters.flux3 import Flux3Adapter
@@ -634,7 +636,7 @@ def test_minimax_h3_image(monkeypatch, recorded, lat, text_rows):
     with real_comfy("stream-rows-h3i", "comfy.ldm.minimax.model", "comfy.ldm.minimax.vae",
                     "comfy.model_base") as (ops, h3, vae, model_base):
         if not hasattr(h3, "MiniMaxH3ImageModel"):
-            pytest.skip("this ComfyUI predates MiniMax-H3-Image")
+            skip_or_fail(h3, "comfy.ldm.minimax.model.MiniMaxH3ImageModel", H3_IMAGE_RELEASE)
         comfy = SimpleNamespace(h3=h3, model_base=model_base, ops=ops, vae=vae)
         x, context = hi._inputs(lat, text=text_rows)
         run = {"sigma": 0.5, "table": hi.TABLES[sorted(hi.TABLES)[0]], "refs": [], "lat": lat}

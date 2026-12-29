@@ -64,6 +64,18 @@ def test_the_probe_lists_each_loop_child_with_its_marker_and_boot(tmp_path):
         "100/777:150/boot-abc", "101/none/none", "102/unread/unread", "105/777:150/boot-abc"]
 
 
+def test_a_process_name_cut_inside_a_character_does_not_end_the_probe(tmp_path):
+    """The kernel keeps 15 bytes of a name, so any process of the user can carry half a character."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=100)
+    make_proc(root, 100, ppid=300, driver="777:150", env=(*OWNED_ENV, "DGXM_DRIVER_BOOT=boot-abc"))
+    make_proc(root, 500, argv=("/usr/bin/player",), env=SPAWNER_ENV, starttime=300)
+    stat = root / "500" / "stat"
+    cut = "\u97f3\u697d\u518d\u751f\u6a5f".encode()[:14]
+    stat.write_bytes(stat.read_bytes().replace(b"(", b"(" + cut, 1))
+    assert _probe(str(root)) == f"{PREFIX}boot=boot-abc 100/777:150/boot-abc"
+
+
 def test_a_probe_that_cannot_list_says_unread(tmp_path):
     assert _probe(str(tmp_path / "missing")) == PREFIX + "unread"
 
@@ -182,7 +194,7 @@ def test_doctor_runs_the_probe_on_each_host_and_prints_its_stray(cluster_rig, ca
     # The snippet rides in the heredoc the host runs, and the whole program compiles.
     program = script.split("<<'EOF'\n", 1)[1].rsplit("\nEOF", 1)[0]
     assert "_stray_children()" in program
-    compile(program, "<doctor-host-probe>", "exec")
+    compile(program, "<doctor-host-probe>", "exec", dont_inherit=True)
 
 
 def test_a_host_whose_check_failed_gets_no_stray_row(cluster_rig, capsys):

@@ -16,6 +16,7 @@ _CHECKS = {
     "torch version match": "torch_version_match",
     "xfuser": "xfuser_build",
     "xfuser build match": "xfuser_build_match",
+    "yunchang": "yunchang_load",
     "actor NCCL backend": "actor_nccl_backend",
     "NCCL_PROTO": "nccl_protocol",
     "NCCL library": "nccl_library",
@@ -47,6 +48,7 @@ _HOST_CHECKS = {
     "worker release version": "worker_release_version",
     "INT8 GEMM": "worker_int8_gemm",
     "xfuser": "worker_xfuser",
+    "yunchang": "worker_yunchang_load",
 }
 _UNAVAILABLE = "doctor diagnostics: unavailable"
 

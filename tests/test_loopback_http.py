@@ -80,9 +80,9 @@ def test_the_servers_own_error_status_still_raises(proxied):
 
 
 def test_dgxm_top_reads_the_driver_past_the_proxy(proxied):
-    with _server(200, b'{"comfy": "sample"}') as (address, _asked):
+    with _server(200, b'{"comfy": "sample"}') as (address, asked):
         assert Poller(driver=address, loops=())._driver_telemetry() == {"comfy": "sample"}
-    assert proxied == []
+    assert proxied == [] and asked == ["/api/dgxm/telemetry"]
 
 
 _INIT = {"DGXMonarchInit": {"name": "DGXMonarchInit", "category": "DGX Monarch", "output": ["DGXM_MESH"]}}
@@ -112,10 +112,14 @@ def _gate(address, _monkeypatch, capsys):
     ({}, _gate),
 ], ids=["pack check", "live workers", "mesh row", "decode row", "driver rules", "memory row", "frontend row", "gate"])
 def test_the_commands_read_comfyui_past_the_proxy(proxied, monkeypatch, capsys, answer, read):
-    """The proxy answers 403 for every address, a running driver's included."""
+    """The proxy answers 403 for every address, a running driver's included.
+
+    Each read asks for the route under /api: ComfyUI 0.50.0 logs the address without it as deprecated.
+    """
     with _server(200, json.dumps(answer).encode()) as (address, asked):
         assert read(address, monkeypatch, capsys)
         assert asked and proxied == []
+        assert [path for path in asked if not path.startswith("/api/")] == []
 
 
 def test_a_stopped_comfyui_behind_a_proxy_is_a_definite_no(proxied):

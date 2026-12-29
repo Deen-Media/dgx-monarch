@@ -368,8 +368,8 @@ def test_neither_prepare_evicts_the_other_checkpoint(monkeypatch):
     assert guider.outer_sample() == "sampled"
     assert residency.loads == [("uncond", "cond"), ("cond", "uncond")]
     assert residency.evicted == [], (
-        "a prepare unloaded the other checkpoint: that is the 74.0 s of a "
-        "108.5 s warm Ideogram4 render issue #314 removes")
+        "a prepare unloaded the other checkpoint, which took 74.0 s of a 108.5 s "
+        "warm Ideogram4 render; look at actor/dual_model_guider.py")
     assert _no_key_pair_coexists(witness)
 
 

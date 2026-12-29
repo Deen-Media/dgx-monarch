@@ -31,8 +31,8 @@ request carried are not changed, and nothing the Worker sends back holds it.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, TypeVar
+from collections.abc import Callable, Iterable
+from typing import Any, NoReturn, TypeVar
 
 import torch
 
@@ -151,6 +151,26 @@ def _refuse(family: str, detail: str) -> None:
     ))
 
 
+def one_length(lengths: Iterable[int | None]) -> bool:
+    """Whether one cut fits a rank's whole call: every row has the same length before the pad."""
+    return len(set(lengths)) < 2
+
+
+def refuse_two_lengths(family: str) -> NoReturn:
+    """Refuse a call that would join prompts of different lengths on one cfg rank, for a
+    family whose forward cuts one length off each call (``cfg_pad_cuts_one_length``)."""
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"{family}: one cfg rank's batch holds more than one real text length after the "
+        "trailing pad is removed, and this family's forward cuts one length off a call, so no "
+        "cut gives every row the text that one GPU runs. A list of prompts, as Conditioning "
+        "Combine makes it, does this where its two sides do not hold the same text lengths. "
+        "Give the negative an entry of the same length for each prompt, as a Conditioning "
+        "Zero Out copy has, or use a ulysses topology or topology 'single' (mode=local with "
+        "gpus_per_host=1).",
+    ))
+
+
 def trim(context: torch.Tensor, rows: torch.Tensor | None, family: str
          ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Cut the Worker's pad rows off ``context`` by count.
@@ -158,7 +178,9 @@ def trim(context: torch.Tensor, rows: torch.Tensor | None, family: str
     Returns the context cut to the longest real count in the call, and the
     per-row real counts when the call is ragged (a shorter entry keeps pad rows
     inside the cut), else None. ``rows`` None means the call was not padded:
-    the context comes back as it was. The cut is a contiguous copy: stock's
+    the context comes back as it was. A count of zero is an entry of no text
+    rows, which Lens's encoder gives for an empty prompt. The cut is a
+    contiguous copy: stock's
     own call holds a contiguous text tensor, and a GEMM over a strided view of
     several rows rounds apart from one over the same values laid out densely.
     """
@@ -169,7 +191,7 @@ def trim(context: torch.Tensor, rows: torch.Tensor | None, family: str
         _refuse(family, f"{counts.numel()} counts for {context.shape[0]} batch rows")
     host = counts.tolist()
     longest = max(host)
-    if min(host) < 1 or longest > context.shape[1]:
+    if min(host) < 0 or longest > context.shape[1]:
         _refuse(family, f"counts {host} for {context.shape[1]} text rows")
     if longest < context.shape[1]:
         context = context[:, :longest].contiguous()

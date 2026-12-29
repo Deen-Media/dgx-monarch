@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.studio.contracts import StudioError
 from dgx_monarch.studio.driver_service import _MARKERS, _PROPERTIES, DriverService
 from dgx_monarch.studio.operations import Operations
@@ -67,6 +68,14 @@ def test_the_stand_in_prints_what_systemctl_printed(name):
     assert show_text(fields) == recorded
     absent = {"stopped": 7, "running": 7, "failed": 7, "stop_helper": 6, "not_found": 8}[name]
     assert set(PRINT_ORDER) - set(fields) <= set(ENTRY_LISTS) and len(PRINT_ORDER) - len(fields) == absent
+
+
+@pytest.mark.parametrize("mark", ["\u0085", "\u2028", "\u2029"])
+def test_a_line_mark_that_systemd_does_not_know_cuts_no_property(driver, monkeypatch, mark):
+    service, fields, _unit, _source_root = driver
+    fields["FragmentPath"] = f"/units/a{mark}b.service"
+    answer_systemctl(monkeypatch, fields, denied)
+    assert service._show()["FragmentPath"] == fields["FragmentPath"]
 
 
 @pytest.mark.parametrize("name", sorted(RECORDED))
@@ -330,8 +339,8 @@ def test_an_action_the_reviewed_state_does_not_allow_is_refused_unsent(driver, m
 
 
 FAILED_REASON = ("systemd shows the driver unit comfyui.service as failed. Read the cause with journalctl --user -u "
-                 "comfyui.service -n 50, run systemctl --user reset-failed comfyui.service, then review again or "
-                 "start it with systemctl --user start comfyui.service.")
+                 "comfyui.service -n 50, run systemctl --user reset-failed comfyui.service, then start it with "
+                 "systemctl --user start comfyui.service or review again.")
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart"])
@@ -432,11 +441,29 @@ def test_stop_verifies_stopped_state(driver, monkeypatch):
     assert receipt["observed_identity"]["process"] is None
 
 
-def test_running_process_must_match_command_and_owner_cgroup(driver, monkeypatch):
+def test_a_unit_whose_main_process_is_gone_or_another_command_is_refused(driver):
     service, fields, _, _ = driver
     fields.update(ActiveState="active", SubState="running", MainPID="999999999", ControlGroup="/fake")
-    with pytest.raises(StudioError, match="process identity"):
+    with pytest.raises(StudioError, match="process identity is unavailable"):
         service.inspect()
+    fields["MainPID"] = str(os.getpid())  # a process that runs, but not the unit's command
+    with pytest.raises(StudioError, match="does not match the reviewed ComfyUI command"):
+        service.inspect()
+
+
+def test_running_process_must_match_owner_command_and_cgroup(driver):
+    """Read from a process that exists, this one: taken as it is, refused with any one part wrong."""
+    service, _, _, _ = driver
+    pid, own = os.getpid(), Path("/proc/self")
+    argv = own.joinpath("cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
+    cgroup = own.joinpath("cgroup").read_text().splitlines()[0].split(":", 2)[-1]
+    assert service._process(pid, argv, cgroup)["pid"] == pid
+    for wrong in (([*argv, "--extra"], cgroup), (argv, cgroup + "-other"), (argv, "")):
+        with pytest.raises(StudioError, match="does not match the reviewed ComfyUI command and service cgroup"):
+            service._process(pid, *wrong)
+    service.uid += 1
+    with pytest.raises(StudioError, match="belongs to another owner"):
+        service._process(pid, argv, cgroup)
 
 
 @pytest.mark.parametrize("edited", [False, True])
@@ -557,21 +584,18 @@ def test_listen_change_after_review_invalidates_the_driver_review(driver, monkey
 def test_group_write_counts_only_when_the_group_holds_another_user(driver, monkeypatch):
     import pwd
 
-    from dgx_monarch.studio import driver_service
 
     service, _, unit, source_root = driver
     service.origin = "http://127.0.0.1:8188"
     for path in (unit, *(source_root / name for name in _MARKERS)):
         path.chmod(0o664)  # A umask 002 install with a group of just the owner.
-    owner = pwd.getpwuid(os.getuid()).pw_name
-    group_id = unit.stat().st_gid
-    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group_id)])
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[]))
+    group_id, owner = unit.stat().st_gid, pwd.getpwuid(os.getuid()).pw_name
+    only_group(monkeypatch, group_id, name=owner)
     assert service.inspect()["config"]["unit_files"][0]["mode"] & 0o020
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, "another-user"]))
+    only_group(monkeypatch, group_id, "another-user", name=owner)
     with pytest.raises(StudioError, match="owner-controlled"):
         service.inspect()
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: (_ for _ in ()).throw(KeyError(gid)))
+    monkeypatch.setattr("grp.getgrgid", lambda gid: (_ for _ in ()).throw(KeyError(gid)))
     with pytest.raises(StudioError, match="owner-controlled"):
         service.inspect()
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import sys
+import types
 
 import pytest
 import torch
@@ -47,9 +48,13 @@ class _Binds:
 
 
 class _LooksCompiled(_Object):
-    """Named like the type of comfy-kitchen's compiled functions, with a call written in Python."""
+    """Named like the type of comfy-kitchen's compiled functions, with a call written in Python.
 
-    __module__ = "torch"
+    Each object says that it is torch's, as a compiled function of torch would."""
+
+    def __init__(self, fn):
+        super().__init__(fn)
+        self.__module__ = "torch"
 
 
 _LooksCompiled.__qualname__ = "nb_func"
@@ -105,7 +110,8 @@ def test_no_form_of_a_foreign_function_passes_for_the_librarys(comfy, place, mon
 
 @pytest.mark.parametrize("case", FAMILIES)
 def test_every_family_notices_code_below_its_layers(comfy, case, monkeypatch):
-    """Each place here is one that the family's own code never names."""
+    """No family's own code names a module's call or a tensor's operator. Three name silu
+    themselves (hunyuan_video, hunyuan_video15, minimax_h3); in the others a layer calls it."""
     vae = _vae(comfy, case)
     stock = census(vae)
     for owner, name in ((torch.nn.functional, "silu"), (torch.nn.Module, "_call_impl"), (torch.Tensor, "__add__")):
@@ -233,9 +239,16 @@ def test_the_versions_comfy_kitchen_picks_among_are_checked_too(comfy, monkeypat
     """LTX's neighborhood attention reaches them through an operator and a table of backends."""
     vae = _vae(comfy, "ltx_na")
     stock = census(vae)
-    backends = sys.modules["comfy_kitchen.registry"].registry._backends
-    held = [backend for backend in backends.values() if "na3d" in vars(backend)]
+    registry = sys.modules["comfy_kitchen.registry"].registry
+    held = [backend for name, backend in registry._backends.items()
+            if registry.is_available(name) and "na3d" in vars(backend)]
     assert held
+    # A backend that is switched off answers no call: ComfyUI does that to triton on a machine with a GPU.
+    off = types.ModuleType("comfy_kitchen.backends.off")
+    off.na3d = _pack(SCALED, stock=held[0].na3d).scaled
+    monkeypatch.setitem(registry._backends, "off", off)
+    monkeypatch.setattr(registry, "_disabled", registry._disabled | {"off"})
+    assert census(vae) == stock
     for backend in held:
         with monkeypatch.context() as patch:
             patch.setattr(backend, "na3d", _pack(SCALED, stock=backend.na3d).scaled)

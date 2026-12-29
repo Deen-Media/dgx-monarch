@@ -187,9 +187,13 @@ def test_minimax_h3_image_detection_version_helper_returns_comparable_tuple(tmp_
 
 
 def test_standalone_checkout_resolution_files_satisfy_comfy_leak_guard(tmp_path):
-    """Standalone runs that actively execute checkout resolution must satisfy conftest's comfy_* guard."""
+    """Standalone runs that actively execute checkout resolution must satisfy conftest's comfy_* guard.
+
+    The checkout names a release below the oldest supported one: only there may a missing stock module skip.
+    """
     checkout = _make_comfy_checkout(tmp_path / "minimal_comfy")
     (checkout / "comfy" / "ops.py").write_text("", encoding="utf-8")
+    (checkout / "comfyui_version.py").write_text('__version__ = "0.44.1"\n', encoding="utf-8")
     for idx, (nodeid, expected_outcome, expected_reason) in enumerate((
         (
             "tests/test_comfy_dir_resolution.py::test_accepts_comfy_dir_alone_and_comfyui_dir_alone",

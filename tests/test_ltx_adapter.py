@@ -82,8 +82,7 @@ def test_shard_pe_rotation_matrix_form_shards_dim1(sp):
     sp(2, 1)
     matrix_local, mode = _shard_pe((matrix, True))
     assert mode is True
-    expected, _ = base.shard_seq(matrix, dim=1)
-    assert torch.equal(matrix_local, expected)
+    assert torch.equal(matrix_local, matrix[:, 2:])   # the second rank's half
     assert matrix_local.shape[-2:] == (2, 2)
 
 
@@ -111,9 +110,8 @@ def test_shard_pe_split_layout_shards_sequence_dim(sp):
     sp(2, 1)
     cos_local, sin_local, mode = _shard_pe((cos, sin, "split"))
     assert mode == "split"
-    expected, _ = base.shard_seq(cos, dim=2)
-    assert torch.equal(cos_local, expected)
-    assert torch.equal(sin_local, -expected)
+    assert torch.equal(cos_local, cos[:, :, 2:])
+    assert torch.equal(sin_local, sin[:, :, 2:])
 
 
 def test_shard_pe_interleaved_layout_shards_dim1(sp):
@@ -123,9 +121,8 @@ def test_shard_pe_interleaved_layout_shards_dim1(sp):
     sp(2, 0)
     cos_local, sin_local, mode = _shard_pe((cos, sin, "interleaved"))
     assert mode == "interleaved"
-    expected, _ = base.shard_seq(cos, dim=1)
-    assert torch.equal(cos_local, expected)
-    assert torch.equal(sin_local, -expected)
+    assert torch.equal(cos_local, cos[:, :2])
+    assert torch.equal(sin_local, sin[:, :2])
 
 
 def test_shard_pe_preserves_split_mode_marker(sp):
@@ -745,7 +742,7 @@ def test_a_strength_one_guide_never_reaches_the_bias_path(monkeypatch, sp):
 
     The mask channel stays empty and no bias reaches the block loop, which keeps
     the 2026-08-12 guide legs, rendered at strength 1.0, valid (docs/VALIDATION.md,
-    "Image conditioning: image to video and first and last frame").
+    "LTX 2.5 packed AV").
     """
     _drive_ltxav(monkeypatch, sp, 0, torch.zeros(1, _V_TOKENS, _FEAT),
                  torch.zeros(1, _A_TOKENS, _FEAT), None, guide=None)

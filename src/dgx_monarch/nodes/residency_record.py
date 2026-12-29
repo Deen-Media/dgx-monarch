@@ -7,12 +7,12 @@ checks), the gate's capacity stop and the pre-load relief
 those checks price this box's memory, and each reads the slot its model loads
 into (the conditional one), since a Worker never serves a load from the other.
 Two cluster files keep two fleets attached in one session, each with its own slots, so every
-load, price and unload names its fleet; the drain after a stopped one means the last named.
+load, price, unload and drain names its fleet; a call that names none means the last named.
 
 A slot is written only at a load or dispatch boundary, and nowhere before:
 
-- ``placed``: a load into the slot completed (``loading`` enters before
-  the loader's eager ``call_all``, ``compute_sigmas``, and the no-render load);
+- ``loading``: a load into the slot, from before the loader's eager
+  ``call_all``, ``compute_sigmas`` or the no-render load until it returned;
 - ``dispatched``: a render's sample is dispatched (``render_submit`` records
   the token before ``submit_sample``, Fleet at the first local job of a wave).
   A Fleet wave waits for local coverage before granting credit. A collective
@@ -293,19 +293,10 @@ def loading(slots: Mapping[str, Any], *, provisional: bool = False, fleet: Any =
         settled(token)
 
 
-def placed(slots: Mapping[str, Any]) -> None:
-    """A load of each slot's model completed."""
-    global _UNLOADED
-    with _LOCK:
-        for slot, spec in slots.items():
-            name = None if spec is UNKNOWN else _spec_name(spec)
-            if name is not None:
-                entry = _Slot(HOLDS, frozenset({name}), _options(spec))
-                try:
-                    _SLOTS[slot] = entry
-                finally:
-                    if _SLOTS.get(slot) is entry:
-                        _UNLOADED = False
+def placed(slots: Mapping[str, Any], *, fleet: Any = None) -> None:
+    """A load of each slot's model that started and completed: ``loading`` with nothing between."""
+    with loading(slots, fleet=fleet):
+        pass
 
 
 def note_unloaded(fleet: Any = None) -> tuple | None:

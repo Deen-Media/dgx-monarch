@@ -174,6 +174,7 @@ def test_a_day_is_still_accepted(monkeypatch):
     # One rule for every caller: the port is required, and only an IPv6 literal
     # goes in brackets.
     "127.0.0.1", "localhost", "[1.2.3.4]:8188", "[:]:8188", "[::1]",
+    "[::1%?q]:80", "[::1%a b]:8188", "[::1%x@y]:8188", "[::1%]:8188",
 ])
 @pytest.mark.parametrize("command", [
     ["gate"], ["top"], ["update"], ["update", "--verify"], ["diagnostics", "--output", "capture.json"]])
@@ -189,11 +190,46 @@ def test_an_explicit_host_must_be_host_and_port(monkeypatch, capsys, command, ho
 
 
 @pytest.mark.parametrize("host", [
-    "127.0.0.1:8188", "[::1]:8188", "[::ffff:1.2.3.4]:80", "driver-box.local:8191", "localhost:8188"])
+    "127.0.0.1:8188", "[::1]:8188", "[::ffff:1.2.3.4]:80", "[" + "fe80" + "::1%enp1s0f0.100]:8188", "driver-box.local:8191",
+    "localhost:8188"])
 def test_a_well_formed_host_passes(host):
     from dgx_monarch.cli import comfy_ports
 
     assert comfy_ports.checked_host(host) == host
+
+
+@pytest.mark.parametrize("zone", ["10", "30", "fab0", "be1"])
+def test_a_zone_that_a_request_would_change_is_refused_with_the_form_to_write(zone):
+    """urllib reads the percent sign and two hex digits of a host as one character."""
+    from urllib.request import Request
+
+    from dgx_monarch.cli import comfy_ports
+
+    address = "fe80" + "::1"
+    with pytest.raises(ValueError, match="Write %25 before a zone"):
+        comfy_ports.checked_host(f"[{address}%{zone}]:8188")
+    host = comfy_ports.checked_host(f"[{address}%25{zone}]:8188")
+    assert Request(f"http://{host}/history").host == f"[{address}%{zone}]:8188"
+
+
+@pytest.mark.parametrize("zone", ["25fab0", "2510", "2525", "eth0", "eth0.100"])
+def test_diagnostics_asks_the_zone_that_the_other_commands_ask(monkeypatch, zone):
+    """gate, top and update go through urllib; diagnostics has its own connection and must read %25 alike."""
+    from urllib.request import Request
+
+    from dgx_monarch.cli import comfy_ports, diagnostics_command
+
+    host = comfy_ports.checked_host("[" + "fe80" + f"::1%{zone}]:8188")
+    asked = []
+
+    def lookup(name, port, _deadline):
+        asked.append(f"[{name}]:{port}")
+        raise OSError("no address")
+
+    monkeypatch.setattr(diagnostics_command, "_resolve_addresses", lookup)
+    with pytest.raises(OSError, match="no address"):
+        diagnostics_command.fetch_telemetry(host, 1.0)
+    assert asked == [Request(f"http://{host}/").host]
 
 
 def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_clock(
@@ -211,9 +247,9 @@ def test_the_gate_closes_every_response_and_times_its_wait_on_the_monotonic_cloc
     def urlopen(target, timeout=None):
         nonlocal polls
         url = getattr(target, "full_url", target)
-        if url.endswith("/history?max_items=1"):
+        if url.endswith("/api/history?max_items=200"):
             body = {"p": {"prompt": [0, "p", {}]}}
-        elif url.endswith("/prompt"):
+        elif url.endswith("/api/prompt"):
             body = {"prompt_id": "gate-run"}
         else:
             polls += 1
@@ -402,6 +438,125 @@ def test_legacy_init_asks_again_for_a_host_name_the_loader_refuses(monkeypatch, 
     assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
 
 
+@pytest.mark.parametrize(("where", "named"), [
+    ("found", False), ("found, asked for by name", False), ("another file is found first", True)])
+def test_init_names_the_config_in_its_next_step_only_where_a_plain_command_reads_another(
+        monkeypatch, tmp_path, capsys, where, named):
+    import shlex
+
+    home = tmp_path / "ho me"
+    dest = home / ".config/dgx-monarch/cluster.toml"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+    monkeypatch.delenv("DGXM_CLUSTER_TOML", raising=False)
+    monkeypatch.chdir(tmp_path)
+    home.mkdir(mode=0o700)
+    if where == "another file is found first":
+        (tmp_path / "other.toml").write_text("")
+        monkeypatch.setenv("DGXM_CLUSTER_TOML", str(tmp_path / "other.toml"))
+    _answers(monkeypatch, "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", "n", "n", then=EOFError)
+    assert cli.cmd_init(SimpleNamespace(config=str(dest) if "name" in where else None)) == 0
+    dgxm = shlex.join(["dgxm", "--config", str(dest)]) if named else "dgxm"
+    assert capsys.readouterr().out.splitlines()[-1] == f"next: {dgxm} up && {dgxm} doctor && {dgxm} status"
+
+
+FULL_CONFIG = '''[cluster]
+fabric_profile = "generic-roce"
+client_bind = "192.0.2.1"
+nccl_master_addr = "192.0.2.2"
+transport_security = "trusted_fabric"
+
+[[hosts]]
+name = "old-worker"
+address = "tcp://192.0.2.2:26600"
+gpus = 1
+
+[worker_args]
+reserve_vram_gb = 2.5
+
+[fabric.lab-roce]
+NCCL_IB_HCA = "mlx5_0"
+
+[monarch.rdma]
+allow_tcp_fallback = false
+
+[studio]
+port = 8190
+'''
+
+
+def _init_over(monkeypatch, dest, *answers):
+    monkeypatch.setattr("builtins.input", lambda _prompt="", given=iter([
+        "worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", *answers]): next(given))
+    return cli.cmd_init(SimpleNamespace(config=str(dest)))
+
+
+def test_init_over_a_full_config_shows_the_difference_and_keeps_the_tables_it_does_not_ask_about(
+        monkeypatch, tmp_path, capsys):
+    import tomllib
+
+    dest = tmp_path / "cluster.toml"
+    dest.write_text(FULL_CONFIG)
+    dest.chmod(0o600)
+    assert _init_over(monkeypatch, dest, "n") == 1
+    said = capsys.readouterr().out
+    assert dest.read_text() == FULL_CONFIG and [path.name for path in tmp_path.iterdir()] == ["cluster.toml"]
+    assert '-name = "old-worker"' in said and '+name = "worker"' in said
+    assert "Kept from the file that is there now: [worker_args], [fabric.lab-roce], [monarch.rdma], [studio]." in said
+    assert "Goes" not in said
+
+    assert _init_over(monkeypatch, dest, "y", "n", "n") == 0
+    old, new = tomllib.loads(FULL_CONFIG), tomllib.loads(dest.read_text())
+    assert [host["name"] for host in new["hosts"]] == ["worker"]
+    assert {name: new[name] for name in ("worker_args", "fabric", "monarch", "studio")} == {
+        name: old[name] for name in ("worker_args", "fabric", "monarch", "studio")}
+    kept, = (path for path in tmp_path.iterdir() if path != dest and "backup" in path.name)
+    assert kept.read_text() == FULL_CONFIG and kept.stat().st_mode & 0o777 == 0o600
+    assert f"wrote {dest}; the earlier file is kept as {kept}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("earlier", "said"), [
+    (FULL_CONFIG.replace("8190", '"8190"'), "Goes, because it would not load in the new file: [studio]."),
+    (FULL_CONFIG + "\n[colours]\nred = 1\n", "Goes, because it would not load in the new file: [colours]."),
+    ("[cluster\n", "is not valid TOML, so none of its tables can be kept"),
+    ("# \udcff\n", "is not valid TOML, so none of its tables can be kept"),
+    (FULL_CONFIG + '\n[monarch.rdma.host_targets]\nold-worker = "nic:mlx5_0"\n',
+     "Goes, because it would not load in the new file: [monarch], [monarch.rdma.host_targets]."),
+    (FULL_CONFIG.rstrip("\n"), "\n\\ No newline at end of file\n"),
+], ids=["a bad value", "an unknown table", "not TOML", "not UTF-8", "a target of a host that is gone", "no last newline"])
+def test_init_names_each_table_that_goes_before_it_asks(monkeypatch, tmp_path, capsys, earlier, said):
+    from dgx_monarch.config import load_cluster_config
+
+    dest = tmp_path / "cluster.toml"
+    dest.write_bytes(earlier.encode("utf-8", "surrogateescape"))
+    dest.chmod(0o600)
+    assert _init_over(monkeypatch, dest, "y", "n", "n") == 0
+    assert said in capsys.readouterr().out
+    assert [host.name for host in load_cluster_config(dest).hosts] == ["worker"]
+    kept, = (path for path in tmp_path.iterdir() if path != dest and "backup" in path.name)
+    assert kept.read_bytes() == earlier.encode("utf-8", "surrogateescape")
+
+
+def test_init_says_why_it_does_not_read_the_file_that_is_there(monkeypatch, tmp_path, capsys):
+    dest = tmp_path / "cluster.toml"
+    (tmp_path / "elsewhere.toml").write_text(FULL_CONFIG)
+    dest.symlink_to("elsewhere.toml")
+    assert _init_over(monkeypatch, dest) == 1
+    asked = []
+    answers = iter(["worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric", "n"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": (asked.append(prompt), next(answers))[1])
+    said = capsys.readouterr().out
+    assert "aborted: the existing cluster config must be a regular file, not a symlink" in said
+    last = said.splitlines()[-1]
+    assert last.endswith("not a symlink; put the file itself there, then run dgxm init again, "
+                         "or run `dgxm --config PATH init` with its real path") and str(tmp_path) not in last
+
+    given = last.split("`")[1].split()[1:]  # the command of the remedy goes through the real parser and finds the file
+    config = str(tmp_path / "elsewhere.toml")
+    assert main([config if word == "PATH" else word for word in given]) == 1
+    assert f"{config} exists. Overwrite? [y/N] " in asked
+
+
 @pytest.mark.parametrize("way", ["up", "install"])
 @pytest.mark.parametrize("started", [False, None, True, "not asked"])
 @pytest.mark.parametrize("earlier", [False, True])
@@ -429,11 +584,13 @@ def test_legacy_init_ends_with_the_next_step_that_fits(monkeypatch, tmp_path, ca
     last = capsys.readouterr().out.splitlines()[-1]
     first = f"{OTHERS_FIRST}, then " if earlier else ""
     active = "worker services already run" if way == "up" else "systemd worker units are already active"
+    # The file stands where no search finds it, so a plain `dgxm` would read another cluster's config or none.
+    dgxm = f"dgxm --config {dest}"
     assert last == {
-        False: f"worker setup failed; fix the error above, then {first}run `dgxm install-service` or `dgxm up`",
-        None: "the worker start is not confirmed and may still finish; read `dgxm status` before you start it again",
-        "not asked": f"next: {first}dgxm up && dgxm doctor && dgxm status",
-        True: f"next: dgxm doctor && dgxm status (the {active})",
+        False: f"worker setup failed; fix the error above, then {first}run `{dgxm} install-service` or `{dgxm} up`",
+        None: f"the worker start is not confirmed and may still finish; read `{dgxm} status` before you start it again",
+        "not asked": f"next: {first}{dgxm} up && {dgxm} doctor && {dgxm} status",
+        True: f"next: {dgxm} doctor && {dgxm} status (the {active})",
     }[started]
     # Either yes starts a loop that already runs again, whichever config it came from.
     questions = [prompt for prompt in asked if "now" in prompt]
@@ -502,6 +659,20 @@ def test_legacy_init_refuses_a_contended_config_destination(monkeypatch, tmp_pat
     with SetupConfigLock(dest):
         assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 1
 
+    assert not dest.exists()
+
+
+def test_init_names_the_folder_that_keeps_it_from_taking_the_config_lock(monkeypatch, tmp_path, capsys):
+    """It said that another config operation was active, which no wait would end."""
+    answers = iter(["worker", "192.0.2.2", "1", "", "", "", "", "", "trusted_fabric"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    shared = tmp_path / ".local"
+    shared.mkdir()
+    shared.chmod(0o775)
+    dest = tmp_path / "cluster.toml"
+    assert cli.cmd_init(SimpleNamespace(config=str(dest))) == 1
+    assert f"{shared} (mode 0775) can be written by its group or others; run chmod go-w {shared}" in capsys.readouterr().out
     assert not dest.exists()
 
 
@@ -676,6 +847,27 @@ def test_a_worker_command_exits_75_when_its_outcome_is_unknown(monkeypatch, comm
     assert getattr(cli, f"cmd_{command}")(SimpleNamespace(no_sync=True)) == code
 
 
+@pytest.mark.parametrize("said", [True, False], ids=["update-said-its-end", "nothing-said"])
+def test_an_interrupted_update_that_said_its_own_end_gets_no_vaguer_line_below_it(monkeypatch, capsys, said):
+    from dgx_monarch.cli.update_cancellation import mark_end_said
+
+    interrupt = KeyboardInterrupt()
+    if said:
+        mark_end_said(interrupt)
+
+    def update(_args):
+        print("receipt: /its/path", file=sys.stderr)
+        raise interrupt
+
+    monkeypatch.setattr(cli, "cmd_update", update)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    with pytest.raises(KeyboardInterrupt) as raised:
+        cli.main(["update", "--verify"])
+    assert raised.value is interrupt
+    below = capsys.readouterr().err.removeprefix("receipt: /its/path\n")
+    assert below == "" if said else below.startswith("\ninterrupted before it finished; ")
+
+
 def test_ctrl_c_ends_a_command_with_one_line_and_by_the_signal_itself():
     """A command cut short may have left its last step half done: say where to look, and print no stack.
 
@@ -691,7 +883,9 @@ def test_ctrl_c_ends_a_command_with_one_line_and_by_the_signal_itself():
         "    print('stopping one', end='')\n"
         "    os.kill(os.getpid(), signal.SIGINT)\n"
         "cli.cmd_restart = restart\n"
-        "raise SystemExit(cli.main(['restart']))\n")], capture_output=True, text=True, timeout=60)
+        "raise SystemExit(cli.main(['restart']))\n")], capture_output=True, text=True, timeout=60,
+        # A suite in the background of a script hands an ignored Ctrl+C on.
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     assert child.returncode == -signal.SIGINT and exit_state(child.returncode) == "unknown"
     assert child.stdout == "stopping one"
     assert child.stderr == ("\ninterrupted before it finished; if it was changing something, its last step may be "
@@ -783,7 +977,7 @@ def _slow_driver(where: str, pieces: int):
             self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"prompt_id": "gate-run"}')
 
         def do_GET(self):
-            if self.path.startswith("/history?"):
+            if self.path.startswith("/api/history?"):
                 self.wfile.write(b'HTTP/1.0 200 OK\r\n\r\n{"p": {}}')
                 return
             self.wfile.write(b"HTTP/1.0 200 OK\r\nX-Slow: ")

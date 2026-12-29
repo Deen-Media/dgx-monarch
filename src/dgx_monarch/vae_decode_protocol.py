@@ -7,7 +7,7 @@ from typing import Any
 
 from .vae_decode_env import COMPARED, Decline, backend_flags, known_revision
 
-SCHEMA = 3
+SCHEMA = 4
 
 
 def address(handle: Any, slot: int, context: object) -> dict[str, Any]:
@@ -25,6 +25,33 @@ def address(handle: Any, slot: int, context: object) -> dict[str, Any]:
 
 def _hex(value: Any, length: int) -> bool:
     return type(value) is str and len(value) == length and re.fullmatch("[a-f0-9]+", value) is not None
+
+
+def unit_price(vae: Any, shape: Any) -> int:
+    """The bytes one call of the decoder takes for a latent of ``shape``, by ComfyUI's own price. Both sides ask here.
+
+    ComfyUI prices one latent of a batch, for every VAE it has, and shares the free memory out by that number
+    (``VAE.decode``). A unit goes through the decoder whole: a tile holds one latent, a MiniMax H3 chunk the batch.
+    A price that grows with the batch by itself is not taken twice.
+    """
+    shape = tuple(int(size) for size in shape)
+    whole = int(vae.memory_used_decode(shape, vae.vae_dtype))
+    if shape[0] <= 1:
+        return whole
+    return max(whole, shape[0] * int(vae.memory_used_decode((1, *shape[1:]), vae.vae_dtype)))
+
+
+def with_input(request: dict[str, Any], latent: Any) -> dict[str, Any]:
+    """Put a unit's latent into its request, and the memory order it has here (vae_decode_plan.in_its_order)."""
+    request["input"] = latent
+    request["strides"] = [int(step) for step in latent.stride()]
+    return request
+
+
+def require_order(request: dict[str, Any]) -> None:
+    """Refuse a latent that did not arrive in the memory order it was sent in: a decoder may round by that order."""
+    if request.get("strides") != list(request["input"].stride()):
+        raise Decline("the unit's latent did not arrive in the memory order it has on the driver")
 
 
 def require_envelope(request: dict[str, Any]) -> None:

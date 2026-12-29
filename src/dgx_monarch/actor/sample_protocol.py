@@ -11,7 +11,7 @@ import time
 from types import ModuleType
 from typing import Any
 
-from .. import adoption_evidence
+from .. import adoption_evidence, render_models
 from ..model_sampling import normalize_model_sampling
 from . import (
     cancel_agreement,
@@ -19,6 +19,7 @@ from . import (
     dm_cfg2_residency,
     dual_bake_use,
     dual_model_cfg,
+    effective_sampling,
     guidance_render,
     latent_outputs,
     model_sampling_render,
@@ -76,8 +77,8 @@ def _dual_model_cfg2_topology(worker) -> bool:
             and not bool(topo.get("fsdp")))
 
 
-def _post_load_readiness(worker) -> ModuleType | None:
-    """The module carrying this topology's post-load readiness exchange, or None.
+def _post_load_readiness(worker, request: dict) -> ModuleType | None:
+    """The module carrying this render's post-load readiness exchange, or None.
 
     Both candidates expose ``ready_or_raise()`` and ``not_ready(exc)``. The
     module is returned, not its two functions, so tests can swap the exchange at
@@ -86,10 +87,11 @@ def _post_load_readiness(worker) -> ModuleType | None:
 
     Raise-free and rank-identical, so every rank of a fleet takes the exchange
     or none does. dm-cfg2 is asked first and keeps its own refusal, whose text
-    names the two-checkpoint split only that topology has; every other
-    multi-rank, non-FSDP topology takes the generic one.
+    names the two-checkpoint split; cfg2 with one checkpoint, which every rank
+    holds whole, and every other multi-rank, non-FSDP render takes the generic
+    one. Both modules issue the same exchange.
     """
-    if _dual_model_cfg2_topology(worker):
+    if _dual_model_cfg2_topology(worker) and request.get("uncond_model"):
         return dm_cfg2_residency
     if rank_readiness.whole_model_topology(worker):
         return rank_readiness
@@ -220,7 +222,7 @@ def run_sample(
     # the first collective until the group timeout; under FSDP it votes in the
     # guard's exchange. A cancel never crosses the not-ready flag (the peer would
     # refuse): it crosses its own CANCELLED, which the peer reads as its cancel.
-    readiness = _post_load_readiness(worker)
+    readiness = _post_load_readiness(worker, request)
     from .. import accuracy_waiver, attention_pins, custom_guidance
     from ..adapters import quant_activation_scale
     pins = None
@@ -240,7 +242,7 @@ def run_sample(
         context_windows_render.assert_sequential_supported(request)
         raise_if_sample_cancelled(cancel_event)
         custom_guidance.check_dual_schedule(request, int((getattr(worker, "topology", {}) or {}).get("cfg", 1)))
-        with dual_bake_use.sample(worker, request, expected_artifacts, cancel_event=cancel_event, dispatch=True) as use:
+        with dual_bake_use.sample(worker, request, expected_artifacts, cancel_event=cancel_event) as use:
             if request.get("sage_kernel"):
                 # Resolve the per-render kernel (sage or sol; the request field is
                 # named sage_kernel for wire compatibility) before a fresh model
@@ -308,7 +310,7 @@ def run_sample(
                 if loaded is not None:
                     quant_activation_scale.assert_shard_quant_scale_covered(
                         loaded.model.diffusion_model)
-        # Class K: each slot's block pins require a waiver bound to that slot's identity.
+        # Class K: the block pins of each model that runs require a waiver bound to that slot's identity.
         world_size = int(getattr(worker, "world", 0) or 0)
         alone = world_size < 2
         resident = getattr(worker.store, "uncond" if dm2_slot == "uncond" else "current", None)
@@ -316,7 +318,7 @@ def run_sample(
         if dm2_slot != "uncond":
             cond_slot = "cond" if (dm2_slot == "cond" or uncond_patcher is not None) else None
             pin_checks = [(patcher, resident, None, cond_slot, None)]
-            if uncond_patcher is not None and isinstance(request.get("uncond_model"), dict):
+            if uncond_patcher is not None and render_models.second_model_runs(request):
                 uspec = request["uncond_model"]
                 pin_checks.append((uncond_patcher, getattr(worker.store, "uncond", None),
                                    uspec["unet_name"], "uncond", uspec))
@@ -324,18 +326,20 @@ def run_sample(
             uspec = request["uncond_model"]
             pin_checks = [(patcher, resident, uspec["unet_name"], "uncond", uspec)]
         for slot_patcher, slot_res, pinned_by, slot_name, card_model in pin_checks:
+            render_models.mark(slot_patcher, render_models.RunsAs(slot_name, card_model, worker.topology, world_size))
             attention_pins.assert_waived(
                 attention_pins.render_summary(worker, (slot_patcher,)), worker.topology,
                 family=getattr(slot_res, "family", None), alone=alone, pinned_by=pinned_by,
                 slot=slot_name, card_model=card_model, world=world_size)
-        pins = attention_pins.render_summary(
-            worker, (patcher,) if uncond_patcher is None else (patcher, uncond_patcher))
+        pins = attention_pins.render_summary(worker, [check[0] for check in pin_checks])
         # Class P, inside the guard: ComfyUI nodes, sampling, and Ulysses head divisibility.
         context_windows_render.assert_supported(request, getattr(resident, "family", None))
         model_sampling_render.assert_resident_supported(request, resident, worker.store)
         dual_model_cfg.assert_loaded_ulysses_heads(worker.topology, request, patcher, uncond_patcher)
         if worker.topology.get("ring", 1) > 1:
             worker._attn.prepare_native_attention()
+        if dm2_slot is not None:  # one model a rank, which must step alike
+            effective_sampling.note(model_sampling_render_clone, patcher, primary_sampling)
         if readiness is not None:
             rank_readiness.note_shared_scale(
                 quant_activation_scale.wrapped_plan(patcher, uncond_patcher))
@@ -366,8 +370,8 @@ def run_sample(
         refuse_moss_image_attention_bias(worker, request, getattr(resident, "family", None))
         from ..adapters.flux_views import refuse_unproven_views
         refuse_unproven_views(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
-        from ..adapters.flux_shared import refuse_masked_request
-        refuse_masked_request(getattr(resident, "family", None), getattr(worker, "topology", {}) or {}, request)
+        from ..adapters.flux_shared import refuse_unshardable_render
+        refuse_unshardable_render(worker, getattr(resident, "family", None), request, patcher)
 
         # Read full identities only after adoption and before any render-local
         # patching. Split guidance holds just one slot and cannot attest both.

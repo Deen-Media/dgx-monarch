@@ -318,15 +318,15 @@ def test_a_stray_actor_under_a_live_loop_warns_with_its_pid_and_the_command(monk
 
 def test_orphaned_actor_probe_is_read_only_against_the_real_proc(monkeypatch):
     # The unstubbed probe runs in these tests and in test_cli's real `doctor`
-    # invocation, so it must never shell out or signal anything.
+    # invocation, so it must never signal anything. The calls are kept, not
+    # refused: doctor answers any error of the probe with a WARN row.
     _stub_no_cuda_torch(monkeypatch)
-
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("the orphan probe must not signal a process")
-
-    monkeypatch.setattr("os.kill", forbidden)
+    signals = []
+    for name in ("os.kill", "os.killpg", "signal.pidfd_send_signal"):
+        monkeypatch.setattr(name, lambda *args, _name=name, **_kwargs: signals.append((_name, *args)))
     row = _row(doctor._spark_health_rows(None), "orphaned actor procs")
-    assert row["status"] in (doctor._OK, doctor._WARN)
+    assert row["status"] in (doctor._OK, doctor._WARN) and "unobserved" not in row["detail"]
+    assert signals == []
 
 
 def _break_command(monkeypatch, name):
@@ -484,7 +484,8 @@ def _remote_swap_line(content: str | None) -> str:
         return io.StringIO(content)
 
     printed: list[str] = []
-    exec(doctor_probes.SWAP_PROBE_SOURCE, {"open": fake_open, "print": printed.append})  # noqa: S102
+    probe = compile(doctor_probes.SWAP_PROBE_SOURCE, "<swap-probe>", "exec", dont_inherit=True)
+    exec(probe, {"open": fake_open, "print": printed.append})  # noqa: S102
     assert len(printed) == 1
     return printed[0]
 
@@ -549,6 +550,26 @@ def test_a_fabric_probe_that_could_not_read_sysfs_is_unobserved(monkeypatch, cap
     assert 'iface = "unread"' in probe and 'active = "unread"' in probe
 
 
+def test_the_host_probe_keeps_the_comfyui_folder_out_of_its_f_strings(monkeypatch, capsys):
+    """Python 3.11 cannot parse a quote or a backslash inside the braces of an f-string."""
+    from dgx_monarch.config import ClusterConfig, HostConfig
+    from test_doctor_hostname_row import _REMOTE_OK, _stub_driver
+
+    _stub_driver(monkeypatch, "192.0.2.1")
+    scripts: list[str] = []
+    monkeypatch.setattr(doctor, "run_on_host", lambda _config, _host, script, **_kwargs: (
+        scripts.append(script) or subprocess.CompletedProcess([], 0, _REMOTE_OK, "")))
+    folder = "/srv/o'neil/Comfy\\UI"
+    doctor.doctor_exit(ClusterConfig(
+        hosts=(HostConfig(name="worker", address="tcp://192.0.2.2:26600"),), comfy_dir=folder,
+        client_bind="tcp://192.0.2.1:0", transport_security="trusted_fabric", source="test.toml"))
+    capsys.readouterr()
+    probe = next(script for script in scripts if "fabric_iface=" in script)
+    body = probe.partition("<<'EOF'\n")[2].partition("\nEOF")[0]
+    compile(body, "<probe>", "exec", dont_inherit=True)
+    assert [line for line in body.splitlines() if "neil" in line] == [f"comfy_dir = {folder!r}"]
+
+
 _DROP = "sync && echo 3 | sudo tee /proc/sys/vm/drop_caches"
 
 
@@ -560,8 +581,8 @@ _DROP = "sync && echo 3 | sudo tee /proc/sys/vm/drop_caches"
     (30, 100, 44, "WARN", "30/119 GiB available; page cache holds 56 GiB", "shared"),
     (30, 40, 30, "ok", "30/119 GiB available", "GiB available;"),      # neither part holds much
     (60, 62, 60, "ok", "60/119 GiB available", "GiB available;"),      # nothing is short
-    (30, 1, 3, "ok", "30/119 GiB available", "-"),                     # a reading that moved between two lines
-], ids=["slab model", "file cache", "file cache first", "neither", "plenty", "never below zero"])
+    (30, 1, 3, "ok", "30/119 GiB available", "GiB available;"),        # a reading that moved between two lines
+], ids=["slab model", "file cache", "file cache first", "neither", "plenty", "less cached than shared"])
 def test_the_headroom_row_never_calls_shared_memory_page_cache(
         monkeypatch, capsys, available, cached, shared, status, said, unsaid):
     """Dropping the page cache frees none of a loaded slab model; unloading the model does."""

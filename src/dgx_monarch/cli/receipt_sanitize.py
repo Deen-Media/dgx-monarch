@@ -5,15 +5,38 @@ import ipaddress
 import re
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_LINE_CONTROL = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]")  # every control but the ends of a line
 _URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 _COMMAND = re.compile(r"\b(?:argv|command|cmd)\s*[:=]\s*.*$", re.IGNORECASE)
-_SECRET_ASSIGNMENT = re.compile(
-    r"\b(?:password|passwd|secret|token|credential|api[_-]?key|ssh[_-]?key|"
-    r"private[_-]?key|authorization)\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+# The value of an authorization header is the scheme and all that follows it, so it goes to the end of the line, or
+# to the quote that closes the value or the whole header. A quoted name can stand before a colon or, in a pair, a comma.
+# The words before a name have a bound, which keeps the time for a long line in step with its length.
+_AUTHORIZATION_NAME = r"(?:[A-Za-z0-9]+[_-]){0,4}authorization"
+_AUTHORIZATION = re.compile(
+    rf"(?P<name>['\"]){_AUTHORIZATION_NAME}(?P=name)\s*[:=,]\s*"
+    r"(?:b?(?P<value>['\"])(?:\\.|(?!(?P=value))[^\r\n])*(?P=value)?|[^\r\n]*)|"
+    rf"(?P<header>['\"]){_AUTHORIZATION_NAME}\s*[:=]\s*(?:\\.|(?!(?P=header))[^\r\n])*(?P=header)?|"
+    rf"(?<![A-Za-z0-9]){_AUTHORIZATION_NAME}\s*[:=]\s*"
+    r"(?:(?P<quote>['\"])(?:\\.|(?!(?P=quote))[^\r\n])*(?P=quote)?|[^\r\n]*)",
     re.IGNORECASE,
 )
+_CREDENTIAL_KEY = (r"(?:[A-Za-z0-9]+[_-]){0,4}(?:password|passwd|passphrase|secret|token|credential|"
+                   r"(?:access|api|encryption|private|secret|signing|ssh)[_-]?key)")
+# How JSON or Python prints a name and its value: quoted, with an escaped quote inside, and escaped again as a
+# whole when the text stands in another string. A value whose closing quote was cut off goes to the end of the line.
+_AFTER_KEY = r"\\{0,8}['\"]?\s*[:=]\s*"
+# It ends at a quote with as many backslashes as the first one: one with more belongs to the value.
+_QUOTED = r"(?P<esc>\\{0,8})(?P<quote>['\"])(?:(?!(?<!\\)(?P=esc)(?P=quote))[^\r\n])*(?:(?P=esc)(?P=quote)|(?=[\r\n])|$)"
+# After the known forms, whose mark is then the whole value.
+_SECRET_ASSIGNMENT = re.compile(
+    rf"(?<![A-Za-z0-9]){_CREDENTIAL_KEY}{_AFTER_KEY}(?:{_QUOTED}|\[secret redacted\]|\S+)",
+    re.IGNORECASE,
+)
+_NAMES_SECRET = re.compile(rf"{_CREDENTIAL_KEY}|{_AUTHORIZATION_NAME}", re.IGNORECASE)
 _KNOWN_SECRET = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
+    r"\b(?:ghs_[A-Za-z0-9._-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|"
+    r"hf_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{8,}|(?-i:AKIA|ASIA)[A-Z0-9]{16}|"
+    r"xox[a-z](?:\.xox[a-z])?-[A-Za-z0-9-]{8,}|"
     r"sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/-]{8,})\b",
     re.IGNORECASE,
 )
@@ -21,8 +44,7 @@ _ENV_ASSIGNMENT = re.compile(
     r"\b[A-Z][A-Z0-9_]{2,}\s*=\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
 )
 _KEYED_HOST = re.compile(
-    r"\b(?:host(?:name)?|node|peer|address|endpoint)\s*[:=]\s*"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)",
+    rf"\b(?:host(?:name)?|node|peer|address|endpoint){_AFTER_KEY}(?:{_QUOTED}|[^\s,;]+)",
     re.IGNORECASE,
 )
 _HOSTLIKE = re.compile(
@@ -55,6 +77,10 @@ _IP_CANDIDATE = re.compile(
 )
 _SAFE_DOTTED = frozenset({
     "dgx_monarch.cli", "torch.bfloat16", "torch.float16", "torch.float32", "torch.nn",
+})
+# The updater's own result codes that read as a host's name. Each stands here whole: a host can be named worker_1.
+_OWN_CODES = frozenset({
+    "worker_address_taken", "worker_address_unread", "worker_start_refused", "worker_start_unread",
 })
 # No country or generic domain has one of these names, so a file's name keeps every dot in it, as a version has.
 _FILE_SUFFIXES = frozenset({
@@ -128,18 +154,29 @@ def _redact_relative_path(match: re.Match[str]) -> str:
 
 def _redact_hostlike(match: re.Match[str]) -> str:
     candidate = match.group(0)
-    return candidate if _is_safe_dotted(candidate) else "[network identity redacted]"
+    return candidate if _is_safe_dotted(candidate) or candidate in _OWN_CODES else "[network identity redacted]"
+
+
+def redact_secrets(text: str) -> str:
+    """``text`` without the credentials in it: a header's value, a token of a known form, a named secret's value."""
+    text = _AUTHORIZATION.sub("[secret redacted]", text)
+    text = _KNOWN_SECRET.sub("[secret redacted]", text)
+    return _SECRET_ASSIGNMENT.sub("[secret redacted]", text)
+
+
+def names_secret(key: str) -> bool:
+    """Whether a field of this name holds a credential, whose value alone may read as an ordinary word."""
+    return _NAMES_SECRET.fullmatch(key.strip()) is not None
 
 
 def sanitize_note(value: str) -> str:
     """Return one bounded, single-line note with disclosure risks removed."""
     if not isinstance(value, str):
         raise TypeError("receipt notes must be strings, not exception or metadata objects")
-    text = _CONTROL.sub(" ", value).strip()
+    # Secrets first: a later rule can take a part of one, and only here does a line still have its end.
+    text = _CONTROL.sub(" ", redact_secrets(_LINE_CONTROL.sub(" ", value))).strip()
     text = _COMMAND.sub("[command redacted]", text)
     text = _URL.sub("[url redacted]", text)
-    text = _SECRET_ASSIGNMENT.sub("[secret redacted]", text)
-    text = _KNOWN_SECRET.sub("[secret redacted]", text)
     text = _ENV_ASSIGNMENT.sub("[environment redacted]", text)
     text = _KEYED_HOST.sub("[network identity redacted]", text)
     text = _IP_CANDIDATE.sub(_redact_ip, text)
@@ -153,8 +190,8 @@ def sanitize_note(value: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         text = "[redacted]"
-    if len(text) > 240:
-        text = f"{text[:227].rstrip()} [truncated]"
+    if len(text) > 240:  # at the end of a word: a part of a kept file name reads as a host's name
+        text = f"{text[:228].rpartition(' ')[0] or '[redacted]'} [truncated]"
     return text
 
 

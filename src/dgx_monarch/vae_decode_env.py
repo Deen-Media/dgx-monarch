@@ -8,9 +8,11 @@ default actor. Three rules follow, applied by the Worker before each unit:
 * Compared, never adopted: the ComfyUI commit each process loaded (read once,
   when it imports ComfyUI, not from the checkout at each decode), torch and
   CUDA versions, the comfy-kitchen release with its enabled backends, the
-  einops release, the VAE class, the GPU, its NVIDIA driver, cuDNN and the
-  variables that NVIDIA's libraries read. A difference means a different decode
-  function, so that rank declines and the driver decodes its units.
+  einops release, the VAE class, the GPU, its NVIDIA driver, cuDNN, the cuBLAS
+  library, the workspace that cuBLASLt gets, the GPU kernels a node or an option
+  put in the place of the stock ones, and the variables that NVIDIA's libraries
+  read. A difference means a different decode function, so that rank declines and
+  the driver decodes its units.
 * Adopted for the decode: the VAE dtype (the Worker builds its VAE with the
   driver's), the output dtype, the attention function each VAE module calls
   and torch's settings that change its numbers (vae_decode_flags.py).
@@ -31,7 +33,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from .log import get_logger
+from .log import get_logger, without_folders
 from .vae_decode_attention import NAME as _ATTENTION_NAME
 from .vae_decode_attention import sites
 from .vae_decode_code import NoCensus
@@ -81,7 +83,7 @@ def kitchen() -> str:
         return (f"{release} {','.join(filter(module.registry.is_available, order))}"
                 f"{f', in this thread {first} first' if first else ''}")
     except Exception as exc:
-        raise Decline(f"comfy-kitchen's enabled backends cannot be read ({type(exc).__name__}: {exc})") from exc
+        raise Decline(f"comfy-kitchen's enabled backends cannot be read ({said(exc)})") from exc
 
 
 def _registry() -> dict[str, Any]:
@@ -157,7 +159,7 @@ def describe(vae: Any) -> dict[str, Any]:
     try:
         here = machine(getattr(vae, "device", None))
     except OSError as exc:  # pip put another release there while this process runs, or only a part of it is loaded
-        raise Decline(f"this process's cuBLAS cannot be named ({exc})") from exc
+        raise Decline(f"this process's cuBLAS cannot be named ({said(exc)})") from exc
     return {
         "comfy": loaded_comfy_commit(),
         "torch": str(torch.__version__),
@@ -179,7 +181,7 @@ def require_unchanged(vae: Any, sent: dict[str, Any]) -> None:
     except Decline as exc:
         raise NoCensus(str(exc)) from exc
     except Exception as exc:
-        raise NoCensus(f"the driver decode environment cannot be read ({type(exc).__name__}: {exc})") from exc
+        raise NoCensus(f"the driver decode environment cannot be read ({said(exc)})") from exc
     if here != sent:
         raise NoCensus("the driver decode environment changed")
 
@@ -231,10 +233,9 @@ def weight_fingerprint(vae: Any, path: str, label: str | None = None) -> WeightD
     weight), a model that holds none of the file's entries, a VAE that holds
     no weights or whose state is not a mapping, and a file that ends inside an
     entry or changes while it is read. Any other failure (an error reading or
-    hashing the model's weights, an I/O error reading the file, a header too
-    deep to parse) is a ``Decline`` too, naming its kind, and logs one WARNING
-    per file and error kind (``warn_once``) until a digest of that file is
-    taken. So a digest that cannot be taken keeps the decode on the driver and
+    hashing the model's weights, an I/O error reading the file) is a
+    ``Decline`` too, naming its kind, and logs one WARNING per file and error
+    kind (``warn_once``) until a digest of that file is taken. So a digest that cannot be taken keeps the decode on the driver and
     makes a Worker refuse the split; a cancel or an exit (``BaseException``)
     passes through. The declines and the WARNING name the file as ``label``
     (its folder and name; the file name when none is given), never by its full
@@ -256,11 +257,13 @@ def weight_fingerprint(vae: Any, path: str, label: str | None = None) -> WeightD
 def said(exc: BaseException, path: str | None = None, name: str = "") -> str:
     """``exc``'s kind and message for a line a user may report, with no full
     path in it: an OSError reads as its number and text without the file names
-    it carries, and ``path`` anywhere else reads as ``name``."""
+    it carries, ``path`` anywhere else reads as ``name``, and any other file as
+    its own name without its folders (``log.without_folders``)."""
     if isinstance(exc, OSError) and exc.strerror:
         text = exc.strerror if exc.errno is None else f"[Errno {exc.errno}] {exc.strerror}"
     else:
         text = str(exc) if not path else str(exc).replace(str(path), name)
+        text = without_folders(text)
     return f"{type(exc).__name__}: {text}"
 
 
@@ -296,6 +299,7 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
 
     import torch
 
+    from .refusal import untagged
     from .safetensors_header import SafetensorsHeaderError, read_safetensors_header
 
     if not str(path).lower().endswith(_SAFETENSORS_SUFFIXES):
@@ -303,8 +307,7 @@ def _weight_fingerprint(vae: Any, path: str, name: str) -> WeightDigest:
     try:
         header = read_safetensors_header(path)
     except SafetensorsHeaderError as exc:
-        raise Decline(f"the VAE file's safetensors header cannot be read ({str(exc).replace(str(path), name)})") \
-            from exc
+        raise Decline(f"the VAE file's safetensors header cannot be read ({untagged(str(exc)).replace(str(path), name)})") from exc
     state_fn = getattr(getattr(vae, "first_stage_model", None), "state_dict", None)
     if not callable(state_fn):
         raise Decline("the VAE holds no weights to read")
@@ -433,10 +436,10 @@ def _resolve(binding: dict[str, Any], registry: dict[str, Any]) -> Any:
 def _apply_flags(wanted: dict[str, Any]) -> None:
     """Set ``wanted``, the float32 matmul precision last.
 
-    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Written
-    after it, with a value the precision does not imply, the alias leaves
-    torch's state mixed, and the precision getter raises (measured on torch
-    2.12.0 and 2.15.0). Written last, the precision sets every backend at once.
+    ``cuda.matmul.allow_tf32`` is a legacy alias of that precision. Written after
+    it, the alias turns "highest" into "high", or it leaves torch's state mixed and
+    the precision getter raises, after "medium" with either value (measured on
+    torch 2.15.0). Written last, the precision sets every backend at once.
     """
     for name, value in wanted.items():
         if name != _PRECISION:

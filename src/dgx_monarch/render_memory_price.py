@@ -16,7 +16,7 @@ latent, and the Worker's price is then at or above this one.
 The check uses driver-host MemAvailable at every world size. It catches
 sample-time overcommit that a successful weight load cannot exclude,
 including single-rank renders with no cross-rank divergence guard. See
-docs/VALIDATION.md, 2026-08-27, for the measured partial-load failure.
+docs/VALIDATION.md, Memory calibration, for the measured partial-load refusal.
 
 The estimate is one rank's. A sequence-parallel or cfg-parallel rank hands
 ComfyUI the whole latent, and a data-parallel rank only its own slice of the
@@ -415,7 +415,7 @@ def refuse_render_memory(
         "block on every step. On 2026-09-02 a single-box render whose estimate did "
         "not fit filled the host's memory with no OOM kill. Across ranks the partial loads "
         "also diverge, and the cross-rank divergence guard refuses only after "
-        "every rank has loaded (issue #339). Reduce the resolution, frame count "
+        "every rank has loaded. Reduce the resolution, frame count "
         "or batch size, use a smaller model (a lower-precision file of the same "
         "model does not lower this estimate; it helps only where the available "
         "figure is the room left with the model's weights loaded), or set "

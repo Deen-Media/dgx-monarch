@@ -567,34 +567,35 @@ def test_store_marks_other_slot_gpu_evicted():
     assert solo._gpu_evicted == set()
 
 
-def test_injected_model_is_gc_only_and_needs_pin_release():
+def test_an_injected_model_is_freed_only_by_a_collection():
     # USP injection binds diffusion_model._forward = MethodType(fn, model), a
-    # bound method stored on the object it points back to: a reference cycle,
-    # so only the garbage collector frees the model. ensure() must not keep a
-    # local pinning the outgoing model across _drop's gc.collect(), or it stays
-    # resident (~2x memory) until the next model change. This reproduces the
-    # cycle and checks that releasing the pin lets a collect reclaim it.
+    # bound method stored on the object it points back to: a reference cycle.
+    # So the store's drop of an outgoing model must run a collection, with no
+    # reference of its own left (tests/test_stopped_swap_slot.py holds the store to it).
     import gc
-    import types
     import weakref
 
-    class _Model:  # stand-in for an injected diffusion_model
-        pass
+    from dgx_monarch.adapters.base import InjectionContext
+    from dgx_monarch.adapters.pixeldit_comfy import PixelDiTAdapter
 
-    def _fake_forward(self):
-        return None
+    class _Model:
+        def __init__(self):
+            self.patch_blocks, self.pixel_blocks = [], []
+            self._forward = None
 
-    m = _Model()
-    m._forward = types.MethodType(_fake_forward, m)   # the injection cycle
-    ref = weakref.ref(m)
-    stored = m                                        # ensure's local pin
-    del m
-
-    gc.collect()
-    assert ref() is not None, "a pinned injected model must survive a collect (the bug condition)"
-    del stored                                        # the fix: release the pin before the drop's collect
-    gc.collect()
-    assert ref() is None, "once the pin is released, the collect must reclaim the injected cycle"
+    model = _Model()
+    PixelDiTAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    ref = weakref.ref(model)
+    collects = gc.isenabled()
+    gc.disable()
+    try:
+        del model
+        assert ref() is not None, "the injection left no cycle: the drop's collection has lost its reason"
+        gc.collect()
+    finally:
+        if collects:
+            gc.enable()
+    assert ref() is None
 
 
 def test_merge_free_clears_backup_patches_and_buffers():

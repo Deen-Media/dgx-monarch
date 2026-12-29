@@ -10,18 +10,14 @@
   import { InspectionGuard, droppedInspection, DROPPED_REVIEW } from './inspectionGuard';
   import { requestLimit } from './api';
   import type { Binding, Draft } from './model';
-  import type {
-    Artifact,
-    Job,
-    Workflow,
-    StoredRecord,
-    RecordKind,
-    GraphConnection,
-  } from './contracts';
+  import type { Artifact, GraphConnection, Job, Seeds, Workflow } from './contracts';
+  import type { RecordKind, StoredRecord } from './contracts';
   import { isActiveJob, requestJobAction } from './jobActions';
   import { OperationOpener } from './operationOpener.svelte';
   import { artifactDraft, droppedReuse, reuseNotice } from './artifactDraft';
   import { freshGraphNotice, inspectDraft, rebuildBindings } from './workflowInspector';
+  import { typedJSON } from './workflowLayout';
+  import { savedWorkflow } from './recordContent';
   import StatusMessages from './components/StatusMessages.svelte';
   import AppShell from './components/AppShell.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
@@ -45,7 +41,7 @@
     opener = new OperationOpener(navigate);
   let draft = $state<Draft>(emptyDraft()),
     undoDraft = $state.raw<Draft | null>(null),
-    undoWorkflowId = ''; // the packaged workflow undoDraft came from, or ''
+    [undoWorkflowId, undoText] = ['', '']; // undoDraft's packaged workflow, or '', and its JSON box
   let bindings = $state<Binding[]>([]),
     bindingErrors = $state<string[]>([]),
     rawWorkflow = $state(''),
@@ -103,16 +99,13 @@
     });
   }
   async function importDraft(value: Draft, templateId = '') {
-    const previous = [structuredClone($state.snapshot(draft)), workflowId] as const;
+    const previous = [structuredClone($state.snapshot(draft)), workflowId, rawWorkflow] as const;
     changeDraft(value);
     draft = value;
-    workflowId = templateId;
-    bindings = [];
-    connections = [];
-    bindingErrors = [];
-    rawWorkflow = '';
+    [workflowId, rawWorkflow, error] = [templateId, '', '']; // an earlier action's error is not this load's
+    [bindings, connections, bindingErrors] = [[], [], []];
     if (draft.workflow) await inspect(draft.workflow, draft.workflowName, true, templateId);
-    [undoDraft, undoWorkflowId] = previous;
+    [undoDraft, undoWorkflowId, undoText] = previous;
   }
   function setNotice(message: string) {
     notice = message;
@@ -124,6 +117,7 @@
   function changeDraft(change: Partial<Draft>) {
     guard.edit(change);
     [undoDraft, undoWorkflowId] = [structuredClone($state.snapshot(draft)), workflowId];
+    undoText = rawWorkflow;
     if (change.workflow !== undefined) workflowId = '';
     draft = { ...draft, ...change };
     dirty = true;
@@ -131,12 +125,16 @@
   }
   async function undo() {
     if (undoDraft) {
+      const typed =
+        typedJSON(rawWorkflow, $state.snapshot(draft.workflow)) ||
+        typedJSON(undoText, undoDraft.workflow);
       await importDraft(undoDraft, undoWorkflowId);
+      if (typed) rawWorkflow = typed;
       if (!error) setNotice('Draft change undone.');
     }
   }
   /** Put an output's recorded seeds into the draft with the Fixed policy; Undo reverts both. */
-  function useSeed(seeds: Record<string, number | string>) {
+  function useSeed(seeds: Seeds) {
     const result = seedChange(draft, bindings, seeds);
     if ('error' in result) return void (error = result.error);
     changeDraft(result.change);
@@ -176,7 +174,6 @@
       if (rebuilt) ({ bindings, connections, errors: bindingErrors, draft } = rebuilt);
     });
   }
-
   async function jobAction(job: Job, action: 'cancel' | 'retry') {
     await withBusy(async () => {
       const record = await requestJobAction(connection.client, job, action, setNotice);
@@ -213,7 +210,6 @@
     dirty = true;
     setNotice(reuseNotice(operation));
   }
-
   async function applyRecord(record: StoredRecord, kind: RecordKind) {
     try {
       if (kind === 'experiments') {
@@ -245,7 +241,8 @@
         navigate('workspace');
         setNotice('Draft replaced from saved record. Undo is available.');
       }
-      if (kind === 'workflows') await inspect(record.data.workflow!, record.data.name ?? record.id);
+      if (kind === 'workflows')
+        await inspect(savedWorkflow(record.data), record.data.name ?? record.id);
     } catch (e) {
       fail(e);
     }
@@ -306,11 +303,12 @@
     });
   }
   async function submitPreview() {
+    const sent = draft; // every edit makes a new draft, also one made while the request is out
     await withBusy(async () => {
       const job = await submission.submit();
       if (!job) return;
       tracker.own(job.id);
-      dirty = false;
+      if (draft === sent) dirty = false;
     });
   }
   async function reconcilePending() {
@@ -438,6 +436,7 @@
         oncompare={(a) => (tracker.comparison = a)}
         {reuse}
         {setNotice}
+        {fail}
       />
     {:else if view === 'queue'}<Queue
         {connection}
@@ -458,6 +457,7 @@
         {inspect}
         {navigate}
         {setNotice}
+        {fail}
         request={opener.request}
         onrefresh={() => void refresh().catch(fail)}
       />

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import os
 import re
 import socket
 from collections.abc import Mapping
-from itertools import pairwise
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 from urllib.parse import urlsplit
@@ -14,6 +14,17 @@ from urllib.parse import urlsplit
 
 class ClusterConfigError(ValueError):
     """cluster.toml is missing, malformed, or violates a DESIGN invariant."""
+
+
+def home_path(value: str | Path, what: str) -> Path:
+    """``value`` with its ``~`` filled in, or a refusal that names ``what`` for a ``~name`` that no account here has.
+
+    ``Path.expanduser`` raises RuntimeError there, which ends a command in a traceback.
+    """
+    path = Path(os.path.expanduser(value))
+    if str(path).startswith("~"):
+        raise ClusterConfigError(f"{what}: no account here has the home folder that {value} names")
+    return path
 
 
 MAX_CLUSTER_HOSTS = 64
@@ -220,19 +231,17 @@ def validate_worker_args(values: object, *, context: str = "worker_args",
 
 _FABRIC_KEY = re.compile(r"(?:NCCL|GLOO|UCX)_[A-Z0-9_]+\Z")
 # FILE and DEST name a path the library writes (NCCL_DEBUG_FILE, UCX_STATS_DEST
-# "file:..."), PLUGIN a library it loads, COMMAND a program it runs (UCX_GDB_COMMAND).
-_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "DEST", "PLUGIN", "COMMAND"})
+# "file:..."), PLUGIN and LIB a library it loads (NCCL_IBVERBS_LIB), COMMAND a
+# program it runs (UCX_GDB_COMMAND), DIR a folder it loads modules or a settings
+# file from (UCX_MODULE_DIR; a ucx.conf in UCX_CONFIG_DIR can set all of these).
+_DANGEROUS_FABRIC_TOKENS = frozenset({"FILE", "DEST", "PLUGIN", "LIB", "COMMAND", "DIR"})
+# Here DEST is the far end of an RDMA read, and the value a count.
+_FABRIC_COUNTS = frozenset({"NCCL_GIN_GDAKI_MAX_DEST_RD_ATOMIC"})
 
 
 def _dangerous_fabric_key(key: str) -> bool:
     """Match loader/path fields as underscore-delimited variable-name tokens."""
-    tokens = key.split("_")
-    if any(token in _DANGEROUS_FABRIC_TOKENS for token in tokens):
-        return True
-    return any(
-        left == "MODULE" and right == "DIR"
-        for left, right in pairwise(tokens)
-    )
+    return key not in _FABRIC_COUNTS and not _DANGEROUS_FABRIC_TOKENS.isdisjoint(key.split("_"))
 
 
 def validate_fabric_env(values: object, profile: str, path: Path | None = None) -> dict[str, str]:
@@ -348,7 +357,7 @@ _DRIVER_SHAPE = ("studio.driver must be an http or https origin with a host and 
                  "fragment or zone")
 _DRIVER_PORT = "studio.driver names port 0, which no driver listens on; use the port ComfyUI serves"
 _DRIVER_LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
-                  "such as http://127.0.0.1:8191")
+                  "such as http://127.0.0.1:8188")
 _DRIVER_LOCAL = ("studio.driver must name this computer (127.0.0.1, [::1] or localhost); "
                  "for a driver on another computer pass dgxm studio --driver")
 

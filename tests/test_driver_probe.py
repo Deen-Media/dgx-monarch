@@ -135,7 +135,7 @@ def test_telemetry_503_does_not_erase_pack_confirmation(monkeypatch):
     import urllib.error
 
     cold = urllib.error.HTTPError(
-        "http://127.0.0.1:8195/dgxm/telemetry", 503, "cold", {},
+        "http://127.0.0.1:8195/api/dgxm/telemetry", 503, "cold", {},
         io.BytesIO(b'{"t": 1, "workers": [], "telemetry_error": "TimeoutError"}'),
     )
     resolve = _probe_with(monkeypatch, {"8195": _driver(cold)}, ports=(8195,))
@@ -270,11 +270,11 @@ def test_gate_uses_discovered_custom_port(monkeypatch):
     def urlopen(url, timeout=1):
         target = getattr(url, "full_url", url)
         requested.append(target)
-        if target == "http://127.0.0.1:8195/object_info/DGXMonarchInit":
+        if target == "http://127.0.0.1:8195/api/object_info/DGXMonarchInit":
             return io.BytesIO(json.dumps(_INIT_INFO).encode())
-        if target == "http://127.0.0.1:8195/dgxm/telemetry":
+        if target == "http://127.0.0.1:8195/api/dgxm/telemetry":
             return io.BytesIO(b'{"workers": []}')
-        if target == "http://127.0.0.1:8195/history?max_items=1":
+        if target == "http://127.0.0.1:8195/api/history?max_items=200":
             return io.BytesIO(b"{}")
         raise OSError("refused")
 
@@ -283,7 +283,7 @@ def test_gate_uses_discovered_custom_port(monkeypatch):
         host=None, list=False, report_dir="unused", timeout=10, last=True
     )
     assert cli.cmd_gate(args) == 2
-    assert "http://127.0.0.1:8195/history?max_items=1" in requested
+    assert "http://127.0.0.1:8195/api/history?max_items=200" in requested
 
 
 def test_top_uses_discovered_custom_port(monkeypatch):
@@ -319,7 +319,7 @@ def test_top_uses_discovered_custom_port(monkeypatch):
     assert called["driver"] == "127.0.0.1:8195"
 
 
-_PROBED = "http://127.0.0.1:8188/object_info/DGXMonarchInit"  # the address _confirm_raising probes
+_PROBED = "http://127.0.0.1:8188/api/object_info/DGXMonarchInit"  # the address _confirm_raising probes
 
 
 def _confirm_raising(monkeypatch, error, **refused):
@@ -414,7 +414,7 @@ def test_the_pack_check_reads_a_real_loopback_server(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     candidate = f"127.0.0.1:{server.server_address[1]}"
-    route = "/object_info/DGXMonarchInit"
+    route = "/api/object_info/DGXMonarchInit"
     try:
         routes[route] = (200, {"Content-Type": "application/json"}, json.dumps(_INIT_INFO).encode())
         assert comfy_ports._confirmed_driver(candidate) is True
@@ -467,7 +467,7 @@ def test_legacy_update_refuses_a_server_error_even_when_every_other_port_is_clos
     from dgx_monarch.cli import loopback_http, probe_certainty
     from dgx_monarch.cli import main as cli
 
-    busy = urllib.error.HTTPError("http://127.0.0.1:8188/object_info/DGXMonarchInit", 503, "busy", {}, None)
+    busy = urllib.error.HTTPError("http://127.0.0.1:8188/api/object_info/DGXMonarchInit", 503, "busy", {}, None)
     _probe_with(monkeypatch, {"8188": _driver(init=busy)})
     refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
     real = loopback_http.urlopen

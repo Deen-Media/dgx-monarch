@@ -3,9 +3,11 @@
 A measured class K refusal answers accuracy for one combination and leaves its
 policy switches unchanged. Other aborts disable the switches and keep that
 combination on stock. A different combination recovers the graph's requested
-policy because the aborted gate did not validate its weights. A FAIL never
-touches the graph's policy dict: each dispatch of the failed combination gets
-a clone with the switches off.
+policy because the aborted gate did not validate its weights. A FAIL leaves
+``lora_low_rss`` and ``slab_weights`` in the graph's policy dict as they are:
+each dispatch of the failed combination gets a clone with them off. It does turn
+``comfy_managed`` off in that dict, so for the whole Init node, because a live
+Worker cannot change it for one dispatch.
 """
 from __future__ import annotations
 
@@ -1377,7 +1379,7 @@ def test_every_entry_gives_the_levers_back_before_it_prices():
     assert before(gate_node, "requeue_price.price_cached_loader(model", "runtime.run_identity_ceremony(")
 
 
-def _texts_after(monkeypatch, enforce):
+def _texts_after(monkeypatch, enforce, handle=None):
     """What the user reads after ``enforce``: a stock refusal, a LoRA one, and ranks that disagree."""
     from dgx_monarch import mesh_safety
     from dgx_monarch.nodes import refusal_lead
@@ -1386,7 +1388,7 @@ def _texts_after(monkeypatch, enforce):
 
     def before():
         clone = enforce()  # and then the submit's own note, which sees the clone
-        refusal_lead.note_if_slab_dropped(clone.mesh.worker_args, dict(clone.mesh.worker_args))
+        refusal_lead.note_if_slab_dropped(clone.mesh.worker_args, dict(clone.mesh.worker_args), handle=handle)
 
     return (_read(mesh_safety.StockLoadCapacityError(_worker_stock_refusal(monkeypatch)), before),
             _read(_partial_load(monkeypatch, "failed"), before),
@@ -1413,13 +1415,15 @@ def test_a_refusal_after_a_fail_names_it_and_not_the_settings_it_took(monkeypatc
 
 
 def test_a_setting_the_config_file_turned_off_is_not_the_fails(monkeypatch, tmp_path):
+    """No Worker runs slab there, so the FAIL turns nothing off and the text names the setting."""
     from dgx_monarch.topology import Topology
 
     handle, a, _b, artifacts = _two_checkpoints(monkeypatch, tmp_path, {"slab_weights": True})
     handle.config.worker_args = {"lora_low_rss": False}
     topology = Topology(world=1)
     _persist_fail(tmp_path, a, handle, artifacts, topology)
-    stock, *lora = _texts_after(monkeypatch, lambda: _enforce(a, handle, topology))
+    assert _enforce(a, handle, topology) is None
+    stock, *lora = _texts_after(monkeypatch, lambda: a, handle)
     assert "What would fit: set lora_low_rss=on on the Init node, then run Identity Gate" in stock
     for text in lora:
         assert "Identity Gate" not in text and "whatever the Init node says" not in text

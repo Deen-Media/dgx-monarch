@@ -180,8 +180,8 @@ def test_an_observed_stopped_loop_is_the_only_thing_that_lands_in_dead():
 def test_lifecycle_status_does_not_raw_connect_to_worker(monkeypatch, capsys):
     config, _host = _config()
     monkeypatch.setattr(
-        lifecycle,
-        "_tcp_probe",
+        socket,
+        "create_connection",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("status must use passive worker health")
         ),

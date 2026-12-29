@@ -31,9 +31,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import H3_ADDITIONS_RELEASE, skip_or_fail
 from dgx_monarch import vae_decode_env, vae_decode_families, vae_decode_relief, vae_decode_remote, vae_decode_route
 from dgx_monarch.gate_artifacts import artifact_signature
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, classify
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_split_comfy import _handle, _Ranks, same_bytes
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture tests ask for by name
 from vae_decode_witness import comfys_own, tiles_counted
@@ -182,11 +184,12 @@ def test_a_keyword_samples_in_reaches_comfyuis_decode_through_both_wrappers(comf
     caplog.set_level(logging.INFO, logger="dgx_monarch.vae_decode")
     with torch.inference_mode():
         positional = vae.decode(latent)
+        caplog.clear()
         assert same_bytes(vae.decode(samples_in=latent), positional)
         assert same_bytes(vae.decode(samples_in=latent, vae_options={}), positional)
         assert same_bytes(vae.decode_tiled(samples=latent, **TILED), vae.decode_tiled(latent, **TILED))
-    # The keyword call was read as a decode like any other: Wan splits only through VAE Decode (Tiled).
-    assert any("use VAE Decode (Tiled) to split it" in line for line in not_split_lines(caplog))
+    # Each keyword call was read as a decode like any other: Wan splits only through VAE Decode (Tiled).
+    assert sum("use VAE Decode (Tiled) to split it" in line for line in not_split_lines(caplog)) == 2
     # Off, the wrappers pass the call through as it came.
     vae_decode_route._ARMED = None
     with torch.inference_mode():
@@ -354,12 +357,14 @@ def test_a_vae_with_quantized_layers_stays_on_the_driver(comfy, vae_file):
     # Sol-H3-VAE decoder still names its whole-clip decode.
     import inspect
 
-    if "noncausal_decoder" in inspect.signature(comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__).parameters:
-        sol = comfy.ldm.minimax.vae.MiniMaxH3VideoVAE(encoder=False, decoder=False, noncausal_decoder=True)
-        sol.extra = layer
-        family, why = classify(SimpleNamespace(first_stage_model=sol, handles_tiling=True, latent_dim=3,
-                                               not_video=False))
-        assert family is None and "Sol-H3-VAE" in why, why
+    if "noncausal_decoder" not in inspect.signature(comfy.ldm.minimax.vae.MiniMaxH3VideoVAE.__init__).parameters:
+        skip_or_fail(comfy.options, "MiniMaxH3VideoVAE(noncausal_decoder=...) (Sol-H3-VAE)",
+                     since=H3_ADDITIONS_RELEASE)
+    sol = comfy.ldm.minimax.vae.MiniMaxH3VideoVAE(encoder=False, decoder=False, noncausal_decoder=True)
+    sol.extra = layer
+    family, why = classify(SimpleNamespace(first_stage_model=sol, handles_tiling=True, latent_dim=3,
+                                           not_video=False))
+    assert family is None and "Sol-H3-VAE" in why, why
 
 
 def test_a_quantized_stock_minimax_h3_decoder_stays_on_the_driver(comfy):
@@ -647,8 +652,8 @@ def test_a_real_vae_file_splits_through_the_installed_wrapper_with_the_census_on
     class _WorkerRanks(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
                 sent.append(request.get("census"))
 
                 def run():
@@ -741,8 +746,8 @@ def test_a_helper_of_the_vaes_module_rebound_on_the_driver_alone_keeps_every_uni
     class _OtherProcess(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
 
                 def run():
                     # The driver's own units run code whose names were bound when it built its VAE;
@@ -905,9 +910,9 @@ def test_the_real_h3_class_splits_through_the_entry_wrapper_with_the_census_on_b
 
     def sender(handle, token, base, inputs):
         def send(rank, unit):
-            request = {**base, "unit": unit, "input": inputs[unit]}
+            request = with_input({**base, "unit": unit}, inputs[unit])
             sent.append(request.get("census"))
-            reply = {"schema": 3, "unit": unit, "host": "sibling",
+            reply = {"schema": 4, "unit": unit, "host": "sibling",
                      **vae_decode_remote.address(handle, rank, base["context"])}
             try:
                 vae_decode._same_code(request, rank_vae, reply)

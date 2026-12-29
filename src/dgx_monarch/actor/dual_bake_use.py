@@ -190,8 +190,8 @@ def require_permission(request: Any) -> bool:
 
 @contextmanager
 def sample(worker: Any, request: dict, artifact_sets: list[dict], *,
-           cancel_event: Any = None, dispatch: bool = False) -> Iterator[_Use | _Classic]:
-    """The direct and dispatched paths both require a completed decision before configuration."""
+           cancel_event: Any = None) -> Iterator[_Use | _Classic]:
+    """Every sample requires a completed decision before configuration, whichever way it reached this rank."""
     _require(_loading.get() is None)
     registered = _registered.get()
     if wire.BINDING not in request:

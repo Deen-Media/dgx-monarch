@@ -56,7 +56,7 @@ def full_row_text_projections(
     unless the block already removed it, so a missing attribute never masks
     the block's own exception.
     """
-    if not pure_ulysses:
+    if not pure_ulysses or text_rows == 0:  # no rows (Lens's empty prompt): nothing to gather
         yield
         return
     targets = (select or _modules)(block)

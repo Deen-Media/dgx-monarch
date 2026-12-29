@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .. import cancel_landing, mesh_setup, worker_box
+from .. import cancel_landing, mesh_setup, sample_drain, worker_box
 from ..transfer_utils import prefer_error, raise_with_distinct_cause, reconcile_error
 from . import consent_waiver
 from .render_session import RenderSession
@@ -128,23 +128,6 @@ def _cancel_fleet_pending(
     return first_error
 
 
-def _suppressed_result_settled(result: Any) -> bool:
-    """Return True only for an inline message descriptor with no worker RDMA backing."""
-    if not isinstance(result, dict):
-        return False
-    latent = result.get("latent")
-    if not isinstance(latent, dict):
-        return False
-    return (
-        latent.get("kind") == "message"
-        and "tensor" in latent
-        and latent["tensor"] is not None
-        and "owner_token" not in latent
-        and "parts" not in latent
-        and "setup_generation" not in latent
-    )
-
-
 def _drain_fleet_collections(
     handle: Any,
     pending: list[Any],
@@ -165,6 +148,7 @@ def _drain_fleet_collections(
     outcomes: dict[int, tuple[Any, BaseException | None]] = {}
     timed_out_keys: set[int] = set()
     suppressed_keys: set[int] = set()
+    cancelled_keys: set[int] = set()
     prior_failures: dict[int, list[tuple[BaseException, str]]] = {}
     post_failures: dict[int, list[tuple[BaseException, str]]] = {}
     global_failures: list[tuple[Any | None, BaseException, str]] = []
@@ -334,8 +318,13 @@ def _drain_fleet_collections(
             remaining.remove(key)
             item, _thread, _completed = collectors[key]
             if task_error is None:
+                task_error, item.consumed = sample_drain.fleet_job_cancel(
+                    handle, item.future, item.render_id, result)
+                if item.consumed:
+                    cancelled_keys.add(key)
+            if task_error is None:
                 if suppress_publish:
-                    item.consumed = _suppressed_result_settled(result)
+                    item.consumed = sample_drain.result_is_inline(result)
                     suppressed_keys.add(key)
                     outcomes[key] = (None, None)
                     continue
@@ -390,7 +379,7 @@ def _drain_fleet_collections(
                     yield item, exc, "fleet failure classification failed"
                 if key in timed_out_keys:
                     timeout_failures.append((item, task_error, "fleet abort drain timed out"))
-                else:
+                elif key not in cancelled_keys:  # a job that stopped as asked is no failure
                     emitted_failure = True
                     yield item, task_error, "additional fleet job failure"
             try:
@@ -409,7 +398,7 @@ def _drain_fleet_collections(
     for entry in timeout_failures:
         emitted_failure = True
         yield entry
-    if monitor_cancelled and not emitted_failure:
+    if (monitor_cancelled or (cancelled_keys and not aborted)) and not emitted_failure:
         from ..actor.sampling import RenderCancelledError
 
         yield None, RenderCancelledError("fleet render cancelled by the ComfyUI driver"), "fleet render cancelled"

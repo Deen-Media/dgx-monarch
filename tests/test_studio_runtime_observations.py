@@ -99,7 +99,7 @@ def test_runtime_http_route_leases_replays_and_retains_restart_gaps(store, monke
         app = web.Application()
         routes = web.RouteTableDef()
         execution_event_routes.register(SimpleNamespace(routes=routes), web)
-        app.add_routes(routes)
+        app.add_routes([web.route(route.method, "/api" + route.path, route.handler) for route in routes])
         async with TestServer(app) as server:
             client = ComfyClient(str(server.make_url("/")))
             await client.start()

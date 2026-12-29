@@ -1,6 +1,7 @@
 import type { Job } from './contracts';
 import type { Presentation } from './telemetryHistory';
 import { firstSentence, jobFailure, type JobFailure } from './jobFailure.ts';
+import { jobWarnings, warningText } from './nodeFaults.ts';
 
 export { firstSentence };
 
@@ -59,6 +60,8 @@ export interface JobLine {
   detail: string;
   /** A failed job's error, read for display, or null. */
   failure: JobFailure | null;
+  /** What the driver left out when it queued the job, or ''. It holds in every state. */
+  warning: string;
   /** One node's reported steps, a bar with no known end, or no bar. */
   progress: JobProgress;
   /** The text of a link to Queue, or ''. */
@@ -134,10 +137,17 @@ export function jobLine(job: Job, now: number | null): JobLine {
   }
   if (state === 'lost') link = 'Open Queue';
   if (state === 'unknown') link = 'Reconcile in Queue';
-  const announcement = [label, state === 'failed' ? detail : '', state === 'unknown' ? link : '']
+  const warnings = jobWarnings(job);
+  const announcement = [
+    label,
+    state === 'failed' ? detail : '',
+    state === 'unknown' ? link : '',
+    ...warnings.map(({ message }) => message),
+  ]
     .filter(Boolean)
     .join('. ');
-  return { state, headline, detail, failure, progress, link, announcement };
+  const warning = warningText(warnings);
+  return { state, headline, detail, failure, warning, progress, link, announcement };
 }
 
 /** The status token color the shared presentation contract gives a job state, if any. */

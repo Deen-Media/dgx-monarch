@@ -16,12 +16,29 @@ definition's decorators, argument defaults, or a class's bases and keywords.
 A skip mark (``pytest.mark.skip``, by any name) skips one test, never the
 module, and does not count. Removing a row from a table that
 a protected test is parametrized over therefore changes that test's digest, and
-so does a hook that skips every test of a module. The reached definitions
+so does a hook that skips every test of a module. A table changed in place
+counts by an assignment to it, or by a call of its own method or of an
+element's (``ROWS.append(...)``, ``CASES["a"].clear()``) anywhere in a statement
+that is an expression or an ``assert``. Not seen are ``del ROWS[0]``, a function
+that is given the table (``random.shuffle(ROWS)``), a call whose result is kept
+(``x = ROWS.pop()``) and one in the head of an ``if``, ``while``, ``for`` or
+``with``. The reached definitions
 enter the digest in the order the file holds them, each as often as it stands
 there, so swapping two statements that build a shared table, or removing one of
 two equal lines, changes the digest too. The digest includes where the test
 stands among those definitions, since a decorator or default can read an
 earlier binding. Comments and unrelated code can move line numbers freely.
+
+A test that pytest would not collect counts as gone, though its source still
+stands there: when its name, or its class's, is deleted or bound again after the
+definition (``del test_a``, ``test_a = None``, ``test_a = pytest.mark.skip(test_a)``),
+when ``__test__`` is set to anything but ``True`` on the function, the class or
+the module, and when the class has an ``__init__`` or a ``__new__``. A class's
+bases enter the digests of its tests, as its decorators do. Not seen are the
+same steps through ``setattr``, ``globals()`` or a function the module calls,
+a mark put on a test or its class in place (``pytest.mark.skip(test_a)``,
+``test_a.pytestmark = ...``), and a class attribute set from outside the class
+(``TestB.LIMIT = 0``).
 
 The import-time part is a tripwire for the common ways a module gets switched
 off, not a proof that none happened. These import-time skips are not seen: one
@@ -163,7 +180,84 @@ def _is_explicit_refusal_module(tree: ast.AST) -> bool:
     return False
 
 
+def _dotted(target: ast.AST) -> str | None:
+    """``TestA.test_b.__test__`` for a name or a chain of attributes on one, else None."""
+    parts: list[str] = []
+    while isinstance(target, ast.Attribute):
+        parts.append(target.attr)
+        target = target.value
+    return ".".join([target.id, *reversed(parts)]) if isinstance(target, ast.Name) else None
+
+
+def _set_names(statements: Iterable[ast.AST], prefix: str = "") -> Iterator[tuple[str, int, ast.expr | None]]:
+    """Each name the statements bind or delete as they run, with its line and, for a plain
+    assignment, its value. ``prefix`` is the class they stand in. The bodies of functions and of
+    nested classes bind names of their own and are not read."""
+    for node in statements:
+        if isinstance(node, _DOCUMENTED):
+            yield prefix + node.name, node.lineno, None
+            continue
+        targets: list[ast.AST] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = list(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.NamedExpr)):
+            targets = [node.target]
+        elif isinstance(node, ast.Delete):
+            targets = list(node.targets)
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            targets = [node.optional_vars]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                yield prefix + (alias.asname or alias.name.split(".")[0]), node.lineno, None
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            yield prefix + node.name, node.lineno, None
+        for target in targets:
+            whole = _dotted(target)
+            if whole is not None:
+                yield prefix + whole, getattr(target, "lineno", 0), value
+                continue
+            if isinstance(target, (ast.Tuple, ast.List)):
+                for child in ast.walk(target):
+                    if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+                        yield prefix + child.id, child.lineno, None
+        if not isinstance(node, ast.Lambda):
+            yield from _set_names(ast.iter_child_nodes(node), prefix)
+
+
+def _is_collected(module: list[tuple[str, int, ast.expr | None]], node: ast.AST, owner: ast.ClassDef | None) -> bool:
+    """Whether pytest still finds a test under its name once the module has been imported."""
+    settings = list(module)
+    parts: list[tuple[str, int]] = []  # the class and the test, each with the line it is defined on
+    if owner is not None:
+        parts.append((owner.name, owner.lineno))
+        settings += _set_names(owner.body, f"{owner.name}.")
+    prefix = f"{owner.name}." if owner is not None else ""
+    parts.append((f"{prefix}{getattr(node, 'name', '')}", getattr(node, "lineno", 0)))
+    settings.sort(key=lambda setting: setting[1])
+    flags: dict[str, ast.expr | None] = {}
+    for name, line, value in settings:
+        if name.endswith("__test__"):
+            flags[name] = value
+        if any(name == part and line > defined for part, defined in parts):
+            return False
+        if owner is not None and line >= owner.lineno and name in {f"{owner.name}.__init__", f"{owner.name}.__new__"}:
+            return False
+    return all(isinstance(flags[name], ast.Constant) and flags[name].value is True  # type: ignore[union-attr]
+               for name in ("__test__", *(f"{part}.__test__" for part, _ in parts)) if name in flags)
+
+
 def _test_nodes(tree: ast.Module) -> Iterator[tuple[str, ast.AST, ast.ClassDef | None]]:
+    """The tests pytest collects from the module, in file order."""
+    module = list(_set_names(tree.body))
+    for name, node, owner in _defined_tests(tree):
+        if _is_collected(module, node, owner):
+            yield name, node, owner
+
+
+def _defined_tests(tree: ast.Module) -> Iterator[tuple[str, ast.AST, ast.ClassDef | None]]:
     for node in tree.body:
         if isinstance(node, _FUNCTIONS) and node.name.startswith("test_"):
             yield node.name, node, None
@@ -248,15 +342,17 @@ def _target_names(targets: Iterable[ast.AST]) -> set[str]:
     return {child.id for target in targets for child in ast.walk(target) if isinstance(child, ast.Name)}
 
 
-def _mutated_name(statement: ast.Expr) -> set[str]:
-    # ``ROWS.append(...)`` and ``ROWS.extend(...)`` extend a case table.
-    call = statement.value
-    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-        return set()
-    base = call.func.value
-    while isinstance(base, ast.Attribute):
-        base = base.value
-    return {base.id} if isinstance(base, ast.Name) else set()
+def _mutated_names(statement: ast.Expr | ast.Assert) -> set[str]:
+    # ``ROWS.append(...)``, ``ROWS[0].append(...)`` and ``assert ROWS.pop()`` change a case table.
+    names: set[str] = set()
+    for call in ast.walk(statement):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+            base = call.func.value
+            while isinstance(base, (ast.Attribute, ast.Subscript)):
+                base = base.value
+            if isinstance(base, ast.Name):
+                names.add(base.id)
+    return names
 
 
 def _bound_names(statement: ast.stmt) -> set[str]:
@@ -269,8 +365,8 @@ def _bound_names(statement: ast.stmt) -> set[str]:
         return _target_names(statement.targets)
     if isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
         return _target_names([statement.target])
-    if isinstance(statement, ast.Expr):
-        return _mutated_name(statement)
+    if isinstance(statement, (ast.Expr, ast.Assert)):
+        return _mutated_names(statement)
     names: set[str] = set()
     if isinstance(statement, (ast.For, ast.AsyncFor)):
         names |= _target_names([statement.target])
@@ -533,14 +629,14 @@ def digest_tests(tree: ast.Module) -> dict[str, str]:
     for name, node, owner in _test_nodes(tree):
         reached: list[_Unit] = []
         if owner is not None:
-            # A method also reaches its class's decorators, marks, hooks,
+            # A method also reaches its class's decorators, bases, marks, hooks,
             # autouse fixtures and the members it names; all of those then
             # resolve their own names against the module.
             if id(owner) not in classes:
                 classes[id(owner)] = _Scope(owner.body, _IMPLICIT_CLASS_NAMES, positions)
             scope = classes[id(owner)]
             reached += scope.reach([node], node)
-            reached += owner.decorator_list
+            reached += [*owner.decorator_list, *owner.bases, *owner.keywords]
             reached += module.reach([node, *reached], owner)
         else:
             reached += module.reach([node], node)
@@ -647,7 +743,7 @@ def check(root: Path, manifest_path: Path) -> list[str]:
                 continue
         for name, digest in digests.items():
             if name not in actual:
-                errors.append(f"protected test is missing or renamed: {rel}::{name}")
+                errors.append(f"protected test is missing, renamed or no longer collected: {rel}::{name}")
             elif actual[name] != digest:
                 errors.append(f"protected test changed without an inventory re-baseline: {rel}::{name}")
 

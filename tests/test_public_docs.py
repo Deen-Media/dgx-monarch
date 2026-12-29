@@ -250,3 +250,43 @@ def test_no_published_document_hides_a_placeholder():
     hidden = [f"{path.relative_to(REPO).as_posix()}:{line}: {tag}"
               for path in documents for line, tag in _hidden_placeholders(path.read_text(encoding="utf-8"))]
     assert not hidden, "write each in code marks, or with &lt; for <:\n" + "\n".join(hidden)
+
+
+# A comment that names an entry of the record: a title in quotes, a date, or words from a capital
+# letter to the next mark (the dot of a version is none). A comment that says the record holds no
+# entry has no comma there.
+_RECORD_CITATION = re.compile(
+    r'VALIDATION\.md,\s+(?:under\s+|in\s+)?(?:"([^"]+)"|(\d{4}-\d\d-\d\d)|([A-Z](?:[^);:,."]|\.(?=\d))*))')
+_AFTER_A_TITLE = re.compile(r"\s(?:has|have|holds|records|names|for|says|describes|explains)\s")
+_SOURCE_SUFFIXES = {".py", ".toml", ".sh", ".mjs"}
+
+
+def _cited_entries(text: str) -> list[str]:
+    joined = re.sub(r"\s*\n[ \t]*(?:#|//)?[ \t]*", " ", text)
+    return [(quoted or dated or _AFTER_A_TITLE.split(bare)[0]).strip()
+            for quoted, dated, bare in _RECORD_CITATION.findall(joined)]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ('# see docs/VALIDATION.md, "H3\n# capacity".', ["H3 capacity"]),
+    ("(docs/VALIDATION.md, 2026-08-14)", ["2026-08-14"]),
+    ("    // docs/VALIDATION.md, under Flux2, has it", ["Flux2"]),
+    ("docs/VALIDATION.md, Memory calibration, and VALIDATION.md, Chroma has two", ["Memory calibration", "Chroma"]),
+    ("docs/VALIDATION.md, Wan 2.9 I2V. The rest", ["Wan 2.9 I2V"]),
+    ("docs/VALIDATION.md holds no entry for it", []),
+])
+def test_the_citation_check_reads_titles_and_dates(text, expected):
+    assert _cited_entries(text) == expected
+
+
+def test_every_entry_that_the_sources_cite_stands_in_the_record():
+    """A reader who follows a comment to docs/VALIDATION.md finds the words it names."""
+    record = " ".join((REPO / "docs/VALIDATION.md").read_text(encoding="utf-8").split())
+    cited = [(path.relative_to(REPO).as_posix(), entry)
+             for folder in ("src", "benchmark", "scripts", "tests", "tools")
+             for path in sorted((REPO / folder).rglob("*"))
+             if path.suffix in _SOURCE_SUFFIXES and path != Path(__file__).resolve()
+             for entry in _cited_entries(path.read_text(encoding="utf-8"))]
+    assert len(cited) > 40
+    missing = [f"{name}: {entry}" for name, entry in cited if entry not in record]
+    assert not missing, "docs/VALIDATION.md has no such entry:\n" + "\n".join(missing)

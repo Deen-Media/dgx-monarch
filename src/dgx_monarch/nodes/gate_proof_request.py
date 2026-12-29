@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..sampling_contract import custom_schedule_steps
+from ..start_noise_rows import listed_rows
 
 # The request kinds the first-use gate covers: every sampler node's kind
 # (nodes/samplers.py). Read-only after import.
@@ -26,7 +27,7 @@ def proof_request(request: dict) -> tuple[dict, int] | None:
     """Return the proof request and its step count, or None when there is nothing to render.
 
     None means a Sampler Custom schedule of one sigma: it runs no denoise
-    step, so a proof would compare two copies of the input latent. The
+    step, so a proof would compare two copies of the noised input latent. The
     caller runs no ceremony; the render then finds no PASS and dispatches
     stock, or refuses under FSDP, which is the fail-closed answer.
     """
@@ -48,6 +49,20 @@ def proof_request(request: dict) -> tuple[dict, int] | None:
     }
     light["kind"] = "ksampler_advanced"
     return light, light["steps"]
+
+
+def proof_latent(latent: dict) -> dict:
+    """The latent a proof starts from: the render's, without a ``batch_index`` list that does not fit.
+
+    The proof adds noise, and ComfyUI draws a row for each entry of that list. A
+    render that adds none never reads the list and is right with any, so it must
+    not lose its proof to one.
+    """
+    light = dict(latent)
+    rows = listed_rows(light)
+    if rows is not None and rows != int(light["samples"].shape[0]):
+        del light["batch_index"]
+    return light
 
 
 def report_fields(request: dict) -> dict[str, Any]:

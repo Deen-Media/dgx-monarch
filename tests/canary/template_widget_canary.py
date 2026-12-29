@@ -52,8 +52,8 @@ if _TESTS_DIR not in sys.path:
 
 from checkout_dir_helpers import require_comfy_dir  # noqa: E402
 
-# Values a template may use: offered by ComfyUI 0.43 and by master. Master's
-# prores and mov are left out because 0.43 lacks them.
+# Values a template may use: offered by every ComfyUI the pack supports. ComfyUI
+# offers prores and mov too; no template uses them, so one that does is looked at.
 CREATE_VIDEO_CHOICES = {"bit_depth": ("auto", 8, 10),
                         "color_space": ("sRGB", "HDR", "HDR PQ"),
                         "chroma_subsampling": ("auto", "444", "422", "420"),

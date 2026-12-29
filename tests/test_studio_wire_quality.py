@@ -44,7 +44,17 @@ def test_job_wire_summary_retains_controls_but_fetch_does_not_lose_provenance(st
     assert item["monarch"]["renders"] == {"render-1": {"fleet_index": 2, "status": "succeeded"}}
     assert "workflow" not in item["submission"] and len(canonical(item)) < 2000
     assert store.get("jobs", "original") == original
-    assert store.jobs_by_prompt()["accepted"]["id"] == "original"
+
+
+def test_a_listed_job_without_evidence_has_a_block_of_nulls(store):
+    """The page reads the null count as "nothing observed"; studio/src/runtimeEvidence.test.ts uses this block."""
+    value = job("plain")
+    del value["monarch"]
+    store.create("jobs", value)
+    assert "monarch" not in store.get("jobs", "plain")
+    assert page_jobs(store, {})["items"][0]["monarch"] == {
+        "schema_version": None, "event_count": None, "render_count": None, "render_status_counts": None,
+        "omitted_render_count": None, "renders": {}}
 
 
 def test_job_summary_carries_the_driver_start_and_end_times(store):
@@ -247,7 +257,7 @@ def test_replayed_driver_metadata_cannot_rebind_existing_job(store, monkeypatch)
     monkeypatch.setattr(store, "all", lambda *_: pytest.fail("Reconciliation must use prompt projections"))
     asyncio.run(Jobs(store, Driver()).reconcile())
     assert store.get("jobs", "original")["prompt_id"] == "accepted"
-    duplicate = store.jobs_by_prompt()["duplicate"]
+    [duplicate] = [item for item in page_jobs(store, {})["items"] if item["prompt_id"] == "duplicate"]
     assert duplicate["id"] != "original" and store.get("jobs", duplicate["id"])["external"]
     with pytest.raises(StudioError, match="rebound"):
         store.update("jobs", "original", {"prompt_id": "other"})

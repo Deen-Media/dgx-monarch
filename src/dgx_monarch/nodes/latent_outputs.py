@@ -285,7 +285,11 @@ def collect_denoised_output(
     tensors: list[Any],
     leader_dp_ranks: list[int],
 ) -> Any | None:
-    """Validate and assemble custom-sampler denoised output, when present."""
+    """Validate and assemble custom-sampler denoised output, when present.
+
+    Its rows and dtype must be the samples' own, its size need not: ComfyUI's
+    LCM Upscale can enlarge the samples after the step whose x0 this output holds.
+    """
     denoised_present = ["denoised" in extra for extra in extras]
     if not any(denoised_present):
         return None
@@ -326,7 +330,7 @@ def collect_denoised_output(
         for index, (denoised_part, sample_part) in enumerate(
             zip(denoised_parts, sample_parts, strict=True)
         ):
-            if denoised_part.shape != sample_part.shape or denoised_part.dtype != sample_part.dtype:
+            if denoised_part.shape[0] != sample_part.shape[0] or denoised_part.dtype != sample_part.dtype:
                 raise RuntimeError(
                     "custom-sampler denoised modality does not match samples: "
                     f"modality {index} has {tuple(denoised_part.shape)} "
@@ -354,11 +358,16 @@ def collect_denoised_output(
         _validate_return_tensor(
             tensor, f"custom-sampler denoised output for dp rank {dp_rank}"
         )
-        if tensor.shape != sample.shape or tensor.dtype != sample.dtype:
+        if tensor.shape[0] != sample.shape[0] or tensor.dtype != sample.dtype:
             raise RuntimeError(
                 "custom-sampler denoised output does not match samples for "
                 f"dp rank {dp_rank}: {tuple(tensor.shape)} {tensor.dtype} vs "
                 f"{tuple(sample.shape)} {sample.dtype}"
+            )
+        if tensor.shape[1:] != denoised[0].shape[1:]:
+            raise RuntimeError(
+                "custom-sampler denoised output has another size on "
+                f"dp rank {dp_rank}: {tuple(tensor.shape)} vs {tuple(denoised[0].shape)}"
             )
     if any(
         _shares_storage(denoised_tensor, sample_tensor)
@@ -368,3 +377,15 @@ def collect_denoised_output(
         raise RuntimeError("custom-sampler denoised output aliases the primary samples")
     reference = denoised[0]
     return reference if len(denoised) == 1 else torch.cat(denoised, dim=0)
+
+
+def custom_sampler_outputs(out: dict, schedule_steps: int) -> tuple[dict, dict]:
+    """The two latents of a custom sampler; the second holds the samples again where no x0 came."""
+    denoised = out.pop("_dgxm_denoised", None)
+    if denoised is None:
+        if schedule_steps != 0 and is_direct_nested_tensor(out["samples"], "custom sampler output"):
+            raise RuntimeError("packed custom sampler output is missing reconstructed denoised x0")
+        denoised = clone_latent_samples(out["samples"], "custom sampler fallback output")
+    if denoised is out["samples"]:
+        raise RuntimeError("custom sampler denoised output aliases the primary samples")
+    return out, {**out, "samples": denoised}

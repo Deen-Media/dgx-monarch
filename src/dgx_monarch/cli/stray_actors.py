@@ -67,7 +67,8 @@ def _stray_children():
         try:
             if _os.stat("%s/%s" % (_stray_proc, name)).st_uid != _os.getuid():
                 continue
-            parent = _read("%s/%s/stat" % (_stray_proc, name), "r").rpartition(")")[2].split()[1]
+            # Bytes: the kernel cuts a process name at 15 bytes, which can split a character.
+            parent = _read("%s/%s/stat" % (_stray_proc, name)).rpartition(b")")[2].split()[1].decode()
         except (OSError, IndexError):
             continue
         if not _runs(_argv(name), _stray_actor) or not _runs(_argv(parent), _stray_loop):
@@ -123,8 +124,9 @@ def host_rows(host_name: str, lines: list[str], *,
     """Doctor's stray row for one host, from the line its probe printed.
 
     A host whose scope is this process's own is this box, and local_rows
-    reports it. A missing or unread line says nothing: that host's env row
-    already names a check that failed.
+    reports it. A missing line says nothing: that host's env row already names
+    a check that failed. Neither does an unread one, which a process table that
+    cannot be listed leaves behind.
     """
     here = driver_marker.scope(proc_root)
     line = next((entry for entry in lines if entry.startswith(PROBE_PREFIX)), "")

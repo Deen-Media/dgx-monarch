@@ -142,6 +142,8 @@ def test_under_dual_model_cfg2_the_uncond_rank_card_names_the_unconditional_chec
 def test_under_dual_model_cfg2_each_rank_row_names_the_model_it_rendered(monkeypatch, slot):
     """The driver keeps each model's counts together by this slot (attention_pins.merge)."""
     monkeypatch.setattr(sample_protocol, "dual_model_cfg2_slot", lambda w, r: slot)
+    # tests/test_dual_model_cfg.py compares the two models' samplings; these stand-ins have none.
+    monkeypatch.setattr(sample_protocol.effective_sampling, "note", lambda *a: None)
     grant = {
         "id": "c" * 32, "kind": SOL_KIND, "consent_source": "panel",
         "kernel": "pin:comfy_kitchen_sol:tau=0.7", "slot": slot,
@@ -256,7 +258,7 @@ def test_on_one_rank_the_checkpoints_own_pin_renders_unstamped_and_unasked(
 
 
 def test_a_single_preset_on_a_two_rank_mesh_resolves_to_dp2_and_keeps_class_k(monkeypatch):
-    """D5 changes a world of one GPU only (DECISIONS, third note). On a two-rank mesh the
+    """Only a world of one GPU renders a pinned kernel unasked. On a two-rank mesh the
     `single` preset resolves to dp2, which is what the Worker sees, so a header pin asks."""
     from dgx_monarch.topology import topology_from_preset
 

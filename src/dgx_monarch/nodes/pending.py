@@ -409,7 +409,7 @@ class PendingRender:
 
     def result(self, timeout_s: float | None = None, *, drain_deadline: float | None = None) -> dict:
         phase = "start"
-        clean_cancel = False
+        ended = False  # every Worker answered, and none holds a result to fetch
         try:
             self._start("collecting")
             phase = "collect"
@@ -417,12 +417,12 @@ class PendingRender:
             limit = self._timeout if timeout_s is None else timeout_s
             effective = limit if drain_deadline is None else min(limit, self._timeout)
             results = sample_drain.collect(self._handle, self._future, effective, activity, drain_deadline, failures)
-            phase = "finish"
-            cancel_exc = sample_drain.worker_cancel_error(results, handle=self._handle, topo=self._topo, future=self._future, render_id=self._render_id)
-            if cancel_exc is not None:
-                clean_cancel = True
+            lease = {"handle": self._handle, "topo": self._topo, "future": self._future, "render_id": self._render_id}
+            ended = sample_drain.every_worker_ended(results, **lease)
+            if (cancel_exc := sample_drain.worker_cancel_error(results, **lease)) is not None:
                 raise cancel_exc
             _throw_if_comfy_interrupted()
+            phase = "finish"
             finished, self._rendered = self._finish(results, self._topo, self._latent, self._future), True
             phase = "release"
             self._close(abandoned=False)
@@ -456,7 +456,7 @@ class PendingRender:
             close_error: BaseException | None = None
             for _attempt in range(2):
                 try:
-                    self._close_failed_result(not (refused or clean_cancel), surfaced)
+                    self._close_failed_result(not (refused or (ended and phase == "collect")), surfaced)
                     break
                 except BaseException as cleanup_exc:
                     close_error = prefer_error(
@@ -485,7 +485,7 @@ class PendingRender:
                         previous, supervision_error, "render supervision helper failed")
                     if surfaced is not previous:
                         surfaced_cause = cause
-                if phase == "collect" or clean_cancel:
+                if phase == "collect":
                     try:
                         _throw_if_comfy_interrupted()
                     except BaseException as interrupt_exc:

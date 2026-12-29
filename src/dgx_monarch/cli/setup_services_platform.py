@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import pwd
 import secrets
 import shlex
 import subprocess
@@ -16,7 +14,6 @@ from . import comfy_ports, lifecycle
 from . import setup_services_report as report
 from . import setup_services_scripts as scripts
 from .lifecycle_generation import systemd_generation_invalidator
-from .lifecycle_systemd import dropin_removal
 from .setup_services import (
     ActivitySnapshot,
     FleetPhaseResult,
@@ -91,23 +88,14 @@ class SystemSetupServiceOps:
         # The token refusal needs no host, so it precedes target resolution.
         self._token = token_factory() if token_factory else f"s-{secrets.token_hex(8)}"
         scripts.validate_identity(self._token, 1, request.source_manifest)
-        try:
-            current_user = pwd.getpwuid(os.geteuid()).pw_name
-        except KeyError as exc:
-            raise ValueError("unable to identify the current setup user") from exc
         local_flags: list[bool] = []
         for host in request.config.hosts:
             local = local_detector(host)
-            if type(local) is not bool:
-                raise ValueError("unable to tell whether a setup target is local")
-            local_flags.append(local)
-        detected = tuple(local_flags)
-        if any(
-            local and host.ssh_user not in ("", current_user)
-            for local, host in zip(detected, request.config.hosts, strict=True)
-        ):
-            raise ValueError("a local setup target cannot select a different SSH user")
-        self._local = detected
+            blocker = report.placement_blocker(host, local)
+            if blocker is not None:
+                raise ValueError(f"host {host.name}: {report.PLACEMENT_ACTIONS[blocker]}")
+            local_flags.append(local is True)
+        self._local = tuple(local_flags)
         self._activity_probe = activity_probe
         self._stage: dict[int, ServiceCertainty] = {}
         self._reservation: dict[int, bool | None] = {}
@@ -122,7 +110,8 @@ class SystemSetupServiceOps:
             if not root.is_dir() or root.name != "dgx_monarch":
                 return ServiceCertainty.FAILED
             actual = dgx_source_manifest_sha256(root)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            report.say_stopped(exc, "setup stopped: the dgx-monarch code here could not be read")
             return ServiceCertainty.UNKNOWN
         return ServiceCertainty.SUCCEEDED if actual == self.request.source_manifest else ServiceCertainty.FAILED
 
@@ -183,6 +172,10 @@ class SystemSetupServiceOps:
             30,
         )
         if _word(reserve, frozenset({"RESERVED"})) != "RESERVED":
+            if report.say_refused(host.name, reserve):
+                # The script found the folder unfit and took back what it had made.
+                self._reservation[ordinal] = False
+                return ServiceCertainty.FAILED, False
             state = self._probe_stage(host, ordinal)
             if state == "FOREIGN":
                 # The slot exists but this transaction does not own it: a
@@ -297,10 +290,11 @@ class SystemSetupServiceOps:
                          if line.startswith(("FOUND ", "FOUND_NOT_OWNED "))][:32]
                 if found:
                     # A drop-in only the manager saw after the reload stopped the start.
-                    paths = [path for _word, _sep, path in found]
-                    print(f"  {host.name}: the user manager lists drop-ins for dgxm-worker.service, so setup "
-                          f"started nothing: {', '.join(paths)}; "
-                          + dropin_removal(paths, {path for word, _sep, path in found if word == "FOUND_NOT_OWNED"}))
+                    report.say_dropins(
+                        host.name, ordinal,
+                        "the user manager lists drop-ins for dgxm-worker.service, so setup started nothing",
+                        [path for _word, _sep, path in found],
+                        {path for word, _sep, path in found if word == "FOUND_NOT_OWNED"})
                 if report.say_why_not_active(host.name, activated):
                     self._told.add(ordinal)
                 state = self._probe_activation(host, ordinal)

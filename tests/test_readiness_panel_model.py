@@ -197,20 +197,35 @@ def test_blocked_state_outranks_unrelated_unknown_in_compatibility_view():
     assert model["rows"][1]["state"] == "blocked"
 
 
-def test_a_poisoned_mesh_reads_blocked_and_not_malformed():
-    """`poisoned`, the state that proves no attach can succeed, reads blocked.
+def test_a_late_answer_ranks_its_layers_as_the_server_does():
+    from dgx_monarch.operator_readiness import readiness_from_telemetry
 
-    The malformed check runs first, so a state list without `poisoned` would
-    report it as malformed.
-    """
-    (model,) = _run_model([{
-        "workers": [{"healthy": True}],
-        "mesh": {"state": "poisoned", "verdict": "none", "poisoned": True},
-        "render": {"active": False},
-    }])
-    assert model["rows"][1]["state"] == "blocked"
-    assert model["rows"][1]["detail"] == "The attached mesh is not safe to reuse."
-    assert model["overall"] == "blocked"
+    ready = {"state": "idle", "verdict": "none", "busy_phase": "idle", "active_leases": 0, "abandoned_samples": 0}
+    dirty = {"state": "dirty", "verdict": "unresolved", "active_leases": 0, "abandoned_samples": 1}
+    late = [{"workers": [], "mesh": mesh, "render": {"active": False}, "telemetry_error": "TimeoutError"} for mesh in (dirty, ready)]
+    shown = [model["overall"] for model in _run_model(late)]
+    assert shown == [readiness_from_telemetry(row["workers"], row["mesh"], row["render"], row["telemetry_error"])["overall"] for row in late]
+    assert shown == ["blocked", "unknown"]
+
+
+def test_the_compatibility_view_blocks_every_mesh_the_servers_rule_blocks():
+    """An unusable mesh reads blocked here as in the server's rule, not malformed."""
+    from dgx_monarch.mesh_evidence import mesh_block_dirty
+
+    blocks = [
+        {"state": "poisoned", "verdict": "none", "poisoned": True},
+        {"state": "blocked", "verdict": "live"},
+        {"state": "ok", "verdict": "poisoned"},
+        {"state": "dirty"},
+        {"state": "ok", "verdict": "unresolved"},
+        {"state": "ok", "verdict": "live", "abandoned_samples": 1},
+        {"state": "ok", "verdict": "live", "replacement_blocked": "a cleanup still runs"},
+    ]
+    assert all(map(mesh_block_dirty, blocks))
+    for model in _run_model([{"workers": [{"healthy": True}], "mesh": block, "render": {"active": False}}
+                             for block in blocks]):
+        assert model["rows"][1]["state"] == model["overall"] == "blocked"
+        assert model["rows"][1]["detail"] == "The attached mesh is not safe to reuse."
 
 
 def test_malformed_legacy_safety_fields_never_default_to_ready():

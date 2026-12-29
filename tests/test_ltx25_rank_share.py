@@ -17,7 +17,7 @@ import pytest
 import torch
 
 import test_ltx25_activation_preflight as rig
-from dgx_monarch import ltx25_activation, ltx25_degree
+from dgx_monarch import ltx25_activation, ltx25_degree, topology
 from dgx_monarch.actor import sampling
 from dgx_monarch.ltx25_calibration import LTX_SHARED_RENDER_BYTES
 from dgx_monarch.nodes import loader_graph, loader_preflight
@@ -172,14 +172,30 @@ def test_the_auto_layout_is_the_one_auto_resolves():
                     layout.sequence_parallel, layout.dp, layout.cfg)
 
 
-def test_pricing_resolves_no_topology_aloud(caplog):
+@pytest.fixture
+def topology_lines():
+    """What the topology module logs. The pack's loggers do not propagate, so the test listens there."""
+    lines: list[str] = []
+
+    class Listener(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    listener = Listener()
+    topology.log.addHandler(listener)
+    yield lines
+    topology.log.removeHandler(listener)
+
+
+def test_pricing_resolves_no_topology_aloud(topology_lines):
     """The render logs its topology. A price that logged one too would name a choice
     nothing has made yet."""
-    with caplog.at_level(logging.INFO):
-        for preset in ("auto", "single", "dp2"):
-            _priced(rig._graph(CLIP, batch=4, audio_canvas=False), preset, 4)
-    assert not [record for record in caplog.records if "topology" in record.getMessage()
-                or record.getMessage().startswith("auto:")]
+    for preset in ("auto", "single", "dp2"):
+        _priced(rig._graph(CLIP, batch=4, audio_canvas=False), preset, 4)
+    assert topology_lines == []
+    for preset in ("auto", "single"):
+        _submitted(preset, 4, 4)
+    assert len(topology_lines) == 2, "the render's own choice is heard here"
 
 
 def test_a_mesh_without_a_known_layout_keeps_the_whole_batch():

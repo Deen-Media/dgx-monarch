@@ -121,7 +121,7 @@ def fleet_digest(config: ClusterConfig, token: str, allowed: Collection[str], pl
 
 def refusal_reason(result: HostResult | None) -> str:
     reason = result.get("reason", "operation_failed") if result else "observation_unknown"
-    if not isinstance(reason, str) or len(reason) > 256 or not re.fullmatch(r"[A-Za-z0-9 _;.-]+", reason):
+    if not isinstance(reason, str) or len(reason) > 256 or not re.fullmatch(r"[A-Za-z0-9 _;,.-]+", reason):
         return "operation_failed"
     return reason
 

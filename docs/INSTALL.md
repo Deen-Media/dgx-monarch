@@ -8,7 +8,8 @@ before continuing. The dgx-monarch setup commands do not install ComfyUI.
 ## Inspect before installing
 
 Requirements: Linux, Python 3.11 or newer, and the CUDA-enabled torch build
-already used by ComfyUI. The Python minimum alone does not guarantee compatible
+already used by ComfyUI, but not torch 2.16, on which this release does not run
+([below](#torch-2-16)). The Python minimum alone does not guarantee compatible
 wheels for every architecture. Check the selected interpreter, CUDA support and
 available dependency wheels before changing an environment. Both Sparks need
 matching Python, torch, torchmonarch and ComfyUI versions; guided setup also
@@ -25,10 +26,6 @@ name the ComfyUI they ran on; the latest of them ran on `8a98ecf58` (v0.44.0
 code). On an older ComfyUI the node pack still imports, but a MiniMax H3 file
 with a stacked output head refuses under sequence parallelism
 ([TROUBLESHOOTING #147](TROUBLESHOOTING.md#147-a-minimax-h3-render-refuses-or-fails-in-its-output-head-after-a-comfyui-update)).
-The family floors below are older and still hold.
-FLUX.3 Klein needs ComfyUI 0.41.0 or newer, and MOSS-Image and Kromoss need
-ComfyUI 0.42.0 or newer
-([model files](#model-files-required-by-each-template)).
 
 First discover the ComfyUI checkout and the interpreter that actually starts
 it. Inspect its launcher or service configuration without printing credentials
@@ -60,9 +57,34 @@ global torch, or another application's environment. Do not copy packages from
 a donor environment. `scripts/setup_env.sh` is a developer-lab helper with
 fixed environment and torch choices, not this onboarding procedure.
 
-The guide's NVIDIA command does not pin torch. On 2026-11-03, on Linux ARM64,
-it installed torch 2.15.0, a CUDA 13.2 build from the Python Package Index,
-with torchaudio 2.11.1. torch 2.15 maps the `nccl` backend name to a new
+<a id="torch-2-16"></a>
+
+The guide's NVIDIA command does not pin torch, and this release does not run on
+torch 2.16. On 2026-12-29, on Linux ARM64, that command installed torch 2.16.0
+from the Python Package Index, and 2.16.0 was the newest torch on PyTorch's cu132
+index too. torch 2.16 has no `torch.jit.script`. yunchang 0.6.4, the newest
+release on that day, uses it while it loads, and xFuser's attention needs
+yunchang. So Worker setup refuses torch 2.16 beside such a yunchang, and
+`dgxm doctor` fails its `yunchang` rows
+([TROUBLESHOOTING #163](TROUBLESHOOTING.md#163-worker-setup-refuses-torch-216-or-doctors-yunchang-row-fails)).
+This was seen without a GPU: yunchang did not load on that torch 2.16.0, and the
+attention kernel could not be built on 2.16.0+cpu. No Worker was started on torch
+2.16.
+
+Name the versions instead. Run this line in place of the guide's command, with
+`COMFY_PYTHON` set to ComfyUI's Python on each box:
+
+```bash
+"$COMFY_PYTHON" -m pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cu132
+```
+
+On 2026-12-29 it was tried on Linux ARM64, without a GPU, in an empty environment
+and in one where the guide's command had just installed torch 2.16.0. Both ended
+with torch 2.15.0+cu132, and torch, torchvision, torchaudio and yunchang loaded.
+ComfyUI's `requirements.txt` names torch without a version, so pip then keeps
+2.15.0; an install with `--upgrade` can replace it.
+
+torch 2.15 maps the `nccl` backend name to a new
 implementation that ends an actor at its first process group under ComfyUI's
 cudaMallocAsync allocator
 ([TROUBLESHOOTING #143](TROUBLESHOOTING.md#143-under-torch-215-an-actor-dies-when-it-builds-its-first-process-group)).
@@ -465,7 +487,7 @@ excluded.
 Check which files are already installed:
 
 ```bash
-python tools/check_artifacts.py --models-dir ~/ComfyUI/models
+"$COMFY_PYTHON" "$REPO_DIR/tools/check_artifacts.py" --models-dir "$COMFY_DIR/models"
 ```
 
 The check is offline: it opens no socket and downloads nothing. It prints one
@@ -482,9 +504,9 @@ branch. The LTX 2.5 files and the FLUX.3 Klein DiT and INT8 encoder files
 are in gated repos: accept each repo's license on Hugging Face, then download
 its files with a Hugging Face token from that account.
 
-FLUX.3 Klein needs ComfyUI 0.41.0 or newer on the driver and on every Worker.
-An older ComfyUI cannot build a FLUX.3 checkpoint: dgx-monarch names the
-family, and the load fails in ComfyUI's own loader
+ComfyUI builds FLUX.3 Klein from 0.41.0 on, below the 0.45.0 this release
+needs. On a ComfyUI before 0.41.0 dgx-monarch names the family, and the load
+fails in ComfyUI's own loader
 ([TROUBLESHOOTING #121](TROUBLESHOOTING.md#121-a-flux3-checkpoint-fails-to-load-on-comfyui-older-than-0410)).
 The FLUX.3 Klein templates name the pinned Flux 2 VAE and Qwen3-VL-4B encoder
 rows. The vendor's repository also ships `vae/flux2-vae.safetensors` and
@@ -500,10 +522,10 @@ pinned name, is the step-distilled model. Save such a file under the manifest's
 name, or pick it in the loader;
 [MODELS](MODELS.md#flux3-image-klein-vendor-files) lists both names of each.
 
-MOSS-Image and Kromoss need ComfyUI 0.42.0 or newer on the driver and on
-every Worker, with the comfy-kitchen version that ComfyUI's requirements name.
-An older ComfyUI cannot build a MOSS-Image checkpoint: dgx-monarch names the
-family, and the load fails in ComfyUI's own loader
+MOSS-Image and Kromoss need the comfy-kitchen version that ComfyUI's
+requirements name, on the driver and on every Worker. ComfyUI builds them from
+0.42.0 on; on an older one dgx-monarch names the family, and the load fails in
+ComfyUI's own loader
 ([TROUBLESHOOTING #125](TROUBLESHOOTING.md#125-a-moss-image-checkpoint-fails-to-load-on-comfyui-older-than-0420)).
 The MOSS-Image and Kromoss templates name `flux2-vae_small.safetensors`, the
 FLUX.2 small decoder, a row of its own, not the Flux 2 VAE row the Flux 2 and
@@ -676,7 +698,9 @@ interactive `dgxm init`. After a hand-edited or `dgxm init` config, run
 `dgxm up`, then `dgxm doctor`. `dgxm init` needs an answer to each question.
 When it can read none, as with `</dev/null` or under `nohup`, it stops with
 exit 2 and says whether the config was written; it installs and starts no
-Worker service then. A yes to either question about the worker services restarts
+Worker service then. Over an existing file it shows what changes and asks before
+it writes, keeps the tables that `dgxm setup` keeps, and leaves the earlier file
+beside the new one under the name it prints. A yes to either question about the worker services restarts
 a Worker that already runs, which ends every render on it. When that start is
 not confirmed, `dgxm init` exits 75; read `dgxm status` before you start it
 again.
@@ -760,7 +784,8 @@ keeps the tables setup never writes, such as `[fabric.<name>]`
 ([Re-running setup](CLUSTER.md#re-running-setup)).
 
 Each `--host` value is `NAME,FABRIC_IP[,GPUS[,SSH_USER[,COMFY_DIR]]]`. `NAME`
-cannot contain `@` and may contain `:` only as a literal IPv6 address;
+cannot contain `@` and may contain `:` only as a literal IPv6 address, and it must
+resolve on this machine, which an alias that only `~/.ssh/config` knows does not;
 `SSH_USER` may contain neither. With no `--host`, setup asks for each host
 interactively; it never discovers hosts. `--output` sets the config
 destination, `--fabric-profile` overrides the inferred fabric profile, and
@@ -773,7 +798,9 @@ files on both hosts and record that setup's artifact check did not cover them.
 the SSH identity, and `--comfy-dir` the default ComfyUI path, which a
 per-host `COMFY_DIR` field overrides. The terminal diff can show the key and
 checkout paths, so keep it private. `--json` prints a reduced plan and result
-without the config diff, but it still holds versions, commits, model
+without the config diff. When setup finds drop-ins for the Worker's unit,
+`dropins` lists them there with host number, path and whether the user owns the
+file. The answer still holds versions, commits, model
 fingerprints, counts and artifact, config and source hashes: review it before
 you share it. A JSON apply requires `--yes` so that stdout stays one JSON
 object; read the terminal plan first. Use the default receipt destination
@@ -906,11 +933,18 @@ existing config on such a path, the plan shows the config as new. A 0775 folder
 passes when its group holds only this account and it carries no access list.
 
 The plan does not check the folder that holds setup's own lock,
-`~/.local/state/dgx-monarch/config-locks`. Apply does, by a stricter rule: no
-folder on that path may be writable by its group, whoever is in it. With
-`~/.local` at 0775 the plan has no blocker, and apply stops with
-`config_lock_unavailable` before it changes anything. Take the write right from
-the group with `chmod g-w` and run it again.
+`~/.local/state/dgx-monarch/config-locks`, nor the folders of the service step.
+Apply does. No folder on the lock's path may be writable by its group, whoever
+is in it, and the service step holds `~/.local`, `~/.local/state` and
+`~/.local/state/dgx-monarch` to the same; its other folders follow the rule
+above. With `~/.local` at 0775 the plan has no blocker, and
+apply stops before it changes anything there. It names the machine ("this
+machine" at the lock, the host at a folder of the service step), the first such
+folder, its mode and the `chmod go-w` command that clears it. At the lock the code
+is `config_lock_unavailable`, with `_receipt_write_failed` behind it where the
+receipt cannot be written there either. The same code also stands for another
+`dgxm` command that holds the lock; setup's line for this machine says which.
+Clear the cause, then run setup again.
 
 Setup profiles (`--profile safe|balanced|advanced`, default `balanced`)
 compile into existing strict config keys and graph advice; the receipt
@@ -933,8 +967,9 @@ managed `~/.local/share/dgx-monarch/src` path must be absent too: a `dgxm up`
 deployment already there belongs to an earlier deployment, and setup does not take it over.
 So must every drop-in systemd would read for the unit: a file in
 `dgxm-worker.service.d`, `dgxm-.service.d` or the shared `service.d` under the
-user's unit folders, or one the user manager lists outside the distribution's
-own `/usr/lib` folders, is refused as `service_ownership_conflict` and named,
+user's unit folders, or one the user manager lists outside the system's own
+`/usr/lib/systemd/user` and `/usr/local/lib/systemd/user`, is refused as
+`service_ownership_conflict` and named,
 because an old override would shape the new Worker's command; remove it and
 rerun. A drop-in only the manager sees after the reload stops the start and is
 named, and compensation removes the unit.
@@ -969,8 +1004,10 @@ remains on any target host, and the driver activity check above is strict: an
 incomplete local process scan reports `service_activity_unknown`, a
 Comfy-shaped candidate process counts as busy, and only a complete scan that
 finds none, with a definite answer from every ComfyUI port, proves the driver
-idle. Setup never turns an unknown observation into cleanup authority, and it
-refuses, before any effect, a target it cannot place as local or remote.
+idle. Setup never turns an unknown observation into cleanup authority. The dry
+run already refuses a host that this machine cannot place as itself or another
+one, and an entry for this machine that names another SSH user
+([TROUBLESHOOTING #76](TROUBLESHOOTING.md#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)).
 
 When service changes are requested, setup finishes installing and starting
 its source and units before writing the new config. Uncertain
@@ -999,7 +1036,8 @@ start, and changes it once the Worker listens, before it writes the marker.
 Setup takes a service without a marker back only when that record says that the
 start was never proven, the unit file, its enable link and the `src` link are
 the very ones this run wrote, systemd has loaded the unit file as it is on
-disk, no drop-in outside the distribution's own folders shapes it, and nothing
+disk, no drop-in outside `/usr/lib/systemd/user` and
+`/usr/local/lib/systemd/user` shapes it, and nothing
 else holds the Worker's port. Setup then names the log to read, and a second
 setup can run once the cause is gone. In every other case, such as a Worker
 that was restarted after its proven start, setup stops nothing and the result
@@ -1010,7 +1048,7 @@ stop that runs past its timeout ends `failed` with `Result=timeout` until
 `Restart=on-failure` reads `activating` and then `inactive` after a stop, never
 `failed`. `dgxm down`, a failed start's settlement and the verified update's
 stop clear and report that state the same way. A cleanup renames its checked
-transaction to `~/.local/state/dgx-monarch/.setup-cleanup-<token>-<host>`
+transaction to `~/.local/state/dgx-monarch/.setup-cleanup-<token>-<number of the host>`
 before it removes anything, so a cleanup cut off part way is finished by the
 next cleanup of the same setup run. The token belongs to that run: after a
 reboot or a killed setup the folder stays. It holds small records and blocks no
@@ -1020,7 +1058,8 @@ When setup cannot prove that a service it started is still only its own, it
 leaves the rest on that host. The unit can still be enabled there, and systemd
 can start its Worker again. `dgxm uninstall` cannot help after a first setup,
 because no config was written. Setup prints the commands for that host, with
-the token of the run and the number of the host filled in. For a host that got
+the token of the run and the number of the host filled in. On that host, first
+finish or stop every render on its Worker, then run them. For a host that got
 its own copy of the source they are:
 
 ```bash
@@ -1028,7 +1067,7 @@ grep -q '^# dgxm-setup-token=TOKEN ordinal=NUMBER ' ~/.config/systemd/user/dgxm-
 [ "$(readlink ~/.local/share/dgx-monarch/src)" = releases/TOKEN-NUMBER/site ] && rm -- ~/.local/share/dgx-monarch/src
 ```
 
-Run them on that host while nothing renders. The first acts only on a unit
+The first acts only on a unit
 with the mark of that run in it, the second only on a link to that run's copy;
 on the driver's own host the link names the source folder instead. If
 `systemctl --user status dgxm-worker.service` still says `failed`, clear that
@@ -1036,8 +1075,9 @@ with `systemctl --user reset-failed dgxm-worker.service`. Then rerun setup.
 The run's folders `~/.local/share/dgx-monarch/releases/TOKEN-NUMBER` and
 `~/.local/state/dgx-monarch/setup/TOKEN-NUMBER` block no later setup.
 
-To bring an existing managed source or unit under guided setup, stop and
-inspect that deployment, then use the verified update where it applies, or
+To bring an existing managed source or unit under guided setup, finish or stop
+every render on its Worker, stop and inspect that deployment, then use the
+verified update where it applies, or
 retire or move the managed source yourself before you rerun setup. Setup
 automates neither the cleanup nor the migration.
 
@@ -1071,11 +1111,14 @@ when setup must write a receipt and when it may return without one.
 Verification distinguishes failure from uncertainty. A doctor result of exactly
 `False`, or a typed smoke failure with confirmed smoke cleanup, is
 `verification_failed`: setup may compensate its owned services and, after
-exact settlement, roll back the config. A doctor exception or non-boolean
-result, a smoke transport exception, malformed or incomplete evidence, or
+exact settlement, roll back the config. A critical doctor check that gets no
+answer (ssh lost or timed out) while no check fails, a doctor exception or
+non-boolean result, a smoke transport exception, malformed or incomplete evidence, or
 unconfirmed smoke cleanup is `verification_unknown`: the result is `partial`,
 config and Worker service stay in place for inspection, and nothing is
-compensated or rolled back.
+compensated or rolled back. For a doctor check without an answer, setup prints
+its name and the `dgxm doctor` command that asks again, and `--json` lists it
+under `unanswered`.
 
 #### Locks and config recovery
 
@@ -1251,15 +1294,17 @@ configuration. A symlink or any other `dgxm-worker.service` is kept and
 refused before any source sync or lifecycle change on that host; uninstall
 checks every host first. Install also refuses while a drop-in for the unit
 exists in one of the user's own systemd unit directories, the shared
-`service.d` included, or in any directory the user manager lists other than
-the distribution's own under `/usr/lib`, because a
+`service.d` included, or in any directory the user manager lists other than the
+system's own `/usr/lib/systemd/user` and `/usr/local/lib/systemd/user`, because
+a
 drop-in can replace `ExecStart`, and while the manager runs the unit from
 another file; each refusal names the files it found. `dgxm down` and `dgxm up`
 hold a unit to the same ownership proof before they stop or start it; a Worker
 run without a unit reads no drop-in, so none stops its start. Install rewrites a
 pre-marker unit to the marked form, whose marker allows normal config
 migration, and publishes by replacing the unit path, never by writing through
-a symlink. A hand-edited or older managed unit
+a symlink. A unit that keeps the marker counts as dgxm's own whatever was edited
+in it, and install writes over the edit. An edited or older unit without the marker
 takes the manual path in [TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit), which also names
 both pre-marker shapes, every drop-in directory the check reads, and why
 install refuses a unit that setup or a verified update wrote.
@@ -1365,9 +1410,9 @@ Read this before the first update from 1.4.0, in this order. An install on
    and the same into the Python cluster.toml names on every Worker host; it is
    pure Python and needs nothing else. A torchmonarch pin of 0.8.0 or newer
    requires it, neither update mode installs it, and until every Python holds
-   it an update to such a pin stops before any change. The 1.4.0 updater
-   names only the first Python that lacks it, so install it on every one
-   before you start; this release's updater names each. If the
+   it an update to such a pin stops before any change. With `--verify` the
+   1.4.0 updater names only the first Python that lacks it, so install it on
+   every one before you start; this release's updater names each. If the
    1.4.0 updater stops with "foreign distribution inventory is ambiguous",
    reinstall the package it names as
    [TROUBLESHOOTING #155](TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)
@@ -1380,6 +1425,67 @@ Read this before the first update from 1.4.0, in this order. An install on
    the Workers after them are then not started, and the update ends with
    `start_unknown`
    ([TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)).
+
+   Three things can keep the 1.4.0 updater from putting 1.4.0 back and starting
+   it again when the new release fails its start or a check:
+
+   - The loss of its terminal. Run `dgxm update --verify` inside `tmux`, or keep
+     its terminal and SSH session open until it ends.
+   - A change to your files. Until the update has ended, do not save
+     cluster.toml and put no file into the driver's checkout. Such a change can
+     end the update with every Worker stopped, on the new release or on 1.4.0.
+   - On a machine that several accounts use, another account's Worker on the
+     address of yours. Look for one on every host before you start:
+
+     ```bash
+     ps -eo user:32,pid,args | grep '[w]orker_loop --address'
+     ```
+
+     Run it a few times, because a Worker that cannot get its address ends and
+     starts again every few seconds. If a line shows another account and this
+     host's `address` from cluster.toml, finish or stop every render on that
+     Worker, then run `systemctl --user disable --now dgxm-worker.service` as
+     that account.
+
+   That updater also ends without a sentence that says where each host stands
+   ([TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)
+   reads it from the receipt).
+
+   Read your cluster.toml with this release's rules before you start it. These
+   entries passed 1.4.0 and are refused now:
+
+   - one ssh name or one fabric IP in two `[[hosts]]` entries;
+   - with two or more hosts, a loopback address, such as 127.0.0.1, as a host's
+     `address`, `client_bind` or `nccl_master_addr` (a file whose every host is on
+     loopback passes);
+   - in a `[fabric.<name>]` table, a key with `LIB`, `DEST`, `DIR` or `COMMAND`
+     among the words of its name, such as `NCCL_IBVERBS_LIB` or `UCX_CONFIG_DIR`
+     (`NCCL_GIN_GDAKI_MAX_DEST_RD_ATOMIC` alone still passes), and a number that is
+     `inf` or `nan`;
+   - an `ssh_key` below `~name` where this machine has no account of that name;
+   - an `ssh_user` other than your own account on the entry of the machine you run
+     `dgxm` on. 1.4.0 ran that host's commands as you and did not read the entry;
+     this release's `dgxm up`, `dgxm restart` and other Worker commands refuse it.
+
+   The verified update of 1.4.0 refuses the first and the last of these itself,
+   while it prepares and with nothing changed. It prints `verified update could not
+   prove a supported Worker installation` and names no entry. It
+   does not apply the other rules. With such an entry a `dgxm update --verify`
+   would stop every Worker, meet the refusal when the new Workers are to start, and
+   put 1.4.0 back with `start_failed`, without printing which entry it was; with a
+   refused `ssh_key` it would end with `start_unknown` and leave every Worker
+   stopped. With any of these entries a plain `dgxm update` would stop at its
+   restart, with the checkout and the packages already moved.
+   This check changes nothing in your installation. It prints `accepted`,
+   or a last line that names the entry; correct each one and run it again:
+
+   ```bash
+   REPO_DIR=/absolute/path/to/the/installed/dgx-monarch
+   CONFIG_PATH=/absolute/path/to/cluster.toml
+   CHECK_DIR="$(mktemp -d)"
+   git clone --depth 1 --branch v1.5.0 "$(git -C "$REPO_DIR" remote get-url origin)" "$CHECK_DIR"
+   PYTHONPATH="$CHECK_DIR/src" "$COMFY_PYTHON" -B -c 'import sys; from dgx_monarch.cli.lifecycle_host import local_other_account as other; from dgx_monarch.config import load_cluster_config as load; print(other(load(sys.argv[1])) or "accepted")' "$CONFIG_PATH"
+   ```
 
    Three more checks before you start it. On the driver, while nothing else
    uses the GPU, run `dgxm doctor`: its `sageattention` row must not fail. Then
@@ -1410,7 +1516,23 @@ Read this before the first update from 1.4.0, in this order. An install on
    stopped there, remove the files the refusal names, finish or stop every other
    render on these Workers, then run `dgxm restart`
    ([TROUBLESHOOTING #90](TROUBLESHOOTING.md#90-install-service-or-uninstall-refuses-an-existing-worker-unit)).
-   A diagnostic switch that a drop-in set goes into `worker.env` (item 22).
+   A diagnostic switch that a drop-in or an edit of the unit set goes into
+   `worker.env` (item 22).
+   On a plain source directory this release's `dgxm up`, `dgxm restart` and `dgxm
+   down` also refuse a `dgxm-worker.service` that dgxm did not write, an old one
+   without the first line `# dgxm-managed-unit-v1` that was edited, a masked one,
+   and one that the user manager runs from another file than
+   `~/.config/systemd/user/dgxm-worker.service`; 1.4.0 checked none of these. The
+   same entry says what to do for each, so put the unit right before the update.
+   An edited unit that still begins with that line is not refused by these three:
+   your edit runs on until the next `dgxm install-service` writes the whole file
+   anew. A verified update refuses it with no Worker stopped: 1.4.0 prints `worker
+   hosts do not exactly match the current driver release`, and 1.5.0 and later put the
+   code `prior_worker_drift` in front. The one exception is a unit in which only a
+   policy value in the `ExecStart` line was changed, which it writes anew
+   ([TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)).
+   To take the edit out, finish or stop every render on these Workers, then
+   run `dgxm install-service`.
 
    On every Worker host other than the driver, run `echo ~; readlink -f ~`. If
    it prints two different paths, the home lies below a symlink, such as
@@ -1479,7 +1601,7 @@ Read this before the first update from 1.4.0, in this order. An install on
    comfy-kitchen's CUTLASS kernel. Triton builds a launcher against the
    Python headers, so check for them on the driver and on every Worker host,
    as [Install the node pack](#install-the-node-pack) shows. It runs with
-   comfy-kitchen 0.2.37, 0.2.40, 0.2.41, 0.2.44 and 0.2.45 only. ComfyUI 0.47
+   comfy-kitchen 0.2.40, 0.2.41, 0.2.44 and 0.2.45 only. ComfyUI 0.47
    and 0.48 install 0.2.42 and 0.2.43, where a process runs CUTLASS and logs a
    WARNING.
    Where the headers are missing, install the system package for the
@@ -1501,10 +1623,11 @@ Read this before the first update from 1.4.0, in this order. An install on
    driver. Every model build now logs one `FP8 compute:` line that names the
    path ComfyUI picked
    ([TROUBLESHOOTING #141](TROUBLESHOOTING.md#141-fp8-renders-run-no-faster-than-bf16)).
-8. Worker-assisted VAE decode is off by default. With
-   `worker_vae_decode = "auto"` the stock VAE Decode and VAE Decode (Tiled)
-   nodes split a video decode over the Workers, byte-identical to the one-host
-   tiled decode. A decode too small to get faster stays on the driver, as do
+8. Worker-assisted VAE decode is off by default. With `worker_vae_decode =
+   "auto"` ComfyUI's VAE Decode (Tiled) node splits a video decode over the
+   Workers, byte-identical to the one-host tiled decode. Plain VAE Decode
+   splits on MiniMax H3 alone; on every other family it stays on the driver. A
+   decode too small to get faster stays on the driver, as do
    LTX 2.3 and LTX 2.5's convolutional VAE. A decode splits on Python 3.11,
    3.12, 3.13 and 3.14 only; on another version it stays on the driver. Wan
    2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0, HunyuanVideo 1.5, LTX 2.5 and
@@ -1566,7 +1689,8 @@ Read this before the first update from 1.4.0, in this order. An install on
     turn it on in its Init node to match
     ([MODELS](MODELS.md#model-ideogram4)).
 13. A Gate PASS now names the torch, CUDA and xFuser build it was proven
-    under. Neither update mode replaces torch or xFuser, so keep the driver
+    under. Neither update mode replaces torch or xFuser. Do not move to torch
+    2.16, on which this release does not run ([above](#torch-2-16)), and keep the driver
     and every Worker on one build: a pair on two builds refuses a risky render
     until they match, and a torch or xFuser change proves each gated
     combination again on first use
@@ -1612,8 +1736,9 @@ Read this before the first update from 1.4.0, in this order. An install on
     and logs one line. `DGXM_DISABLE_CONTEXT_ROOM=1` in the Worker's
     `worker.env` (step 22), then a recycle, turns that off, for diagnosis. A Worker that still cannot make
     its context refuses in plain words, `this Worker could not start on its
-    GPU`, where it showed a traceback; on a pair the words show only when the
-    head's Worker failed, after about ten minutes
+    GPU`, where it showed a traceback; on a pair the words name the machine,
+    the head or the sibling, and show after about ten minutes, once the other
+    machine stops waiting for it
     ([TROUBLESHOOTING #12](TROUBLESHOOTING.md#12-bf16--large-model-load-hangs-at-0-mb-usable-uma)).
 16. With `lora_low_rss` off, a LoRA stack's load is now priced with its
     classic bake, by the checkpoint's format, so a load the earlier price
@@ -1695,8 +1820,9 @@ Read this before the first update from 1.4.0, in this order. An install on
     - **Small renders under sequence parallelism, and LTX at any size.** Flux
       1, Flux 2, Chroma, Radiance, LongCat, Qwen Image 2.1 and LTX run
       comfy-kitchen's fused AdaLN, and LTX's gate projection, at the row count
-      one GPU uses, because those calls pick their kernel by row count. Small
-      means up to about 720 square on two Sparks, and up to 1024 on four
+      one GPU uses, because those calls pick their kernel by row count, the
+      AdaLN with comfy-kitchen 0.2.41 or older, which ComfyUI requires up to
+      0.46.0. Small means up to about 720 square on two Sparks, and up to 1024 on four
       ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
     - **Padded rows on Ulysses** no longer take part in attention. That
       changes a Wan 2.1, Wan 2.2, SCAIL, SCAIL-2, WanDancer, Anima or Kandinsky
@@ -1730,7 +1856,7 @@ Read this before the first update from 1.4.0, in this order. An install on
         a FLUX file with more than 16,384 kept image and text rows together.
         Any other FLUX file with those masks can change there too, on `uly2`
         or `uly2+fsdp`, because ComfyUI normalizes and rotates q and k in one
-        kernel, and the fused norm picks its kernel by the rows of a piece.
+        kernel.
     - **Data parallelism** (`dp2`, `dp2+fsdp`, or `single` on more than one
       Spark): a batch rendered with a sampler that adds noise while it runs,
       such as `euler_ancestral`, an SDE sampler or `lcm`, and the other cases
@@ -1744,6 +1870,24 @@ Read this before the first update from 1.4.0, in this order. An install on
       workflow saved from the older template to match. Its default prompt
       changed too. WanDancer adds the frame-rate phrase to its global prompt
       and gives CLIP Vision the whole picture, as ComfyUI's own graph does.
+    - **Six corrected faults.** On 1.4.0 these differed from one GPU, or from
+      the first render ([changelog](../CHANGELOG.md)):
+      - the norms of the Wan models, with Wan 2.2 TI2V 5B, WanDancer, SCAIL and
+        Wan-Animate 2, where sequence parallelism splits a stream that reaches
+        16,777,216 values (batch x tokens x width) whole and not in parts, such
+        as TI2V 5B at 1280x704 and 41 frames on two Sparks;
+      - the norms of HunyuanImage 2.1 and HunyuanVideo 1.5 at small sizes on
+        ComfyUI 0.45.0 and 0.46.0, by the source and not by a render;
+      - a later ring render of a seed in one ComfyUI
+        ([TROUBLESHOOTING #161](TROUBLESHOOTING.md#161-a-later-ring2-render-of-a-seed-differs-slightly-from-the-first-one));
+      - a tiled decode that two Sparks share, and upscaled reference latents,
+        which lost their memory order on the way to a Worker;
+      - the second stage of a split schedule in Sampler Custom, which began
+        without noise;
+      - two models on `cfg2`, as in Ideogram 4, where an area is set on the
+        negative alone, or where the negative carries a hook LoRA, which has no
+        effect in ComfyUI and reached the second model here; both by the source
+        and not by a render.
     - **Ideogram 4 on ComfyUI 0.48.0 or later** does not match a render made
       on an older ComfyUI, stock or sharded, because ComfyUI changed a text
       encoder layer the model reads.
@@ -1794,15 +1938,17 @@ Read this before the first update from 1.4.0, in this order. An install on
     one else, and the Worker logs `Worker switches set on this box: ...` at
     each start
     ([CLUSTER](CLUSTER.md#setting-a-worker-side-variable)).
-23. With `lora_low_rss` off, as three Wan-Animate 2 templates ship it, a
-    Worker that loads a model whole under a classic LoRA bake frees ComfyUI's
+23. With `lora_low_rss` off, as the five Wan-Animate 2 templates ship it (three
+    of them with a LoRA), a Worker that loads a model whole under a classic
+    LoRA bake frees ComfyUI's
     weight backup before the first step where the load leaves less room than
     the sampler is estimated to need, and logs a line that starts
     `LoRA bake: ComfyUI loaded this model whole`; the next LoRA change on
     that model reloads it from disk. On a pair the ranks decide together, and
     the room a rank needs now counts the shared memory a fresh Worker maps in
     its first forward, about 2.7 GiB. On a Spark short enough to free, the
-    first step can take up to about a minute longer, with the same latent.
+    first step can take longer, on a pair up to 96 s longer on 2026-11-13, with
+    the same latent.
     Where a rank is still short after the free, the render refuses before its
     first step with `pair_backup_room`, naming the short rank's box; clear the
     Sparks and queue again, shorten the clip, or free memory on that box.
@@ -1822,8 +1968,9 @@ Read this before the first update from 1.4.0, in this order. An install on
     LTX is charged 6.75 GiB more on each Spark where Sparks share a render, so
     a long or large clip that 1.4.0 admitted can refuse. By that price, two
     Sparks with 110 GiB free take up to 241 frames of a silent 3840x2176 text
-    to video clip on LTX 2.3 FP8 with its BF16 text encoder, where it was 281,
-    and 113 at a CFG above 1, where it was 137. A noise mask, which a start image or a guide
+    to video clip, where it was 281, and 113 at a CFG above 1, where it was 137.
+    That is worked out for the 21.9 GiB FP8 file of LTX 2.3 that holds the
+    transformer alone, with the BF16 text encoder. A noise mask, which a start image or a guide
     sets too, and the second clip that a negative adds without audio, are charged too
     ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)).
     The render memory check counts a model that Sparks sharing a render have
@@ -1831,8 +1978,8 @@ Read this before the first update from 1.4.0, in this order. An install on
     Krea 2 FP8 and 49.4 GiB for FLUX.2 dev FP8
     ([TROUBLESHOOTING #79](TROUBLESHOOTING.md#79-a-cross-spark-render-refuses-because-the-ranks-disagree-about-weight-residency)).
 25. The driver prices what a node spends on its box before the sampler where
-    the loader did not: Add Guide (MiniMax H3), Reference to Video (MiniMax
-    H3) with a reference video, and the stock loader nodes of a text encoder,
+    the loader did not: Add Guide for MiniMax H3, MiniMax H3 Reference to
+    Video with a reference video, and the stock loader nodes of a text encoder,
     CLIP Vision file, checkpoint or model, on a re-queue whose loader ComfyUI
     kept and on a first queue where ComfyUI runs those nodes first. A spend
     that would take
@@ -1927,6 +2074,82 @@ Read this before the first update from 1.4.0, in this order. An install on
     again, or rewire the start image as the entry says
     ([TROUBLESHOOTING #160](TROUBLESHOOTING.md#160-a-cogvideox-render-is-noise-or-refuses-for-want-of-model-sampling-discrete-dgx-monarch)).
 
+### Going back to 1.4.0
+
+The updater goes forward only: `dgxm update --verify --target v1.4.0` refuses with
+`not_fast_forward`. To return after a finished update to 1.5.0, take these steps in
+order. They were followed in the code of both releases and not run on two Sparks.
+`REPO_DIR` and `COMFY_PYTHON` are the paths from
+[Install the node pack](#install-the-node-pack). On a Worker host, take the `python`
+path of cluster.toml's `[cluster]` table in place of `COMFY_PYTHON`.
+
+1. Stop ComfyUI, and Studio if it runs: the always-on one with `dgxm studio down`,
+   because the next step refuses while its service is installed. Finish or stop every
+   other render on these Workers: the next step stops every Worker service.
+2. While 1.5.0 is still installed, run `dgxm uninstall` and answer `N` when it asks
+   whether to remove the config file. Ignore its closing hint to remove the
+   checkout. Then remove the link to the release slot on every configured host, the
+   driver's own host included; the test leaves a plain directory alone:
+
+   ```bash
+   if [ -L ~/.local/share/dgx-monarch/src ]; then rm ~/.local/share/dgx-monarch/src; fi
+   ```
+
+3. Keep a copy of cluster.toml, then take `int8_gemm`, `fp8_matrix_mult` and
+   `worker_vae_decode` out of its `[worker_args]`: 1.4.0 refuses a file with a key
+   it does not know. Leave the rest. 1.4.0 does not read
+   `~/.config/dgx-monarch/worker.env` on a Worker, so a switch set there has no
+   effect. A drop-in for `dgxm-worker.service` can set it, but write that after step
+   7, which refuses while one exists; step 8 refuses it too.
+4. Move the driver's checkout. The command refuses rather than drop local changes:
+
+   ```bash
+   git -C "$REPO_DIR" fetch --tags origin
+   git -C "$REPO_DIR" reset --keep v1.4.0
+   ```
+
+5. If stock xFuser 0.8.0 went in (item 30 of
+   [Upgrading from 1.4.0](#upgrading-from-140)), put the patched build back, before
+   step 6, because both packages ship one file of the same name. 1.4.0 requires that
+   build, and its verified updater refuses stock 0.8.0. On the driver:
+
+   ```bash
+   XFUSER_WHEELS="$(mktemp -d)"
+   "$COMFY_PYTHON" "$REPO_DIR/tools/build_xfuser_compat_wheel.py" --output-dir "$XFUSER_WHEELS"
+   "$COMFY_PYTHON" -m pip install --no-deps "$XFUSER_WHEELS"/xfuser-*.whl
+   ```
+
+   Copy that wheel to each Worker host and run the last line there too, with that
+   host's Python and the path of the copy.
+6. Install the torchmonarch pin of 1.4.0 and the package on the driver, then run the
+   first line on each Worker host too, with that host's Python:
+
+   ```bash
+   "$COMFY_PYTHON" -m pip install --no-deps torchmonarch==0.7.0
+   "$COMFY_PYTHON" -m pip install -e "$REPO_DIR" --no-deps
+   ```
+
+7. Start the Workers from the package of 1.4.0 and check them. Then start Studio
+   again if you use it, the always-on one with `dgxm studio up`:
+
+   ```bash
+   dgxm install-service
+   dgxm doctor
+   ```
+
+8. If your Workers ran from release slots, put them back with
+   `dgxm update --verify --target HEAD`. Leave them on plain directories where a
+   Worker's home lies below a symlink (item 1 of
+   [Upgrading from 1.4.0](#upgrading-from-140)): there the 1.4.0 updater cannot
+   confirm what it starts and ends with every Worker stopped. A plain
+   `dgxm update`, or a verified one without that target, goes forward to the
+   newest release again.
+
+ComfyUI stays where it is. For the pictures you had on 1.4.0, also go back to the
+ComfyUI commit you ran it on, on every host. A saved graph that holds a node or a
+setting that 1.4.0 does not have, such as Model Sampling Discrete (DGX Monarch),
+does not run there.
+
 ### Upgrading from 1.3.0
 
 Read this before the first update from 1.3.0, in this order. An install on
@@ -1952,7 +2175,8 @@ Read this before the first update from 1.3.0, in this order. An install on
    refuse `cfg2` and every cfg composite class P, and ring attention at any
    sequence-parallel world above two; `uly2` and `ring2` at world 2 still run
    ([TROUBLESHOOTING #136](TROUBLESHOOTING.md#136-a-scail-or-scail-2-render-refuses-cfg2-and-ring-beyond-world-2)).
-   On ComfyUI 0.43.0 a MOSS-Image edit whose `image_strength` is above 0 and
+   On every ComfyUI from 0.43.0 on a MOSS-Image edit whose `image_strength` is
+   above 0 and
    other than 1.0 refuses under sequence parallelism, where 1.3.0 rendered it
    as if the strength were 1.0; a strength of 0 attaches no bias and runs, and
    `single`, `cfg2` and `dp2` still run every strength
@@ -1993,12 +2217,11 @@ Read this before the first update from 1.2.0, in this order. An install on
    the `dgxm-studio` command. A verified update does not, so until you rerun
    that install, `pip show` reports 1.2.0 and `dgxm-studio` is missing,
    although the code that runs is already the new release.
-5. MOSS-Image and Kromoss need ComfyUI 0.42.0 or newer on the driver and on
-   every Worker, with the comfy-kitchen version that ComfyUI's requirements
-   name
+5. ComfyUI 0.45.0 or newer is needed on the driver and on every Worker, for
+   every family, with the comfy-kitchen version that ComfyUI's requirements
+   name; a ComfyUI before 0.42.0 cannot build MOSS-Image or Kromoss at all
    ([TROUBLESHOOTING #125](TROUBLESHOOTING.md#125-a-moss-image-checkpoint-fails-to-load-on-comfyui-older-than-0420)).
-   `dgxm update` never moves ComfyUI, so update it your own way. Every other
-   family keeps working on the older ComfyUI meanwhile.
+   `dgxm update` never moves ComfyUI, so update it your own way.
 6. The new version and Gate protocol 14 make each model, residency and LoRA
    combination run its first-use Gate again, once
    ([TROUBLESHOOTING #114](TROUBLESHOOTING.md#114-every-combination-runs-its-first-use-gate-again-after-an-update)).
@@ -2194,11 +2417,16 @@ names them as the `../` rows of its RECORD, which a reinstall writes again;
 a malformed inventory asks for a reinstall; a distribution installed twice
 asks you to remove every copy and install one; a missing file torchmonarch
 shares with another distribution asks for a torchmonarch reinstall
-([TROUBLESHOOTING #155](TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous)).
+([TROUBLESHOOTING #155](TROUBLESHOOTING.md#155-a-verified-update-refuses-foreign-distribution-inventory-is-ambiguous));
+a driver whose torchmonarch is not its checkout's pin, or has changed files,
+gets the one command that puts the pin back
+([TROUBLESHOOTING #8](TROUBLESHOOTING.md#8-version-skew-between-hosts)).
 A Worker whose check refuses the same way prints its host name, the cause and
 the remedy above `prior_worker_drift`, and a Worker whose release differs for
-another reason, such as its payload digest, prints its host name and that its
-release differs. Otherwise inspect that distribution in
+another reason, such as its payload digest, prints its host name, that its
+release differs, and the entry with the repair
+([TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)).
+Otherwise inspect that distribution in
 the selected environment and plan its repair separately; the updater does not
 repair third-party packages. The sanitized receipt retains the stable
 `driver_pin_drift` or `prior_worker_drift` message, without those local
@@ -2224,10 +2452,19 @@ Worker ownership checks. Without it, the existing unprivileged scan is unchanged
 It fetches `origin` and
 resolves the requested ref to one full commit. By default it reads origin's
 current default branch directly from the remote, rather than a cached local
-`origin/HEAD`. It requires a clean driver checkout that the target fast-forwards and an
+`origin/HEAD`. The fetch reaches origin as your own `git fetch` does: it uses
+the account's proxy and certificate variables, its git configuration and its ssh
+agent. It can ask you nothing, so a key with a passphrase must be in the agent
+and a password must come from a credential helper. A fetch that fails refuses the
+update before any change, with exit code 2 and git's own words. The commands that
+check out and merge the target read no git configuration of the user or the
+system. The update requires a clean driver checkout that the target fast-forwards and an
 unchanged config, and refuses while ComfyUI, a Render session, a lease, or an
 actor is active, or when the evidence to decide that is missing. It then puts
-the target in a detached private worktree, confirms that every declared target
+the target in a detached private worktree, reads cluster.toml with the target's own
+loader and asks what the target's start would refuse before its first host (a file
+that either does not accept ends the update there with the reason
+and `target_config_refused`), confirms that every declared target
 dependency other than torchmonarch is already satisfied on the driver and on
 every host (otherwise it names each requirement and the interpreter that
 failed it, `driver` or `host_<n>`, and refuses with
@@ -2239,8 +2476,9 @@ must match the current checkout. Every host's live release must match the
 prior driver's version, source and complete torchmonarch package. If that
 check fails or cannot finish, the updater refuses: it cannot safely restore
 an unverified release. Last,
-the command asks for final confirmation, rechecks the checkout and activity,
-and only then stops Worker services.
+the command asks for final confirmation, rechecks the checkout and activity and,
+on each host, whether a Worker could start there again, and only then stops Worker
+services.
 
 If an older verifier refuses an intact TorchMonarch installation because of
 color-matcher 0.6.0, follow [the compatibility recovery procedure](TROUBLESHOOTING.md#110-verified-update-refuses-color-matcher-test-files).
@@ -2269,7 +2507,8 @@ switch; one that reads back unchanged, or in a state compensation restores,
 is a definite failure. Only a host that still cannot be read leaves the
 outcome unknown, and every host after it still holds the old release on disk
 with its Worker stopped. The command
-starts Workers without syncing, runs target-code doctor and the client-owned
+starts Workers without syncing, prints what that start says of each host, runs
+target-code doctor and the client-owned
 cluster smoke, and checks release, dependency and all-rank source agreement.
 Only after those checks pass does it promote the verified driver pin,
 fast-forward and read back the driver checkout, then finalize the transaction.
@@ -2356,8 +2595,8 @@ readbacks both prove `inactive`/`dead`, `MainPID=0`, and no queued job.
 Activating/deactivating state, malformed manager output, or a manager error
 remains `unknown`.
 
-A worker stop that definitely fails ends the update before activation and
-starts nothing; any host that did stop stays down. A failed activation
+A Worker stop that is not confirmed ends the update before activation, as
+`stop_unknown`, and starts nothing; any host that did stop stays down. A failed activation
 compensates the hosts it reached and, if that succeeds, starts the prior
 release on every host without syncing; a host it never reached still holds
 its prior unit and link, which the prior start reads back first. A failed start, doctor, smoke, readback, or driver commit first confirms the new
@@ -2365,8 +2604,20 @@ services stopped (for a driver commit, also that the driver still reads back at
 its prior commit and pin), then compensates the slots and starts the prior
 release; each recovery step runs only after the one before it succeeded. The
 prior start is tried on every host, so one host that does not confirm leaves
-no later host stopped, and a prior start that definitely fails gets one more
-stop. A doctor or smoke whose process ended with no verdict also counts as a
+no later host stopped, and a prior start that definitely fails gets one more stop;
+one that a host does not confirm counts as unknown.
+Neither a cluster.toml saved during the update nor a new or changed file in the
+driver's checkout stops this restore: after a saved cluster.toml the old Workers
+start with the settings from before the update, and the command says so. Where a file
+in the checkout is the cause, the message says that too. The update leaves such files as
+they are, so the driver runs them beside the old Workers until you undo or move them. Once the
+update has begun to change the driver itself, nothing is restored for either. A
+cluster.toml saved then lets the update finish, with the new Workers on the settings
+from before it, and the command says that too. A new or changed file in the driver's
+checkout then ends it as `driver_commit_unknown` or `finalize_unknown`
+([TROUBLESHOOTING #118](TROUBLESHOOTING.md#118-workers-in-release-slots-still-run-the-previous-version-after-a-plain-update)).
+A doctor or smoke whose
+process ended with no verdict also counts as a
 failed check here, each under its own code: killed by a signal
 (`doctor_killed`, `cluster_smoke_killed`) or stopped at its time limit, 180
 seconds for doctor and 600 for the smoke (`doctor_timed_out`,
@@ -2378,11 +2629,15 @@ whole control group, so that stop ends every actor a check left on a Worker
 host, and the check's process has already exited or was stopped and reaped.
 It leaves the pair working on the old release, where an unknown result would
 leave the new Workers stopped for the forward repair. A doctor that reports
-unknown (exit 75) and a smoke that lost its evidence stay unknown. Whatever
-the end, the update's last line says which release each host is on, whether
-its Worker runs, and the repair: `dgxm up` where that one command repairs it,
-otherwise the case in TROUBLESHOOTING entry 118 for its code; the lines above
-it name the hosts. If a stop, activation,
+unknown (exit 75) and a smoke that lost its evidence stay unknown. When the
+update ends short after it began to stop the Workers, a Ctrl+C included, it says
+which release each host is on,
+whether its Worker runs, and the repair: `dgxm up` where that one command repairs
+it, otherwise the case in TROUBLESHOOTING entry 118 for its code; the lines above
+name the hosts. An end before that stop left every Worker and its release as they
+were. An update that a restart, a power loss or a killed controller cut
+off leaves neither that sentence nor a receipt, and entry 118 has a case for it.
+If a stop, activation,
 target start, compensation, or prior restart is unknown or throws, the command
 performs no later mutation; the one exception is the readback of an
 unanswered switch above, which writes only its cancel mark and runs the
@@ -2392,9 +2647,11 @@ stays stopped: the hosts before the one it could not read hold the new release
 on disk, and the hosts after it were never sent an activation and still hold
 the old release.
 
-The update runs in a session of its own, so it goes on when the terminal,
-SSH session or pipe that shows its lines is gone, and it still restores the
-prior release after a definite failure. Lines it can no longer print are
+The update runs in a session of its own. From the updater of 1.5.0 on it goes on
+when the terminal, SSH session or pipe that shows its lines is gone, and it still
+restores the prior release after a definite failure; the updater of 1.4.0, which
+runs the first update to 1.5.0, does not
+([Upgrading from 1.4.0](#upgrading-from-140)). Lines it can no longer print are
 lost; the receipt records every step. If the terminal or SSH session is lost
 before you answer the final confirmation, the command ends without a change, as
 after a no: exit 2, and status `planned` in the receipt.
@@ -2407,8 +2664,13 @@ generation-bound Worker-service stop attempt to stop the newly started Workers.
 Under the lifecycle lock, every host must still carry the exact update
 generation recorded after its listener became ready, bound to that host boot
 and exact listener-owner PID birth. A persistent generation fence stays held
-across marker validation, stop/readback, and settlement. A missing, changed, or
-ABA-mismatched marker makes the stop `unknown` and authorizes no mutation. The
+across marker validation, stop/readback, and settlement. A changed or
+ABA-mismatched marker makes the stop `unknown` and authorizes no mutation. A
+Worker that restarted by itself has no marker, because its start removed it. There
+the unit counts instead, when its first line carries this update's token, systemd
+runs exactly that file with no drop-in over it, and this account's only Worker loop
+on the address is the unit's main process, or there is neither; otherwise the stop
+is `unknown`. The
 attempt is recorded as `fail_closed_stop`. An interruption can land before that
 step or the receipt is published; it is re-raised unchanged, and the latch set
 before the stop is dispatched still forbids a second stop. After that stop the
@@ -2470,9 +2732,10 @@ again before it renders.
 Once it holds the per-checkout lock, every verified attempt that returns
 normally writes a sanitized receipt, including a planned refusal or a partial
 or fail-closed settlement. `KeyboardInterrupt` and `SystemExit` are
-re-raised after best-effort settlement; the wrapper first tries to publish the
-attached interruption receipt and suppresses a publication failure, so the
-original interruption survives. Preserve the private terminal log and inspect
+re-raised after best-effort settlement. Before that the command prints the
+update's code, where the update left the hosts, and the receipt's path, or says
+that the receipt could not be published; such a failure never replaces the
+original interruption. Preserve the private terminal log and inspect
 service/release state before retrying an interrupted update.
 
 ### A saved workflow refuses after an update
@@ -2505,7 +2768,8 @@ invasive diagnostic only in an operator-controlled maintenance window.
 
 `dgxm doctor --repair` repairs only one allowlisted local condition: group or
 other permission bits on the exact regular `cluster.toml` inode. It hashes and
-inspects the file without following a symlink. After confirmation it takes the
+inspects the file without following a symlink. A `--receipt` path it cannot use
+is refused first, and nothing changes. After confirmation it takes the
 shared config lock, rechecks the inode, bytes, and prior mode, and changes only
 the mode, to `0600`; it reruns doctor only after the receipt is published. If
 the mode change runs but its sync or readback fails, the receipt records the
@@ -2576,11 +2840,12 @@ changes the mode of a directory that already exists, so a receipt in a home
 or group-shared directory leaves that directory as it was; the receipt file
 itself is `0600`. Never change permissions on a shared or unrelated directory
 to make receipt publication pass. An optional dry-run receipt has the same
-path requirements. `dgxm update --verify` checks its `--receipt` before the
+path requirements. `dgxm setup` checks its `--receipt` before it reads a host,
+and `dgxm update --verify` before the
 update lock and any update step, walking the path as publication does: a
 path that already exists, a parent that is a symlink or a file, a parent it
-can search but not open, an unsafe ancestor, a final directory of another
-user, or a directory it cannot write refuses with exit 2 and changes nothing.
+cannot enter, an unsafe ancestor, a final directory of another user, or one it
+cannot read or write refuses with exit 2 and changes nothing.
 A path taken by something else after that check is still never overwritten:
 the update then reports that its receipt could not be published. A receipt
 directory on a filesystem without hard links, such as a vfat or exFAT stick,
@@ -2595,8 +2860,10 @@ in.
 
 Uninstall in two steps, and start the second only after the first exits 0.
 
-1. Remove the Worker services and units. Run this line on its own, since it
-   asks before it removes the config file. When it can read no answer, as in a
+1. Remove the Worker services and units. That ends every render on these
+   Workers, whoever started it, so finish or stop them first. Run this line on
+   its own, since it asks before it removes the config file. When it can read
+   no answer, as in a
    script without a terminal or under nohup, it keeps that file, says so and
    still exits 0:
 
@@ -2647,6 +2914,24 @@ the installation in place for inspection. Models and venvs are left alone. So
 is a `~/.local/share/dgx-monarch/src` link that guided setup or a verified
 update made: uninstall names it for each host with the command that removes it,
 and until then the next start or install there refuses it.
+
+These stay after both steps, on each machine that has them. Remove by hand what you
+no longer want:
+
+- The `dgxm` launcher, by default `~/.local/bin/dgxm`, and the desktop entry.
+  `scripts/dgxm-desktop.sh uninstall` in the checkout removes the entry
+  ([scripts/README.md](../scripts/README.md)), so run it before step 2.
+- The package in ComfyUI's Python environment, with its own `dgxm` command:
+  `"$COMFY_PYTHON" -m pip uninstall dgx-monarch`. Its dependencies stay too,
+  and other packages may use them.
+- On each Worker host its checkout, and under `~/.local/share/dgx-monarch` the
+  `src` link and the release slots in `releases/`.
+- `~/.config/dgx-monarch`: `worker.env`, and the cluster config and its backups
+  where you kept them.
+- `~/.local/state/dgx-monarch`: receipts, logs and Studio's records.
+  `~/.cache/dgx-monarch`: consents, the family memo and compiled kernels.
+- In ComfyUI's folder the demo inputs that the pack copied into `input`, and in
+  `output` your pictures and the gate ledger, `dgxm_gate_ledger.jsonl`.
 
 ---
 See [VALIDATION.md](VALIDATION.md) for setup, repair and cluster test results

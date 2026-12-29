@@ -133,6 +133,28 @@ def test_fleet_session_close_preserves_primary_or_surfaces_cleanup(
             invoke()
 
 
+def test_every_text_of_a_wired_list_is_rendered(monkeypatch):
+    """ComfyUI hands this node the whole list a wired node made; only its first text was read."""
+    handle = object.__new__(MeshHandle)
+    handle.lock = threading.RLock()
+    asked: list[dict] = []
+    monkeypatch.setattr(fleet_mod, "_enforce_persisted_quarantine", lambda *_args: None)
+    monkeypatch.setattr(fleet_mod, "ensure_live", lambda value: value)
+
+    def fleet_bound(*args, **kwargs):
+        [jobs] = [value for value in (*args, *kwargs.values())
+                  if isinstance(value, list) and value and isinstance(value[0], dict) and "seed" in value[0]]
+        asked.extend(jobs)
+        return ({"samples": torch.zeros(1)},)
+
+    monkeypatch.setattr(fleet_mod.DGXMonarchFleetKSampler, "_fleet_bound", fleet_bound)
+    clip = SimpleNamespace(tokenize=lambda text: text, encode_from_tokens_scheduled=lambda tokens: tokens)
+    fleet_mod.DGXMonarchFleetKSampler().fleet(
+        [_fleet_spec(handle, {}, with_lora=False)], [clip], ["NEG"], [{"samples": torch.zeros(1)}],
+        ["a cat\na dog", "", "a boat"], [42], [1], [1.0], ["euler"], ["simple"])
+    assert [(job["text"], job["seed"]) for job in asked] == [("a cat", 42), ("a dog", 43), ("a boat", 44)]
+
+
 def test_fleet_retries_first_session_cleanup_interruption(monkeypatch):
     class StopNow(BaseException):
         pass
@@ -1006,8 +1028,8 @@ def _run_fleet_result(
                 **({} if worker_rows is None else worker_rows[future]),
             }
 
-        def cancel_sample(self, _render_id):
-            return None
+        def cancel_sample(self, _render_id, *, wait):
+            assert wait is False
 
     class Progress:
         port = 1234
@@ -1310,14 +1332,14 @@ def test_fleet_rejects_mixed_worker_batch_index_presence(monkeypatch):
 
 
 def test_fleet_rejects_worker_batch_index_length_mismatch(monkeypatch):
-    with pytest.raises(RuntimeError, match="length 1 does not match samples batch 2"):
+    with pytest.raises(RuntimeError, match="length 2 does not match samples batch 3"):
         _run_fleet_result(
             monkeypatch,
-            [torch.zeros(2, 1), torch.zeros(2, 1)],
-            latent={"samples": torch.zeros(2, 1)},
+            [torch.zeros(3, 1), torch.zeros(3, 1)],
+            latent={"samples": torch.zeros(3, 1)},
             worker_rows=[
-                {"latent_extra": {"batch_index": [0]}},
                 {"latent_extra": {"batch_index": [0, 1]}},
+                {"latent_extra": {"batch_index": [0, 1, 2]}},
             ],
         )
 
@@ -1633,9 +1655,11 @@ def test_only_the_local_job_can_settle_fleet_residency(monkeypatch, failed_rank)
     rows = [{"rank": 0}, {"rank": 1}]
     rows[failed_rank]["latent"] = None
     try:
-        with pytest.raises(RuntimeError, match="returned no latent"):
+        with pytest.raises(RuntimeError, match="returned no latent") as raised:
             _run_fleet_result(monkeypatch, [torch.zeros(1, 1), torch.zeros(1, 1)],
                               worker_rows=rows)
+        # The cleanup of the peer adds its own failure as a note, and has none.
+        assert not getattr(raised.value, "__notes__", None)
         assert residency_record.held("model.safetensors") == (failed_rank == 1)
         if failed_rank == 0:
             assert residency_record.credit("model.safetensors", lambda: None) == (
@@ -2348,9 +2372,12 @@ def test_fleet_suppressed_unread_descriptors_release_only_proven_messages(
 
 
 def test_fleet_abort_deadline_bounds_stalled_prepare_after_peer_failure(monkeypatch):
+    from dgx_monarch.nodes import fleet_cleanup
     from dgx_monarch.nodes.fleet_cleanup import _FleetPending
 
     read_started = threading.Event()
+    # The drain's clock stands still until the read has started and is stalled.
+    monkeypatch.setattr(fleet_cleanup.time, "monotonic", lambda: 100.0 if read_started.is_set() else 0.0)
     release_read = threading.Event()
     read_done = threading.Event()
     fail_done = threading.Event()
@@ -2413,6 +2440,7 @@ def test_fleet_abort_deadline_bounds_stalled_prepare_after_peer_failure(monkeypa
 
 
 def test_fleet_monitor_cancel_during_stalled_prepare_cancels_peer_and_bounds_wait(monkeypatch):
+    from dgx_monarch.nodes import fleet_cleanup
     from dgx_monarch.nodes.fleet_cleanup import _FleetPending
 
     read_started = threading.Event()
@@ -2467,6 +2495,8 @@ def test_fleet_monitor_cancel_during_stalled_prepare_cancels_peer_and_bounds_wai
     residency = SimpleNamespace(confirm=lambda rank, _row: confirmed_residency.append(rank))
     p0 = _FleetPending(0, "fut-0", _Prog("p0"), render_id="r0", rank=0, residency=residency)
     p1 = _FleetPending(1, "fut-1", _Prog("p1"), render_id="r1", rank=1, residency=residency)
+    # The drain's clock stands still until the cancelled peer's reply is taken in.
+    monkeypatch.setattr(fleet_cleanup.time, "monotonic", lambda: 100.0 if p1.consumed else 0.0)
     results = [None, None]
     job_outputs = [None, None]
     with pytest.raises(TimeoutError, match="abort drain timed out"):

@@ -13,8 +13,8 @@ Ming-Image inputs if they reach a Z-Image call (`_reject_ming_image`).
 The pixel-space variant shares the backbone and applies its per-patch decoder
 after gather.
 
-CFG parallel trims driver-added trailing caption padding for batch-1 ranks and
-refuses ragged batches. Asymmetric-prompt trimming has not been tested on
+CFG parallel trims the trailing caption rows of the Worker's CFG pad for batch-1
+ranks and refuses ragged batches. Asymmetric-prompt trimming has not been tested on
 hardware; the passing CFG2 test used equal-token prompts (docs/VALIDATION.md).
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ from .base import (
     shard_seq,
     sp_gather,
     sp_world,
+    step_refusal,
     usp_options,
 )
 from .stock_attention import stock_attention_options
@@ -99,13 +100,7 @@ def _trim_context_or_raise(context, rows=None):
     """
     context, residual = cfg_pad_rows.trim(context, rows, "zimage")
     if residual is not None:
-        raise UnsupportedModelError(
-            "zimage: one model call batches captions of different real lengths, but Z-Image "
-            "is maskless (cap_mask is hard-None), so the residual pad, bias-valued via "
-            "cap_embedder, cannot be masked off. Equalize the prompt lengths or run on "
-            "topology 'single' "
-            "(for a batch of one, single needs mode=local with gpus_per_host=1)."
-        )
+        cfg_pad_rows.refuse_two_lengths("zimage")
     return context
 
 
@@ -145,15 +140,16 @@ def _sharded_backbone(self, x, timesteps, context, num_tokens, attention_mask,
     _reject_ming_image(x, direct_context, ref_frames)
     # Refuse omni/edit before ComfyUI import; ref_latents select that path.
     if len(ref_latents) > 0 or len(ref_contexts) > 0 or len(siglip_feats) > 0:
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(step_refusal(
+            RefusalClass.PHYSICS,
             "zimage: reference latents (omni/edit mode) modulate GLOBAL token spans via "
             "timestep_zero_index and batch-double the timesteps; neither survives sequence "
-            "sharding. Run edit/omni renders on a cfg2 or single topology "
-            "(mode=local with gpus_per_host=1; docs/MODELS.md)."
-        )
+            "sharding. Run this workflow on a cfg2 or single topology "
+            "(mode=local with gpus_per_host=1; docs/MODELS.md).",
+        ))
     if attention_mask is not None and not _mask_is_noop(attention_mask):
         raise UnsupportedModelError(
-            refusal(
+            step_refusal(
                 RefusalClass.PHYSICS,
                 "zimage USP: this render carries an effective caption attention mask, "
                 "but the maskless sharded backbone cannot apply it. Use mask-free "
@@ -194,11 +190,12 @@ def _sharded_backbone(self, x, timesteps, context, num_tokens, attention_mask,
     # double_block patches use the global caption/image boundary, which a local
     # shard does not contain. Refiner patches have already run replicated.
     if "double_block" in transformer_options.get("patches", {}):
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
             "zimage: a 'double_block' patch addresses global caption/image token spans of "
             "the joint stream, which do not exist on a sequence-sharded rank. Run this "
-            "workflow on a cfg2 or single topology (mode=local with gpus_per_host=1)."
-        )
+            "workflow on a cfg2 or single topology (mode=local with gpus_per_host=1).",
+        ))
 
     sp = sp_world()
     _assert_concat_divisible(img.shape[1], sp)
@@ -242,6 +239,7 @@ class ZImageAdapter(Adapter):
     model_detection_attrs = ("diffusion_model", "diffusion_model.pad_tokens_multiple")
     cfg_cond_padding = "pad"
     cfg_pad_restores_stock_call = True
+    cfg_pad_cuts_one_length = True
 
     def matches(self, base_model) -> bool:
         import comfy.model_base as model_base

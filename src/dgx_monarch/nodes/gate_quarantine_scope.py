@@ -4,10 +4,11 @@ A waivable class-K accuracy refusal proves nothing about residency, so it
 changes no levers or worker policy. Classification uses the refusal tag and
 frozen guard vocabulary, never message prose.
 
-Other unproven aborts disable the combination's residency levers. The record
-retains the shared graph policy dict and restores its original values when a
-different combination uses it; an aborted proof cannot quarantine unrelated
-artifact bytes.
+Other unproven aborts disable the combination's residency levers for the session.
+The record retains the shared graph policy dict and restores its original values
+when a different combination uses it; an aborted proof cannot quarantine unrelated
+artifact bytes. ``restore_requested_levers`` says what gives the aborting
+combination its own levers back.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ _ABSENT = object()
 # different combination takes its levers back. The list is bounded because each
 # record holds its graph's policy dict alive; past the limit the oldest record
 # gives its graph the levers it asked for, then drops. Its own combination's
-# next render reads the process verdict again and re-decides its quarantine.
+# next render reads its process denial again and turns them off again.
 # _LOCK guards the list and every policy dict a record names.
 _RECORDS: list[dict[str, Any]] = []
 _RECORD_LIMIT = 16
@@ -236,13 +237,17 @@ def session_blocker(worker_args: Any) -> str:
 def restore_requested_levers(model: Any, uncond: dict | None = None) -> list[str]:
     """Give a different combination the levers the graph asked for.
 
-    The aborting combination keeps its quarantine: it is the one thing here
-    left unproven, and its own next ceremony re-decides it. Every other
-    combination starts from the graph's request, because a ceremony that never
-    looked at those bytes proved nothing about them. A capacity price reads the
-    levers too, so every sampler and the Identity Gate node call this above their
-    price. Two entries that see less have a form of their own: the UNET Loader
-    (``restore_for_load``) and Basic Scheduler (``restore_for_sigmas``).
+    The aborting combination keeps its quarantine for the session: its cached denial
+    answers every later automatic check, and an Identity Gate run on it tests with the
+    levers off, so a PASS there gives nothing back. After a restart its next render is
+    checked with the levers on again. In the session only an Identity Gate PASS right
+    after another combination took them back here does it, before a render of the
+    aborting one turns them off again. Every other combination starts from the
+    graph's request, because a ceremony that never looked at those bytes proved
+    nothing about them. A capacity price reads the levers too, so every sampler and
+    the Identity Gate node call this above their price. Two entries that see less
+    have a form of their own: the UNET Loader (``restore_for_load``) and Basic
+    Scheduler (``restore_for_sigmas``).
     """
     asking = combination(model, uncond)
     return _restore_unless(

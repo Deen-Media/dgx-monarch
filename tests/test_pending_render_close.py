@@ -631,6 +631,62 @@ def test_a_refusal_raised_after_collect_still_abandons_its_lease(monkeypatch):
     assert retired == ["abandon"]
 
 
+_CANCELLED = {"cancelled": True, "render_id": "rid-7", "world": 2, "setup_generation": 7, "message": "stop"}
+_MESSAGE = {"kind": "message", "tensor": object()}
+_RDMA = {"kind": "rdma", "parts": [], "owner_token": "t", "setup_generation": 7}
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel pressed", "no cancel"])
+@pytest.mark.parametrize(("rank0", "rank1", "kept"), [
+    ({"latent": _MESSAGE}, _CANCELLED, True),
+    ({"latent": None}, _CANCELLED, True),
+    (_CANCELLED, _CANCELLED, True),
+    ({"latent": _MESSAGE}, {"latent": _MESSAGE}, True),
+    ({"latent": _MESSAGE}, {"latent": None}, True),
+    ({"latent": _RDMA}, _CANCELLED, False),
+    ({"latent": _RDMA}, {"latent": _MESSAGE}, False),
+    ({}, _CANCELLED, False),
+    ({"latent": _MESSAGE}, {**_CANCELLED, "render_id": "another"}, False),
+    ({"latent": _MESSAGE}, {**_CANCELLED, "setup_generation": 6}, False),
+    ({"latent": _MESSAGE}, {**_CANCELLED, "world": 4}, False),
+    ({"latent": _MESSAGE}, {**_CANCELLED, "rank": 0}, False),
+])
+def test_a_cancel_some_workers_were_too_far_to_see_ends_as_an_interrupt(monkeypatch, cancel, rank0, rank1, kept):
+    """Beside data parallelism each Worker stops on its own, so one may have finished when the Cancel lands."""
+    import threading
+    from types import SimpleNamespace
+
+    from dgx_monarch import mesh_setup
+    from dgx_monarch.nodes import pending as pending_mod
+
+    class Interrupted(BaseException):  # as ComfyUI's own, which clears its flag when it is raised
+        pass
+
+    pressed = [cancel]
+
+    def throw():
+        if pressed and pressed.pop():
+            raise Interrupted
+
+    monkeypatch.setattr(pending_mod, "_throw_if_comfy_interrupted", throw)
+    monkeypatch.setattr("dgx_monarch.telemetry.render_progress.finish", lambda *_a: None)
+    results = [{"rank": 0, **rank0}, {"rank": 1, **rank1}]
+    handle = SimpleNamespace(
+        world=2, defunct=False, lock=threading.RLock(), sample_leases={7: 1}, abandoned_sample_leases={},
+        deferred_supervision_error=None, collect_sample=lambda *_a, **_k: results)
+    future = mesh_setup.SetupBoundFuture("wire", handle, 7)
+    pending = pending_mod.PendingRender(
+        handle, future, SimpleNamespace(__exit__=lambda *_a: None),
+        SimpleNamespace(world=2), {}, 10.0, "rid-7", lambda *_a: {"samples": "whole"})
+    if not cancel and not any("cancelled" in row for row in results):
+        assert pending.result() == {"samples": "whole"} and future.state == "consumed"
+        return
+    with pytest.raises(Interrupted if cancel else RuntimeError):
+        pending.result()
+    assert future.state == ("consumed" if kept else "abandoned")
+    assert handle.abandoned_sample_leases == ({} if kept else {7: 1})
+
+
 def test_unanimous_worker_cancel_consumes_lease_once_and_keeps_mesh_clean(monkeypatch):
     import asyncio
     import sys

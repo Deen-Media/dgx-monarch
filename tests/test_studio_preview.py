@@ -69,6 +69,14 @@ def test_a_saved_style_mode_is_ignored(request_body, schema, mode):
         assert effective["styles"]["unexpanded"]["prompt"] == "cat"
 
 
+def test_a_style_bound_to_an_optional_text_without_a_value_says_so(request_body, schema):
+    schema["Text"]["input"]["optional"] = {"system": ["STRING", {"forceInput": True}]}
+    request_body.update(styles=[{"id": "ink", "prompt": "ink"}], style_bindings={"prompt": "root:2:system"})
+    with pytest.raises(StudioError, match=r"2\.system holds none") as refused:
+        prepare_preview(request_body, schema)
+    assert refused.value.code == "style_binding"
+
+
 def test_styles_never_guess_from_labels(request_body, schema):
     request_body["styles"] = [{"id": "a", "prompt": "pretty"}]
     with pytest.raises(StudioError, match="explicit prompt"):
@@ -98,6 +106,56 @@ def test_unfilled_lora_slots_are_explicitly_neutralized(request_body, schema):
     assert prompt["5"]["inputs"]["strength_model"] == 0
     assert effective["resolved_loras"][1]["enabled"] is False
     assert request_body["workflow"]["5"]["inputs"]["strength_model"] == 0.6
+
+
+def test_a_stack_replaces_a_name_that_this_machine_does_not_have(request_body, schema):
+    """A downloaded workflow names its author's files; the prompt that would run holds only the stack's."""
+    first, second = (request_body["workflow"][nid]["inputs"] for nid in ("4", "5"))
+    first["lora_name"] = second["lora_name"] = "gone.safetensors"
+    request_body["lora_stack"] = [{"id": "b.safetensors"}, {"id": "a.safetensors"}]
+    prompt, values, _ = prepare_preview(request_body, schema)
+    assert [prompt[nid]["inputs"]["lora_name"] for nid in ("4", "5")] == ["b.safetensors", "a.safetensors"]
+    assert values["root:4:lora_name"] == "b.safetensors"
+    # A slot that the stack does not fill keeps its name, and so does a graph without a stack: both are checked.
+    for stack, node in (([{"id": "b.safetensors"}], "5"), ([], "4"), ([{"id": "b.safetensors", "enabled": False}], "4")):
+        with pytest.raises(WorkflowError, match=rf"{node}\.lora_name: Value is not an available choice"):
+            prepare_preview({**request_body, "lora_stack": stack}, schema)
+    assert schema["LoraLoaderModelOnly"]["input"]["required"]["lora_name"] == [["a.safetensors", "b.safetensors"]]
+
+
+@pytest.mark.parametrize("output", [["a.safetensors", "b.safetensors"], "COMBO"], ids=["list", "COMBO"])
+@pytest.mark.parametrize("stack", [[{"id": "b.safetensors"}], [{"id": "b.safetensors", "enabled": False}]])
+def test_a_slot_after_the_stack_may_take_its_name_from_another_node(request_body, schema, output, stack):
+    names = ["a.safetensors", "b.safetensors"]
+    schema["Pick"] = {"input": {"required": {"name": [names]}}, "output": [output]}
+    if output == "COMBO":
+        schema["LoraLoaderModelOnly"]["input"]["required"]["lora_name"] = ["COMBO", {"options": names}]
+    request_body["workflow"]["9"] = {"class_type": "Pick", "inputs": {"name": "a.safetensors"}}
+    request_body["workflow"]["5"]["inputs"]["lora_name"] = ["9", 0]
+    request_body["lora_stack"] = stack
+    prompt, _, _ = prepare_preview(request_body, schema)
+    assert prompt["5"]["inputs"] == {"model": ["4", 0], "lora_name": ["9", 0], "strength_model": 0.0}
+    request_body["lora_stack"] = [{"id": "b.safetensors"}, {"id": "a.safetensors"}]
+    with pytest.raises(StudioError, match="must be editable typed inputs"):
+        prepare_preview(request_body, schema)
+
+
+def test_one_primitive_may_name_an_absent_file_for_two_slots(schema):
+    """Both names are the stack's by the time the prompt runs."""
+    slot = {"type": "LoraLoaderModelOnly", "widgets_values": ["gone.safetensors", 0.5]}
+    named = {"name": "lora_name", "type": "COMBO", "widget": {"name": "lora_name"}}
+    workflow = {"nodes": [
+        {"id": 1, "type": "Model"}, {"id": 9, "type": "PrimitiveNode", "widgets_values": ["gone.safetensors", "fixed"]},
+        {**slot, "id": 4, "inputs": [{"name": "model", "link": 1}, {**named, "link": 2}]},
+        {**slot, "id": 5, "inputs": [{"name": "model", "link": 3}, {**named, "link": 4}]},
+        {"id": 2, "type": "Text", "widgets_values": ["cat"]},
+        {"id": 6, "type": "Output", "inputs": [
+            {"name": "model", "link": 5}, {"name": "positive", "link": 6}, {"name": "negative", "link": 7}]}],
+        "links": [[1, 1, 0, 4, 0, "MODEL"], [2, 9, 0, 4, 1, "COMBO"], [3, 4, 0, 5, 0, "MODEL"], [4, 9, 0, 5, 1, "COMBO"],
+                  [5, 5, 0, 6, 0, "MODEL"], [6, 2, 0, 6, 1, "STRING"], [7, 2, 0, 6, 2, "STRING"]]}
+    prompt, _, _ = prepare_preview({"workflow": workflow, "values": {}, "lora_stack": [
+        {"id": "b.safetensors"}, {"id": "a.safetensors"}]}, schema)
+    assert [prompt[nid]["inputs"]["lora_name"] for nid in ("4", "5")] == ["b.safetensors", "a.safetensors"]
 
 
 def test_a_lora_stack_leaves_same_named_inputs_of_other_nodes_alone(request_body, schema):

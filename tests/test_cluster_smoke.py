@@ -734,6 +734,7 @@ def test_module_is_lazy_source_only_and_never_stops_attached_hosts():
     source = source_path.read_text()
     tree = ast.parse(source)
     top_imports = {node.module for node in tree.body if isinstance(node, ast.ImportFrom)}
+    top_imports |= {alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names}
 
     assert top_imports <= {
         "__future__",

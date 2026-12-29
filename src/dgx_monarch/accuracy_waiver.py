@@ -205,6 +205,12 @@ class _Scope:
     slot_grants: dict[tuple[str, str, str], dict[str, str]] = field(default_factory=dict)
     bound: BoundModel | None = None
     fired: dict[tuple[str, str, str, str], dict[str, Any]] = field(default_factory=dict)
+    two_models: bool = False
+
+
+def _disarm(scope: _Scope) -> None:
+    scope.grants, scope.extra_grants, scope.slot_grants, scope.fired = {}, {}, {}, {}
+    scope.run_id, scope.two_models = "", False
 
 
 _LOCAL = threading.local()
@@ -229,13 +235,10 @@ def bind_model(unet_name: str, options: Mapping[str, Any] | None,
     """
     scope = _scope()
     if not dispatch and (scope.grants or scope.extra_grants or scope.slot_grants or scope.fired):
+        armed = (*scope.grants.values(), *scope.extra_grants.values(), *scope.slot_grants.values())
         log.info("a load outside the authorized dispatch disarms %d accuracy waiver(s) "
-                 "on this worker thread", len(scope.grants))
-        scope.grants = {}
-        scope.extra_grants = {}
-        scope.slot_grants = {}
-        scope.fired = {}
-        scope.run_id = ""
+                 "on this worker thread", len({id(row) for row in armed}))  # a cond row can stand in two maps
+        _disarm(scope)
     try:
         from .gate_ledger import combo_key
 
@@ -292,17 +295,14 @@ def activate(request: Mapping[str, Any] | None) -> int:
     stamps install nothing and leave guards refusing.
     """
     scope = _scope()
-    scope.grants = {}
-    scope.extra_grants = {}
-    scope.slot_grants = {}
-    scope.fired = {}
-    scope.run_id = ""
+    _disarm(scope)
     # The binding goes too: this dispatch's own load binds again, so a card
     # can never name a checkpoint an earlier dispatch bound on this thread.
     scope.bound = None
     if not isinstance(request, Mapping):
         return 0
     scope.run_id = str(request.get("_dgxm_render_id", "") or "")
+    scope.two_models = bool(request.get("uncond_model"))
     payload = request.get(REQUEST_KEY)
     extras = request.get(EXTRA_REQUEST_KEY)
     from . import consent_pending
@@ -364,8 +364,8 @@ def granted(guard: str, *, kernel: str | None = None,
     scope = _scope()
     grant = scope.grants.get(kind)
     if "kernel" in KIND_SPECS[kind].context_fields:
-        if not isinstance(kernel, str) or not kernel:
-            return None
+        if not isinstance(kernel, str) or not kernel or (slot is None and scope.two_models):
+            return None  # with two models, a guard that cannot name the running one has no grant
         if slot == "uncond":
             return scope.slot_grants.get(("uncond", kind, kernel))
         if slot == "cond":

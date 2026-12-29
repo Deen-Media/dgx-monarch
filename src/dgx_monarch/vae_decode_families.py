@@ -21,10 +21,10 @@ image VAEs of any other class and every unknown class run the reference
 decode. So does a decode under its decoder's size in ``LEAST_MEGAPIXELS``, which
 one GPU finishes as fast: every usual still, those of Qwen Image's VAE (a Wan 2.1
 VAE) among them, and LTX's convolution decoder at any size. So do two
-MiniMax H3 decoders in ComfyUI 0.44.0 or newer: the Sol-H3-VAE decoder
+further MiniMax H3 decoders: the Sol-H3-VAE decoder
 (``noncausal``) decodes the whole clip in one pass, with no temporal chunk for
 a Worker, and the p-h3-image VAE (``PH3ImageVAE``) decodes one frame, as does
-the MiniMax-H3-Image VAE (``MiniMaxH3ImageVAE``) of ComfyUI 0.45.0 or newer, which
+the MiniMax-H3-Image VAE (``MiniMaxH3ImageVAE``), which
 ComfyUI's loader flags ``not_video``. So does a MiniMax H3 VAE object on which
 another extension replaced ``decode_temporal``, ``_adaptive_decode`` or
 ``_finalize_pixels``: the split stands in for them on the object and calls the

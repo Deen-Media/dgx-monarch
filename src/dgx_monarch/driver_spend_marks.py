@@ -65,11 +65,12 @@ def _prompt_queue() -> Any:
     return getattr(getattr(getattr(server, "PromptServer", None), "instance", None), "prompt_queue", None)
 
 
-def running_item(prompt_id: str | None) -> Any:
+def running_item(prompt_id: str | None, node: str = "") -> Any:
     """ComfyUI's running queue item, (number, prompt id, prompt, ...), for this prompt id; None where none is.
 
     ``PromptQueue.get`` puts the item in ``currently_running`` before the executor runs it, and
-    only ``task_done`` takes it out.
+    only ``task_done`` takes it out. A client can have one id in flight twice, and a node's context
+    names the id alone: then the newest run whose graph holds ``node``, else the newest.
     """
     if not prompt_id:
         return None
@@ -78,9 +79,23 @@ def running_item(prompt_id: str | None) -> Any:
         if queue is None:
             return None
         running, _queued = queue.get_current_queue_volatile()
-        return next((item for item in running if len(item) > 2 and item[1] == prompt_id), None)
+        found = [item for item in running if len(item) > 2 and item[1] == prompt_id]
+        holding = [item for item in found if isinstance(item[2], Mapping) and node in item[2]]
+        return next(reversed(holding or found), None)
     except Exception:
         return None
+
+
+def _running_tasks(queue: Any, prompt_id: str) -> tuple[list[Any], int, Any]:
+    """The task ids of every run of this prompt in flight, oldest first, how many prompts run, and the counter."""
+    currently_running = getattr(queue, "currently_running", None)
+    if not isinstance(currently_running, Mapping):
+        return [], 0, None
+    mutex = getattr(queue, "mutex", None)
+    with mutex if mutex is not None and hasattr(mutex, "__enter__") else contextlib.nullcontext():
+        entries, following = list(currently_running.items()), getattr(queue, "task_counter", None)
+    return ([task_id for task_id, item in entries
+             if isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id], len(entries), following)
 
 
 def _running_task(queue: Any, prompt_id: str) -> tuple[Any, bool | None, int | None] | None:
@@ -91,22 +106,18 @@ def _running_task(queue: Any, prompt_id: str) -> tuple[Any, bool | None, int | N
 
     ``PromptQueue.get`` gives each prompt the counter and adds one, so a prompt has run alone
     where it is the only one running and the counter stands one past its own. A prompt still
-    queued has taken no counter; one that started counts as having run.
+    queued has taken no counter; one that started counts as having run. With one id in flight
+    twice nothing says which run asks: the newest is named, so that no run takes for its own
+    what an older one was first with.
     """
-    currently_running = getattr(queue, "currently_running", None)
-    if not isinstance(currently_running, Mapping):
+    tasks, running, following = _running_tasks(queue, prompt_id)
+    if not tasks:
         return None
-    mutex = getattr(queue, "mutex", None)
-    with mutex if mutex is not None and hasattr(mutex, "__enter__") else contextlib.nullcontext():
-        entries, following = list(currently_running.items()), getattr(queue, "task_counter", None)
-    for task_id, item in entries:
-        if isinstance(item, (list, tuple)) and len(item) > 2 and item[1] == prompt_id:
-            if len(entries) > 1:
-                return task_id, False, None
-            if not isinstance(following, int):
-                return task_id, None, None
-            return task_id, following == task_id + 1, following
-    return None
+    if running > 1:
+        return tasks[-1], False, None
+    if not isinstance(following, int):
+        return tasks[-1], None, None
+    return tasks[-1], following == tasks[-1] + 1, following
 
 
 def void_reason(prompt_id: str | None) -> str:
@@ -143,11 +154,14 @@ def queue_key(prompt_id: str) -> str:
     """
     if prompt_id:
         try:
-            task = _running_task(_prompt_queue(), prompt_id)
+            queue = _prompt_queue()
+            task = _running_task(queue, prompt_id)
             if task is not None and task[2] is not None:
                 return f"{prompt_id}\x00task:{task[0]}:{task[2]}"
             if task is not None and task[1] is False:
-                remember(_OVERLAPPED, f"{prompt_id}\x00{task[0]}", None)
+                # Every run of this id: which of two asked cannot be read, and both ran beside another.
+                for task_id in _running_tasks(queue, prompt_id)[0]:
+                    remember(_OVERLAPPED, f"{prompt_id}\x00{task_id}", None)
         except Exception:
             pass
     return f"{prompt_id}\x00unread:{next(_UNREAD)}"

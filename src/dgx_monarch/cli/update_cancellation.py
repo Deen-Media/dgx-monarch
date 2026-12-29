@@ -9,6 +9,16 @@ from typing import NoReturn, TypeVar, cast
 
 _T = TypeVar("_T")
 _MISSING = object()
+_END_SAID = "_dgxm_update_end_said"
+
+
+def mark_end_said(error: BaseException) -> None:
+    """Note on an interrupt that the update it cut short has printed its own end, so nobody adds a vaguer one."""
+    setattr(error, _END_SAID, True)
+
+
+def end_said(error: BaseException) -> bool:
+    return getattr(error, _END_SAID, False) is True
 
 
 def stronger_cancellation(

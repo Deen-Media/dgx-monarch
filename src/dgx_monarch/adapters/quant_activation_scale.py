@@ -7,7 +7,8 @@ Reduce local amax values across the groups that partition one stock model call,
 then divide in the activation dtype to match ComfyUI's operation order.
 
 Only NVFP4 needs this reduction: FP8 defaults to a constant, MXFP8 scales
-32-element blocks within each row, and INT8 does not quantize activations.
+32-element blocks within each row, and an INT8 layer hands its activations over
+as they are, for comfy-kitchen's kernel to scale each row on its own.
 ``plan_for_call`` omits the CFG reduction when each CFG rank already runs a
 complete stock call for its conditioning. Matching the scale alone does not
 establish full-render fidelity; family guards still apply.
@@ -47,6 +48,7 @@ WRAPPED_ATTR = "_dgxm_shared_activation_scale"
 COVERAGE_ATTR = "_dgxm_shared_activation_scale_coverage"
 # How each comfy layout picks an activation scale with no `input_scale`, keyed
 # by the layout class name because that is what `module.layout_type` carries.
+# "not_quantized" says that ComfyUI's layer quantizes none: the weight's kernel does, row by row.
 # "whole_tensor" is the only rule a shard can move, and the canary in
 # tests/canary/comfy_seam_contracts.py maps comfy's own formats onto this table.
 ACTIVATION_SCALE_RULES: Mapping[str, str] = {
@@ -69,16 +71,6 @@ SHARD_QUANT_CHROMA_GUARD = "shard_quant_scale:chroma"
 SHARD_QUANT_GUARDS: Mapping[str, str] = MappingProxyType({
     "chroma": SHARD_QUANT_CHROMA_GUARD,
 })
-
-
-def wrapped_linears(*patchers: Any) -> int:
-    """How many Linears carry the shared scale on the models these patchers hold."""
-    total = 0
-    for patcher in patchers:
-        model = getattr(getattr(patcher, "model", None), "diffusion_model", None)
-        coverage = getattr(model, COVERAGE_ATTR, None) if model is not None else None
-        total += int(getattr(coverage, "wrapped", 0) or 0)
-    return total
 
 
 def _nvfp4_divisor() -> float:
@@ -424,7 +416,8 @@ def coverage_of(diffusion_model: Any) -> ScaleCoverage | None:
 
 # What a sharded chroma nvfp4 render reads, with the shared scale on and off.
 # The card in consent_kinds.py carries its own copy, which is what the stamp
-# and the audit row print; docs/VALIDATION.md holds the legs behind both.
+# and the audit row print. docs/VALIDATION.md, "Chroma", has the four nvfp4
+# readings; it holds no entry for the bf16 baseline.
 CHROMA_MEASUREMENT = (
     "1-step NRMS 0.120 on uly2 and 0.129 on cfg2 with the shared scale on, "
     "0.131 and 0.134 without it, against a bf16 baseline of 0.032, floor 0.10, "

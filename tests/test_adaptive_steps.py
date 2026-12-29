@@ -3,7 +3,7 @@
 Each data-parallel group samples its own slice, and ``dpm_adaptive`` sizes its
 steps from that slice, so the groups can make different numbers of model
 calls; FSDP gathers every call's weights from every rank, so a group with
-more calls would wait for ranks that have finished until the sample deadline.
+more calls would wait for ranks that have finished until the stall guard ended the render.
 ``nodes/adaptive_steps.py`` refuses the combination, class P. Only an
 explicit ``+fsdp`` preset reaches it (``auto`` never resolves FSDP), and that
 preset sets up and loads at its UNET loader, so the refusal comes there,
@@ -384,7 +384,7 @@ def test_every_entry_checks_before_its_proof_render_and_setup():
     assert (gate.index("adaptive_steps.preflight_for_render(")
             < gate.index("run_identity_ceremony("))
     submit = inspect.getsource(render_submit._submit_render_guarded)
-    assert (submit.index('validate_render_topology(model, topo, latent["samples"], request)')
+    assert (submit.index('validate_render_topology(model, topo, latent["samples"], request, ')
             < submit.index("ensure_request_setup("))
 
 

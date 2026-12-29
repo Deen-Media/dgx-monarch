@@ -32,6 +32,7 @@ def _stub_driver(monkeypatch, resolved):
     torch = types.ModuleType("torch")
     torch.__version__ = "2.test"
     torch.cuda = types.SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    torch.jit = types.SimpleNamespace(script=None)  # yunchang loads on it
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
     monkeypatch.setattr(
@@ -71,14 +72,20 @@ def test_a_loopback_client_bind_does_not_count_as_the_remediation():
 
 
 def test_ipv4_mapped_binds_never_count_as_the_fabric_pin():
-    # These are the IPv4-mapped unspecified, loopback and multicast addresses.
-    # None may count as the fabric pin this row looks for.
-    for host in ("::ffff:0.0.0.0", "::ffff:127.0.0.1", "::ffff:224.0.0.1"):
+    # A fabric address, then the unspecified, loopback and multicast ones. The
+    # transport advertises the mapped spelling as it is written, so not even the
+    # first may count as the fabric pin this row looks for.
+    for host in ("::ffff:192.0.2.1", "::ffff:0.0.0.0", "::ffff:127.0.0.1", "::ffff:224.0.0.1"):
         config = ClusterConfig(client_bind=f"tcp://[{host}]:0")
         assert pinned_fabric_ip(config) == "", host
         ok, detail = hostname_row("driver", "127.0.1.1", config)
         assert not ok, host
         assert "Multi-host needs cluster.client_bind on the fabric IP" in detail
+
+
+def test_an_unspecified_or_multicast_bind_never_counts_as_the_fabric_pin():
+    for host in ("0.0.0.0", "224.0.0.1", "[::]", "[ff02::1]"):  # noqa: S104
+        assert pinned_fabric_ip(ClusterConfig(client_bind=f"tcp://{host}:0")) == "", host
 
 
 def test_a_mapped_loopback_resolution_reads_as_loopback():

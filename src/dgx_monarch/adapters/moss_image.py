@@ -99,8 +99,9 @@ class MOSSImageAdapter(Adapter):
     sp_validated_quants = frozenset({"bf16", "int8"})
     sp_quant_refusal_reason = (
         "moss_image shards its joint stream with divisibility pad rows, and an NVFP4 file's "
-        "shared activation scale is reduced over every row a rank holds, the pads included "
-        "(only Mage-Flow's projections trim them, adapters/mage_nvfp4_scale.py), so an NVFP4 "
+        "shared activation scale is reduced over every row a rank holds, the pads included: "
+        "the families that take NVFP4 leave those rows out (adapters/scale_rows.py) and "
+        "MOSS-Image's forward does not, since no NVFP4 file exists to measure it with, so an NVFP4 "
         "render would quantize with a scale one GPU never computes. On cfg2 nothing shards "
         "the token axis, but the same rule covers the split of each step's [cond, uncond] "
         "batch, which this release has not measured either. FP8 and MXFP8 have no "

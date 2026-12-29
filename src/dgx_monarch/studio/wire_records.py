@@ -6,7 +6,8 @@ from typing import Any
 
 from .contracts import RECORD_KINDS, canonical
 from .grid_views import projection as grid_projection
-from .store import JOB_PRIORITY, Store
+from .store import JOB_INPUT, JOB_PRIORITY, Store
+from .submission_guard import first_node_errors
 
 PAGE_BYTES = 8 * 1024 * 1024
 # A browser reads a JSON number as a double, which holds whole numbers exactly only up to
@@ -14,6 +15,8 @@ PAGE_BYTES = 8 * 1024 * 1024
 SAFE_INTEGER = 2**53 - 1
 # A summary row carries at most this many characters of the draft's workflow name.
 WORKFLOW_NAME_CHARS = 200
+# A summary row names at most this many of the inputs that ComfyUI refused, and counts the others.
+NODE_ERROR_ROWS = 8
 # An imported job has no frozen seed list, so the projection hands decode_row the inputs of
 # each prompt node with an integer seed input. An object extracts as its exact text, while a
 # json_each or scalar value turns an integer above 2**63 into a rounded real. Only object nodes
@@ -40,7 +43,7 @@ def projection(kind: str) -> str:
         base = _object(("id", "state", "created_at", "updated_at", "accepted_at", "prompt_id", "idempotency_key",
                         "progress", "error", "cancellation", "cancellation_scope", "external", "retry_of",
                         "experiment_id", "cell_index", "preview_artifact_id", "started_at", "ended_at",
-                        "running_observed_at", "skipped_outputs"))
+                        "running_observed_at", "skipped_outputs", "driver_warnings"))
         submission = _object(("project_id", "versions", "model_identities", "digest"), "$.submission")
         # The draft's workflow name, which the viewer shows while the job runs; a long name is cut.
         workflow_name = ("CASE WHEN json_type(document,'$.submission.requested.workflowName')='text' "
@@ -96,6 +99,8 @@ def decode_row(kind: str, text: str) -> dict[str, Any]:
         nodes = effective.pop("prompt_seeds")
         seeds = effective["seeds"] if effective["seeds"] is not None else prompt_seeds(nodes)
         effective["seeds"] = browser_seeds(seeds)
+        for holder in (value["error"], *(value["driver_warnings"] or [])):
+            first_node_errors(holder, NODE_ERROR_ROWS)
     return value
 
 
@@ -118,9 +123,13 @@ def snapshot_window(store: Store) -> tuple[dict[str, list[dict[str, Any]]], dict
         cursor = store.db.execute("SELECT COALESCE(MAX(cursor),0) FROM events").fetchone()[0]
         for kind in ("jobs", "operations", *RECORD_KINDS, "artifacts"):
             count = store.db.execute("SELECT count(*) FROM objects WHERE kind=?", (kind,)).fetchone()[0]
+            outputs = ""
+            if kind == "artifacts":
+                outputs = f"AND NOT ({JOB_INPUT}) "
+                count -= store.db.execute(f"SELECT count(*) FROM objects WHERE {JOB_INPUT}").fetchone()[0]  # noqa: S608
             # Only a literal kind lets SQLite use the partial job index; both kind and order come from here.
             priority = f"{JOB_PRIORITY}," if kind == "jobs" else ""
-            rows = store.db.execute(f"SELECT {projection(kind)} FROM objects WHERE kind='{kind}' "  # noqa: S608
+            rows = store.db.execute(f"SELECT {projection(kind)} FROM objects WHERE kind='{kind}' {outputs}"  # noqa: S608
                                     f"ORDER BY {priority}updated DESC,id LIMIT 200")
             result[kind] = []
             for row in rows:

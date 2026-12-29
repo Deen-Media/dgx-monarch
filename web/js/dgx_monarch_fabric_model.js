@@ -56,8 +56,8 @@ export function activeTopology(workers) {
 
 // Per-rail RX and TX GB/s between two readings: byte delta over elapsed
 // seconds, rejecting nonpositive intervals and counter resets as unknown
-// (null) per presentation.py derived_rate rules, and keeping the 1 ms floor on
-// positive intervals so monotonic samples agree with tui/data.py._rail_rates.
+// (null) per the rail_rate rule in studio/presentation.py, and keeping the 1 ms
+// floor on positive intervals so monotonic samples agree with tui/data.py._rail_rates.
 // `stamp` is the reading's payload stamp (stats.t), `readAt` the box's
 // wall-clock stamp of when it read the counters (stats.rails_t) and `readMono`
 // its monotonic stamp taken at the same instant (stats.rails_m), all in
@@ -73,7 +73,8 @@ export function activeTopology(workers) {
 // busy) keeps its last rates and its baseline, so the gap never reads as 0
 // followed by a burst. Once that reading is older than `staleMs`, counted on
 // the caller's clock from the poll that first showed it, nobody has read the
-// box since and its rates read null. dgxm top does all of this too.
+// box since and its rates read null. dgxm top does the same, but knows a repeated
+// reading by the monotonic stamp alone.
 export function createRailRateTracker(staleMs) {
     const hosts = new Map();  // host name -> last reading; replaced per poll
     return {

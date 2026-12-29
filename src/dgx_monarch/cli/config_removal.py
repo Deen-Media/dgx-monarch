@@ -5,7 +5,17 @@ from __future__ import annotations
 import os
 
 from .setup_config_io import read_snapshot
-from .setup_config_types import ConfigSnapshot
+from .setup_config_lock import SetupConfigLockUnavailable
+from .setup_config_types import ConfigFileRefused, ConfigSnapshot
+
+
+def uninstall_refusal(error: Exception) -> str:
+    """Why ``dgxm uninstall`` stopped at the config before it changed anything, and what to do where that is known."""
+    if isinstance(error, ConfigFileRefused):
+        by_path = "run `dgxm --config PATH uninstall` with its real path"
+        # Without the config uninstall finds no Worker, so moving the file aside is no way on here.
+        return f"{error}; {error.next_step('dgxm uninstall', by_path, writes_config=False)}"
+    return str(error) if isinstance(error, SetupConfigLockUnavailable) else "the config could not be read again"
 
 
 def remove_exact_config(expected: ConfigSnapshot) -> bool:

@@ -106,6 +106,29 @@ def test_a_render_still_short_says_what_was_counted(monkeypatch, box):
     assert swap_credit.credited(box.mem) == box.mem
 
 
+@pytest.mark.parametrize("why", ["the fleet changed", "the price counts no load"])
+def test_a_refusal_whose_figures_leave_the_drop_out_does_not_say_it_was_counted(monkeypatch, box, why):
+    """The first price takes the credit and fits by it; the second one's figures do not hold it."""
+    from dgx_monarch.nodes import loader_relief
+
+    box.mem = 40 * _GIB
+    _comfy(monkeypatch, box, models=())
+    _credited(monkeypatch)
+    fleet = SimpleNamespace(same=True)
+    monkeypatch.setattr(loader_relief, "quote_guard", lambda _mesh: lambda: fleet.same)
+
+    def second():
+        if why == "the fleet changed":
+            fleet.same = False
+            swap_credit.credited(box.mem)
+        raise mesh_safety.StockLoadCapacityError("80.0 GiB needed, 40.0 GiB MemAvailable.")
+
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        driver_unload.check_with_unload([_pending(box, 55 * _GIB), second],
+                                        swap=(SimpleNamespace(mesh=object()), "request"))
+    assert "40.0 GiB MemAvailable." in str(raised.value) and "already count" not in str(raised.value)
+
+
 def test_no_credit_leaves_the_rescue_as_it_was(monkeypatch, box):
     box.mem = 40 * _GIB
     _comfy(monkeypatch, box, models=())
@@ -310,7 +333,8 @@ def test_a_true_shortage_at_the_render_site_still_refuses(monkeypatch, tmp_path,
     assert "already count that the Worker on this box drops flux1-dev.safetensors" in str(raised.value)
 
 
-# The other two prices that read the credit: each takes it only beside its own weight charge.
+# Two more prices that read the credit: each takes it only beside its own weight charge. The render memory
+# price reads it too, net of the bytes of a load still to come (render_memory_price.py).
 
 @pytest.mark.parametrize("resident, counted", [(False, True), (True, False)])
 def test_the_driver_footprint_counts_the_drop_only_for_a_load_it_charges(

@@ -27,7 +27,7 @@ from dgx_monarch import (
     mesh_safety,
     refusal,
 )
-from dgx_monarch.actor import store_residency
+from dgx_monarch.actor import rescue_offer, store_residency
 from dgx_monarch.actor.slab import WeightSlab
 from dgx_monarch.capacity_fit import StockFit
 from dgx_monarch.nodes import (
@@ -835,9 +835,8 @@ def test_a_policy_edit_becomes_the_next_projection_baseline(checkpoint, replacem
 def test_an_environment_grant_writes_its_own_permanent_waiver_row(checkpoint, monkeypatch, _rig):
     """Every bypass writes a permanent row (docs/DESIGN.md section 5.9,
     invariant 1). The click path audits at click time; the headless variable
-    has no click, so the row is written where the bypass fires, as
-    docs/TROUBLESHOOTING.md #53 promises ("the same grant and the same
-    permanent ledger row")."""
+    has no click, so the row is written where the bypass fires: it "writes the
+    same ledger authorization" a click does (docs/TROUBLESHOOTING.md #53)."""
     from dgx_monarch.gate_audit_vocab import is_audit_row
     from dgx_monarch.gate_ledger import GateLedger
 
@@ -859,31 +858,63 @@ def test_an_environment_grant_writes_its_own_permanent_waiver_row(checkpoint, mo
     assert len([row for row in GateLedger(str(_rig)).entries() if is_audit_row(row)]) == 1
 
 
+def _placed_load(checkpoint, world, artifacts="b" * 64):
+    """A consented load, a fleet it can be placed on, a rank's reply, and the calls the fleet got.
+
+    The reply and the fleet agree on model, host and rank, so record_rescue_row comes past
+    the placement check and a refusal is about the evidence in the slot."""
+    from dgx_monarch.gate_ledger import combo_key
+
+    load = consent_rescue.RescueLoad(
+        combo_key=combo_key(checkpoint.name, {}, []), artifacts=artifacts, unet_name=checkpoint.name,
+        path=str(checkpoint), consent_id="c" * 32, measured={},
+        grant=types.SimpleNamespace(file_identity=consent_store.file_identity(str(checkpoint))))
+    calls = []
+    hosts = [f"box-{rank}" for rank in range(world)]
+
+    def call_all(endpoint, **_kwargs):
+        calls.append(endpoint)
+        return [{"rank": rank, "host": host, "unloaded": True} for rank, host in enumerate(hosts)]
+
+    fleet = types.SimpleNamespace(
+        world=world, call_all=call_all, setup_generation=1, setup_cleanup_state=None,
+        config=types.SimpleNamespace(hosts=[types.SimpleNamespace(name=host) for host in hosts]),
+        owns_hosts=True, n_hosts=world, gpus_per_host=1,
+        worker_capabilities=[{"host": host, "rank": rank, "world": world} for rank, host in enumerate(hosts)],
+        setup_key=(world, 1, 1, 1, False, world, "TORCH_FLASH", True))
+
+    def reply(rank, **slot):
+        request = repr((checkpoint.name, (), (), "stock"))
+        return {"rank": rank, "host": hosts[rank], "gpu_evicted": [], "cond": {"request_key": request, **slot}}
+
+    return load, fleet, reply, calls
+
+
 def test_a_consented_load_with_no_certificate_refuses_instead_of_warning(checkpoint):
     """Fail closed. Every pre-gate slab load needs a byte-verify certificate,
     and an older worker's snapshot has no `slab_certificate` key, so a missing
     key is how version skew arrives."""
     from dgx_monarch.actor.slab_certificate import SlabCertificateError
+    from dgx_monarch.gate_ledger import artifact_set_signature
 
-    load = consent_rescue.RescueLoad(
-        combo_key="a" * 24, artifacts="b" * 64, unet_name=checkpoint.name,
-        path=str(checkpoint), consent_id="c" * 32,
-        measured={"probe": "worker_stock_load", "checkpoint_bytes": 1,
-                  "mem_available_bytes": 1, "headroom_bytes": 0})
-    unloaded = []
-
-    class _Handle:
-        def call_all(self, endpoint, **kwargs):
-            unloaded.append(endpoint)
-            return []
+    slab = WeightSlab(str(checkpoint))
+    try:
+        certificate = slab.certificate.public()
+    finally:
+        slab.close()
+    load, fleet, reply, calls = _placed_load(
+        checkpoint, 1, artifact_set_signature([certificate["artifact_signature"]]).current)
+    # The same reply with its certificate is accepted, so the refusal below is about the key alone.
+    consent_rescue.record_rescue_row(
+        load, [reply(0, residency="slab", slab_certificate=certificate)], 1, handle=fleet)
+    assert calls == []
 
     with pytest.raises(SlabCertificateError) as caught:
-        consent_rescue.record_rescue_row(
-            load, [{"rank": 0, "cond": {"residency": "slab"}}], 1,
-            handle=_Handle())
+        consent_rescue.record_rescue_row(load, [reply(0, residency="slab")], 1, handle=fleet)
+    assert str(caught.value.__cause__) == "missing slab certificate"
     assert "no byte-verify certificate" in str(caught.value)
     assert refusal.parse_refusal_tag(str(caught.value)).refusal_class.value == "P"
-    assert unloaded == ["unload"]
+    assert calls == ["unload"] and fleet.setup_cleanup_state is None
 
 
 def test_the_uncond_loader_folds_the_uncond_slots_certificate(checkpoint):
@@ -913,7 +944,7 @@ def test_a_worker_raised_card_with_no_memo_context_is_not_guessed(checkpoint):
     memo would land where no lookup computes it, and the same card would come
     back on every queue forever. Skew fails closed."""
     fit = StockFit(False, True, 62 * 2**30, 47 * 2**30)
-    descriptor = store_residency._descriptor(
+    descriptor = rescue_offer.build_descriptor(
         unet_name=checkpoint.name, path=str(checkpoint), fit=fit,
         model_options={}, file_identity=lambda _p: "1:2:3:4:5", family_hint="minimax_h3",
         node_options={"weight_dtype": "fp8_e4m3fn"}, lora_stack=[{"name": "a.safetensors"}])
@@ -960,57 +991,54 @@ def test_a_consented_load_that_legitimately_fell_back_to_stock_does_not_refuse(c
         load, [{"rank": 0, "cond": {"residency": "stock", "slab_certificate": None}}], 1) is False
 
 
-@pytest.mark.parametrize("results", [
-    [{"rank": 0, "cond": {"residency": "stock"}}],
-    [{"rank": 0, "cond": {"residency": "stock"}},
-     {"rank": 0, "cond": {"residency": "stock"}}],
-    [{"rank": 0, "cond": {"residency": "stock"}},
-     {"rank": 1, "cond": "stock"}],
+@pytest.mark.parametrize("case,cause", [
+    ("one rank silent", "missing or mismatched rescue placement"),
+    ("one rank twice", "missing or mismatched rescue placement"),
+    ("a slot that is no report", "missing or mismatched rescue placement"),
+    ("a slot that says nothing of a certificate", "inconsistent residency reports"),
+    ("one rank on the slab", "inconsistent residency reports"),
 ])
-def test_partial_duplicate_or_malformed_stock_rescue_evidence_is_refused(checkpoint, results):
+def test_partial_duplicate_or_malformed_stock_rescue_evidence_is_refused(checkpoint, case, cause):
     """Stock fallback is an all-rank fact, never an observed-subset shortcut."""
     from dgx_monarch.actor.slab_certificate import SlabCertificateError
 
-    load = consent_rescue.RescueLoad(
-        combo_key="a" * 24, artifacts="b" * 64, unet_name=checkpoint.name,
-        path=str(checkpoint), consent_id="c" * 32, measured={})
-    unloaded = []
-
-    class _Handle:
-        def call_all(self, endpoint, **_kwargs):
-            unloaded.append(endpoint)
-
-    with pytest.raises(SlabCertificateError):
-        consent_rescue.record_rescue_row(load, results, 2, handle=_Handle())
-    assert unloaded == ["unload"]
+    load, fleet, reply, calls = _placed_load(checkpoint, 2)
+    first, second = (reply(rank, residency="stock", slab_certificate=None) for rank in (0, 1))
+    # Whole evidence from both ranks is accepted: each case below spoils one thing of it.
+    assert consent_rescue.record_rescue_row(load, [first, second], 2, handle=fleet) is False
+    assert calls == []
+    results = {
+        "one rank silent": [first],
+        "one rank twice": [first, first],
+        "a slot that is no report": [first, {**second, "cond": "stock"}],
+        "a slot that says nothing of a certificate": [first, reply(1, residency="stock")],
+        "one rank on the slab": [first, reply(1, residency="slab", slab_certificate=None)],
+    }[case]
+    with pytest.raises(SlabCertificateError) as caught:
+        consent_rescue.record_rescue_row(load, results, 2, handle=fleet)
+    assert str(caught.value.__cause__) == cause
+    assert calls == ["unload"] and fleet.setup_cleanup_state is None
 
 
 def test_duplicate_rank_certificate_cannot_mint_a_capacity_row(checkpoint):
     """Two valid copies of rank zero are not an all-rank slab proof."""
     from dgx_monarch.actor.slab_certificate import SlabCertificateError
+    from dgx_monarch.gate_ledger import artifact_set_signature
 
     slab = WeightSlab(str(checkpoint))
     try:
         certificate = slab.certificate.public()
     finally:
         slab.close()
-    load = consent_rescue.RescueLoad(
-        combo_key="a" * 24, artifacts="b" * 64, unet_name=checkpoint.name,
-        path=str(checkpoint), consent_id="c" * 32, measured={})
-    unloaded = []
-
-    class _Handle:
-        def call_all(self, endpoint, **_kwargs):
-            unloaded.append(endpoint)
-
-    results = [
-        {"rank": 0, "cond": {"residency": "slab", "slab_certificate": certificate}},
-        {"rank": 0, "cond": {"residency": "slab", "slab_certificate": certificate}},
-    ]
-    assert consent_rescue._folded_certificate(load, results, 2, "cond") is None
-    with pytest.raises(SlabCertificateError):
-        consent_rescue.record_rescue_row(load, results, 2, handle=_Handle())
-    assert unloaded == ["unload"]
+    load, fleet, reply, calls = _placed_load(
+        checkpoint, 2, artifact_set_signature([certificate["artifact_signature"]]).current)
+    first, second = (reply(rank, residency="slab", slab_certificate=certificate) for rank in (0, 1))
+    assert consent_rescue._folded_certificate(load, [first, second], 2, "cond") is not None
+    assert consent_rescue._folded_certificate(load, [first, first], 2, "cond") is None
+    with pytest.raises(SlabCertificateError) as caught:
+        consent_rescue.record_rescue_row(load, [first, first], 2, handle=fleet)
+    assert str(caught.value.__cause__) == "missing or mismatched rescue placement"
+    assert calls == ["unload"]
 
 
 def test_out_of_order_unique_rank_certificates_still_fold(checkpoint):
@@ -1081,6 +1109,9 @@ def _authorize(model, monkeypatch, tmp_path, state="inconclusive"):
         def lookup_with_integrity(self, *_args):
             return gate_ledger.GateLedgerLookup(state, None, False)
 
+        def lookup_with_entry(self, *_args):
+            return state, None
+
         def entries_with_integrity(self):
             return self._real.entries_with_integrity()
 
@@ -1148,6 +1179,57 @@ def test_the_no_gate_pass_fallback_no_longer_erases_a_granted_rescue(
     assert grant["consent"]["id"] == "c" * 32
     # A consent is not a verdict: it carries no ledger authority of any kind.
     assert "gate_token" not in grant and "gate_protocol" not in grant
+
+
+@pytest.mark.parametrize("asked", [{}, {"slab_weights": "auto"}], ids=["unset", "auto"])
+def test_a_consent_on_a_forced_family_is_asked_about_and_stamped_like_any_slab_load(
+        checkpoint, monkeypatch, tmp_path, asked):
+    """A forced family takes no slab under auto, so such a render needs no identity check. A consent
+    makes it slab all the same, and it reaches a Worker only as slab_weights on: the check, the
+    quarantine and the Worker's own reading must each see that. A revoked one ends that reading."""
+    from dgx_monarch import family_select, gate_ledger
+    from dgx_monarch.actor import worker_authorization
+    from dgx_monarch.nodes import auto_gate, common, gate, render_quarantine
+    from dgx_monarch.topology import Topology
+
+    handle = _Handle()
+    model = common.ModelSpec(
+        mesh=common.MeshSpec(
+            handle=handle, topology_preset="single", attention="TORCH_FLASH", sync_ulysses=False,
+            worker_args={family_select.WORKER_ARG_KEY: "minimax_h3", **asked}, auto_gate="first_use"),
+        unet_name=checkpoint.name)
+    artifacts = gate_ledger.ArtifactSetSignature("b" * 64, "b" * 64, True)
+    read = []
+    monkeypatch.setattr(common, "ensure_live", lambda handle, **_kwargs: handle)
+    monkeypatch.setattr(gate, "_combo_of", lambda _model: read.append("asked") or ("combo", artifacts))
+    monkeypatch.setattr(gate_ledger, "comfy_commit", lambda: "commit")
+
+    def checks() -> tuple[bool, list, object]:
+        read.clear()
+        context = auto_gate.auto_gate_context(
+            model, "ksampler", {"samples": torch.zeros(1, 4, 8, 8)}, 1.0)
+        gate_reads = len(read)
+        render_quarantine._enforce_persisted_quarantine(
+            model, handle, resolved_topology=Topology(world=1), resolved_attention="TORCH_FLASH")
+        return context is not None, [gate_reads, len(read) - gate_reads], _authorize(model, monkeypatch, tmp_path)
+
+    monkeypatch.setattr(gate, "_ledger_dir", lambda: str(tmp_path))
+    risky, reads, authorization = checks()
+    assert (risky, reads) == (False, [0, 0])
+    assert (authorization.residency_mode, authorization.residency_grant) == ("stock", None)
+    assert worker_authorization.sample_rescue_consent(_dispatch(authorization)) is None
+
+    key = _grant(checkpoint)
+    risky, reads, authorization = checks()
+    assert risky and all(reads), (risky, reads)
+    assert authorization.residency_mode == mesh_residency.RESIDENCY_MODE_CAPACITY_CONSENT
+    assert authorization.worker_args["slab_weights"] is True
+    assert mesh_safety.fleet_policy_is_risky(authorization.model_request, authorization.worker_args)
+    assert worker_authorization.sample_rescue_consent(_dispatch(authorization))["id"] == "c" * 32
+
+    assert consent_store.revoke(key)
+    authorization = _authorize(model, monkeypatch, tmp_path)
+    assert worker_authorization.sample_rescue_consent(_dispatch(authorization)) is None
 
 
 def test_without_a_consent_the_fallback_still_forces_stock(monkeypatch, tmp_path):
@@ -1627,17 +1709,10 @@ def test_the_uncertified_slab_load_refusal_is_a_protocol_skew_not_known_wrong(
     """
     from dgx_monarch.actor.slab_certificate import SlabCertificateError
 
-    load = consent_rescue.RescueLoad(
-        combo_key="a" * 24, artifacts="b" * 64, unet_name=checkpoint.name,
-        path=str(checkpoint), consent_id="c" * 32, measured={})
-
-    class _Handle:
-        def call_all(self, endpoint, **_kwargs):
-            return []
-
+    load, fleet, reply, _calls = _placed_load(checkpoint, 1)
     with pytest.raises(SlabCertificateError) as caught:
-        consent_rescue.record_rescue_row(
-            load, [{"rank": 0, "cond": {"residency": "slab"}}], 1, handle=_Handle())
+        consent_rescue.record_rescue_row(load, [reply(0, residency="slab")], 1, handle=fleet)
+    assert str(caught.value.__cause__) == "missing slab certificate"
     text = str(caught.value)
     tag = refusal.parse_refusal_tag(text)
     assert tag.refusal_class is refusal.RefusalClass.PHYSICS

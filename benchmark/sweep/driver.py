@@ -38,6 +38,11 @@ UNTAGGED_LITERALS = (
 FRAMING = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception): ")
 UNTAGGED_TYPES = ("UnsupportedModelError", "StockLoadCapacityError", "FsdpGateProofError",
                   "PackedCfgParallelError", "PackedDataParallelError")
+# A Worker refusal's own line in the message, by the type monarch prints ahead
+# of it. A text that opens with a value, or that reaches its raise through a
+# variable, has no opening the walk could read. The history's exception_type is
+# not asked: a crash can carry a refusal's type there.
+REFUSAL_LINE = re.compile(rf"^(?:[A-Za-z_][\w.]*\.)?(?:{'|'.join(UNTAGGED_TYPES)}): ")
 MIN_PREFIX = 8  # a shorter literal is not a clause and could match a crash's text
 
 
@@ -96,18 +101,26 @@ def get(url: str, timeout: float = 60.0) -> dict:
     return _answer(url, timeout)
 
 
+def address(driver: str, route: str) -> str:
+    """Where the driver takes ``route``: under ``/api``, as ComfyUI wants each of its routes and the pack's called."""
+    from dgx_monarch.cli.loopback_http import api_path
+
+    return driver + api_path(route)
+
+
 def action_headers(driver: str, action: str) -> dict:
     return {"X-DGXM-Action": action, "Content-Type": "application/json", "Origin": driver}
 
 
 @lru_cache(maxsize=1)
 def untagged_prefixes(repo: Path = REPO) -> tuple[str, ...]:
-    """Every untagged refusal opening: UNTAGGED_LITERALS plus the runtime's raise sites.
+    """The untagged refusal openings a text can be known by: UNTAGGED_LITERALS plus the raise sites.
 
     A hand-copied list alone misses every guard added after it, so this also
     walks the raises of the refusal-shaped exception types: a raise whose
     argument is not ``refusal(...)`` carries no class tag, and its leading
-    literal is the only discriminator its message gives.
+    literal is what its message gives. A raise with no leading literal is not
+    here; ``REFUSAL_LINE`` knows it by its type.
     """
     found = set(UNTAGGED_LITERALS)
     for path in sorted((repo / "src" / "dgx_monarch").rglob("*.py")):
@@ -201,6 +214,8 @@ def classify_history(entry: dict | None, timed_out: bool = False) -> tuple[str, 
         if any(clause.startswith(prefix)
                for clause in _clauses(text) for prefix in prefixes):
             return "refuse:untyped", text
+        if any(REFUSAL_LINE.match(clause) for clause in _clauses(text)):
+            return "refuse:untyped", text
         return "crash", text
     if status.get("completed") is True:
         return "render", ""
@@ -216,7 +231,7 @@ def clear_graph(driver: str, mode: str, comfy_managed: str = "off") -> dict:
     """
     inputs = {"topology": "auto"}
     try:
-        info = get(f"{driver}/object_info/{INIT_CLASS}")[INIT_CLASS]
+        info = get(address(driver, f"/object_info/{INIT_CLASS}"))[INIT_CLASS]
         for name, spec in (info["input"].get("required") or {}).items():
             if len(spec) > 1 and isinstance(spec[1], dict) and spec[1].get("default") is not None:
                 inputs[name] = spec[1]["default"]
@@ -240,7 +255,7 @@ def recycle(driver: str, attempts: int = 3) -> str:
     short), which is not "ok" either."""
     for attempt in range(attempts):
         try:
-            post(f"{driver}/dgxm/recycle", {}, action_headers(driver, "recycle"), timeout=300)
+            post(address(driver, "/dgxm/recycle"), {}, action_headers(driver, "recycle"), timeout=300)
             return "ok"
         except urllib.error.HTTPError as exc:
             if exc.code != 429:
@@ -287,7 +302,7 @@ def _consent_action(driver: str, body: dict) -> dict:
     """POST one consent action, retrying once after Retry-After when rate limited."""
     for attempt in (0, 1):
         try:
-            return {"ok": True, "response": post(f"{driver}/dgxm/consent", body,
+            return {"ok": True, "response": post(address(driver, "/dgxm/consent"), body,
                                                  action_headers(driver, "consent"), timeout=60)}
         except urllib.error.HTTPError as exc:
             if exc.code == 429 and attempt == 0:
@@ -363,7 +378,7 @@ def grant_pending_consent(driver: str, cell: dict, *, prompt_id: str) -> dict:
     if not isinstance(prompt_id, str) or not prompt_id.strip():
         return {"granted": False, "detail": NO_PROMPT}
     try:
-        pending = get(f"{driver}/dgxm/consents").get("pending") or []
+        pending = get(address(driver, "/dgxm/consents")).get("pending") or []
     except (OSError, ValueError) as exc:
         return {"granted": False, "detail": f"{type(exc).__name__}: {exc}"}
     kinds = {GUARDS[guard].consent_kind for guard in cell["waiver_guards"] if guard in GUARDS}
@@ -412,7 +427,7 @@ def dismiss_pending_consent(driver: str, cell: dict, refusal_class: str = "K", *
     if not isinstance(prompt_id, str) or not prompt_id.strip():
         return {"dismissed": [], "detail": NO_PROMPT}
     try:
-        pending = get(f"{driver}/dgxm/consents").get("pending") or []
+        pending = get(address(driver, "/dgxm/consents")).get("pending") or []
     except (OSError, ValueError) as exc:
         return {"dismissed": [], "detail": f"{type(exc).__name__}: {exc}"}
     dismissed, failed = [], []
@@ -463,7 +478,7 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
     if submit_timeout <= 0:
         return 0.0, None, "timeout", ""
     try:
-        response = post(f"{driver}/prompt", {"prompt": graph, "client_id": client_id},
+        response = post(address(driver, "/prompt"), {"prompt": graph, "client_id": client_id},
                         timeout=submit_timeout)
         if not isinstance(response, dict):
             raise ValueError("the driver returned a non-object prompt response")
@@ -484,7 +499,7 @@ def queue_and_wait(driver: str, graph: dict, client_id: str,
             if poll_timeout <= 0:
                 return time.perf_counter() - started, None, "timeout", prompt_id
             try:
-                entry = get(f"{driver}/history/{prompt_id}", timeout=poll_timeout).get(prompt_id)
+                entry = get(address(driver, f"/history/{prompt_id}"), timeout=poll_timeout).get(prompt_id)
             except (OSError, ValueError) as exc:
                 return (time.perf_counter() - started, None,
                         f"poll transport {type(exc).__name__}: {exc}", prompt_id)
@@ -520,7 +535,7 @@ def _still_queued(driver: str, bounded_s: float, own_client: str = "") -> list[s
             return queued
         timeout = min(60.0, remaining) if bounded_s > 0 else 60.0
         try:
-            queued = _queued_ids(get(f"{driver}/queue", timeout=timeout), own_client)
+            queued = _queued_ids(get(address(driver, "/queue"), timeout=timeout), own_client)
         except (OSError, ValueError):
             if not own_client or (retried and not queued):
                 raise
@@ -594,8 +609,8 @@ def drain(driver: str, prompt_id: str, bounded_s: float = 600.0) -> str:
     if not isinstance(prompt_id, str) or not prompt_id.strip():
         return "no prompt id"
     try:
-        post(f"{driver}/queue", {"delete": [prompt_id]}, timeout=60)
-        post(f"{driver}/interrupt", {"prompt_id": prompt_id}, timeout=60)
+        post(address(driver, "/queue"), {"delete": [prompt_id]}, timeout=60)
+        post(address(driver, "/interrupt"), {"prompt_id": prompt_id}, timeout=60)
         if not (queued := _still_queued(driver, bounded_s)):
             return "drained"
         return "still busy" if prompt_id in queued else other_work(len(queued))
@@ -619,7 +634,7 @@ def free_cache(driver: str, bounded_s: float = 120.0) -> str:
     (run.cache_wedge).
     """
     try:
-        post(f"{driver}/free", {"free_memory": True}, timeout=60)
+        post(address(driver, "/free"), {"free_memory": True}, timeout=60)
         if queued := _still_queued(driver, bounded_s):
             return other_work(len(queued))
         time.sleep(2)  # one worker turn past idle

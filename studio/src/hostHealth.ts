@@ -113,7 +113,8 @@ function sources(sample: Record<string, unknown>) {
   const driver = record(sample.driver_host);
   if (typeof driver.host === 'string' && driver.host) add(driver.host, 'Driver', driver);
   let workers = 0,
-    silent = 0;
+    silent = 0,
+    unread = false;
   for (const item of Array.isArray(sample.workers) ? sample.workers : []) {
     workers++;
     const worker = record(item),
@@ -126,7 +127,9 @@ function sources(sample: Record<string, unknown>) {
           ? worker.host
           : '';
     if (!name) {
-      silent++;
+      // One such row stands for the whole fleet: the driver's status request to it failed.
+      if (typeof worker.status_error === 'string') unread = true;
+      else silent++;
       continue;
     }
     const { rank, world } = worker;
@@ -138,7 +141,7 @@ function sources(sample: Record<string, unknown>) {
       stats,
     );
   }
-  return { hosts: [...hosts.values()], workers, silent };
+  return { hosts: [...hosts.values()], workers, silent, unread };
 }
 
 function mark(presentation: Presentation | undefined, token: string): StatusMark {
@@ -309,7 +312,9 @@ function overall(
   };
 }
 
-function note(hosts: number, workers: number, silent: number, telemetry: Telemetry): string {
+function note(read: ReturnType<typeof sources>, telemetry: Telemetry): string {
+  const { workers, silent, unread } = read,
+    hosts = read.hosts.length;
   if (!hosts) {
     if (typeof telemetry.sample_omitted === 'string') return telemetry.sample_omitted;
     return telemetry.sample
@@ -321,7 +326,11 @@ function note(hosts: number, workers: number, silent: number, telemetry: Telemet
     parts.push(
       `${silent === 1 ? 'One Worker' : `${silent} Workers`} answered without host readings.`,
     );
-  if (hosts === 1)
+  if (unread)
+    parts.push(
+      "The driver's status request to the attached Workers failed, so this sample has no readings from them.",
+    );
+  else if (hosts === 1)
     parts.push(
       workers > silent
         ? 'Every Worker that reports runs on this host.'
@@ -346,17 +355,17 @@ export function hostSummary(
   const sample = record(telemetry?.sample),
     observed = finite(telemetry?.observed_at),
     kept = held(telemetry, clock);
-  const { hosts, workers, silent } = sources(sample);
+  const read = sources(sample);
   const rows = readiness(sample, observed, kept, presentation),
     report = record(sample.readiness);
   return {
-    hosts: hosts.map((source) => ({
+    hosts: read.hosts.map((source) => ({
       host: source.host,
       roles: source.roles.join(' · '),
       readings: readings(source.block, presentation),
       age: age(source, observed, kept, presentation),
     })),
-    note: note(hosts.length, workers, silent, telemetry ?? {}),
+    note: note(read, telemetry ?? {}),
     readiness: rows,
     overall: overall(rows, report.schema_version === 1 ? report.overall : null, kept, presentation),
     stale: staleNote(kept, observed),

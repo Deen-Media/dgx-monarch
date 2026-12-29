@@ -1,8 +1,8 @@
 import type { GraphNode } from './workflowGraph.ts';
 
 /**
- * The inputs whose text each stock ComfyUI class passes on, read from its source at 0.45.0. Every
- * stock class with a text input and a text or conditioning output has a row:
+ * The inputs whose text each stock ComfyUI class passes on, read from its source at 0.45.0, or
+ * at 0.50.0 for a class that came later. Every stock class with a text input and a text or conditioning output has a row:
  * tests/fixtures/studio/stock_text_classes.json lists them, and a test fails when one lacks a row.
  * A row names the inputs that hold the content the node passes on or renders: a text node's text,
  * an encoder's prompts and the conditioning it adds to, a media node's prompt. It leaves out what
@@ -13,6 +13,7 @@ import type { GraphNode } from './workflowGraph.ts';
  * Soft Switch is the one `nodes/graph_live.py` lists, which ComfyUI 0.45.0 does not register.
  */
 export const TEXT_THROUGH: Record<string, readonly string[]> = {
+  AceMusicFlashGenerateABC: [],
   AddTextPrefix: ['texts', 'prefix'],
   AddTextSuffix: ['texts', 'suffix'],
   BranchNode: ['autogrow.'],
@@ -28,7 +29,11 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   ByteDance2TextToVideoNode: ['model.prompt'],
   ByteDanceCreateImageAsset: [],
   ByteDanceCreateVideoAsset: [],
+  ByteDanceSeedAudio15: ['prompt'],
+  ByteDanceSeedAudio15VideoToAudio: ['prompt'],
+  ByteDanceSeedAudio15VideoTranslation: ['translation.subtitles'],
   ByteDanceSeedNode: [],
+  ByteDanceSeedTTS3: ['text'],
   CLIPTextEncode: ['text'],
   CLIPTextEncodeControlnet: ['conditioning', 'text'],
   CLIPTextEncodeFlux: ['clip_l', 't5xxl'],
@@ -49,19 +54,27 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   FishAudioSpeechToText: [],
   Flux3LayoutPrompt: ['prompt'],
   GLIGENTextBoxApply: ['conditioning_to', 'text'],
+  GeminiDecisionChoice: [],
+  GeminiDecisionYesNo: [],
   GeminiImage2Node: ['prompt'],
   GeminiImageNode: ['prompt'],
   GeminiNanoBanana2: ['prompt'],
   GeminiNanoBanana2V2: ['prompt'],
+  GeminiNanoBanana3: ['prompt'],
   GeminiNode: [],
   GeminiNodeV2: [],
   GeminiNodeV3: [],
   GeminiVideoOmni: ['model.prompt'],
   GeminiVideoOmniV2: ['model.prompt'],
   HeyGenCreateAvatarNode: ['source.prompt'],
+  HeyGenDecisionChoice: [],
+  HeyGenDecisionYesNo: [],
+  Ideogram46MagicPrompt: [],
   IdeogramPImage: ['prompt'],
   IdeogramTextToImageApi: ['model.prompt'],
   JsonExtractString: ['json_string'],
+  Kling45ImageToVideoNode: ['model.prompt'],
+  Kling45TextToVideoNode: ['model.prompt'],
   KlingImage2VideoNode: ['prompt', 'negative_prompt'],
   KlingLipSyncTextToVideoNode: ['text'],
   KlingStartEndFrameNode: ['prompt', 'negative_prompt'],
@@ -89,6 +102,7 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   MinimaxH3ImageNode: ['prompt'],
   MinimaxHailuo03ContextIRNode: [],
   OpenAIChatNode: [],
+  OpenAIChatNodeV2: [],
   OpenRouterLLMNode: [],
   PH3ImageConditioning: ['prompt'],
   PatinaMaterialExtractNode: ['prompt'],
@@ -96,6 +110,7 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   PhotoMakerEncode: ['text'],
   PrimitiveString: ['value'],
   PrimitiveStringMultiline: ['value'],
+  QuiverIconsNode: ['subjects', 'style_prompt'],
   RecraftV4TextToImageNode: ['prompt', 'negative_prompt'],
   RecraftV4TextToVectorNode: ['prompt', 'negative_prompt'],
   RegexExtract: ['string'],
@@ -113,6 +128,7 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   StripWhitespace: ['texts'],
   TencentHyNode: [],
   TencentTextToModelNode: ['prompt'],
+  TextEncodeAceMusicFlash: ['caption', 'lyrics', 'abc', 'plan_mode.plan'],
   TextEncodeAceStepAudio: ['tags', 'lyrics'],
   'TextEncodeAceStepAudio1.5': ['tags', 'lyrics'],
   TextEncodeBooguEdit: ['prompt', 'negative_prompt'],
@@ -138,8 +154,11 @@ export const TEXT_THROUGH: Record<string, readonly string[]> = {
   TripoTextToModelNode: ['prompt', 'negative_prompt'],
   TripoTextureNode: ['texture_prompt'],
   TruncateText: ['texts'],
+  TypeSafeJevChoice: [],
+  TypeSafeJevYesNo: [],
   WanTrackToVideo: [],
   WeVisOneDetect: [],
+  YuE2EncodeAceMusicFlashAudioCodes: ['style', 'lyrics'],
   YuE2GenerateABC: [],
   YuE2GenerateMusic: ['style', 'lyrics', 'abc'],
 };

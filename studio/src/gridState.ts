@@ -1,4 +1,5 @@
 import type { StudioClient } from './api.ts';
+import type { Job } from './contracts.ts';
 import { readAxisJSON, readExactJSON, writeBody } from './exactJson.ts';
 import { exactInteger } from './numberField.ts';
 
@@ -12,6 +13,8 @@ export interface Cell {
   state?: string;
   attempts?: string[];
   artifact_ids?: string[];
+  /** What the driver warned about when it queued the cell's present job, as on the job's own row. */
+  driver_warnings?: Job['driver_warnings'];
 }
 export interface Grid {
   id: string;

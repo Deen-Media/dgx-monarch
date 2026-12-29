@@ -201,8 +201,7 @@ def test_a_healthy_two_box_wave_marks_nothing():
     # A fleet job runs world-1 and the driver sets every one of those workers
     # up as rank 0 of its own mesh, so every reply says rank 0. A marker that
     # compares that with the driver's pair-wide rank fires on every job sent to
-    # a box other than the first, in a healthy wave (docs/VALIDATION.md, Fleet
-    # job row marker record, 2026-09-06).
+    # a box other than the first, in a healthy wave.
     ledger = _wave(count=4, names=["worker-a", "worker-b"])
     for index in range(4):
         ledger.record_job(index, index % 2, {

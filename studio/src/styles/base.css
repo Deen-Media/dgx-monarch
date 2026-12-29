@@ -22,6 +22,8 @@ body {
     sans-serif;
   font-size: 13px;
   line-height: 1.5;
+  /* A digest, a path or a file name can be one word that is wider than a phone. */
+  overflow-wrap: break-word;
 }
 button,
 input,

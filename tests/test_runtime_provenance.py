@@ -600,11 +600,13 @@ def test_resolved_artifact_identity_binds_actual_comfy_resolution(
     )
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
 
-    rows = provenance._resolved_artifact_identities(
-        [{"id": "model", "kind": "diffusion_models", "file": artifact.name}]
-    )
+    asked = [{"id": "model", "kind": "diffusion_models", "file": artifact.name}]
+    rows = provenance._resolved_artifact_identities(asked)
     assert [row["id"] for row in rows] == ["model"]
     assert len(str(rows[0]["identity_sha256"])) == 64
+    assert provenance._resolved_artifact_identities(asked) == rows
+    artifact.write_bytes(b"another model")
+    assert provenance._resolved_artifact_identities(asked) != rows
 
 
 @pytest.mark.parametrize("malformed", [{}, "", 0, False, (), b""])
@@ -726,16 +728,19 @@ def test_loaded_module_origins_bind_exact_attested_trees(tmp_path: Path):
         ),
     )
 
-    digest = module_origins.loaded_module_origins_sha256(
-        dgx_root=dgx_root,
-        comfy_root=comfy_root,
-        dgx_allowed_paths=dgx_allowed,
-        comfy_allowed_paths=comfy_allowed,
-        source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
-        _module_items=modules,
-    )
+    def digest(loaded):
+        return module_origins.loaded_module_origins_sha256(
+            dgx_root=dgx_root,
+            comfy_root=comfy_root,
+            dgx_allowed_paths=dgx_allowed,
+            comfy_allowed_paths=comfy_allowed,
+            source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+            _module_items=loaded,
+        )
 
-    assert len(digest) == 64
+    whole = digest(modules)
+    assert len(whole) == 64 and digest(modules) == whole
+    assert digest(tuple(row for row in modules if row[0] != "comfy.samplers")) != whole
 
 
 @pytest.mark.parametrize(
@@ -897,3 +902,47 @@ def test_an_unnamed_namespace_package_inside_a_tree_gets_its_own_row(tmp_path: P
             comfy_allowed_paths=comfy_allowed,
             source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
             _module_items=(("notes", _namespace_package("notes", unattested)),))
+
+
+@pytest.mark.parametrize("folder", [".venv", "venv"])
+def test_a_module_of_the_running_environment_inside_the_checkout_is_not_comfyui_source(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str):
+    """The inventory leaves ComfyUI/.venv out, so a package installed there needs no attested source.
+
+    Only the environment this interpreter runs from: every other folder of the checkout, another
+    environment included, is still held to the attested files, and so is a link back into them.
+    """
+    dgx_root, comfy_root, dgx_allowed, comfy_allowed = _origin_fixture(tmp_path)
+    comfy_root = comfy_root.resolve()
+
+    def installed(where: Path) -> Path:
+        path = where / "lib" / "site-packages" / "torch" / "__init__.py"
+        path.parent.mkdir(parents=True)
+        path.write_text("VALUE = 1\n", encoding="utf-8")
+        return path
+
+    def origins(name: str, path: Path) -> list[dict[str, object]]:
+        module = _loaded_source_module(name, path, package_paths=[path.parent])
+        return module_origins.loaded_module_origins(
+            dgx_root=dgx_root, comfy_root=comfy_root, dgx_allowed_paths=dgx_allowed,
+            comfy_allowed_paths=comfy_allowed,
+            source_cache_prefix=provenance.SOURCE_ONLY_PYCACHE_PREFIX,
+            _module_items=((name, module),))
+
+    environment = comfy_root / folder
+    package = installed(environment)
+    monkeypatch.setattr("sys.prefix", str(environment))
+    assert origins("torch", package) == []
+
+    other = installed(comfy_root / ("venv" if folder == ".venv" else ".venv"))
+    beside = installed(comfy_root / "vendored")
+    linked = environment / "lib" / "site-packages" / "linked"
+    linked.symlink_to(beside.parent, target_is_directory=True)
+    for path in (other, beside, linked / "__init__.py"):
+        with pytest.raises(RuntimeError, match=r"source tree|attested import surface"):
+            origins("torch", path)
+    with pytest.raises(RuntimeError, match=r"source tree|attested import surface"):
+        origins("comfy.torch", package)  # a ComfyUI name is held to ComfyUI's files wherever it lies
+    monkeypatch.setattr("sys.prefix", str(comfy_root / "vendored"))
+    with pytest.raises(RuntimeError, match=r"source tree|attested import surface"):
+        origins("torch", beside)  # an environment under another name is source to the inventory too

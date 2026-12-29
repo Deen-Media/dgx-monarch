@@ -327,6 +327,21 @@ def test_keys_stock_bakes_classically_keep_the_classic_bake(comfy_cpu):
     assert via.dtype == classic.dtype and torch.equal(via, classic)
 
 
+def test_the_reason_for_a_classic_bake_says_what_stocks_dynamic_load_does():
+    """It bakes a cast module's other parameter, and leaves the LoRA out of one no ComfyUI layer casts."""
+    import torch
+
+    from dgx_monarch.actor import lora_cast_time
+
+    def reason(module):
+        return lora_cast_time._stock_classic_reason(None, "head.scale", module, "scale", torch.ones(2))
+
+    cast = torch.nn.Module()
+    cast.comfy_cast_weights = True
+    assert reason(cast) == "stock patches it at load (not a cast weight)"
+    assert "stock's DynamicVRAM load leaves the LoRA out" in reason(torch.nn.Module())
+
+
 def test_a_dynamic_patcher_keeps_stocks_own_method(comfy_cpu, monkeypatch):
     import comfy.model_patcher
 
@@ -346,7 +361,33 @@ def test_a_dynamic_patcher_keeps_stocks_own_method(comfy_cpu, monkeypatch):
 def test_the_bake_takes_cast_time_on_exactly_the_keys_stocks_own_load_does(comfy_cpu):
     """Stock's ModelPatcherDynamic.load chooses; the bake must choose the same keys,
     across the 16 KiB cut-off for BF16 and INT8 ConvRot, a bias and a resize."""
-    assert comfy_cpu.check_stock_choice() == 17
+    assert comfy_cpu.check_stock_choice() == 19
+
+
+@pytest.mark.parametrize("weight_first", [True, False])
+def test_the_bias_beside_a_weight_the_lora_resizes_takes_the_classic_bake(comfy_cpu, gb10_lora_dtype, weight_first):
+    """Stock force-loads the whole layer then, and a load bakes the two in either order.
+    Under GB10's LoRA compute dtype the two recipes give this bias other values."""
+    import comfy.model_patcher
+    import torch
+
+    from dgx_monarch.actor import lora_cast_time
+
+    root, patches = comfy_cpu._choice_model()
+    cpu = torch.device("cpu")
+    patcher = comfy.model_patcher.ModelPatcher(root, cpu, cpu)
+    patcher.add_patches(patches, 1.0)
+    assert not lora_cast_time.stock_patches_at_cast_time(patcher, "rb.bias")
+    classic = patcher.patch_weight_to_device("rb.bias", device_to=cpu, return_weight=True)
+    lora_cast_time.install()
+    try:
+        if weight_first:
+            patcher.patch_weight_to_device("rb.weight", device_to=cpu)
+            assert root.rb.weight.shape[0] == 160
+        via = patcher.patch_weight_to_device("rb.bias", device_to=cpu, return_weight=True)
+    finally:
+        lora_cast_time.uninstall()
+    assert via.dtype == classic.dtype and torch.equal(via, classic)
 
 
 # A partial load. ComfyUI's classic patcher gives every patched module it leaves

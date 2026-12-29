@@ -409,12 +409,41 @@ def test_humanized_stem_drops_only_the_leading_prefix():
     assert humanized_stem("custom-dgx-monarch-graph") == "custom dgx monarch graph"
 
 
+# A handler the page sets by itself: the driver's events and the page's own visibility.
+_NO_CONTROL = {"visibilitychange", "promptQueueing", "promptQueued", "execution_start", "progress_state",
+               "executing", "dgx-monarch.fault", "dgx-monarch.notice"}
+
+
+def _other_wirings(source):
+    """Every way to attach a handler that the generator's ``name.onclick =`` pattern does not read."""
+    code = re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", source, flags=re.DOTALL | re.MULTILINE)
+    listened = re.findall(r"addEventListener\(\s*([^,\s]+)", code)
+    known = {f'"{name}"' for name in _NO_CONTROL}
+    properties = re.findall(r"\bon(?:click|dblclick|change|input|submit|key\w+|pointer\w+|mouse\w+|touch\w+)\b"
+                            r"\s*(?:=(?!=)|:|\")", code)
+    read = re.findall(r"\b\w+\.(?:onclick|onchange)\s*=(?!=)", code)
+    return [name for name in listened if name not in known], len(properties) - len(read)
+
+
 def test_panel_handlers_are_not_silently_omitted():
+    """The generator reads one form only, ``name.onclick =`` or ``name.onchange =``: no other may be in use."""
     expected = set()
-    for path in (ROOT / "web/js").glob("*.js"):
-        for match in re.finditer(r"\b(\w+)\.(onclick|onchange)\s*=", path.read_text()):
+    for path in sorted((ROOT / "web/js").glob("*.js")):
+        source = path.read_text()
+        for match in re.finditer(r"\b(\w+)\.(onclick|onchange)\s*=", source):
             expected.add(path.relative_to(ROOT).as_posix() + ":" + match.group(1) + "." + match.group(2))
+        listened, properties = _other_wirings(source)
+        # The timeline listens to a list of driver events in a loop, under the name of its variable.
+        assert [name for name in listened if (path.name, name) != ("dgx_monarch_timeline.js", "name")] == [], path
+        assert properties == 0, path
     assert expected == {r["source"] for r in INVENTORY["rows"] if r["kind"] == "panel_action"}
+
+
+@pytest.mark.parametrize("wiring", ['button.addEventListener("click", go);', "box.oninput = go;",
+                                    'element("button", { onclick: go });', 'node.setAttribute("onclick", "go()");'])
+def test_a_handler_the_generator_cannot_read_is_seen(wiring):
+    listened, properties = _other_wirings("plain.onclick = go;\n" + wiring)
+    assert listened or properties
 
 
 def test_missing_mappings_and_duplicate_identity_are_refused():

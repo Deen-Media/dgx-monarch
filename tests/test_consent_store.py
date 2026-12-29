@@ -1,11 +1,13 @@
 """The persisted consent memo: keying, self-invalidation, atomic writes, modes."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -239,6 +241,37 @@ def test_a_foreign_schema_reads_as_empty_and_is_replaced(tmp_path):
     written = json.load(open(consent_store.MEMO_PATH))
     assert written["schema"] == consent_store.SCHEMA
     assert list(written["consents"]) == [key]
+
+
+def test_a_foreign_schema_is_reported_once_per_file_state(monkeypatch):
+    """An open page reads the memo every few seconds; the same file is worth one line, a changed one another."""
+    warned = []
+    monkeypatch.setattr(consent_store, "log", SimpleNamespace(warning=lambda *args: warned.append(args)))
+    os.makedirs(os.path.dirname(consent_store.MEMO_PATH), exist_ok=True)
+    for count, rows in enumerate(({}, {"k": {"id": "x"}}), start=1):
+        with open(consent_store.MEMO_PATH, "w") as handle:
+            json.dump({"schema": consent_store.SCHEMA + 1, "consents": rows}, handle)
+        for _poll in range(3):
+            assert consent_store.read()["consents"] == {}
+        assert len(warned) == count
+
+
+def test_a_memo_set_aside_is_named_even_where_its_directory_does_not_sync(tmp_path, monkeypatch):
+    _write_memo_bytes(b"{torn")
+    said = []
+    monkeypatch.setattr(consent_store, "log", SimpleNamespace(
+        error=lambda text, *args: said.append(text % args), warning=lambda *args: None))
+
+    def failing(_path):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(consent_store.memo_file, "fsync_parent", failing)
+    path = _checkpoint(tmp_path)
+    with pytest.raises(consent_store.ConsentStoreError):
+        consent_store.grant(_record(path), consent_store.memo_key("rescue-slab", path, CONTEXT))
+    aside = consent_store.MEMO_PATH + ".corrupt-1"
+    assert os.path.exists(aside) and not os.path.exists(consent_store.MEMO_PATH)
+    assert any(aside in line and "grant each consent again" in line for line in said), said
 
 
 def test_a_malformed_row_is_treated_as_absent(tmp_path):
@@ -513,7 +546,7 @@ def test_file_identity_matches_the_family_memo_definition(tmp_path):
     assert result.stdout.strip() == consent_store.file_identity(path)
 
 
-def test_descriptor_rejects_bool_version_and_deeply_nested_json():
+def test_descriptor_rejects_bool_version_and_deeply_nested_json(monkeypatch):
     from dgx_monarch import consent_descriptor
 
     valid = consent_descriptor.ConsentDescriptor(
@@ -530,10 +563,14 @@ def test_descriptor_rejects_bool_version_and_deeply_nested_json():
     # Boolean True equals 1 in Python, but version must be an exact int.
     bool_ver = encoded.replace('"version":1', '"version":true')
     assert consent_descriptor.parse(bool_ver) is None
-    # Deeply nested JSON inside the descriptor must return None cleanly, never RecursionError.
-    deep = "[" * 1500 + "]" * 1500
-    nested = f"{consent_descriptor.DESCRIPTOR_BEGIN}{deep}{consent_descriptor.DESCRIPTOR_END}"
-    assert consent_descriptor.parse(nested) is None
+    # Nesting too deep for the parser returns None. How deep that is depends on the
+    # Python version, so the parser is made to give up.
+    def too_deep(*_args, **_kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(consent_descriptor.json, "loads", too_deep)
+        assert consent_descriptor.parse(encoded) is None
 
 
 def test_memo_sync_error_distinguishes_post_replace_failure_from_pre_replace_failure(

@@ -2,14 +2,15 @@
 
 A LoRA names the model's key; a bake that restores from the file needs the
 file's. The inverse is taken from the model config's own
-``process_unet_state_dict``, run over the header's names. The first tests use a
-stand-in config; the last two run ComfyUI's real configs (skipped where
-ComfyUI is not importable): FLUX's ``_norm.scale`` rule, the one the
-2026-11-11 uly2+fsdp crash met, and every registered config, none of which may
-raise through ``load_time_renames``.
+``process_unet_state_dict``, run over the header's names. The tests that take the
+``supported_models`` fixture run ComfyUI's real configs and are skipped where
+ComfyUI is not importable: FLUX's ``_norm.scale`` rule, ComfyUI's own prefix
+detection, PixelDiT's moved and split keys, and every registered config, none of
+which may raise through ``load_time_renames``. All others use a stand-in config.
 """
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import fail_if_supported
 from dgx_monarch.actor.load_renames import load_time_renames, renamed_file_key
 from module_location_helpers import from_checkout
 
@@ -82,6 +84,21 @@ def test_no_config_no_function_or_a_function_that_reads_tensors_yields_nothing()
     assert load_time_renames(SimpleNamespace(model_config=SimpleNamespace()), header) == {}
     assert load_time_renames(_model(lambda sd: {k: v * 2.5 for k, v in sd.items()}), header) == {}
     assert load_time_renames(_model(lambda sd: None), header) == {}
+
+
+@pytest.mark.parametrize("parts", [lambda value: value, lambda value: value.chunk(3), lambda value: value[0]],
+                         ids=["tensor", "chunk", "row"])
+def test_a_config_that_walks_a_tensor_ends_and_yields_no_rename(parts):
+    """A stand-in has a part at every index, so Python's walk by index would never end on a Worker."""
+    walked = []
+
+    def walk(sd):
+        for key in sd:
+            walked.extend(itertools.islice(parts(sd[key]), 1000))
+        return dict(sd)
+
+    assert load_time_renames(_model(walk), {"a_norm.scale": object()}) == {}
+    assert not walked, "the walk goes on for as long as it is asked"
 
 
 def test_a_value_that_is_not_a_header_name_is_dropped():
@@ -209,18 +226,21 @@ def test_comfyuis_pixeldit_config_maps_moved_keys_and_leaves_split_ones_out(supp
     any key of such a file then met the refusal for a tensor the file does hold.
     """
     if not hasattr(supported_models, "PixelDiTT2I"):
-        pytest.skip("this ComfyUI has no PixelDiT config")
+        fail_if_supported(supported_models, "comfy.supported_models.PixelDiTT2I")
     pixel_dim, p2, width = 16, 4, 64
     header = {"net.pixel_embedder.proj.weight": SimpleNamespace(shape=(pixel_dim, 3)),
-              "net.blocks.0.attn.qkv.weight": SimpleNamespace(shape=(3 * width, width)),
+              **{f"net.blocks.{i}.attn.qkv.weight": SimpleNamespace(shape=(3 * width, width)) for i in range(6)},
               "net.pixel_blocks.0.adaLN_modulation.0.weight": SimpleNamespace(
                   shape=(6 * p2 * pixel_dim, width)),
               "net.pixel_blocks.0.adaLN_modulation.0.bias": SimpleNamespace(shape=(6 * p2 * pixel_dim,)),
               "net_ema.blocks.0.attn.qkv.weight": SimpleNamespace(shape=(3 * width, width))}
     model = SimpleNamespace(model_config=_config(supported_models.PixelDiTT2I))
+    from comfy.model_detection import unet_prefix_from_state_dict
+
+    assert unet_prefix_from_state_dict(dict.fromkeys(header)) == "net."  # it takes more than five such names
     renames = load_time_renames(model, header)
     assert renames == {"pixel_embedder.proj.weight": "net.pixel_embedder.proj.weight",
-                       "blocks.0.attn.qkv.weight": "net.blocks.0.attn.qkv.weight"}
+                       **{f"blocks.{i}.attn.qkv.weight": f"net.blocks.{i}.attn.qkv.weight" for i in range(6)}}
     for built in ("pixel_blocks.0.adaLN_modulation_msa.weight", "pixel_blocks.0.adaLN_modulation_mlp.bias"):
         assert renamed_file_key(renames, "diffusion_model." + built) is None
 
@@ -259,3 +279,111 @@ def test_the_map_is_the_same_in_every_process_for_two_names_renamed_onto_one():
                            capture_output=True, text=True, check=True).stdout for seed in range(4)}
     assert len(outs) == 1, outs
     assert outs.pop().count(".alt'") == 8
+
+
+def test_a_key_is_left_out_only_where_the_candidate_list_spells_its_file_key():
+    """The map and the candidates of a bake share one list, so no prefix falls between them."""
+    from dgx_monarch.actor.load_renames import CANDIDATE_NAMESPACES
+    from dgx_monarch.actor.unbake_file import _candidate_file_keys
+
+    for prefix in ("model.diffusion_model.", "model.model.", "net.", "model.", ""):
+        names = [f"{prefix}blocks.{i}.weight" for i in range(6)]
+        renames = load_time_renames(_model(lambda sd: sd), names, detect=lambda _names, found=prefix: found)
+        assert bool(renames) is (prefix not in CANDIDATE_NAMESPACES), prefix
+        for i, name in enumerate(names):
+            key = f"diffusion_model.blocks.{i}.weight"
+            assert name in (*_candidate_file_keys(key), renamed_file_key(renames, key)), prefix
+
+
+# Files as published: Anima and PiD under "net.", HunyuanImage 2.1 under "model.model.".
+_PREFIXED = [("Anima", "net."), ("PiD", "net."), ("HunyuanImage21", "model.model.")]
+
+
+def _patched_model(supported_models, config, prefix, path):
+    """A model of six layers with the config's own load rules, and the file it was loaded from."""
+    import torch
+    from safetensors.torch import save_file
+
+    torch.manual_seed(11)
+    weights = {f"blocks.{i}.proj.weight": torch.randn(8, 4).to(torch.bfloat16) for i in range(6)}
+    weights["pixel_embedder.proj.weight"] = torch.randn(4, 3).to(torch.bfloat16)  # PiD's rule reads its shape
+    save_file({prefix + name: weight for name, weight in weights.items()}, path)
+    model = torch.nn.Module()
+    model.model_config = _config(getattr(supported_models, config))
+    model.diffusion_model = torch.nn.Module()
+    model.diffusion_model.blocks = torch.nn.ModuleList(torch.nn.Module() for _ in range(6))
+    for i, block in enumerate(model.diffusion_model.blocks):
+        block.proj = torch.nn.Linear(4, 8, bias=False, dtype=torch.bfloat16)
+        block.proj.weight = torch.nn.Parameter(weights[f"blocks.{i}.proj.weight"].clone(), requires_grad=False)
+    return model, {f"diffusion_model.{name}": weight for name, weight in weights.items() if "blocks" in name}
+
+
+def _with_patches(model, keys, value):
+    """ComfyUI's own patcher with a full difference of ``value`` on each key."""
+    import torch
+    from comfy.model_patcher import ModelPatcher
+
+    cpu = torch.device("cpu")
+    active = ModelPatcher(model, load_device=cpu, offload_device=cpu)
+    assert len(active.add_patches({key: ("diff", (torch.full((8, 4), value),)) for key in keys})) == len(keys)
+    return active
+
+
+@pytest.mark.parametrize("config, prefix", _PREFIXED)
+def test_a_resident_stack_change_reads_every_key_from_a_prefixed_file(
+        supported_models, tmp_path, monkeypatch, config, prefix):
+    """First stack, another stack, no stack: file-backed throughout, and the file's bytes come back."""
+    import torch
+
+    from dgx_monarch.actor import model_store, store_bake
+    from dgx_monarch.actor.unbake import live_tensor
+
+    path = str(tmp_path / "published.safetensors")
+    model, pristine = _patched_model(supported_models, config, prefix, path)
+    monkeypatch.setattr(model_store, "resolve_model_path", lambda _kind, _name: path)
+    store = model_store.ModelStore()
+    store.swap_verify = -1  # every key against ComfyUI's own bake
+    stored = SimpleNamespace(base_patcher=SimpleNamespace(model=model), slab=None, unbake=None)
+    first, second = list(pristine)[:4], list(pristine)[2:]
+    for keys, value in ((first, 0.5), (second, -0.25)):
+        stored.unbake = store_bake.lazy_swap(store, stored, _with_patches(model, keys, value), "published")
+        assert set(stored.unbake.mapped) == set(keys) and not stored.unbake.resident
+        for key, weight in pristine.items():
+            assert torch.equal(live_tensor(model, key), weight) is (key not in keys), key
+    assert store_bake.lazy_swap(store, stored, _with_patches(model, [], 0), "published") is None
+    assert all(torch.equal(live_tensor(model, key), weight) for key, weight in pristine.items())
+
+
+@pytest.mark.parametrize("config, prefix", _PREFIXED)
+def test_an_fsdp_stack_change_reads_every_key_from_a_prefixed_file(
+        supported_models, tmp_path, monkeypatch, config, prefix):
+    """The same on the two shards of a sharded model; both ranks bind the same file tensors."""
+    import torch
+
+    from dgx_monarch.actor import fsdp_lora
+    from dgx_monarch.actor.unbake import live_tensor
+
+    path = str(tmp_path / "published.safetensors")
+    monkeypatch.setattr(fsdp_lora, "replicated_parameter_ids", lambda _model: frozenset())
+    bound, baked = [], []
+    for rank in (0, 1):
+        monkeypatch.setattr(fsdp_lora, "mesh_rank_world", lambda rank=rank: (rank, 2))
+        model, pristine = _patched_model(supported_models, config, prefix, path)
+        for key, weight in pristine.items():
+            live_tensor(model, key)._local_tensor = weight[4 * rank:4 * (rank + 1)].clone()
+
+        def shards(model=model, keys=tuple(pristine)):
+            return {key: live_tensor(model, key)._local_tensor.clone() for key in keys}
+
+        store, record, before = SimpleNamespace(swap_verify=0), None, shards()
+        first, second = list(pristine)[:4], list(pristine)[2:]
+        for keys, value in ((first, 0.5), (second, -0.25)):
+            record = fsdp_lora.apply_stack(store, _with_patches(model, keys, value), path, record)
+            assert set(record.mapped) == set(keys)
+            assert {key for key, shard in shards().items() if not torch.equal(shard, before[key])} == set(keys)
+        bound.append(record.mapped)
+        baked.append(shards())
+        fsdp_lora.apply_stack(store, _with_patches(model, [], 0), path, record)
+        assert all(torch.equal(shard, before[key]) for key, shard in shards().items())
+    assert bound[0] == bound[1]
+    assert not torch.equal(baked[0][second[0]], baked[1][second[0]])  # each rank wrote its own rows

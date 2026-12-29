@@ -6,8 +6,9 @@ holds one row a token under any mask. A mask that is even in every frame still m
 of those rows for every token before ComfyUI keeps one a frame. Every rank does so for the
 whole clip. The widths here are written out, not read from the constants, and
 tests/test_ltx_comfy_exactness.py reads them off ComfyUI's own model. ``READINGS`` is what
-two DGX Sparks took. A render without a mask, and one whose mask a later node drops, must
-add nothing: a render that fits would be refused for memory it never takes.
+two DGX Sparks took, and a padded clip's rows are charged 2 widths more for it. A render
+without a mask, and one whose mask a later node drops, must add nothing: a render that fits
+would be refused for memory it never takes.
 
 CPU only, no ComfyUI.
 """
@@ -74,13 +75,13 @@ def test_a_painted_mask_adds_a_timestep_row_for_every_video_token(artifacts, sp,
     assert _added(graph, sp) == _pooled(ROWS * row)
 
 
-# Read on 2026-12-27 on two DGX Sparks: LTX 2.5 INT8 with sound on uly2, three steps, ComfyUI 0.50.0.
-# Canvas, video rows, mask, and the GiB by which the Spark without the driver had less memory free at
-# its lowest than in the same render without a mask.
+# Read on 2026-12-27 and 2026-12-28 on two DGX Sparks: LTX 2.5 INT8 with sound on uly2, three steps,
+# ComfyUI 0.50.0. Canvas, video rows, mask, and the GiB by which a Spark had less memory free at its
+# lowest than in the same render without a mask: the highest of the four readings, two Sparks on two days.
 READINGS = [
-    ((1920, 1088, 121), 32_640, "painted", 4.35), ((2560, 1440, 121), 57_600, "painted", 7.66),
-    ((1952, 1120, 113), 32_025, "painted", 6.39),       # an odd count, so the clip is padded
-    ((1920, 1088, 121), 32_640, "solid", 1.05), ((2560, 1440, 121), 57_600, "solid", 1.87),
+    ((1920, 1088, 121), 32_640, "painted", 4.49), ((2560, 1440, 121), 57_600, "painted", 7.74),
+    ((1952, 1120, 113), 32_025, "painted", 6.60),       # an odd count, so the clip is padded
+    ((1920, 1088, 121), 32_640, "solid", 1.17), ((2560, 1440, 121), 57_600, "solid", 1.89),
 ]
 
 
@@ -143,7 +144,7 @@ def test_a_padded_clip_adds_the_ranks_own_copy(artifacts):
     """15 frames of 17 x 15 is 3,825 rows. At degree 2 a rank holds 1,913 of them apart from the clip's."""
     canvas = (480, 544, 113)
     graph = _graph(PAINTED, _set_mask("50", "10", "60"), _join("50"), canvas=canvas)
-    assert _added(graph, canvas=canvas) == _pooled(3_825 * SHARDED + 1_913 * 14 * HIDDEN)
+    assert _added(graph, canvas=canvas) == _pooled(3_825 * SHARDED + 1_913 * 16 * HIDDEN)
 
 
 def test_a_guides_rows_count_for_the_padding(artifacts):
@@ -159,7 +160,7 @@ def test_a_guides_rows_count_for_the_padding(artifacts):
 def test_padding_goes_by_one_clip_not_by_the_batch(artifacts):
     canvas, batch = (480, 544, 113), 2
     graph = _graph(PAINTED, _set_mask("50", "10", "60"), _join("50"), canvas=canvas, batch=batch)
-    assert _added(graph, canvas=canvas, batch=batch) == _pooled(7_650 * SHARDED + 3_825 * 14 * HIDDEN)
+    assert _added(graph, canvas=canvas, batch=batch) == _pooled(7_650 * SHARDED + 3_825 * 16 * HIDDEN)
 
 
 def test_a_batch_dp_splits_is_charged_one_ranks_clips(artifacts):
@@ -393,6 +394,20 @@ def test_an_ic_lora_guide_is_charged_where_the_lora_asks_for_a_smaller_one(files
     before = _price(graph)
     graph["40"]["inputs"]["iclora_parameters"] = ["70", 0]
     assert _price(graph) - before == _pooled((ROWS + 880) * row) - _pooled((ROWS + 880) * EVEN)
+
+
+@pytest.mark.parametrize("factor,frames,rows,latent", [
+    ("2", 121, 16 * 220, 16), ("1", 121, 16 * 880, 16), ("2", 17, 3 * 220, 3), ("2", None, 880, 1)])
+def test_a_smaller_ic_lora_guide_costs_the_rows_that_reach_the_blocks(files, factor, frames, rows, latent):
+    """ComfyUI drops the filler cells of a guide encoded at half the size; a clip of unknown length costs one frame."""
+    _file(files / "loras", "control.safetensors", {"lora": [1]}, {"reference_downscale_factor": factor})
+    graph = _graph(("70", "GetICLoRAParameters", {"iclora_model": ["71", 0]}),
+                   ("71", "LoraLoaderModelOnly", {"lora_name": "control.safetensors", "strength_model": 1.0}),
+                   ("72", "RepeatImageBatch", {"image": ["73", 0], "amount": frames or 1}), guides=1)
+    graph["40"]["inputs"].update({"iclora_parameters": ["70", 0], "image": ["72" if frames else "73", 0]})
+    priced = ltx25_activation.rows_from_prompt_graph(graph)
+    assert (priced.guides, priced.guide_video, priced.video) == (1, rows, ROWS + rows)
+    assert f" {rows} of those video rows over {latent} latent frame(s)" in ltx25_activation._extras_clause(priced)
 
 
 @pytest.mark.parametrize("small,row", [((640, 352, 121), SHARDED), (CLIP, EVEN)])

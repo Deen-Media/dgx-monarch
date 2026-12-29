@@ -491,8 +491,8 @@ def test_a_waived_ring_render_attends_the_pad_and_differs_from_stock(monkeypatch
 def test_wandancer_refuses_image_tokens_its_audio_groups_do_not_divide(monkeypatch, comfy_wan):
     """Stock's audio injector reshapes the image tokens into one equal group per
     audio frame and raises on a remainder; the sharded forward refuses the same
-    pair, class P, on every rank before it shards, where it used to fold the
-    remainder into the last group and render."""
+    size, class P, on every rank before its first collective, and names the sizes
+    that work, since no other audio or length changes the remainder."""
     from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 
     model = _model(comfy_wan, "wan_dancer")
@@ -512,8 +512,29 @@ def test_wandancer_refuses_image_tokens_its_audio_groups_do_not_divide(monkeypat
                   lambda m: m._forward(*args, transformer_options={}, **kwargs))
     tag = parse_refusal_tag(str(caught.value))
     assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
-    assert "9 image tokens" in str(caught.value) and "8 frame groups" in str(caught.value)
+    assert "48 wide and 48 high has 9 patches" in str(caught.value)
     assert harness.seen[0] == harness.seen[1] == []
+
+
+@pytest.mark.parametrize(("width", "height", "widths", "heights"), [
+    (480, 848, (384, 512), (832, 896)),  # 30 by 53 patches: 1590 a frame
+    (848, 480, (832, 896), (384, 512)),
+    (48, 48, (128,), (128,)),  # nothing smaller works
+])
+def test_the_wandancer_refusal_names_the_nearest_sizes_that_work(width, height, widths, heights):
+    """It blamed the audio's frame count, which no size and no audio changes."""
+    from dgx_monarch.adapters.wan_variants import refuse_undivided_audio_groups
+
+    with pytest.raises(base.UnsupportedModelError) as caught:
+        refuse_undivided_audio_groups(height // 16, width // 16)
+    said = str(caught.value)
+    assert f"a picture {width} wide and {height} high" in said
+    assert f"Set the width to {' or '.join(map(str, widths))}, or keep the width" in said
+    assert f"set the height to {' or '.join(map(str, heights))}." in said
+    for better in widths:
+        refuse_undivided_audio_groups(height // 16, better // 16)
+    for better in heights:
+        refuse_undivided_audio_groups(better // 16, width // 16)
 
 
 def test_an_unpadded_ring_render_needs_no_waiver(monkeypatch, comfy_wan):

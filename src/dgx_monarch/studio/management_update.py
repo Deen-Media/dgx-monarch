@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import grp
 import os
-import pwd
 import tempfile
 import tomllib
 from collections.abc import Callable, Iterator, Mapping
@@ -14,14 +12,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..cli.private_group import has_access_list
+from ..cli.private_group import has_access_list, shared_group
 from ..cli.receipt_preflight import check_receipt_destination
 from ..cli.receipt_sanitize import sanitize_note
 from ..cli.update_command import SystemUpdateOps
 from ..cli.update_end_state import find_end_sentence
 from ..cli.update_inspect import inspect_checkout
 from ..cli.update_lock import UpdateLock, UpdateLockUnavailable
-from ..cli.update_types import Certainty, UpdateResult
+from ..cli.update_types import Certainty, UpdatePreconditionError, UpdateResult
 from ..cli.update_worktree import remove_worktree
 from ..config import load_cluster_config
 from . import update_controller
@@ -60,7 +58,7 @@ RESTART_POLICY = ("Restore the stopped driver only after the update succeeds or 
 
 
 def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
-    """The checkout trust rule: no world write, and group write only via a single-owner group without an ACL.
+    """The checkout trust rule: no world write, and group write only by the owner's private group without an ACL.
 
     ``where`` is a descriptor or a path; a path's list is read on the entry it resolves to, as a followed
     stat describes it (a link's own stat reads 0777 and is refused above).
@@ -69,15 +67,8 @@ def writers_trusted(info: os.stat_result, where: Path | str | int) -> bool:
         return False
     if not info.st_mode & 0o020:
         return True
-    try:
-        owner = pwd.getpwuid(info.st_uid).pw_name
-        group = grp.getgrgid(info.st_gid)
-        members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
-    except KeyError:
-        return False
-    if members - {owner}:
-        return False
-    return not has_access_list(where if isinstance(where, int) else os.path.realpath(where))
+    return not shared_group(info.st_gid, info.st_uid) and not has_access_list(
+        where if isinstance(where, int) else os.path.realpath(where))
 
 
 def checkout_identity(repo: Path) -> dict[str, Any]:
@@ -114,8 +105,8 @@ def driver_checkout(driver: dict[str, Any] | None, repo: Path) -> dict[str, str]
     except (OSError, RuntimeError) as exc:
         raise StudioError("update_repository", "The driver's ComfyUI has no custom_nodes/dgx-monarch checkout to update.", 409) from exc
     if resolved != repo:
-        raise StudioError("update_repository", "Select the checkout the bound ComfyUI driver imports, the target of its "
-                          "custom_nodes/dgx-monarch.", 409)
+        raise StudioError("update_repository", "Select the checkout the bound ComfyUI driver imports, the one that its "
+                          "custom_nodes/dgx-monarch points to.", 409)
     return {"link": str(link), "resolved": str(resolved)}
 
 
@@ -127,7 +118,8 @@ def receipt_destination(value: str | None) -> str | None:
     try:
         return str(check_receipt_destination(value))
     except (OSError, ValueError, TypeError) as exc:
-        raise StudioError("update_receipt", RECEIPT_TAKEN.format(reason=exc), 409) from exc
+        # The strerror of a shared folder names it by its place above the receipt, not by its path.
+        raise StudioError("update_receipt", RECEIPT_TAKEN.format(reason=getattr(exc, "strerror", None) or exc), 409) from exc
 
 
 @contextmanager
@@ -241,10 +233,14 @@ class Updates:
                     raise StudioError("update_repository", "Legacy update requires a plain checkout with unchanged package contract.", 409)
                 legacy_candidate = legacy_update._fetch_candidate(ops.repo)
                 if legacy_candidate is None:
-                    raise StudioError("update_repository", "The legacy upstream candidate could not be established.", 409)
+                    raise StudioError("update_repository", "The legacy upstream candidate could not be established. "
+                                      "The companion's own output names the cause.", 409)
                 target = legacy_candidate[0]
             else:
-                target = ops.resolve_target(parameters["target_ref"])
+                try:
+                    target = ops.resolve_target(parameters["target_ref"])
+                except UpdatePreconditionError as exc:  # origin did not answer; the message has git's own words
+                    raise StudioError("update_target", f"{exc.message}.", 409) from exc
             prior = ops.repo_snapshot(target)
             if not prior.clean or not prior.fast_forward:
                 raise StudioError("update_repository", "The reviewed update requires a clean fast-forward checkout.", 409)

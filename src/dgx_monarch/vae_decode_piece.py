@@ -45,7 +45,7 @@ class Unfit(Exception):
 
 
 def noise(unit: Any, output: tuple[int | None, ...], kind: str) -> Any:
-    """Fixed noise for a unit of this shape and dtype, from a generator of its own."""
+    """Fixed noise for a unit of this shape, dtype and memory order, from a generator of its own."""
     import torch
 
     shape = [1, *unit.shape[1:]]
@@ -57,7 +57,9 @@ def noise(unit: Any, output: tuple[int | None, ...], kind: str) -> Any:
             most = max(_LATENTS, _PIXELS * shape[axis] // max(1, output[axis] or 0))
         shape[axis] = min(shape[axis], most)
     generator = torch.Generator().manual_seed(_SEED)
-    return torch.randn(shape, generator=generator, dtype=torch.float32).to(unit.dtype)
+    values = torch.randn(shape, generator=generator, dtype=torch.float32)
+    # Laid out as the units are, so the comparison meets the convolution kernels that they get.
+    return torch.empty_like(unit[tuple(slice(size) for size in shape)]).copy_(values)
 
 
 @contextmanager

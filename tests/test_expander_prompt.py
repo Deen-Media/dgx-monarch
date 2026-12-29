@@ -301,9 +301,9 @@ def test_a_typed_task_prompt_on_replace_text_is_read_as_a_wired_one_is():
     assert expander_prompt.dead_expander(graph) is None
     splice["string"] = UNMARKED
     assert "the request cannot reach it" in (expander_prompt.dead_expander(graph) or "")
-    # A typed `replace` is no request to lose, so the marker rule stays quiet.
+    # A request typed into `replace` is lost the same way.
     splice["replace"] = "a fixed word"
-    assert expander_prompt.dead_expander(graph) is None
+    assert "the request cannot reach it" in (expander_prompt.dead_expander(graph) or "")
 
 
 # ---- What it leaves alone --------------------------------------------------------
@@ -522,11 +522,13 @@ def test_the_refusal_and_every_link_name_the_expander_entry():
     assert (f"\n## {number}. A render refuses because the prompt expander is on "
             "with an empty task prompt\n") in entries
     slug = f"#{number}-a-render-refuses-because-the-prompt-expander-is-on-with-an-empty-task-prompt"
-    for rel, count in (("CHANGELOG.md", 1), ("docs/MODELS.md", 1), ("docs/SWEEP.md", 1),
-                       ("docs/VALIDATION.md", 2)):
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        assert text.count(slug) == count, rel
-        assert "-a-render-refuses-because-the-prompt-expander" not in text.replace(slug, ""), rel
+    linking = set()
+    for path in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *(ROOT / "skills").rglob("*.md")]:
+        text = path.read_text(encoding="utf-8")
+        if slug in text:
+            linking.add(path.relative_to(ROOT).as_posix())
+        assert "-a-render-refuses-because-the-prompt-expander" not in text.replace(slug, ""), path.name
+    assert linking >= {"CHANGELOG.md", "docs/INSTALL.md", "docs/MODELS.md", "docs/SWEEP.md", "docs/VALIDATION.md"}
     for name in (T2I, EDIT):
         doc = json.loads(TEMPLATES[name].read_text(encoding="utf-8"))
         (note,) = [node["widgets_values"][0] for node in doc["nodes"] if node["type"] == "Note"]

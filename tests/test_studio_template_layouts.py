@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch.studio.workflows import binding_id, inspect_workflow
+from dgx_monarch.topology import sampler_keeps_uncond_at_cfg1
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = sorted((ROOT / "example_workflows").glob("*.json"))
@@ -31,7 +32,8 @@ VIRTUAL = {"Note", "MarkdownNote", "PrimitiveNode", "Reroute"}
 
 # The approved order: the positive prompt, the negative prompt, the seed, the
 # image size, steps, cfg, sampler and scheduler, the denoise or strength of an
-# edit or upscale, the input media, the LoRA strength and the model file.
+# edit or upscale, the input media, the LoRA strength and the model file. At
+# CFG 1 the negative prompt stays out, unless a cfg_pp sampler still reads it.
 ROLES = ("prompt", "negative", "seed", "size", "steps", "cfg", "sampler", "strength",
          "media", "lora", "model")
 # Text inputs whose side, positive or negative, the wires decide.
@@ -45,6 +47,9 @@ BY_NAME = {"prompt": "prompt", "prompts": "prompt", "negative_prompt": "negative
            "resolution": "size", "steps": "steps", "cfg": "cfg", "guidance": "cfg",
            "sampler_name": "sampler", "scheduler": "sampler", "denoise": "strength",
            "degrade_sigma": "strength", "strength_model": "lora", "unet_name": "model"}
+# Where a stage of a split schedule starts and ends, each with the value that cuts nothing.
+# One that cuts belongs beside the step counts, because it has to change with them.
+STEP_LIMITS = {"start_at_step": 0, "end_at_step": 10000}
 MEDIA = {("LoadImage", "image"), ("LoadImageMask", "image"), ("LoadVideo", "file"),
          ("LoadAudio", "audio")}
 # Their inputs stay under All inputs.
@@ -62,13 +67,17 @@ IMAGE_SOURCES = {"LoadImage", "LoadImageMask", "VAEEncode"}
 # on linked text and multi-line typed text; a node that makes conditioning passes typed one-line
 # text too. An entry that ends in "." names a group of inputs that grows.
 TEXT_THROUGH = {
-    "AddTextPrefix": ("texts", "prefix"), "AddTextSuffix": ("texts", "suffix"), "BranchNode": ("autogrow.",),
+    "AceMusicFlashGenerateABC": (), "AddTextPrefix": ("texts", "prefix"),
+    "AddTextSuffix": ("texts", "suffix"), "BranchNode": ("autogrow.",),
     "BriaAddObject": (), "BriaEraseByText": (), "BriaExpandImage": ("prompt", "negative_prompt"),
     "BriaImageEditNode": ("prompt", "negative_prompt", "structured_prompt"),
     "BriaImageGenerate": ("prompt", "structured_prompt"), "BriaReplaceImageBackground": ("background.prompt",),
     "BriaReplaceObject": (), "ByteDance2FirstLastFrameNode": ("model.prompt",),
     "ByteDance2ReferenceNodeV2": ("model.prompt",), "ByteDance2TextToVideoNode": ("model.prompt",),
-    "ByteDanceCreateImageAsset": (), "ByteDanceCreateVideoAsset": (), "ByteDanceSeedNode": (),
+    "ByteDanceCreateImageAsset": (), "ByteDanceCreateVideoAsset": (), "ByteDanceSeedAudio15": ("prompt",),
+    "ByteDanceSeedAudio15VideoToAudio": ("prompt",),
+    "ByteDanceSeedAudio15VideoTranslation": ("translation.subtitles",), "ByteDanceSeedNode": (),
+    "ByteDanceSeedTTS3": ("text",),
     "CLIPTextEncode": ("text",), "CLIPTextEncodeControlnet": ("conditioning", "text"),
     "CLIPTextEncodeFlux": ("clip_l", "t5xxl"), "CLIPTextEncodeHiDream": ("clip_l", "clip_g", "t5xxl", "llama"),
     "CLIPTextEncodeHunyuanDiT": ("bert", "mt5xl"), "CLIPTextEncodeKandinsky5": ("clip_l", "qwen25_7b"),
@@ -77,11 +86,15 @@ TEXT_THROUGH = {
     "CLIPTextEncodeSDXLRefiner": ("text",), "CameraAngle": (), "CaseConverter": ("string",), "ClaudeNode": (),
     "ComfySoftSwitchNode": ("on_true", "on_false"), "ComfySwitchNode": ("on_true", "on_false"),
     "ElevenLabsSpeechToText": (), "FishAudioSpeechToText": (), "Flux3LayoutPrompt": ("prompt",),
-    "GLIGENTextBoxApply": ("conditioning_to", "text"), "GeminiImage2Node": ("prompt",),
+    "GLIGENTextBoxApply": ("conditioning_to", "text"), "GeminiDecisionChoice": (), "GeminiDecisionYesNo": (),
+    "GeminiImage2Node": ("prompt",),
     "GeminiImageNode": ("prompt",), "GeminiNanoBanana2": ("prompt",), "GeminiNanoBanana2V2": ("prompt",),
+    "GeminiNanoBanana3": ("prompt",),
     "GeminiNode": (), "GeminiNodeV2": (), "GeminiNodeV3": (), "GeminiVideoOmni": ("model.prompt",),
     "GeminiVideoOmniV2": ("model.prompt",), "HeyGenCreateAvatarNode": ("source.prompt",),
+    "HeyGenDecisionChoice": (), "HeyGenDecisionYesNo": (), "Ideogram46MagicPrompt": (),
     "IdeogramPImage": ("prompt",), "IdeogramTextToImageApi": ("model.prompt",), "JsonExtractString": ("json_string",),
+    "Kling45ImageToVideoNode": ("model.prompt",), "Kling45TextToVideoNode": ("model.prompt",),
     "KlingImage2VideoNode": ("prompt", "negative_prompt"), "KlingLipSyncTextToVideoNode": ("text",),
     "KlingStartEndFrameNode": ("prompt", "negative_prompt"), "KlingTextToVideoNode": ("prompt", "negative_prompt"),
     "LTXVAddGeneratedKeyframes": (), "LTXVGeneratedKeyframesToGuides": (), "LumaRay32ExtendVideoNode": ("prompt",),
@@ -94,15 +107,19 @@ TEXT_THROUGH = {
     "MiniMaxH3ImageConditioning": ("prompt",), "MiniMaxH3ImageToVideo": ("prompt",),
     "MiniMaxH3ReferenceToVideo": ("prompt",), "MiniMaxMusic3TextEncode": ("caption", "lyrics"),
     "MinimaxH3ImageNode": ("prompt",), "MinimaxHailuo03ContextIRNode": (), "OpenAIChatNode": (),
+    "OpenAIChatNodeV2": (),
     "OpenRouterLLMNode": (), "PH3ImageConditioning": ("prompt",), "PatinaMaterialExtractNode": ("prompt",),
     "PatinaMaterialNode": ("prompt",), "PhotoMakerEncode": ("text",), "PrimitiveString": ("value",),
-    "PrimitiveStringMultiline": ("value",), "RecraftV4TextToImageNode": ("prompt", "negative_prompt"),
+    "PrimitiveStringMultiline": ("value",), "QuiverIconsNode": ("subjects", "style_prompt"),
+    "RecraftV4TextToImageNode": ("prompt", "negative_prompt"),
     "RecraftV4TextToVectorNode": ("prompt", "negative_prompt"), "RegexExtract": ("string",),
     "RegexReplace": ("string",), "ReplaceText": ("texts",), "SaveConditioning": ("conditioning",),
     "SaveText": ("text",), "ShuffleImageTextDataset": ("texts",), "ShuffleVideoTextDataset": ("texts",),
     "StringConcatenate": ("string_a", "string_b"), "StringFormat": ("values.",), "StringReplace": ("string",),
     "StringSubstring": ("string",), "StringTrim": ("string",), "StripWhitespace": ("texts",), "TencentHyNode": (),
-    "TencentTextToModelNode": ("prompt",), "TextEncodeAceStepAudio": ("tags", "lyrics"),
+    "TencentTextToModelNode": ("prompt",),
+    "TextEncodeAceMusicFlash": ("caption", "lyrics", "abc", "plan_mode.plan"),
+    "TextEncodeAceStepAudio": ("tags", "lyrics"),
     "TextEncodeAceStepAudio1.5": ("tags", "lyrics"), "TextEncodeBooguEdit": ("prompt", "negative_prompt"),
     "TextEncodeFibo2": ("prompt", "negative_prompt"), "TextEncodeHunyuanVideo_ImageToVideo": ("prompt",),
     "TextEncodeJoyImageEdit": ("prompt",), "TextEncodeMOSSImageEdit": ("prompt",),
@@ -112,8 +129,9 @@ TEXT_THROUGH = {
     "TextGenerateLTX2Prompt": (), "TextGenerateV2": (), "TextToLowercase": ("texts",), "TextToUppercase": ("texts",),
     "TripoMeshCompleteNode": (), "TripoP1TextToModelNode": ("prompt", "negative_prompt"), "TripoRetopologyNode": (),
     "TripoSmartSegmentNode": (), "TripoTextToModelNode": ("prompt", "negative_prompt"),
-    "TripoTextureNode": ("texture_prompt",), "TruncateText": ("texts",), "WanTrackToVideo": (), "WeVisOneDetect": (),
-    "YuE2GenerateABC": (), "YuE2GenerateMusic": ("style", "lyrics", "abc"),
+    "TripoTextureNode": ("texture_prompt",), "TruncateText": ("texts",), "TypeSafeJevChoice": (),
+    "TypeSafeJevYesNo": (), "WanTrackToVideo": (), "WeVisOneDetect": (),
+    "YuE2EncodeAceMusicFlashAudioCodes": ("style", "lyrics"), "YuE2GenerateABC": (), "YuE2GenerateMusic": ("style", "lyrics", "abc"),
 }
 # Words in an input's name that say it shapes or locates the text; a name splits into words at
 # "_", dots, digits and capitals, and the words match whatever their case.
@@ -160,6 +178,8 @@ OMITTED_KINDS = {
 }
 NOISE_FREE = ("The low-noise stage runs with add_noise disabled and a sampler that draws no "
               "noise, so its seed changes nothing.")
+DISCARDED_NOISE = ("FlowRVS samples from the encoded frames: its model sampling discards the "
+                   "sampler's noise, so the seed changes nothing.")
 EMPTY_LATENT = ("The edit samples from an empty latent and takes the reference through its "
                 "conditioning, so a denoise below 1 damages the render instead of weakening "
                 "the edit.")
@@ -169,6 +189,7 @@ OMITTED = {
     ("dgx-monarch-wan22-t2v", 12, "noise_seed"): NOISE_FREE,
     ("dgx-monarch-wan22-i2v", 14, "noise_seed"): NOISE_FREE,
     ("dgx-monarch-wan-bernini", 13, "noise_seed"): NOISE_FREE,
+    ("dgx-monarch-wan-flowrvs", 13, "seed"): DISCARDED_NOISE,
     ("dgx-monarch-flux3-klein-edit", 14, "denoise"): EMPTY_LATENT,
     ("dgx-monarch-flux3-klein-base-edit", 14, "denoise"): EMPTY_LATENT,
     ("dgx-monarch-mage-flow-edit", 8, "denoise"): EMPTY_LATENT,
@@ -261,7 +282,22 @@ def role(workflow: dict, node: dict, name: str, inputs: set[str]) -> str | None:
         return "media"
     if name == "length" and {"width", "height"} <= inputs:
         return FRAME_COUNT
+    if name in STEP_LIMITS:
+        return None if node["dgxm_widgets"][name] == STEP_LIMITS[name] else "steps"
     return BY_NAME.get(name)
+
+
+def negative_is_read(workflow: dict) -> bool:
+    """Whether a sampler of this graph evaluates the negative prompt at the shipped settings.
+
+    ComfyUI drops that pass at CFG 1, and only a cfg_pp sampler keeps it
+    (topology.sampler_keeps_uncond_at_cfg1).
+    """
+    values = [node.get("dgxm_widgets") or {} for node in workflow["nodes"]]
+    scales = [found["cfg"] for found in values if "cfg" in found]
+    names = [value for node in workflow["nodes"] if node["type"] != "Note"
+             for value in node.get("widgets_values") or [] if isinstance(value, str)]
+    return any(scale != 1.0 for scale in scales) or any(map(sampler_keeps_uncond_at_cfg1, names))
 
 
 def asked_for(workflow: dict, bindings: list[dict]) -> dict[tuple[int, str], str]:
@@ -284,7 +320,7 @@ def asked_for(workflow: dict, bindings: list[dict]) -> dict[tuple[int, str], str
     for row in rows:
         node_id, name = int(row["node_id"]), row["input_name"]
         found = role(workflow, nodes[node_id], name, names[node_id])
-        if not row["resolved"] or found is None:
+        if not row["resolved"] or found is None or (found == "negative" and not negative_is_read(workflow)):
             continue
         if found == "strength" and not (
                 name == "denoise" and still
@@ -433,6 +469,10 @@ def test_every_exception_names_a_template_and_its_reason_holds_in_the_graph():
         node = next(node for node in workflow["nodes"] if node["id"] == node_id)
         if reason == NOISE_FREE:
             assert node["dgxm_widgets"]["add_noise"] == "disable", (stem, node_id)
+            # An ancestral or SDE sampler would draw noise from the seed at each step.
+            assert node["dgxm_widgets"]["sampler_name"] in {"euler", "res_multistep"}, (stem, node_id)
+        if reason == DISCARDED_NOISE:
+            assert node["dgxm_widgets"]["sampler_name"] == "euler", (stem, node_id)
         if reason in (EMPTY_LATENT, EMPTY_CANVAS):
             # The sampler's latent comes from no VAE Encode, so it holds no image.
             slot = next(index for index, socket in enumerate(node["inputs"])

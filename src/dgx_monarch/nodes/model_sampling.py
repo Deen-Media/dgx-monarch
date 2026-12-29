@@ -94,8 +94,9 @@ class DGXMonarchModelSamplingDiscrete:
     DESCRIPTION = (
         "Sets the prediction type on every Worker, as ComfyUI's ModelSamplingDiscrete node "
         "does. CogVideoX needs v_prediction with zsnr on. The defaults here are ComfyUI's, eps with "
-        "zsnr off: with eps that model renders noise, as it does without the node, and with zsnr off "
-        "its video comes out worse (docs/TROUBLESHOOTING.md #160)."
+        "zsnr off. With eps that model would render noise under an ordinary sampler, as it would without "
+        "the node, so both refuse before the first step. With zsnr off its video comes out worse "
+        "(docs/TROUBLESHOOTING.md #160)."
     )
 
     def patch(self, model: ModelSpec, sampling: str, zsnr: bool):

@@ -602,11 +602,12 @@ def test_a_recycle_drains_both_homes_of_the_checkpoint_key_space(
 
 def test_every_door_that_stops_the_procs_runs_the_drain():
     """Three sites in nodes/ call the handle's recycle API: the ClearVRAM node
-    at level=recycle, the abandoned-lease heal in render_submit, and
+    at level=recycle, the abandoned-lease heal in abandoned_heal, and
     recycle_drain.recycle_and_drain, which the /dgxm/recycle route, the Old
     model in the way card and its Always flow share. A door that skips the
     drain keeps the memos the others drop, which is this class one level up.
     A bare call counts, since recycle_drain drains with its own function."""
+    doors = set()
     for path in sorted((SRC / "nodes").rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
@@ -620,9 +621,11 @@ def test_every_door_that_stops_the_procs_runs_the_drain():
             ]
             if not {"recycle", "recycle_detailed"}.intersection(calls):
                 continue
+            doors.add(path.relative_to(SRC / "nodes").as_posix())
             assert "drop_residency_memos" in calls, (
                 f"{path.relative_to(SRC).as_posix()}:{node.lineno} {node.name} "
                 "stops the worker procs without draining the residency memos")
+    assert doors == {"ops.py", "abandoned_heal.py", "recycle_drain.py"}, "a door is new, or this guard lost one"
 
 
 def _retire(handle, _exc, *, holding_lock: bool = False) -> None:
@@ -687,7 +690,7 @@ def test_a_broken_drain_never_reshapes_the_render_failure(monkeypatch):
     raises, so a restoring teardown would run the explosion."""
     from dgx_monarch import mesh_helpers
 
-    def explode() -> None:
+    def explode(_fleet) -> None:
         raise RuntimeError("drain exploded")
 
     monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary", _retire)

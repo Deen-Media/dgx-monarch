@@ -1,4 +1,5 @@
 """CPU contract coverage for the separate Qwen-Image-2.1 adapter."""
+import contextlib
 import os
 import platform
 import sys
@@ -18,7 +19,6 @@ from dgx_monarch.adapters.qwen_image21 import (
     block_causal_target_attention,
     distributed_prefix_cache_key,
     prefix_cache_is_exact,
-    validate_reference_count,
 )
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from rank_exit_helpers import leave
@@ -102,13 +102,6 @@ def test_declared_contract_is_distinct_from_legacy_qwen():
     assert QwenImage21Adapter.family == "qwen_image21"
     assert QwenImage21Adapter.model_base_classes == ("QwenImage21",)
     assert QwenImage21Adapter.cfg_cond_padding == "none"
-
-
-def test_reference_count_accepts_public_one_to_ten_surface():
-    assert validate_reference_count(None) == ()
-    assert len(validate_reference_count([object()] * 10)) == 10
-    with pytest.raises(UnsupportedModelError, match="at most 10"):
-        validate_reference_count([object()] * 11)
 
 
 def test_exact_prefix_cache_requires_distributed_owner_and_no_hooks():
@@ -349,14 +342,14 @@ def _gloo_qwen21_worker(rank, init_file, result_file):
         [],
         [torch.randn(2, 64, 1, 2)],
         [torch.randn(2, 64, 1, 1), torch.randn(2, 64, 1, 2)],
-        [torch.randn(2, 64, 1, 1) for _ in range(10)],
+        [torch.randn(2, 64, 1, 1) for _ in range(16)],  # as many as ComfyUI's text encode node takes
     )
     answers = []
     for refs in cases:
         # The tiny canary has only three text rows. Reusing slot one keeps all
-        # ten references in the native ordered-prefix contract without making
+        # sixteen references in the native ordered-prefix contract without making
         # an invalid decreasing text interval.
-        slots = [1] * len(refs) if len(refs) == 10 else list(range(1, len(refs) + 1))
+        slots = [1] * len(refs) if len(refs) == 16 else list(range(1, len(refs) + 1))
         stock = model._forward(x, t, context, ref_latents=refs, image_slots=slots)
         QwenImage21Adapter().inject_usp(
             model, InjectionContext(topology_sp=2, usp_attention=types.SimpleNamespace(
@@ -464,18 +457,18 @@ def _gloo_qwen21_cache_worker(rank, init_file, result_file, cache_dtype, agreeme
     q21.agree_prefix_cache = traced_agreement
     actual = [model._forward(x, torch.tensor([.25, .75]), context, ref_latents=refs, image_slots=slots,
                              transformer_options=options)]
-    select_prefix_cache = model.select_prefix_cache
+    native_select = model.select_prefix_cache
     if agreement_case == "mixed-present" and rank == 1:
         model.select_prefix_cache = lambda *args: (None, False)
     elif agreement_case == "mixed-hit" and rank == 1:
-        def select_prefix_cache(*args):
-            selected, _cached = model.__class__.select_prefix_cache(model, *args)
+        def refilling_select(*args):
+            selected, _cached = native_select(*args)
             return selected, False
 
-        model.select_prefix_cache = select_prefix_cache
+        model.select_prefix_cache = refilling_select
     actual.append(model._forward(x, torch.tensor([.5, .125]), context, ref_latents=refs, image_slots=slots,
                                  transformer_options=options))
-    model.select_prefix_cache = select_prefix_cache
+    model.select_prefix_cache = native_select
     actual.extend([
         model._forward(x, torch.tensor([.25, .75]), context + 0.1, ref_latents=refs, image_slots=slots,
                        transformer_options=options),
@@ -658,7 +651,10 @@ def _record_native_attention(monkeypatch):
     ldm = types.ModuleType("comfy.ldm")
     modules = types.ModuleType("comfy.ldm.modules")
     comfy.ldm, ldm.modules, modules.attention = ldm, modules, attention
-    for name, module in (("comfy", comfy), ("comfy.ldm", ldm),
+    prefetch = types.ModuleType("comfy.model_prefetch")
+    prefetch.pause_malloc_graph = contextlib.nullcontext
+    comfy.model_prefetch = prefetch
+    for name, module in (("comfy", comfy), ("comfy.ldm", ldm), ("comfy.model_prefetch", prefetch),
                          ("comfy.ldm.modules", modules),
                          ("comfy.ldm.modules.attention", attention)):
         monkeypatch.setitem(sys.modules, name, module)

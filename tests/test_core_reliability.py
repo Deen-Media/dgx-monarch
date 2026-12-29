@@ -50,8 +50,10 @@ def test_mesh_shutdown_surfaces_proc_stop_failure_and_retires_setup():
     handle.lock = threading.RLock()
     handle.setup_key = ("topology",)
     handle.replacement_blocked = None
+    teardowns = []
     handle.workers = types.SimpleNamespace(
-        teardown_group=types.SimpleNamespace(call=lambda: _Done())
+        teardown_group=types.SimpleNamespace(
+            call=lambda **flags: teardowns.append((handle.setup_key, flags)) or _Done())
     )
 
     class Failed:
@@ -63,6 +65,7 @@ def test_mesh_shutdown_surfaces_proc_stop_failure_and_retires_setup():
         handle.shutdown()
     # The setup identity is retired before the destructive group teardown
     # runs, so it never looks reusable even though the proc stop then fails.
+    assert teardowns == [(None, {"release_models": False})]
     # The stop failure still blocks replacement.
     assert handle.setup_key is None
     assert handle.replacement_blocked
@@ -766,6 +769,8 @@ def test_concurrent_same_source_creation_publishes_one_fleet(monkeypatch, isolat
     from dgx_monarch import monarch_launch
 
     monkeypatch.setattr(monarch_launch, "prepare_driver", lambda _config: None)
+    # The real one starts a thread that renews every mesh in the cache until the process ends.
+    monkeypatch.setattr(mesh_mod.mesh_helpers, "start_client_lease", lambda: True)
 
     entered, release = threading.Event(), threading.Event()
     calls = []
@@ -773,9 +778,19 @@ def test_concurrent_same_source_creation_publishes_one_fleet(monkeypatch, isolat
     def spawn(*args):
         calls.append(1)
         entered.set()
-        assert release.wait(timeout=2)
+        assert release.wait(timeout=10)
         return object(), object(), object(), False
 
+    # The first fleet is held back until the second caller has come to the wait for it.
+    second_waits = threading.Event()
+    real_wait = mesh_mod.mesh_helpers.wait_for_mesh_creation
+
+    def wait(condition, creating, key, error_type):
+        if key in creating:
+            second_waits.set()
+        return real_wait(condition, creating, key, error_type)
+
+    monkeypatch.setattr(mesh_mod.mesh_helpers, "wait_for_mesh_creation", wait)
     monkeypatch.setattr(mesh_mod, "find_config_path", lambda _path: None)
     monkeypatch.setattr(mesh_mod, "_detect_comfy_dir", lambda _path: "/comfy")
     monkeypatch.setattr(mesh_mod, "_visible_gpu_count", lambda: 1)
@@ -792,13 +807,15 @@ def test_concurrent_same_source_creation_publishes_one_fleet(monkeypatch, isolat
     first = threading.Thread(target=create)
     second = threading.Thread(target=create)
     first.start()
-    assert entered.wait(timeout=1)
+    assert entered.wait(timeout=10)
     second.start()
+    waited = second_waits.wait(timeout=10)
     release.set()
-    first.join(timeout=2)
-    second.join(timeout=2)
+    first.join(timeout=10)
+    second.join(timeout=10)
+    assert waited, "the second caller never came to the wait for the first one's fleet"
     assert not first.is_alive() and not second.is_alive()
-    assert len(calls) == 1 and results[0] is results[1]
+    assert len(calls) == 1 and len(results) == 2 and results[0] is results[1]
 
 
 def test_stuck_same_source_creation_wait_is_bounded(monkeypatch):

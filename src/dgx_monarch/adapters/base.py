@@ -15,6 +15,7 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import ring_merge
 from .ring_refusals import (  # noqa: F401  (the adapters reach them here)
     RING_PAD_GUARD,
     assert_ulysses_only_padding,
@@ -165,6 +166,19 @@ def cfg_rank() -> int:
     return get_classifier_free_guidance_rank()
 
 
+def step_refusal(refusal_class: RefusalClass, message: str) -> str:
+    """``refusal`` for what a sharded forward reads from its own call, such as a mask or a reference.
+
+    A class tells the driver that every rank refused, and it keeps the fleet. Beside a cfg split or
+    data-parallel rows only one rank's call may carry the cause while another waits for that rank in
+    the step. There the text stays untagged, and the next render starts a new fleet.
+    """
+    import torch.distributed as dist
+
+    one_call = not dist.is_initialized() or dist.get_world_size() == sp_world()
+    return refusal(refusal_class, message) if one_call else message
+
+
 def make_usp_attention(attn_type_name: str, sync_ulysses: bool = True):
     """Build a Comfy attention callable backed by xFuser.
 
@@ -202,6 +216,7 @@ def make_usp_attention(attn_type_name: str, sync_ulysses: bool = True):
 def _make_usp_attention_callable(
     usp_attn, *, surface_validator=None, qkv_validator=None
 ):
+    ring_merge.bind_plain_merge()  # here, because every kernel's binding ends in this function
 
     @torch.compiler.disable
     def _ulysses_full(q_l, k_l, v_l, drop_rows, kv_drop_rows, groups, sequence_order,
@@ -233,6 +248,8 @@ def _make_usp_attention_callable(
                       enable_gqa=False, drop_rows=None, kv_drop_rows=None,
                       query_bias_groups=None, sequence_order=None, segment_rows=None,
                       ring_pad_sizes=None, **kwargs):
+        # An ordinary kernel never reads ``kwargs``: only a surface validator does. The canary
+        # holds which keywords ComfyUI's families pass, so that a new one does not go unread.
         if mask is not None and _mask_is_noop(mask):
             mask = None  # it changes no logit; dropped before a kernel's check reads it
         if surface_validator is not None:
@@ -418,6 +435,11 @@ class Adapter:
     # only then does the original pair's fold decide nvfp4's cfg scale
     # (docs/VALIDATION.md).
     cfg_pad_restores_stock_call = False
+    # True when that forward cuts one text length off its whole call, because
+    # the model has no mask for the rest of the pad or would run another kernel
+    # with one. A cfg rank whose rows held two lengths before the pad then
+    # refuses (cfg_pad_rows.refuse_two_lengths).
+    cfg_pad_cuts_one_length = False
     # The named probe whose measured result vouches this family's exact Ulysses
     # pad-row exclusion. None keeps the divisibility refusal for a family whose
     # shard runs through flux_shared._family_shard (docs/TROUBLESHOOTING.md #77);

@@ -38,7 +38,7 @@ test('the project library keeps its rows while the same listing reloads', async 
     'retainRecordPage',
     'readExactJSON',
     `'use strict';
-    let sequence = 0, loadedFor = '', loading = false, loadError = '', nextOffset = null;
+    let sequence = 0, departed = false, loadedFor = '', loading = false, loadError = '', nextOffset = null;
     let windowNotice = '', records = [], recordKind = 'presets', projectFilter = '';
     const failures = [];
     const fail = (cause) => failures.push(cause);
@@ -46,7 +46,7 @@ test('the project library keeps its rows while the same listing reloads', async 
     return {
       load,
       kind: (value) => { recordKind = value; },
-      state: () => ({ ids: records.map((row) => row.id), loading, loadError, failures: failures.length }),
+      state: () => ({ ids: records.map((row) => row.id), loading, loadError, failures: failures.length, more: nextOffset }),
     };`,
   );
   const replies: Array<(value: unknown) => void> = [];
@@ -63,7 +63,7 @@ test('the project library keeps its rows while the same listing reloads', async 
     readExactJSON,
   );
   let pending = view.load();
-  replies.shift()!({ records: [record('a')], next_offset: null });
+  replies.shift()!({ records: [record('a')], next_offset: 100 });
   failures.shift();
   await pending;
   pending = view.load();
@@ -76,10 +76,12 @@ test('the project library keeps its rows while the same listing reloads', async 
     loading: false,
     loadError: 'Companion unavailable',
     failures: 1,
+    more: 100,
   });
   view.kind('styles');
   pending = view.load();
   assert.deepEqual(view.state().ids, [], 'another kind never shows the previous kind');
+  assert.equal(view.state().more, null, 'and never goes on from its place');
   replies.shift()!({ records: [record('s')], next_offset: null });
   await pending;
   assert.deepEqual(view.state().ids, ['s']);

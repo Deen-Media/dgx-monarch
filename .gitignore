@@ -2,6 +2,7 @@ __pycache__/
 *.log
 *.egg-info/
 benchmark/results.json
+*.unredacted.json
 benchmark/matrix.toml
 cluster.toml
 .review/

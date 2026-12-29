@@ -182,23 +182,27 @@ def test_the_dm_cfg2_message_stays_its_own(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "kwargs,expected",
+    "kwargs,dual,single",
     [
-        ({"cfg": 2}, dm_cfg2_residency),          # dm-cfg2 keeps its own message
-        ({"ulysses": 2}, rank_readiness),
-        ({"ring": 2}, rank_readiness),
-        ({"dp": 2}, rank_readiness),
-        ({"cfg": 2, "fsdp": True}, None),         # cfg-parallel under FSDP: shards
-        ({"ulysses": 2, "fsdp": True}, None),
-        ({"world": 1}, None),
+        # dm-cfg2 keeps its own message; cfg2 with one checkpoint has no half to name
+        ({"cfg": 2}, dm_cfg2_residency, rank_readiness),
+        ({"ulysses": 2}, rank_readiness, rank_readiness),
+        ({"ring": 2}, rank_readiness, rank_readiness),
+        ({"dp": 2}, rank_readiness, rank_readiness),
+        ({"cfg": 2, "fsdp": True}, None, None),   # cfg-parallel under FSDP: shards
+        ({"ulysses": 2, "fsdp": True}, None, None),
+        ({"world": 1}, None, None),
     ],
 )
-def test_the_selector_picks_one_shape_per_topology(kwargs, expected):
-    assert sample_protocol._post_load_readiness(_worker(**kwargs)) is expected
+def test_the_selector_picks_one_shape_per_topology(kwargs, dual, single):
+    worker = _worker(**kwargs)
+    assert sample_protocol._post_load_readiness(worker, {"uncond_model": {"unet_name": "u"}}) is dual
+    assert sample_protocol._post_load_readiness(worker, {"uncond_model": None}) is single
+    assert sample_protocol._post_load_readiness(worker, {}) is single
 
 
 def test_the_selector_never_raises():
-    assert sample_protocol._post_load_readiness(types.SimpleNamespace()) is None
+    assert sample_protocol._post_load_readiness(types.SimpleNamespace(), {}) is None
 
 
 def _run_env(monkeypatch):
@@ -255,7 +259,7 @@ def _ensure_boom(*a, **k):
     raise RuntimeError("this box could not place the weights")
 
 
-@pytest.mark.parametrize("kwargs", [{"ulysses": 2}, {"dp": 2}])
+@pytest.mark.parametrize("kwargs", [{"ulysses": 2}, {"dp": 2}, {"cfg": 2}])
 def test_the_healthy_rank_refuses_instead_of_entering_the_collective(monkeypatch, kwargs):
     """Without the exchange, a healthy uly2 or dp2 rank samples on alone.
 
@@ -273,7 +277,7 @@ def test_the_healthy_rank_refuses_instead_of_entering_the_collective(monkeypatch
         _run(protocol, _worker(**kwargs), _request(), run_ksampler=never)
 
 
-@pytest.mark.parametrize("kwargs", [{"ulysses": 2}, {"dp": 2}])
+@pytest.mark.parametrize("kwargs", [{"ulysses": 2}, {"dp": 2}, {"cfg": 2}])
 def test_the_failed_rank_joins_the_exchange_then_reraises_its_own_cause(
         monkeypatch, kwargs):
     protocol = _run_env(monkeypatch)
@@ -709,15 +713,17 @@ def test_the_exchange_is_the_first_collective_of_the_render():
     """Nothing collective may run between the load and the exchange.
 
     A rank already inside another collective when its peer reaches this one
-    would deadlock at the exchange. On the topologies this covers, outside the
-    FSDP and ring-attention paths, ``partial_load_guard`` and the cond batch
-    agreement own the package's only ``dist`` collectives, and the sampler
-    reaches both after this exchange.
+    would deadlock at the exchange. So every collective of the package that the
+    scan can see stands in a file known to run its own after the exchange. The
+    scan sees a call on ``dist`` or ``torch.distributed``, one on the group that
+    a ``get_*_group()`` call returns, and ``sp_gather``; a group that was first
+    kept under another name is not seen.
     """
     import ast
 
-    collectives = {"all_reduce", "all_gather", "all_gather_into_tensor", "barrier",
-                   "broadcast", "reduce", "reduce_scatter", "gather", "scatter",
+    collectives = {"all_reduce", "all_gather", "all_gather_into_tensor", "all_gather_object",
+                   "barrier", "batch_isend_irecv", "broadcast", "broadcast_object_list",
+                   "irecv", "isend", "reduce", "reduce_scatter", "gather", "scatter",
                    "send", "recv", "monitored_barrier"}
     # Exempt by design: the guard the exchange runs ahead of; ring attention,
     # which runs inside the sampler after the exchange; the cond batch
@@ -726,13 +732,23 @@ def test_the_exchange_is_the_first_collective_of_the_render():
     # and every FSDP file, since an FSDP fleet takes no exchange. The Qwen Image
     # 2.1 cache agreement reduces only over sharded weights, inside a model call.
     exempt = {"actor/partial_load_guard.py", "adapters/wan_ring_attention.py",
+              "adapters/wan_ring_full_context.py",
               "actor/cond_batch_agreement.py", "adapters/qwen_image21_cache_agreement.py"}
+    # Collectives on xfuser's sequence and cfg groups: the adapters' run inside
+    # the model's forward, and the split guider's inside the sampler's noise
+    # prediction, both after the exchange.
+    in_the_sampler = ("adapters/", "actor/dual_model_cfg.py")
 
     def _is_distributed(func: ast.Attribute) -> bool:
         target = func.value
         if isinstance(target, ast.Name):
             return target.id in ("dist", "torch")
         return isinstance(target, ast.Attribute) and target.attr == "distributed"
+
+    def _is_on_a_group(func: ast.expr) -> bool:
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Call):
+            return func.attr in collectives and ast.unparse(func.value.func).endswith("_group")
+        return ast.unparse(func).rpartition(".")[2] == "sp_gather"
 
     offenders = []
     for path in sorted((SRC / "dgx_monarch").rglob("*.py")):
@@ -743,12 +759,17 @@ def test_the_exchange_is_the_first_collective_of_the_render():
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr in collectives and _is_distributed(node.func)):
                 offenders.append(f"{name}:{node.lineno}")
+            elif (isinstance(node, ast.Call) and _is_on_a_group(node.func)
+                    and not name.startswith(in_the_sampler)):
+                offenders.append(f"{name}:{node.lineno}")
     assert offenders == []
     # Not vacuous: the guard's own all_reduce is found when it is not exempt.
     guard = ast.parse((SRC / "dgx_monarch/actor/partial_load_guard.py").read_text())
     assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                and node.func.attr in collectives and _is_distributed(node.func)
                for node in ast.walk(guard))
+    split = ast.parse((SRC / "dgx_monarch/actor/dual_model_cfg.py").read_text())
+    assert any(isinstance(node, ast.Call) and _is_on_a_group(node.func) for node in ast.walk(split))
 
 
 _CHILD = '''
@@ -760,10 +781,6 @@ rank, store, mode, out, hold_s = (
 
 import torch
 import torch.distributed as dist
-
-dist.init_process_group(
-    "gloo", rank=rank, world_size=2, init_method="file://" + store,
-    timeout=datetime.timedelta(seconds=5))
 
 import dgx_monarch.adapters as adapters_pkg
 from dgx_monarch import adoption_evidence
@@ -830,9 +847,19 @@ request = {
     "latent": {"samples": torch.zeros(1, 4, 8, 8)},
 }
 
-# Both ranks meet here first, so the window measured below is the exchange and
-# not one rank's import time. It is the harness lining the ranks up, not a
-# collective the render issues.
+# Each rank waits here until both have their imports behind them, so neither the
+# window measured below nor the group's 5 s holds the time a process took to start.
+folder = pathlib.Path(out).parent
+(folder / f"started{rank}").touch()
+start_by = time.monotonic() + 60
+while not (folder / f"started{1 - rank}").exists():
+    if time.monotonic() > start_by:
+        raise TimeoutError("the other rank did not start within 60 s")
+    time.sleep(0.01)
+dist.init_process_group(
+    "gloo", rank=rank, world_size=2, init_method="file://" + store,
+    timeout=datetime.timedelta(seconds=5))
+# The harness lining the ranks up, not a collective the render issues.
 dist.barrier()
 
 record = {"rank": rank, "mode": mode}

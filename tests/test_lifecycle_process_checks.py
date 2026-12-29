@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -971,6 +972,37 @@ def test_restart_starts_again_every_host_whose_stop_began_unless_its_old_loop_di
         assert started == [] and "starting again" not in out
 
 
+def test_a_stop_that_waits_for_the_lock_outlives_its_caller_and_the_line_says_so(monkeypatch, capsys, tmp_path):
+    """The caller's time is up while another command holds the lock; the script has all its text and runs later."""
+    from dgx_monarch.cli.lifecycle_lock import lifecycle_lock_source
+
+    holder = subprocess.Popen(
+        [sys.executable, "-I", "-c", lifecycle_lock_source()
+         + "import sys\nfd=acquire_lifecycle_lock(sys.argv[1])\nprint('HELD',flush=True)\nsys.stdin.read()\n", str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "HELD\n"
+        monkeypatch.setattr(lifecycle, "build_stop_script", lambda *_a, **_k: 'touch "$HOME/stopped"')
+
+        def run_host(_config, _host, script, timeout=60):
+            return subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, timeout=1,
+                                  env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+        monkeypatch.setattr(lifecycle, "run_on_host", run_host)
+        host = HostConfig("worker", "tcp://192.0.2.10:26600")
+        config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric", python_bin=sys.executable)
+        assert lifecycle.down(config) is None
+        out = capsys.readouterr().out
+        assert "may still do so once another Worker command there ends" in out
+        assert not (tmp_path / "stopped").exists()
+    finally:
+        holder.communicate("")
+    until = time.monotonic() + 20
+    while not (tmp_path / "stopped").exists() and time.monotonic() < until:
+        time.sleep(0.05)
+    assert (tmp_path / "stopped").exists()
+
+
 def test_each_host_says_before_its_stop_how_long_it_can_take(monkeypatch, capsys):
     """The hosts stop one after the other; each says so before its wait, not after it."""
     from dgx_monarch.cli.lifecycle_scripts import STOP_RUN_TIMEOUT_S
@@ -1082,12 +1114,14 @@ def test_a_restart_whose_start_fails_after_a_full_stop_says_what_it_did(monkeypa
     assert "every Worker service above was stopped, and the start did not finish" in capsys.readouterr().out
 
 
-def test_a_start_notes_a_drop_in_the_distribution_ships_and_goes_on(monkeypatch, tmp_path, capsys):
-    """A vendor drop-in under /usr/lib is no leftover and cannot be removed by this account: a note, no refusal."""
+def test_a_start_goes_on_past_a_drop_in_the_distribution_ships(monkeypatch, tmp_path, capsys):
+    """A vendor drop-in under /usr/lib is no leftover and cannot be removed by this account: no refusal."""
     home = _private_home(tmp_path)
     unit = _unit(home, "# dgxm-managed-unit-v1\n[Service]\nExecStart=/bin/true\n")
+    # Never active, so the start does not wait for a listener that this test has none of.
     tools, calls = _manager(tmp_path, f"LoadState=loaded\\nFragmentPath={unit}\\n"
-                                      "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n")
+                                      "DropInPaths=/usr/lib/systemd/user/service.d/10-timeout-abort.conf\\n",
+                            is_active="exit 1")
     _stop_here(monkeypatch, home, tools)
     config, _host = _fleet(sys.executable)
 
@@ -1423,6 +1457,8 @@ _SPACED = "before\nsocket:[98765]\nafter"
         "found-in-the-second-read", "an-unreadable-descriptor", "an-unreadable-loop"])
 def test_only_a_loops_own_socket_owns_the_listener_and_an_unread_one_is_unknown(tmp_path, links, fault, status):
     """0 owned, 1 not owned, 2 unknown. A file's name can hold any text, a line break included."""
+    if fault == "stat" and os.geteuid() == 0:
+        pytest.skip("root reads a file whatever its mode")
     from dgx_monarch.cli.lifecycle_host import owned_listener_probe_shell
 
     proc = tmp_path / "proc"
@@ -1458,7 +1494,7 @@ def test_only_a_loops_own_socket_owns_the_listener_and_an_unread_one_is_unknown(
 def _library(monkeypatch, tmp_path: Path, source: str) -> dict:
     monkeypatch.setenv("HOME", str(_private_home(tmp_path)))
     api: dict = {}
-    exec(compile(source, "<dgxm-generation>", "exec"), api)  # noqa: S102
+    exec(compile(source, "<dgxm-generation>", "exec", dont_inherit=True), api)  # noqa: S102
     return api
 
 
@@ -1521,8 +1557,9 @@ def test_setups_listener_readers_skip_a_descriptor_closed_during_the_read(reader
             program = activation._header("s-" + "c" * 16, 1, "d" * 64, lock=False)
             source = _function_source(program, "listener")
             call = "listener"
+        source += _function_source(program, "table_rows")
         api: dict = {"address": address, "data": {"address": address}}
-        exec("import ipaddress,os,pathlib\n" + source, api)  # noqa: S102
+        exec(compile("import ipaddress,os,pathlib\n" + source, "<probe>", "exec", dont_inherit=True), api)  # noqa: S102
         api["os"] = _OneClosedDescriptor(str(other))
         assert api[call](os.getpid()) is True
     finally:

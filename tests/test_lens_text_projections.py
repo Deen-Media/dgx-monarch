@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import chroma_text, lens
 from dgx_monarch.adapters.base import pad_seq_to_multiple
 from test_lens_order import (  # noqa: F401  (fixture re-exported)
@@ -286,7 +287,7 @@ def comfy_ops_and_lens():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            lens_model = pytest.importorskip("comfy.ldm.lens.model")
+            lens_model = stock_module("comfy.ldm.lens.model")
         finally:
             sys.argv = original_argv
         yield ops, lens_model

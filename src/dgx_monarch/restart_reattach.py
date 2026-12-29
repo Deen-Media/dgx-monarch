@@ -21,8 +21,8 @@ deadline, refuse, and leave the reset to the operator. Now:
 2. A sampler render that owns its render session, the UNET Loader's eager load
    or the Basic Scheduler node calls ``heal``. It reads each loop's id with the listener-generation
    probe every attach already runs, unless the error carries that reading
-   already, and compares it with the id this driver dialed
-   (``mesh_attach.last_dialed``).
+   already, and compares it with the id this fleet dialed
+   (``mesh_attach.dialed_by``).
 3. When every loop serves a new id, the loops restarted and the actors are
    gone. ``heal`` publishes that death the way a supervision failure does, and
    stops the fleet through the deliberate teardown with a short bound: in CPU
@@ -40,7 +40,7 @@ deadline, refuse, and leave the reset to the operator. Now:
    nothing else holds the fleet; otherwise it leaves the fleet as it always did.
 
 Bounds: ``GENERATION_PROBE_S`` per host for the reading (``PRECHECK_PROBE_S``
-for the one taken before an eviction), two ``STOP_BOUND_S``
+for the one taken before an eviction), three ``STOP_BOUND_S``
 waits for the stop, the liveness fleet budget, and the attach's own budgets.
 The replacement attach reuses the one transport this process bound. Its
 channel to a loop's address keeps reconnecting for a day
@@ -70,8 +70,8 @@ EVENT = "restart_reattach"
 # capacity_agreement.GUARD, spelled out because the refusal ledger reads the literal.
 GUARD = "cross_rank_capacity"
 TROUBLESHOOTING = 2
-# Each of the two waits the deliberate teardown makes on a fleet whose loops
-# restarted: the group teardown and the proc stop. Neither can be acknowledged.
+# Each of the three waits the deliberate teardown makes on a fleet whose loops
+# restarted: group teardown, actor stop, proc stop. None can be acknowledged.
 STOP_BOUND_S = 2.0
 # How long the reading taken before an eviction may wait on each host. On
 # loopback a reading of two loops took 0.07 to 0.13 s (the pair is not
@@ -108,7 +108,7 @@ def watched_mesh(handle: Any) -> str | None:
 
 @dataclass(frozen=True)
 class Moves:
-    """Which loops serve a new id since this driver dialed them."""
+    """Which loops serve a new id since this fleet dialed them."""
 
     moved: tuple[str, ...] = ()
     kept: tuple[str, ...] = ()
@@ -133,8 +133,8 @@ class Reattached:
     teardown: str  # "stop_confirmed" or "liveness_release"
 
 
-def read_moves(config: Any, *, timeout: float | None = None, cutoff: float | None = None) -> Moves:
-    """Read every loop's id now and compare it with the id this driver dialed.
+def read_moves(config: Any, *, timeout: float | None = None, cutoff: float | None = None, handle: Any = None) -> Moves:
+    """Read every loop's id now and compare it with the id ``handle``'s fleet dialed.
 
     ``timeout`` bounds each host's reading; the attach's own bound by default.
     """
@@ -170,7 +170,7 @@ def read_moves(config: Any, *, timeout: float | None = None, cutoff: float | Non
     for host in hosts:
         fields = readings.get(host.address) or {}
         value = fields.get(worker_proc_id.FIELD)
-        dialed = mesh_attach.last_dialed(host.address)
+        dialed = mesh_attach.dialed_by(handle, host.address)
         word = words.get(str(host.address), box_names.UNLISTED)
         if not worker_proc_id.is_value(value):
             unknown.append(f"{word} ({worker_proc_id.problem(fields)[0]})")
@@ -223,7 +223,8 @@ def refuse_undelivered(handle: Any, failed: list[str], waited_s: float,
         "retires the stale mesh and asks for a re-queue. This refusal reaching you "
         "means neither happened here (an earlier render's result was still in "
         "flight, or not every loop restarted, for example), or that the one dispatch "
-        f"on the new mesh met an undeliverable actor again. To recover, {_ONE_SAMPLER_RENDER}.",
+        "on the new mesh met an undeliverable actor again. To recover, if only some loops restarted, "
+        f"{_RESTART_TOGETHER}. If every loop restarted, {_ONE_SAMPLER_RENDER}.",
         None)
 
 
@@ -256,12 +257,12 @@ def refuse_if_restarted(handle: Any, failure: BaseException, waited_s: float,
     _stand_down_at_exit(failure, loaded_nothing=not_loaded)  # no id reading over ssh once the driver is exiting
     config = getattr(handle, "config", None)
     if cutoff is None:
-        moves = read_moves(config, timeout=PRECHECK_PROBE_S)
+        moves = read_moves(config, timeout=PRECHECK_PROBE_S, handle=handle)
     else:
         left = cutoff - time.monotonic()
         if left <= 0:
             return Moves(unknown=("price deadline reached",))
-        moves = read_moves(config, timeout=min(PRECHECK_PROBE_S, left), cutoff=cutoff)
+        moves = read_moves(config, timeout=min(PRECHECK_PROBE_S, left), cutoff=cutoff, handle=handle)
     _stand_down_at_exit(failure, loaded_nothing=not_loaded)
     if cutoff is not None and time.monotonic() > cutoff:
         moves = Moves(unknown=("price deadline exceeded",))
@@ -459,7 +460,7 @@ def heal(handle: Any, refused: BaseException, *,
     moves = getattr(refused, "moves", None)
     if not isinstance(moves, Moves):
         _stand_down_at_exit(refused)  # no id reading over ssh once the driver is exiting
-        moves = read_moves(getattr(handle, "config", None))
+        moves = read_moves(getattr(handle, "config", None), handle=handle)
     _stand_down_at_exit(refused)  # a reading the exit overtook: the exit's refusal, not its remedy
     if moves.verdict != ALL:
         _record("refused", moves, started, reason=moves.verdict)

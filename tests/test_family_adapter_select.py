@@ -284,6 +284,16 @@ def test_a_derivative_of_a_child_binds_the_child_not_the_parent(stub_registry):
     assert adapter_for(grandchild, "child") is stub_registry.child
 
 
+# (child, parent): families whose ComfyUI class subclasses another family's. Beside a
+# real ComfyUI, tests/test_forced_family_comfy.py fails for a pair this lacks.
+CHILD_AND_PARENT = (
+    ("chroma", "flux"), ("flux2", "flux"), ("longcat", "flux"), ("boogu", "omnigen2"),
+    ("mage_flow", "qwen_image"), ("qwen_image21", "qwen_image"),
+    ("wan_scail", "wan"), ("wan_animate2", "wan"), ("wan_dancer", "wan"),
+    ("minimax_h3_image", "minimax_h3"),
+)
+
+
 def test_the_real_registry_orders_every_known_parent_after_its_children():
     """The ordering the ancestry rule depends on, asserted against the shipped
     registry rather than the stub: a child family that subclasses a parent
@@ -291,9 +301,7 @@ def test_the_real_registry_orders_every_known_parent_after_its_children():
     from dgx_monarch.adapters import ADAPTERS
 
     order = {adapter.family: index for index, adapter in enumerate(ADAPTERS)}
-    for child, parent in (("chroma", "flux"), ("flux2", "flux"),
-                          ("longcat", "flux"), ("boogu", "omnigen2"),
-                          ("wan_scail", "wan"), ("wan_dancer", "wan")):
+    for child, parent in CHILD_AND_PARENT:
         assert order[child] < order[parent], (
             f"{child} subclasses {parent} in comfy.model_base and must be "
             "registered first, or a forced parent family would bind over it")
@@ -527,10 +535,11 @@ def _bound(model, family):
 
 
 def test_the_shipped_adapters_refuse_under_force_what_they_refuse_under_auto(monkeypatch):
-    """The twelve classes a forced family bound although `auto` refuses them, on
-    the shipped registry: every one refuses, with the built class named, and so
-    does a derivative of one. What `auto` takes still binds, to the same
-    adapter, and so does a derivative of a vetted class."""
+    """The seven Wan and three HunyuanVideo classes that `auto` refuses, on the
+    shipped registry: under a forced family every one refuses, with the built
+    class named, and so does a derivative of one. What `auto` takes still binds,
+    to the same adapter, and so does a derivative of a vetted class. The next
+    test has Lumina 2.0 and Ming-Image under a forced Z-Image."""
     from dgx_monarch.adapters import get_adapter
     from fake_model_base_helpers import install_fake_model_base
 

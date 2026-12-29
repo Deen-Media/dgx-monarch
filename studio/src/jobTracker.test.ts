@@ -199,7 +199,8 @@ test("the followed job's consent control follows the consent operation's availab
     consent_id: '0123456789abcdef0123456789abcdef',
     context_fingerprint: 'c0ffee00c0ffee00',
     env_fallback: 'DGXM_ALLOW_SLAB_RESCUE',
-    evidence: 'weights will be byte-verified against the checkpoint during load',
+    evidence:
+      'a sample of every tensor will be compared with the checkpoint during the load (DGXM_SLAB_CERTIFY=full on the Workers compares every byte)',
     file_identity: 'size:1:mtime:2',
     human_reason: 'The stock load does not fit; slab residency does.',
     kind: 'rescue-slab',
@@ -316,4 +317,34 @@ test('a job that has ended is read by its identity a single time', async () => {
   assert.deepEqual(reads(requests), ['/jobs?job_id=mine&limit=1']);
   assert.equal(tracker.status?.headline, 'Finished in 0:30');
   assert.equal(tracker.selected?.id, 'result', 'the result shown before the drop stays');
+});
+
+test('an output chosen for both sides of a comparison shows once', () => {
+  const { tracker, poll } = setup();
+  const [a, b] = [output('a', 'j'), output('b', 'j')];
+  poll([job('j', 'succeeded')], [a, b]);
+  tracker.selected = a;
+  tracker.comparison = b;
+  assert.equal(tracker.shownComparison?.id, 'b');
+  tracker.selected = b;
+  assert.equal(tracker.shown?.id, 'b');
+  assert.equal(tracker.shownComparison, null);
+  tracker.selected = a;
+  assert.equal(tracker.shownComparison?.id, 'b', 'the choice stands for another result');
+});
+
+test('a comparison that shows one output holds back no result of the next job', () => {
+  const { tracker, poll } = setup();
+  const [a, b] = [output('a', 'j'), output('b', 'j')];
+  poll([job('j', 'succeeded')], [a, b]);
+  tracker.selected = a;
+  tracker.comparison = b;
+  tracker.selected = b;
+  tracker.own('next');
+  poll([job('next', 'running')], [a, b]);
+  assert.equal(tracker.shown, null, 'the earlier output leaves the viewer');
+  assert.equal(tracker.shownComparison, null);
+  poll([job('next', 'succeeded')], [output('new', 'next'), a, b]);
+  assert.equal(tracker.shown?.id, 'new');
+  assert.equal(tracker.shownComparison, null);
 });

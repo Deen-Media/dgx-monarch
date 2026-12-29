@@ -19,10 +19,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
+from comfy_version_helpers import fail_if_supported
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -108,3 +110,36 @@ def test_a_pack_that_imports_an_inner_module_by_its_bare_name_loads_in_the_worke
                   source="import model_management\nimport utils.extra_config\nmodel_management.get_torch_device\n")
     assert "PACK_LOADED" in result.stdout, result.stdout + result.stderr
     assert "failed to import in the worker" not in result.stderr
+
+
+_POLICY_CHILD = """
+import importlib, sys
+comfy, pack = sys.argv[1], sys.argv[2]
+sys.argv = ["dgx-monarch-worker", "--cpu"]
+sys.path.insert(0, comfy)
+from dgx_monarch.actor import comfy_custom_nodes as packs
+assert packs._pack_policy() is None  # a stock build requires none
+governance = importlib.import_module("app.governance")
+governance.GOVERNANCE_REQUIRED = True  # and no signed policy lies beside it
+try:
+    packs._pack_policy()
+except packs._PolicyUnavailable:
+    print("NO_POLICY_REFUSES")
+governance.initialize = lambda: governance.set_custom_node_policy("blocklist", frozenset({"extras_user"}), {})
+policy = packs._pack_policy()
+print("PACK_REFUSED" if packs._policy_refusal(policy, pack) else "PACK_ADMITTED")
+print(type(policy.pack_module_spec("x", pack + "/__init__.py").loader).__name__)
+"""
+
+
+def test_the_worker_asks_comfys_own_pack_policy(tmp_path):
+    comfy = _comfy()
+    if not (comfy / "app" / "governance.py").is_file():
+        options = SimpleNamespace(__name__="comfy.options", __file__=str(comfy / "comfy" / "options.py"))
+        fail_if_supported(options, "app/governance.py")
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "CUDA_VISIBLE_DEVICES": "", "TMPDIR": str(tmp_path)}
+    result = subprocess.run(
+        [sys.executable, "-c", _POLICY_CHILD, str(comfy), str(_pack(tmp_path, "") / "extras_user")],
+        capture_output=True, text=True, timeout=240, env=env, cwd=tmp_path)
+    assert result.stdout.split() == ["NO_POLICY_REFUSES", "PACK_REFUSED", "_SourceOnlyLoader"], (
+        result.stdout + result.stderr)

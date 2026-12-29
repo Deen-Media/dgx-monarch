@@ -124,8 +124,14 @@ test('one host says why it is alone, and Workers without readings are counted', 
   );
   assert.equal(
     failed.note,
-    "One Worker answered without host readings. Only the driver's host reports. Worker hosts join this list while a Monarch render's mesh is attached.",
+    "The driver's status request to the attached Workers failed, so this sample has no readings from them.",
+    'one row stands for a fleet that is attached and did not answer',
   );
+  const silent = hostSummary(
+    { ...rest, sample: { ...sample, workers: [{ rank: 0 }] } },
+    presentation,
+  );
+  assert.match(silent.note, /^One Worker answered without host readings\. Only the driver's host/);
   // A Worker before setup names its host as text and has no readings yet.
   const early = hostSummary(
     { ...rest, sample: { ...sample, workers: [{ rank: 1, world: 2, host: 'spark-b' }] } },

@@ -1,13 +1,15 @@
 """The dry leg of the chroma numerics probe (pure CPU math, no comfy).
 
-The probe's real leg needs a checkpoint and a GPU and has never run. What runs
-here is every line of arithmetic it would apply to those tensors, driven by
-synthetic ones: the nvfp4 rounding, the shard terms it reads off a layer, the
-cfg combine gain, and the note it writes.
+The probe's real leg needs a checkpoint and a GPU, so one test here starts it
+against a stand-in ComfyUI. The others run every line of arithmetic it would
+apply to those tensors, driven by synthetic ones: the nvfp4 rounding, the shard
+terms it reads off a layer, the cfg combine gain, and the note it writes.
 """
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -97,9 +99,10 @@ def test_the_shared_scale_makes_the_split_call_bit_identical():
 
 
 def test_the_shared_scale_column_reads_zero_for_every_input():
-    # The chroma nvfp4 gap record in docs/VALIDATION.md (2026-09-09, criterion A1)
-    # says why this column reads 0 for every input and what it cannot see. Shapes
-    # whose row count is not a multiple of the 16-element block are here on purpose.
+    # The larger of the shards' own peaks is the whole call's peak, and the blocks
+    # lie along the features while the shards split the tokens, so this column can
+    # read nothing but 0 and tells nothing about a model. Shapes whose row count is not a multiple of the
+    # 16-element block are here on purpose.
     generator = torch.Generator().manual_seed(11)
     for index, shape in enumerate([(2, 64, 64), (1, 34, 48), (2, 18, 16), (6, 32)]):
         activation = torch.randn(shape, generator=generator)
@@ -283,3 +286,54 @@ def test_the_tap_copies_only_the_layers_the_limit_keeps(limit, kept):
 def test_the_probe_refuses_both_modes_and_neither(capsys):
     assert probe.main([]) == 2
     assert probe.main(["--dry-run", "--unet", "x.safetensors"]) == 2
+
+
+# A ComfyUI of the few names the real leg uses, whose model has one nvfp4 layer.
+_STAND_IN = {
+    "comfy/__init__.py": "",
+    "comfy/model_management.py": "def soft_empty_cache():\n    pass\n",
+    "comfy/sd.py": """
+import types
+import torch
+
+class CLIPType:
+    CHROMA = "chroma"
+
+class _Layer(torch.nn.Linear):
+    layout_type = "TensorCoreNVFP4Layout"
+
+def load_clip(**_asked):
+    return types.SimpleNamespace(tokenize=str, encode_from_tokens_scheduled=lambda tokens: tokens)
+
+def load_diffusion_model(path):
+    model = torch.nn.Sequential(_Layer(32, 32))
+    return types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=model))
+""",
+    "folder_paths.py": "def get_full_path(kind, name):\n    return f'/{kind}/{name}'\n",
+    "nodes.py": """
+import torch
+
+def common_ksampler(model, *_settings, **_more):
+    model.model.diffusion_model(torch.randn(1, 8, 32))
+""",
+}
+
+
+def test_the_real_leg_starts_from_the_command_its_text_gives(tmp_path):
+    """It put only benchmark/ on the path, so ``import comfy`` ended every real run."""
+    from dgx_monarch.adapters.quant_activation_scale import SHARD_DEPENDENT_LAYOUTS
+
+    assert "TensorCoreNVFP4Layout" in SHARD_DEPENDENT_LAYOUTS
+    comfy, out = tmp_path / "ComfyUI", tmp_path / "probe.md"
+    for name, text in _STAND_IN.items():
+        (comfy / name).parent.mkdir(parents=True, exist_ok=True)
+        (comfy / name).write_text(text)
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    ran = subprocess.run(
+        [sys.executable, str(REPO / "benchmark" / "chroma_numerics_probe.py"),
+         "--unet", "Chroma1-HD-nvfp4.safetensors", "--out", str(out)],
+        env={**env, "COMFYUI_DIR": str(comfy), "CUDA_VISIBLE_DEVICES": ""}, cwd=tmp_path,
+        capture_output=True, text=True, timeout=300)
+    assert ran.returncode == 0, ran.stderr
+    note = out.read_text()
+    assert "SYNTHETIC INPUT" not in note and "| 0 | 8 |" in note

@@ -393,7 +393,7 @@ def test_the_pad_rows_do_not_outlive_their_forward(monkeypatch):
     harness.attend = record
     from test_flux_pad_exclusion import _Fabric
     harness.fabric = _Fabric(1)
-    _LOCAL.rank = 0
+    monkeypatch.setattr(_LOCAL, "rank", 0, raising=False)  # this thread is every later test's too
     attention.forward(x, attention_mask=None, image_rotary_emb=None)
     assert harness.dispatch[-1] is None
     assert captured == ["xfuser"]

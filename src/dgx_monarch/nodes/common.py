@@ -244,7 +244,7 @@ def resolve_topology(model: ModelSpec, latent_samples, cfg_value: float | None,
         ("keeps_uncond", keeps_uncond), ("pair_differs", pair_differs), ("views", views),
         ("sequence_refused", sequence_refused), ("cfg_refused", streams.get("cfg_refused")),
         ("stream_rows", streams.get("stream_rows")),
-        ("header_heads", streams.get("header_heads"))) if value}
+        ("header_heads", streams.get("header_heads")), ("undivided", streams.get("undivided"))) if value}
     found = file_tags(path, family, quant, pair_differs)
     if variant := found.get("variant"):
         tags["variant"] = variant
@@ -281,8 +281,8 @@ def _resolve_topology_for_latent(
 def resolve_sample_attention(declared: object, sage: bool) -> str:
     """The kernel string one render actually runs, for every caller that needs it.
 
-    Three sites resolve this: the render submission, the auto-gate trigger, and
-    the ceremony's evidence. They must agree exactly, because the value enters
+    Every module that needs that kernel asks this function, the render submission,
+    the gate and its evidence among them. They must agree exactly, because the value enters
     the gate capability context and is compared for equality against the
     dispatched request at two worker preflights; one site canonicalizing
     differently would make every residency and consent context read stale.

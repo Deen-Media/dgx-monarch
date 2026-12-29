@@ -14,9 +14,9 @@ _BRAILLE_BASE = 0x2800
 _DOTS = {(0, 0): 0x01, (0, 1): 0x02, (0, 2): 0x04, (0, 3): 0x40,
          (1, 0): 0x08, (1, 1): 0x10, (1, 2): 0x20, (1, 3): 0x80}
 
-EVENT_GLYPHS = {"swap": "S", "gate": "G", "load": "L", "verify": "·",
+EVENT_GLYPHS = {"gate": "G", "load": "L", "verify": "·",
                 "quarantine": "Q", "audit_fail": "!"}
-EVENT_STYLES = {"swap": "yellow", "gate": "green", "load": "cyan",
+EVENT_STYLES = {"gate": "green", "load": "cyan",
                 "verify": "dim", "quarantine": "red bold",
                 "audit_fail": "red bold", "notice": "cyan"}
 

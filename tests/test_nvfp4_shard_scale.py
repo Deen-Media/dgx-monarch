@@ -9,19 +9,25 @@ below reproduces the two lines of comfy's forward that matter
 (``getattr(self, 'input_scale', None)`` then ``QuantizedTensor.from_float``),
 and the canary in tests/canary/comfy_seam_contracts.py checks those facts
 against real comfy where it is importable.
+
+comfy-kitchen comes with ComfyUI's requirements, not with this project's. A test
+that quantizes skips without it, at the call that needs it (``_kitchen``); the
+plan, the switches and the refusal run everywhere.
 """
 from __future__ import annotations
 
 import pytest
 import torch
 
-ck = pytest.importorskip("comfy_kitchen.tensor")
+from dgx_monarch.adapters import cfg_dispatch
+from dgx_monarch.adapters import quant_activation_scale as qas
 
-from dgx_monarch.adapters import cfg_dispatch  # noqa: E402
-from dgx_monarch.adapters import quant_activation_scale as qas  # noqa: E402
-
-QuantizedTensor = ck.QuantizedTensor
 NVFP4 = "TensorCoreNVFP4Layout"
+
+
+def _kitchen():
+    """comfy-kitchen's tensor module; a test that gets here without it skips."""
+    return pytest.importorskip("comfy_kitchen.tensor")
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +79,7 @@ class _Linear(torch.nn.Module):
             return value
         flat = value.reshape(-1, value.shape[-1])
         scale = getattr(self, "input_scale", None)
-        return QuantizedTensor.from_float(flat, self.layout_type, scale=scale).dequantize()
+        return _kitchen().QuantizedTensor.from_float(flat, self.layout_type, scale=scale).dequantize()
 
 
 class _Experts(_Linear):
@@ -89,7 +95,7 @@ class _Experts(_Linear):
 
     def forward(self, value):
         flat = value.reshape(-1, value.shape[-1])
-        return QuantizedTensor.from_float(flat, self.layout_type).dequantize()
+        return _kitchen().QuantizedTensor.from_float(flat, self.layout_type).dequantize()
 
 
 class _Tree(torch.nn.Module):
@@ -127,7 +133,7 @@ def _in_place_reducer(shared):
 
 
 def _full_tensor_reference(x):
-    return QuantizedTensor.from_float(
+    return _kitchen().QuantizedTensor.from_float(
         x.reshape(-1, x.shape[-1]), NVFP4).dequantize()
 
 
@@ -171,7 +177,7 @@ def test_the_shared_scale_is_bitwise_the_scale_one_gpu_computes():
     plan = qas.plan_for_topology({"ulysses": 2}, reducers={"sp": _replay_reducer(shared_amax)})
 
     scale = qas.shared_activation_scale(x[:32], plan, qas.NVFP4_SCALE_DIVISOR)
-    reference = QuantizedTensor.from_float(x, NVFP4).params.scale
+    reference = _kitchen().QuantizedTensor.from_float(x, NVFP4).params.scale
     assert torch.equal(scale.to(torch.float32), reference)
     # The float32 divide a naive implementation would take is a different number.
     wrong = (shared_amax.reshape(()) / qas.NVFP4_SCALE_DIVISOR)
@@ -470,8 +476,10 @@ def test_the_off_switch_still_traces_each_ranks_own_amax(monkeypatch, caplog):
 def test_a_reinstall_reports_what_the_first_install_did(monkeypatch):
     """The mark carries the reducers, so a second walk counts them the same."""
     monkeypatch.setenv(qas.ENABLE_ENV, "0")
+    monkeypatch.setenv(qas.LOG_ENV, "1")  # with the switch off only the trace wraps, and so leaves a mark
     tree = _mixed_tree()
     first = qas.install(tree, {"ulysses": 2}, family="chroma")
+    assert getattr(tree.nvfp4, qas.WRAPPED_ATTR) == ()
     second = qas.install(tree, {"ulysses": 2}, family="chroma")
     assert (first.wrapped, first.declined) == (second.wrapped, second.declined)
     assert second.covered is False
@@ -654,7 +662,7 @@ def test_the_dispatched_scale_is_the_scale_one_gpu_takes_for_that_cond():
     with _dispatch_scope():
         dispatched = qas.shared_activation_scale(
             cond, qas.plan_for_call(plan), qas.NVFP4_SCALE_DIVISOR)
-    reference = QuantizedTensor.from_float(cond, NVFP4).params.scale
+    reference = _kitchen().QuantizedTensor.from_float(cond, NVFP4).params.scale
     assert torch.equal(dispatched.to(torch.float32), reference)
     # What the cfg reducer would have written instead, and one GPU never does.
     assert not torch.equal(
@@ -743,8 +751,8 @@ def test_the_nvfp4_fallback_really_is_a_whole_tensor_statistic():
     x = torch.randn(32, 32, dtype=torch.bfloat16)
     y = x.clone()
     y[31, 31] = 40.0  # a change far outside row 0's first 16-element block
-    first = QuantizedTensor.from_float(x, NVFP4).params.scale
-    second = QuantizedTensor.from_float(y, NVFP4).params.scale
+    first = _kitchen().QuantizedTensor.from_float(x, NVFP4).params.scale
+    second = _kitchen().QuantizedTensor.from_float(y, NVFP4).params.scale
     assert not torch.equal(first, second)
     assert qas.NVFP4_SCALE_DIVISOR == 448.0 * 6.0
 

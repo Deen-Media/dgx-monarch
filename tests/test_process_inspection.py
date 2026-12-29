@@ -1,11 +1,21 @@
 """Synthetic access checks and mocked foreground launch; no privileged server."""
+import errno
 import importlib.util
+import inspect
 import os
+import signal
+import struct
+import subprocess
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+from account_helpers import only_group
+from dgx_monarch.cli import private_group
 
 SPEC = importlib.util.spec_from_file_location('inspection_tool', Path(__file__).parents[1] / 'tools/process_inspection.py')
 tool = importlib.util.module_from_spec(SPEC)
@@ -77,7 +87,7 @@ def test_no_sudo_during_check(monkeypatch, capsys):
     monkeypatch.setattr(tool.os, 'getuid', lambda: 1000)
     monkeypatch.setattr(tool, 'check_access', lambda: {'status': 'readable', 'checked': 1, 'denied': 0, 'changed_or_unknown': 0})
     runner = Mock(side_effect=AssertionError('No subprocess needed'))
-    monkeypatch.setattr(tool.subprocess, 'run', runner)
+    monkeypatch.setattr(tool.subprocess, 'Popen', runner)
     assert tool.main([]) == 0
     runner.assert_not_called()
     assert 'does not establish process ownership or absence' in capsys.readouterr().out
@@ -97,33 +107,52 @@ def test_foreground_sudo_shape(monkeypatch, lifetime):
     # Synthetic metadata; never launch sudo or a privileged server.
     monkeypatch.setattr(Path, 'resolve', lambda self, **kwargs: self)
     monkeypatch.setattr(Path, 'stat', lambda self: SimpleNamespace(st_uid=0, st_mode=0o100755))
-    runner = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(tool.subprocess, 'run', runner)
+    child = Mock(returncode=0)
+    runner = Mock(return_value=child)
+    monkeypatch.setattr(tool.subprocess, 'Popen', runner)
     assert tool.serve(lifetime) == 0
     argv = runner.call_args.args[0]
     assert argv == ['/usr/bin/sudo', '/bin/bash', '-s', '--', '/reviewed/process_inspector.py', 'a' * 64, str(lifetime)]
     kwargs = runner.call_args.kwargs
     assert kwargs['env'] == {'PATH': '/usr/bin:/bin', 'TERM': 'dumb'}
-    assert 'sha256sum --check --status' in kwargs['input']
-    assert '--lifetime "$3"' in kwargs['input']
-    assert '10#$3 <= 14400' in kwargs['input']
-    assert 'install -o root -g root -m 0600' in kwargs['input']
-    assert "trap 'rm -f" in kwargs['input']
-    assert 'env -i' in kwargs['input']
+    (script,) = child.communicate.call_args.args
+    assert 'sha256sum --check --status' in script
+    assert '--lifetime "$3"' in script
+    assert '10#$3 <= 14400' in script
+    assert 'install -o root -g root -m 0600' in script
+    assert "trap 'rm -f" in script
+    assert 'env -i' in script
     assert 'stdout' not in kwargs and 'stderr' not in kwargs
 
 
-def test_group_membership_checks(monkeypatch):
-    user = SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name='owner')
-    monkeypatch.setattr(tool.pwd, 'getpwuid', lambda uid: user)
-    monkeypatch.setattr(tool.pwd, 'getpwall', lambda: [user])
-    monkeypatch.setattr(tool.grp, 'getgrgid', lambda gid: SimpleNamespace(gr_mem=[]))
-    assert tool.private_group(1000, 1000)
-    monkeypatch.setattr(tool.grp, 'getgrgid', lambda gid: SimpleNamespace(gr_mem=['other']))
-    assert not tool.private_group(1000, 1000)
-    monkeypatch.setattr(tool.grp, 'getgrgid', lambda gid: SimpleNamespace(gr_mem=[]))
-    monkeypatch.setattr(tool.pwd, 'getpwall', lambda: [user, SimpleNamespace(pw_uid=1001, pw_gid=1000)])
-    assert not tool.private_group(1000, 1000)
+@pytest.mark.parametrize('accounts, shared', [
+    ({}, False), ({'listed': False}, False), ({'members': ('other',)}, True), ({'others': ('other',)}, True),
+    ({'group': 'domain users', 'listed': False}, True), ({'primary': 7}, True),
+], ids=['private', 'private, a database that lists nobody', 'another member', 'primary group of another account',
+        'a group of another name, nobody listed', 'not the primary group'])
+def test_group_membership_checks(monkeypatch, accounts, shared):
+    accounts = dict(accounts)
+    only_group(monkeypatch, 4242, *accounts.pop('members', ()), **accounts)
+    assert tool.shared_group(4242, os.geteuid()) is shared
+
+
+@pytest.mark.parametrize('name', ['shared_group', 'has_access_list'])
+def test_the_group_rule_is_the_packages_own(name):
+    assert inspect.getsource(getattr(tool, name)) == inspect.getsource(getattr(private_group, name))
+
+
+def test_a_group_without_a_name_ends_serve_in_a_refusal_line(tmp_path, monkeypatch, capsys):
+    source = tmp_path / 'inspector.py'
+    source.write_text('pass\n')
+    source.chmod(0o664)
+    monkeypatch.setattr(tool, 'SOURCE', source)
+    monkeypatch.setattr('grp.getgrgid', Mock(side_effect=KeyError('getgrgid(): gid not found')))
+    monkeypatch.setattr(tool.os, 'getuid', lambda: os.stat(source).st_uid or 1000)
+    monkeypatch.setattr(tool.os, 'geteuid', tool.os.getuid)
+    monkeypatch.setattr(tool.sys.stdin, 'isatty', lambda: True, raising=False)
+    monkeypatch.setattr(tool.sys.stderr, 'isatty', lambda: True, raising=False)
+    assert tool.main(['--serve']) == 2
+    assert 'Inspector not started: Source or parent is writable by a shared group' in capsys.readouterr().err
 
 
 def test_source_write_permission(tmp_path, monkeypatch):
@@ -133,11 +162,45 @@ def test_source_write_permission(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='unsafe'):
         tool.validate_path(source, os.getuid())
     source.chmod(0o664)
-    monkeypatch.setattr(tool, 'private_group', lambda gid, uid: False)
+    monkeypatch.setattr(tool, 'shared_group', lambda gid, uid: True)
     with pytest.raises(ValueError, match='shared group'):
         tool.validate_path(source, os.getuid())
-    monkeypatch.setattr(tool, 'private_group', lambda gid, uid: True)
+    monkeypatch.setattr(tool, 'shared_group', lambda gid, uid: False)
+    monkeypatch.setattr(tool, 'has_access_list', lambda where: where == source)
+    with pytest.raises(ValueError, match='access list'):
+        tool.validate_path(source, os.getuid())
+    monkeypatch.setattr(tool, 'has_access_list', lambda where: False)
     tool.validate_path(source, os.getuid())
+    source.chmod(0o644)
+    monkeypatch.setattr(tool, 'has_access_list', lambda where: True)
+    tool.validate_path(source, os.getuid())
+
+
+def _let_an_account_write(path, uid):
+    """A real access list: owner rwx, account ``uid`` rwx, group r-x, mask rwx, others r-x."""
+    nobody = 0xFFFFFFFF
+    entries = ((0x01, 7, nobody), (0x02, 7, uid), (0x04, 5, nobody), (0x10, 7, nobody), (0x20, 5, nobody))
+    os.setxattr(path, 'system.posix_acl_access',
+                struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries))
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+def test_a_source_that_an_access_list_opens_to_another_account_is_refused(tmp_path, monkeypatch, kind):
+    source = tmp_path / 'source'
+    source.mkdir() if kind == 'folder' else source.write_text('pass\n')
+    source.chmod(0o775)
+    only_group(monkeypatch, source.stat().st_gid)
+    tool.validate_path(source, os.getuid())
+    try:
+        _let_an_account_write(source, 65534)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            pytest.skip('this filesystem takes no access list')
+        # A container may know no other account; the list is as real with this one named.
+        _let_an_account_write(source, os.getuid())
+    assert source.stat().st_mode & 0o777 == 0o775  # the mode reads as before
+    with pytest.raises(ValueError, match='access list'):
+        tool.validate_path(source, os.getuid())
 
 
 def test_source_hash_is_bounded_and_covers_exact_bytes(tmp_path, monkeypatch):
@@ -169,6 +232,59 @@ def test_mixed_uids_rejected(monkeypatch):
     monkeypatch.setattr(tool.os, 'geteuid', lambda: 1001)
     with pytest.raises(SystemExit):
         tool.main(['--check'])
+
+
+_INTERRUPTED = """
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location('inspection_tool', sys.argv[1])
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+tool.os.getuid = tool.os.geteuid = lambda: 1000
+# Stands for sudo: a signal cannot kill it, and it ends by itself after the interrupt.
+child = '''import pathlib, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+sys.stdin.read()
+print("started", flush=True)
+time.sleep(1.2)
+pathlib.Path(sys.argv[1]).write_text("ended")
+'''
+class Child(subprocess.Popen):
+    def send_signal(self, number):
+        raise PermissionError(1, 'Operation not permitted')
+subprocess.Popen = Child
+tool.serve = lambda lifetime: tool.run_to_its_end([sys.executable, '-c', child, sys.argv[2]], 'script', None)
+sys.exit(tool.main(['--serve']))
+"""
+
+
+@pytest.mark.parametrize('presses', [1, 3])
+def test_ctrl_c_ends_with_130_however_long_the_root_side_needs(tmp_path, presses):
+    ended = tmp_path / 'ended'
+    with subprocess.Popen([sys.executable, '-c', _INTERRUPTED, SPEC.origin, str(ended)],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          # A suite in the background of a script hands an ignored Ctrl+C on.
+                          preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) as launcher:
+        assert launcher.stdout.readline() == 'started\n'
+        for _ in range(presses):
+            launcher.send_signal(signal.SIGINT)
+            time.sleep(0.05)
+        _, error = launcher.communicate(timeout=60)
+    assert launcher.returncode == 130, error
+    assert ended.read_text() == 'ended'
+    assert 'interrupted' in error
+    assert 'not started' not in error and 'Traceback' not in error
+
+
+@pytest.mark.parametrize('limits, reason', [
+    ({'limit': 0}, 'Process limit reached'), ({'timeout': 0}, 'Inspection deadline reached')])
+def test_a_check_that_stops_early_says_why(tmp_path, monkeypatch, capsys, limits, reason):
+    process(tmp_path)
+    monkeypatch.setattr(tool.os, 'getuid', lambda: 1000)
+    monkeypatch.setattr(tool.os, 'geteuid', lambda: 1000)
+    result = tool.check_access(tmp_path, **limits)
+    monkeypatch.setattr(tool, 'check_access', lambda: result)
+    assert tool.main([]) == 2
+    assert f'The check stopped before the end: {reason}.' in capsys.readouterr().out
 
 
 def test_ctrl_c_has_no_traceback_or_cleanup_claim(monkeypatch, capsys):
@@ -235,7 +351,7 @@ def test_changed_uid_tuple_stays_unknown(tmp_path, monkeypatch):
 @pytest.mark.parametrize('value', [0, -1, 14401, True, 1.5, '14400'])
 def test_invalid_lifetime_never_reaches_sudo(monkeypatch, value):
     runner = Mock(side_effect=AssertionError('No subprocess'))
-    monkeypatch.setattr(tool.subprocess, 'run', runner)
+    monkeypatch.setattr(tool.subprocess, 'Popen', runner)
     with pytest.raises(ValueError, match='Lifetime'):
         tool.serve(value)
     runner.assert_not_called()
@@ -261,8 +377,6 @@ def test_lifetime_cli_dispatch(monkeypatch, argv, expected):
 
 @pytest.mark.parametrize('lifetime', ['0', '-1', '14401', '999999999999', 'abc', '1;echo unsafe', '014400'])
 def test_root_shell_rejects_lifetime_before_mutation(lifetime):
-    import subprocess
-
     prefix = tool.ROOT_SCRIPT.split('inspector_dir=$(mktemp', 1)[0]
     result = subprocess.run(
         ['/bin/bash', '-s', '--', '/unused', 'a' * 64, lifetime],
@@ -275,8 +389,6 @@ def test_root_shell_rejects_lifetime_before_mutation(lifetime):
 
 @pytest.mark.parametrize('lifetime', ['1', '1800', '14400'])
 def test_root_shell_accepts_bounded_lifetime(lifetime):
-    import subprocess
-
     prefix = tool.ROOT_SCRIPT.split('inspector_dir=$(mktemp', 1)[0]
     result = subprocess.run(
         ['/bin/bash', '-s', '--', '/unused', 'a' * 64, lifetime],

@@ -11,8 +11,10 @@ instead, so the set is re-validated (docs/MODELS.md, "INT8 GEMM kernel").
 
 The comfy canary runs this file against ComfyUI master and the newest ComfyUI
 release, where the requirements and the installed package both exist. Ordinary
-CI has neither, so there only the documentation check runs and the other two
-skip with their reasons; on a rig the installed-package check runs too.
+CI has neither, so there only the documentation check and the check of the
+requirements reader run and the others skip with their reasons; on a rig the
+two checks of the installed package run too, its version and the calls that the
+compile-safe wrapper takes.
 """
 from __future__ import annotations
 
@@ -75,7 +77,7 @@ def test_comfyuis_requirements_pin_a_validated_comfy_kitchen():
 
 @pytest.mark.parametrize("text, words", [
     ("torch\ncomfy-kitchen==0.2.40\nsafetensors>=0.4.2\n", None),
-    ("comfy_kitchen == 0.2.37  # pinned\n", None),
+    ("comfy_kitchen == 0.2.40  # pinned\n", None),
     ("comfy-kitchen==0.2.42\n", "pins comfy-kitchen 0.2.42, outside"),
     ("comfy-kitchen>=0.2.40\n", "not one exact release"),
     ("comfy-kitchen\n", "not one exact release"),

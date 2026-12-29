@@ -80,25 +80,6 @@ def _actor_error_type() -> type | None:
     return ActorError
 
 
-def stalled_io(link: BaseException) -> BaseException | None:
-    """The stalled I/O thread a Worker's endpoint error carries, or None.
-
-    Monarch's ``ActorError`` holds the Worker's own exception in ``exception``, off
-    the cause chain: its answer about the call, so every other one keeps today's
-    rule. The typed stall alone says the host could not answer. That thread reads
-    bounded sample windows and headers of the model files, capacity and status; it
-    never loads the weights and never runs the path under test.
-    """
-    actor_error = _actor_error_type()
-    if actor_error is None or not isinstance(link, actor_error):
-        return None
-    inner = getattr(link, "exception", None)
-    if not isinstance(inner, BaseException):
-        return None
-    stalled = _stalled_type()
-    return inner if stalled is not None and isinstance(inner, stalled) else None
-
-
 def worker_fleet_fault(link: BaseException) -> BaseException | None:
     """A Worker-originated fleet fault carried inside Monarch's ``ActorError``, or None.
 

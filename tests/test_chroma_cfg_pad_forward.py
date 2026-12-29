@@ -11,10 +11,10 @@ equalizer's bias math itself is exact (CPU float32, same kernel either side),
 so the gap is the kernel: the workers run comfy's pytorch attention, and the
 additive mask sends the call to a different SDPA kernel than the unpadded
 single-GPU call uses. `_chroma_cfg_pad_trim` restores kernel parity by
-handing stock exactly what an unpadded single-GPU call would have built. On
-the shipped pair, the one-step cfg2 probe against one GPU read 0.089551 bf16
-and 0.161908 fp8_scaled before the trim and 0.0 after (docs/VALIDATION.md,
-Chroma cfg2 pad+mask trim, 2026-10-01).
+handing stock exactly what an unpadded single-GPU call would have built. With it
+the one-step cfg2 probe of the shipped pair matched one GPU exactly
+(docs/VALIDATION.md, "Chroma"); before it, that probe read 0.089551 on bf16 and
+0.161908 on fp8_scaled, of which this file is the only record.
 
 The first half tests `_chroma_cfg_pad_trim` directly: pure tensors, no comfy
 import, always runs. The second half drives a real, tiny
@@ -39,6 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import flux_family
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.flux_family import ChromaAdapter, _chroma_cfg_pad_trim
@@ -72,6 +73,7 @@ def test_a_uniformly_padded_batch_trims_to_the_real_length_and_drops_the_mask():
     mask = _bias([3, 3], longest=7, image_keys=9)
     trimmed, out_mask = _chroma_cfg_pad_trim(context, mask)
     assert torch.equal(trimmed, context[:, :3])
+    assert trimmed.is_contiguous()  # a strided view rounds apart from the dense tensor a one-GPU call holds
     assert out_mask is None
 
 
@@ -218,7 +220,7 @@ def comfy_chroma_classes():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            chroma_model = pytest.importorskip("comfy.ldm.chroma.model")
+            chroma_model = stock_module("comfy.ldm.chroma.model")
         finally:
             sys.argv = original_argv
         yield ops, chroma_model

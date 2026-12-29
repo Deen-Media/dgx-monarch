@@ -69,7 +69,7 @@ STOCK_NODE_MISSING: Final = (
     f"{NODE_NAME} runs ComfyUI's {STOCK_DISPLAY} node, {STOCK_NODE_PATH}, which has shipped "
     "with MiniMax H3 since ComfyUI 0.30.0, and this Worker's ComfyUI has none: it has no "
     "MiniMax H3 support, or a later release moved or renamed the node. Without it the Worker "
-    "would sample at the checkpoint's own shifts.")
+    "would sample at H3's defaults.")
 
 
 def _dims(value: Any) -> tuple[int, ...] | None:

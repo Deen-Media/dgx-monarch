@@ -2,10 +2,12 @@
   import { onDestroy, onMount } from 'svelte';
   import { submissionRefused } from '../submissionRefusal';
   import {
+    CHOOSE_AGAIN,
     checkLibraryFile,
     checkLibraryRequest,
     libraryText,
     parseLibrary,
+    staleChoice,
   } from '../libraryImport';
   import { requireLibraryReceipt } from '../libraryImport';
   import type { StudioClient } from '../api';
@@ -94,20 +96,30 @@
     const ticket = sourceGeneration;
     busy = true;
     error = '';
+    notice = '';
     // Keep unresolved choices editable if the request is too large to send.
     if (plan?.ready) plan = null;
     confirmed = false;
-    try {
+    const ask = () => {
       const body = { library: document, mode, choices: $state.snapshot(choices) };
       checkLibraryRequest(body);
       plan = null;
       // Read exactly, as the library was: the plan shows each record with every digit.
-      const reviewed = await client.request<Plan>(
-        '/library/import/preview',
-        body,
-        'POST',
-        readExactJSON,
-      );
+      return client.request<Plan>('/library/import/preview', body, 'POST', readExactJSON);
+    };
+    try {
+      let reviewed: Plan;
+      try {
+        reviewed = await ask();
+      } catch (cause) {
+        if (ticket !== sourceGeneration || !staleChoice(cause) || !Object.keys(choices).length)
+          throw cause;
+        // A choice names the revision it was made for and is refused from then on. A review
+        // without the choices shows the records as they are now and offers each choice anew.
+        choices = {};
+        reviewed = await ask();
+        if (ticket === sourceGeneration && reviewed.conflicts.length) notice = CHOOSE_AGAIN;
+      }
       if (ticket !== sourceGeneration) return;
       key = crypto.randomUUID();
       confirmed = false;
@@ -117,6 +129,14 @@
     } finally {
       busy = false;
     }
+  }
+  /** Keep the choice for one conflict. The blank option takes it back: an empty choice is refused. */
+  function resolve(conflict: Plan['conflicts'][number], action: string) {
+    const next = { ...choices };
+    if (action) next[conflict.key] = { action, revision: conflict.revision };
+    else delete next[conflict.key];
+    choices = next;
+    confirmed = false;
   }
   /** How many older entries of earlier imports leave the library to make room for this one. */
   function leaving(reviewed: Plan) {
@@ -171,8 +191,10 @@
       if (departed) return;
       if (submissionRefused(cause, 'library')) {
         uncertain = false;
-        // The refused plan can never be imported, so it goes, and Import with it.
+        // The refused plan can never be imported, so it goes, and Import with it. When a record
+        // changed, the choices go too: the next review offers them for the records as they are.
         plan = null;
+        if (staleChoice(cause)) choices = {};
         confirmed = false;
       }
       error = `${String(cause)} ${uncertain ? 'Retry uses the same import identity.' : 'Review the import again before retrying.'}`;
@@ -185,6 +207,8 @@
     }
   }
   async function download(scoped: boolean) {
+    // An import whose outcome is unknown keeps its line, which says how to settle it.
+    if (!uncertain) error = '';
     try {
       const query = scoped && projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
       const library = await client.request(
@@ -260,13 +284,7 @@
           >Resolve {conflict.key}<select
             value={choices[conflict.key]?.action ?? ''}
             disabled={recoveryBlocked || busy || uncertain || reading}
-            onchange={(event) => {
-              choices = {
-                ...choices,
-                [conflict.key]: { action: event.currentTarget.value, revision: conflict.revision },
-              };
-              confirmed = false;
-            }}
+            onchange={(event) => resolve(conflict, event.currentTarget.value)}
             ><option value="">Choose a resolution</option><option value="skip">Keep existing</option
             ><option value="replace">Replace reviewed revision {conflict.revision}</option></select
           ></label

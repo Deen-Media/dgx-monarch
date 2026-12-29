@@ -27,8 +27,9 @@ calls that name their stop reason without an ERROR from the fault hook.
 Every loop binds 127.0.0.1 on a port the kernel reports free just before it
 starts (a restarted loop takes its old port back), so two runs of this module
 on one machine never share a port; the driver binds port 0. Every process
-gets its own HOME, so its actor ledger never touches the real one. Skipped
-where torchmonarch does not import.
+gets its own HOME, so its actor ledger never touches the real one, and a
+private scratch folder in place of the real Worker's. Skipped where
+torchmonarch does not import.
 """
 from __future__ import annotations
 
@@ -41,6 +42,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -55,9 +57,17 @@ from dgx_monarch.cli import actor_ledger
 # get the answer of a machine with none, never this machine's own.
 pytestmark = pytest.mark.usefixtures("no_user_manager")
 
-HELPER =Path(__file__).with_name("procid_integration_helper.py")
+HELPER = Path(__file__).with_name("procid_integration_helper.py")
 SRC = Path(__file__).resolve().parents[1] / "src"
 SUFFIX = f"_dgxm_procid_test_{os.getpid()}"
+
+
+@pytest.fixture(autouse=True)
+def _the_loops_scratch_is_the_tests_own(monkeypatch):
+    """Without it the loops' HOME, too long for a socket, sends their scratch to the folder a real Worker uses."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="dgxm-", ignore_cleanup_errors=True) as path:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", path)
+        yield
 
 
 def _listening(port: int) -> bool:

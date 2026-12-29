@@ -321,7 +321,7 @@ test('a catalog read that failed while the driver was stopped is read again once
   const originalFetch = globalThis.fetch;
   let driver: Record<string, unknown> = {
     state: 'unavailable',
-    code: 'driver_unreachable',
+    code: 'driver_unknown',
     since: 5,
   };
   let catalogFails = true,
@@ -334,9 +334,13 @@ test('a catalog read that failed while the driver was stopped is read again once
       return catalogFails
         ? new Response(
             JSON.stringify({
-              error: { code: 'driver_unreachable', message: 'Driver unreachable.' },
+              error: {
+                code: 'driver_unknown',
+                message:
+                  'The driver did not return a complete response; reconcile before retrying.',
+              },
             }),
-            { status: 502 },
+            { status: 503 },
           )
         : new Response(JSON.stringify({ loras: [{ id: 'a.safetensors', name: 'a.safetensors' }] }));
     }
@@ -363,7 +367,10 @@ test('a catalog read that failed while the driver was stopped is read again once
   try {
     connection.token = 'token';
     await connection.connect();
-    assert.equal(connection.catalogError, 'Driver unreachable.');
+    assert.equal(
+      connection.catalogError,
+      'The driver did not return a complete response; reconcile before retrying.',
+    );
     assert.equal(catalogReads, 1);
     // Still stopped: no second read.
     await settled();
@@ -384,12 +391,15 @@ test('a catalog read that failed while the driver was stopped is read again once
     assert.equal(catalogReads, 2);
     // A failed read while the driver stays connected waits for the next connection or a refresh.
     catalogFails = true;
-    driver = { state: 'unavailable', code: 'driver_unreachable', since: 9 };
+    driver = { state: 'unavailable', code: 'driver_unknown', since: 9 };
     await settled();
     driver = { state: 'connected' };
     await settled();
     assert.equal(catalogReads, 3);
-    assert.equal(connection.catalogError, 'Driver unreachable.');
+    assert.equal(
+      connection.catalogError,
+      'The driver did not return a complete response; reconcile before retrying.',
+    );
     await settled();
     assert.equal(catalogReads, 3);
     // The explicit refresh reads it on demand, for example after new LoRA files.

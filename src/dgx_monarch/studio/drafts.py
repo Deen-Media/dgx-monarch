@@ -51,20 +51,6 @@ def validate_value(value: Any, schema: Mapping[str, Any]) -> Any:
     return copy.deepcopy(value)
 
 
-def apply_preset(draft: Mapping[str, Any], preset: Mapping[str, Any]) -> dict[str, Any]:
-    """Return a reviewable replacement set and a complete undo snapshot."""
-    fields = preset.get("fields", {})
-    if not isinstance(fields, dict):
-        raise DraftError("Preset fields must be an object")
-    result = copy.deepcopy(dict(draft))
-    result.update(copy.deepcopy(fields))
-    return {"draft": result, "replaced_fields": list(fields), "undo": copy.deepcopy(dict(draft))}
-
-
-def undo_preset(applied: Mapping[str, Any]) -> dict[str, Any]:
-    return copy.deepcopy(dict(applied["undo"]))
-
-
 def apply_styles(prompt: str, negative_prompt: str, styles: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Apply enabled styles in supplied order, retaining the unexpanded text."""
     positive, negative = prompt, negative_prompt

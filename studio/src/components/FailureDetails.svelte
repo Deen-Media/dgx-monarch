@@ -6,6 +6,7 @@
     type JobFailure,
   } from '../jobFailure';
   import ConsentOffer from './ConsentOffer.svelte';
+  import NodeFaultList from './NodeFaultList.svelte';
   let {
     failure,
     consent = null,
@@ -30,6 +31,7 @@
         <dd class="mono">{failure.code}</dd>{/if}
     </dl>{/if}
   {#if failure.text}<p class="failure-text">{failure.text}</p>{/if}
+  <NodeFaultList faults={failure.faults} />
   {#if failure.troubleshooting !== null}<p>
       <a
         href={TROUBLESHOOTING}

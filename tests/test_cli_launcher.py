@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 
 import pytest
 
-from dgx_monarch.cli import launcher
+from account_helpers import only_group
+from dgx_monarch.cli import launcher, private_group
 from dgx_monarch.cli.main import main
 
 
@@ -115,22 +117,28 @@ def test_new_launcher_cannot_target_existing_managed_launcher(paths, tmp_path):
     assert not output.parent.exists()
 
 
-@pytest.mark.parametrize("kind", ["foreign", "symlink", "directory", "edited"])
-def test_preserves_existing_commands(paths, kind):
+@pytest.mark.parametrize(("kind", "reason"), [
+    ("foreign", "unmanaged command"), ("symlink", "symbolic links"),
+    ("directory", "unsafe or foreign"), ("edited", "modified managed launcher")])
+def test_preserves_existing_commands(paths, tmp_path, kind, reason):
     output = paths[2]
     output.parent.mkdir(parents=True)
     output.parent.chmod(0o755)
     if kind == "foreign":
         output.write_text("keep me")
+        output.chmod(0o644)  # under umask 0002 the refusal would be about the mode
     elif kind == "symlink":
-        output.symlink_to(paths[0])
+        # To a launcher of ours, the one command that an install would replace.
+        other = tmp_path / "other-bin/dgxm"
+        launcher.install(str(paths[0]), str(paths[1]), str(other), apply=True)
+        output.symlink_to(other)
     elif kind == "directory":
         output.mkdir()
     else:
         apply(paths)
         output.write_bytes(output.read_bytes() + b"# user edit\n")
     before = output.lstat()
-    with pytest.raises((ValueError, OSError)):
+    with pytest.raises((ValueError, OSError), match=reason):
         apply(paths)
     assert output.lstat().st_ino == before.st_ino
     assert output.lstat().st_size == before.st_size
@@ -176,6 +184,44 @@ def test_replace_rechecks_identity_even_for_identical_bytes(paths, tmp_path, mon
     with pytest.raises(ValueError, match="changed"):
         apply((paths[0], config, paths[2]))
     assert str(paths[1]) in paths[2].read_text()
+
+
+@pytest.mark.parametrize(("mode", "others", "listed", "passes"), [
+    (0o775, (), False, True), (0o755, ("guest",), False, True),
+    (0o775, ("guest",), False, False), (0o775, (), True, False), (0o777, (), False, False),
+], ids=["private group", "no group write", "shared group", "access list", "everybody"])
+@pytest.mark.parametrize("part", ["folder", "launcher"])
+def test_group_write_passes_for_the_accounts_own_group_alone(
+        paths, tmp_path, monkeypatch, part, mode, others, listed, passes):
+    """Ubuntu's umask of 0002 makes ~/.local/bin 0775, by a group that holds nobody else."""
+    apply(paths)
+    shared = paths[2] if part == "launcher" else paths[2].parent
+    shared.chmod(mode)
+    only_group(monkeypatch, shared.stat().st_gid, others=others)
+    monkeypatch.setattr(private_group, "has_access_list", lambda _where: listed)
+    config = tmp_path / "new.toml"
+    config.write_text("[cluster]\n")
+    before = paths[2].read_bytes()
+    if passes:
+        assert apply((paths[0], config, paths[2])) == "installed"
+        assert paths[2].stat().st_mode & 0o777 == 0o755
+        return
+    for write in (False, True):
+        with pytest.raises(ValueError, match="can be written by another account") as refused:
+            launcher.install(str(paths[0]), str(config), str(paths[2]), apply=write)
+        said = str(refused.value)
+        assert f"{shared} (mode {mode:04o})" in said and f"run chmod go-w {shlex.quote(str(shared))}" in said
+    assert paths[2].read_bytes() == before
+    subprocess.run(["sh", "-c", said.rpartition("; run ")[2]], check=True)
+    assert apply((paths[0], config, paths[2])) == "installed"
+
+
+def test_a_folder_of_another_account_is_named_with_the_way_out(paths, monkeypatch):
+    apply(paths)
+    monkeypatch.setattr(launcher.os, "getuid", lambda uid=os.getuid(): uid + 1)
+    with pytest.raises(ValueError, match="--destination") as refused:
+        apply(paths)
+    assert str(paths[2].parent) in str(refused.value)
 
 
 def test_symlink_parent_and_self_target_refused(paths, tmp_path):

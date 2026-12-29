@@ -1,6 +1,7 @@
 """Controls for collection freeze cleanup, ComfyUI import scoping, and torch thread restoration."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import pytest
 import torch
 
 import test_dropped_scale_gate as _tdsg
+from conftest_copy_helpers import copy_conftest
 
 CONFTEST = Path(__file__).resolve().with_name("conftest.py")
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -46,7 +48,7 @@ def _run_driver(tmp_path: Path, script: str) -> dict:
 def _make_suite(root: Path, tests: dict[str, str]) -> Path:
     suite = root / "tests"
     suite.mkdir(parents=True)
-    (suite / "conftest.py").write_bytes(CONFTEST.read_bytes())
+    copy_conftest(suite)
     for name, body in tests.items():
         (suite / name).write_text(textwrap.dedent(body), encoding="utf-8")
     return suite
@@ -605,3 +607,16 @@ def test_torch_thread_setters_restore_distinct_incoming_count_on_exception(monke
         ("driver_uma", 2), ("vae_encode", 2),
         ("relief_decode", 2), ("relief_sampler", 2), ("relief_thread", 2),
     ]
+
+
+def test_no_test_module_imports_through_a_package_named_tests():
+    """This folder is no package. A node pack's own ``tests`` in site-packages would answer such an import."""
+    folder = CONFTEST.parent
+    assert not (folder / "__init__.py").exists()
+    found = []
+    for path in sorted(folder.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = ([node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
+                     else [alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
+            found += [f"{path.name}:{node.lineno} {name}" for name in names if name.split(".")[0] == "tests"]
+    assert not found, found

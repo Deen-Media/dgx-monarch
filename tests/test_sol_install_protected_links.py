@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from dgx_monarch.cli import sol_install_payload as payload
+from dgx_monarch.cli import sol_install_protected_links as links
 from dgx_monarch.cli.sol_install_protected_links import ProtectedLeafError, protected_leaf_fingerprint
 
 
@@ -42,6 +43,55 @@ def test_stable_external_core_leaf_hashes_both_identities_and_preserves_collisio
     for path in (logical, external):
         with pytest.raises(RuntimeError):
             payload.check_destination(str(path), paths, ())
+
+
+def _renewed(path, make) -> None:
+    """Put a new file or link in ``path``'s place, with an inode of its own."""
+    new = path.with_name("renewed")
+    make(new)
+    new.replace(path)
+
+
+@pytest.mark.parametrize("change", ["bytes", "same bytes in another file", "the link itself", "its target",
+                                    "its spelling"])
+def test_the_digest_changes_with_the_link_its_target_and_the_librarys_bytes(tmp_path, monkeypatch, change):
+    """The install compares the digest before and after, so each of these must show in it."""
+    logical, external, _, _ = fixture(tmp_path, monkeypatch)
+    library = external.read_bytes()
+    before = protected_leaf_fingerprint(logical)[0], payload.protected_state()[0]
+    if change == "bytes":
+        kept = external.stat()
+        external.write_bytes(library[::-1])   # as many bytes, and the old times below
+        os.utime(external, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+    elif change == "same bytes in another file":
+        _renewed(external, lambda new: new.write_bytes(library))
+    elif change == "the link itself":
+        _renewed(logical, lambda new: new.symlink_to(external))
+    elif change == "its target":
+        other = external.with_name("another-library")
+        os.link(external, other)
+        _renewed(logical, lambda new: new.symlink_to(other))
+    else:
+        _renewed(logical, lambda new: new.symlink_to(os.path.relpath(external, logical.parent)))
+    after = protected_leaf_fingerprint(logical)[0], payload.protected_state()[0]
+    assert after[0] != before[0] and after[1] != before[1]
+
+
+@pytest.mark.parametrize("field", ["logical_path", "link_spelling", "link_identity", "resolved_target",
+                                   "target_identity", "target_content_sha256"])
+def test_each_field_of_the_record_reaches_the_digest(tmp_path, monkeypatch, field):
+    """One change on disk moves several fields at once, so each field is also changed alone."""
+    logical, _, _, _ = fixture(tmp_path, monkeypatch)
+    before = protected_leaf_fingerprint(logical)[0]
+    dumps, seen = links.json.dumps, []
+
+    def changed(record, **options):
+        seen.append(set(record))
+        return dumps({**record, field: "another"}, **options)
+
+    monkeypatch.setattr(links.json, "dumps", changed)
+    assert protected_leaf_fingerprint(logical)[0] != before
+    assert field in seen[0]
 
 
 def test_link_retarget_during_read_refuses(tmp_path, monkeypatch):

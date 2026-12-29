@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shlex
 import sys
 from argparse import Namespace
@@ -18,7 +19,11 @@ from ..config_schema import MAX_CLUSTER_HOSTS, MAX_GPUS_PER_HOST, MAX_WORLD_SIZE
 from ..operator_profiles import PROFILE_NAMES, ProfileRefusal
 from . import setup_command
 from .ask import ask
+from .legacy_init import dgxm_command
+from .receipt_preflight import check_receipt_destination
+from .setup_config_types import ConfigFileRefused
 from .setup_models import CandidateHost, SetupOutcome, SetupPlan, SetupRequest
+from .setup_services_report import PLACEMENT_ACTIONS, dropins_named
 
 _DEFAULT_CONFIG = Path("~/.config/dgx-monarch/cluster.toml")
 _INPUT_MESSAGE = "setup input is invalid; review the explicit host and setup options"
@@ -29,12 +34,19 @@ _JSON_APPLY_MESSAGE = "JSON apply requires --yes so stdout remains a single mach
 _FABRIC_MESSAGE = (
     f"--fabric-profile must be one of {', '.join(sorted(FABRIC_PROFILES))}; single-node takes one host only"
 )
-_INPUT_MESSAGES = frozenset({_INPUT_MESSAGE, _JSON_APPLY_MESSAGE, _FABRIC_MESSAGE})
+_RECEIPT_MESSAGE = (
+    "setup changed nothing, because no receipt can be written at --receipt: give an absolute path that does not "
+    "exist yet, in a folder of this account where no folder above is a link, or is open to writing by its group or "
+    "by others without the sticky bit, or leave --receipt out"
+)
+_HOME_MESSAGE = "setup input is invalid: a path names the home folder of an account that this host does not have"
+_INPUT_MESSAGES = frozenset({_INPUT_MESSAGE, _JSON_APPLY_MESSAGE, _FABRIC_MESSAGE, _RECEIPT_MESSAGE, _HOME_MESSAGE})
 _NO_ANSWER_ACTION = (
     "The setup probe did not finish on this host. Check first that this account can open an SSH session to it "
     "with no prompt (name, user, key and accepted host key), then rerun setup."
 )
 _BLOCKER_ACTIONS = {
+    **PLACEMENT_ACTIONS,
     "probe_failed": _NO_ANSWER_ACTION,
     "transport_unavailable": _NO_ANSWER_ACTION,
     "rdma_port_not_active": (
@@ -62,9 +74,8 @@ _BLOCKER_ACTIONS = {
     ),
     "config_folder_unusable": (
         "This account must own the folder that holds the cluster config and be able to read, write and enter it, "
-        "or be able to make it, and every part of the path above it must be a folder this account can read and "
-        "enter. Run `namei -l` on that path and correct it, or choose another place with --output, then rerun "
-        "setup."
+        "or be able to make it, and every part of the path above it must be a folder this account can enter. "
+        "Run `namei -l` on that path and correct it, or choose another place with --output, then rerun setup."
     ),
     "artifact_unreadable": (
         "At least one host has this file but could not read all of it, or it changed during the read. Let a "
@@ -110,6 +121,10 @@ _BLOCKER_ACTIONS = {
         "Correct or remove the existing config's [monarch] table, then rerun setup; each host_targets "
         "entry must name a host this setup lists."
     ),
+    "existing_config_unknown_table": (
+        "Correct the name of each table that refused_tables names in the existing cluster config, or remove the "
+        "table, then rerun setup; no release knows it, so setup would drop it."
+    ),
     "existing_config_studio_invalid": (
         "Correct or remove the existing config's [studio] table, then rerun setup; "
         "see docs/CLUSTER.md#studio-optional."
@@ -118,10 +133,10 @@ _BLOCKER_ACTIONS = {
 
 
 class SetupCliInputError(ValueError):
-    """Invalid setup input, reported with one of a few fixed messages and never the input itself."""
+    """Invalid setup input, reported with one of a few fixed messages, a path-free reason and never the input itself."""
 
-    def __init__(self, message: str = _INPUT_MESSAGE) -> None:
-        self.public_message = message if message in _INPUT_MESSAGES else _INPUT_MESSAGE
+    def __init__(self, message: str = _INPUT_MESSAGE, reason: str = "") -> None:
+        self.public_message = (message if message in _INPUT_MESSAGES else _INPUT_MESSAGE) + reason
         super().__init__(self.public_message)
 
 
@@ -252,7 +267,12 @@ def _path(value: object, *, default: Path | None = None, absolute: bool = False)
         result = Path(value)
     else:
         raise SetupCliInputError(_INPUT_MESSAGE)
-    if result is not None and absolute and not result.expanduser().is_absolute():
+    if result is None:
+        return None
+    expanded = os.path.expanduser(result)
+    if expanded.startswith("~"):
+        raise SetupCliInputError(_HOME_MESSAGE)
+    if absolute and not os.path.isabs(expanded):
         raise SetupCliInputError(_INPUT_MESSAGE)
     return result
 
@@ -279,6 +299,11 @@ def request_from_args(args: Namespace, *, ask: Callable[[str], str] | None = Non
     if config_path is None:  # the default above makes this defensive only
         raise SetupCliInputError(_INPUT_MESSAGE)
     receipt = _path(_value(args, "receipt"), absolute=True)
+    if receipt is not None:  # found out only at the write, the hosts would be changed and no receipt left
+        try:
+            check_receipt_destination(receipt)
+        except (ValueError, OSError) as exc:
+            raise SetupCliInputError(_RECEIPT_MESSAGE, f" ({getattr(exc, 'strerror', None) or exc})") from exc
     artifacts = tuple(_clean(item, required=True) for item in _string_list(_value(args, "artifact")))
     return SetupRequest(
         hosts=hosts,
@@ -312,8 +337,11 @@ def _plan_payload(plan: SetupPlan) -> dict[str, object]:
     payload = plan.as_dict()
     raw_blockers = payload.get("blockers")
     blockers = raw_blockers if isinstance(raw_blockers, list) else []
+    probes = payload.get("probes")
+    said = {f"host_{probe['ordinal']}_probe_failed": f" Its last error line: {probe['error']}"
+            for probe in (probes if isinstance(probes, list) else []) if "error" in probe}
     payload["remediations"] = [
-        {"blocker": blocker, "action": _BLOCKER_ACTIONS[kind]}
+        {"blocker": blocker, "action": _BLOCKER_ACTIONS[kind] + said.get(blocker, "")}
         for blocker in blockers
         if isinstance(blocker, str) and (kind := _blocker_kind(blocker)) in _BLOCKER_ACTIONS
     ]
@@ -411,7 +439,7 @@ def run(args: Namespace) -> int:
             plan = setup_command.build_setup_plan(request)
         if not json_mode:
             print_plan(plan)
-        with capture:
+        with capture, dropins_named() as dropins:
             outcome = setup_command.run_setup(request, plan=plan)
     except ProfileRefusal:
         _emit_error("profile_refused", _PROFILE_MESSAGE, as_json=json_mode)
@@ -428,15 +456,19 @@ def run(args: Namespace) -> int:
     except KeyboardInterrupt:
         _emit_error("cancelled", _CANCEL_MESSAGE, as_json=json_mode)
         raise
-    except OSError:
-        _emit_error("setup_failed", _IO_MESSAGE, as_json=json_mode)
+    except OSError as exc:
+        message = (f"setup stopped before it finished: {exc}; "
+                   + exc.next_step("setup", "give its real path with --output")
+                   if isinstance(exc, ConfigFileRefused) else _IO_MESSAGE)
+        _emit_error("setup_failed", message, as_json=json_mode)
         return 1
     except Exception:
         _emit_error("setup_failed", _IO_MESSAGE, as_json=json_mode)
         return 1
 
     if json_mode:
-        print(json.dumps(_result_payload(request, outcome), indent=2, sort_keys=True))
+        payload = _result_payload(request, outcome)
+        print(json.dumps({**payload, **({"dropins": dropins} if dropins else {})}, indent=2, sort_keys=True))
     else:
         display_status = (
             "failed"
@@ -446,6 +478,10 @@ def run(args: Namespace) -> int:
         print(f"setup: {display_status}")
         if outcome.failure:
             print(f"  result: {outcome.failure}")
+        if outcome.unanswered:
+            dgxm = dgxm_command(outcome.plan.config_path)
+            print(f"  not verified: the doctor got no answer to: {', '.join(outcome.unanswered)}. No check failed and "
+                  f"nothing was undone; run `{dgxm} doctor` to ask again")
         _print_existing_tables(outcome.plan)
         if outcome.receipt_written is None:
             where = f"at {request.receipt_path}" if request.receipt_path is not None else "in your receipts folder"

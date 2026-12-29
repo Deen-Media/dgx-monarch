@@ -32,6 +32,7 @@ from dgx_monarch.nodes import (
     samplers,
 )
 from dgx_monarch.nodes import gate as gate_mod
+from dgx_monarch.nodes.consent_projection import project_for_loader
 from first_use_gate_helpers import (  # noqa: F401  # autouse fixture import.
     REPORTS,
     TEMPLATES,
@@ -149,14 +150,14 @@ def _stable(report: dict) -> dict:
 def test_a_stale_combination_loads_once_in_the_ceremony_with_the_same_verdict(
     monkeypatch, tmp_path,
 ):
-    handle, seen, dispatched = _pro_queue(monkeypatch, tmp_path / "deferred")
-    assert seen["placed"] == []
-    assert seen["deferred"] == [("load_model", loader_gate_defer.REASON)]
-    assert seen["loads"] == 1  # proof render 1's, and no other
-    assert len(proof_renders(handle)) == 2 and handle.unload_calls >= 1
-    deferred_report = rows(tmp_path / "deferred", REPORTS)
+    with monkeypatch.context() as first_run:
+        handle, seen, dispatched = _pro_queue(first_run, tmp_path / "deferred")
+        assert seen["placed"] == []
+        assert seen["deferred"] == [("load_model", loader_gate_defer.REASON)]
+        assert seen["loads"] == 1  # proof render 1's, and no other
+        assert len(proof_renders(handle)) == 2 and handle.unload_calls >= 1
+        deferred_report = rows(tmp_path / "deferred", REPORTS)
 
-    monkeypatch.undo()
     fresh_process()  # the second run is a fresh driver with its own ledger
     eager_handle, eager_seen, eager_dispatched = _pro_queue(
         monkeypatch, tmp_path / "eager", defer=False)
@@ -304,6 +305,35 @@ def test_a_projected_consent_keeps_its_eager_load(pro_loader, monkeypatch, case)
     assert seen["deferred"] == [] and seen["loads"] == 1
 
 
+def test_an_accepted_rescue_loads_on_the_first_queue_after_the_fleet_was_retired(pro_loader, monkeypatch, tmp_path):
+    """The Init node's cached mesh still names the retired fleet; the loader starts the next one itself, on the
+    cluster.toml of now."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from dgx_monarch import consent_pending, consent_store
+
+    model, seen = pro_loader
+    live, cluster = model.mesh.handle, {"disable_pinned_memory": True}
+    table = tmp_path / "cluster.toml"
+    table.write_text('[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.12:26600"\n'
+                     '[worker_args]\ndisable_pinned_memory = true\n')
+    monkeypatch.setattr(live, "effective_worker_args", lambda args: {**cluster, **args}, raising=False)
+    mesh = replace(model.mesh, handle=SimpleNamespace(
+        defunct=True, teardown_complete=True, world=live.world,
+        config=SimpleNamespace(worker_args={}, source=str(table), hosts=("worker",))))
+    grant = consent_pending.ConsentGrant(
+        id="c" * 32, kind="rescue-slab", consent_source="panel", key="memo",
+        reason="synthetic approval", grant_revision="new", file_identity="1:2:8:4:5")
+    combo = ledger_mod.combo_key(UNET, {}, [])
+    artifacts = ledger_mod.artifact_set_signature(["a" * 24])
+    monkeypatch.setattr(consent_store, "file_identity", lambda path: grant.file_identity)
+    monkeypatch.setattr(consent_projection, "_projection_grant", lambda *_args: (grant, combo, artifacts, UNET))
+    monkeypatch.setattr(consent_projection, "project_for_loader", project_for_loader)
+    _load(SimpleNamespace(mesh=mesh, unet_name=UNET), _api(PRO))
+    assert seen["placed"] == [("load_model", UNET)] and mesh.worker_args["slab_weights"] is True
+
+
 def test_both_ideogram_loaders_defer_on_first_use_and_load_once_vouched(
     monkeypatch, tmp_path,
 ):
@@ -324,7 +354,11 @@ def test_both_ideogram_loaders_defer_on_first_use_and_load_once_vouched(
 
     _persist(tmp_path, model, "PASS", "known", uncond=uncond.request_dict())
     loaders.DGXMonarchUNETLoader().load(model.mesh, model.unet_name, prompt=prompt, unique_id="3")
-    assert seen["placed"] == [("load_model", model.unet_name)]
+    loaders.DGXMonarchUncondUNETLoader().load(
+        model.mesh, uncond.unet_name, prompt=prompt, unique_id="4")
+    assert seen["placed"] == [
+        ("load_model", model.unet_name), ("load_uncond_model", uncond.unet_name)]
+    assert len(seen["deferred"]) == 2, "no loader of the vouched pair waits for the first render"
 
 
 def test_a_lookup_error_keeps_the_eager_load(pro_loader, monkeypatch):
@@ -411,3 +445,62 @@ def test_zero_strength_lora_is_skipped_in_both_defer_stack_walks(monkeypatch):
         with pytest.raises(LookupError):
             loader_gate_defer._chain_to_loader(bad, ["4", 0])
         assert loader_gate_defer.ceremony_drops_load(object(), object(), bad, "1") is False
+
+
+CACHED = {"device": "gpu", "dtype": "int8"}
+
+
+def _with_cache(prompt: dict, *, linked: bool = False) -> dict:
+    graph = copy.deepcopy(prompt)
+    graph["40"] = {"class_type": "DGXMonarchQwenImage21Cache", "inputs": {
+        "model": ["3", 0], "device": ["41", 0] if linked else CACHED["device"],
+        "dtype": CACHED["dtype"]}}
+    graph["4"]["inputs"]["model"] = ["40", 0]
+    return graph
+
+
+def test_the_cache_nodes_own_combination_is_looked_up(pro_loader, tmp_path):
+    """Its policy is an option of the model, and the combination key covers every option."""
+    model, _seen = pro_loader
+    prompt = _with_cache(_api(PRO))
+
+    def drops(graph):
+        return loader_gate_defer.ceremony_drops_load(model, model.mesh.handle, graph, "3")
+
+    _persist(tmp_path, model, "PASS", "known")  # the plain model is vouched
+    assert drops(_api(PRO)) is False and drops(prompt) is True
+    assert drops(_with_cache(_api(PRO), linked=True)) is False
+    _persist(tmp_path, model.with_qwen_image21_cache(CACHED), "PASS", "known")
+    assert drops(prompt) is False
+
+
+@pytest.mark.parametrize("lora", [False, True])
+def test_a_cache_node_leaves_the_load_to_the_first_render(pro_loader, tmp_path, lora):
+    """The Workers key a model by its options, so a placement without the cache's is dropped."""
+    from dgx_monarch.actor.model_store import ModelStore
+
+    model, seen = pro_loader
+    cached = model.with_qwen_image21_cache(CACHED)
+    plain, with_policy = (ModelStore.make_keys(spec.unet_name, spec.options, [], "bf16")[0]
+                          for spec in (model, cached))
+    assert plain != with_policy
+    prompt = _with_cache(_api(PRO))
+    if lora:
+        prompt["40"]["inputs"]["model"] = ["42", 0]
+        prompt["42"] = {"class_type": "DGXMonarchLoraLoader", "inputs": {
+            "model": ["3", 0], "lora_name": "style.safetensors", "strength_model": 0.8}}
+        cached = model.with_lora("style.safetensors", 0.8).with_qwen_image21_cache(CACHED)
+    _persist(tmp_path, cached, "PASS", "known")  # no ceremony is to come
+    _load(model, prompt)
+    assert seen["placed"] == []
+    assert seen["deferred"] == [("load_model", loader_gate_defer.CACHE_REASON)]
+
+
+def test_a_cache_node_that_does_not_run_keeps_the_eager_load(pro_loader, monkeypatch, tmp_path):
+    model, seen = pro_loader
+    _persist(tmp_path, model, "PASS", "known")
+    prompt = _with_cache(_api(PRO))
+    prompt["4"]["inputs"]["model"] = ["3", 0]
+    monkeypatch.setattr(loader_gate_defer, "live_nodes", lambda nodes: frozenset(nodes) - {"40"})
+    _load(model, prompt)
+    assert seen["placed"] == [("load_model", UNET)] and seen["deferred"] == []

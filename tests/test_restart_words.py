@@ -21,7 +21,8 @@ from dgx_monarch import restart_words
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
 WORDS = {name: getattr(restart_words, name) for name in ("OTHERS_FIRST", "RESTART", "START")}
 # A verified update refuses while an actor runs, so it ends no render.
-COMMAND = re.compile(r"dgxm (?:restart|up|install-service)\b|dgxm update(?! --verify)")
+# "{dgxm}" is the command with its --config, as `dgxm init` prints it.
+COMMAND = re.compile(r"(?:dgxm|\{dgxm\}) (?:restart|up|install-service)\b|dgxm update(?! --verify)")
 
 # Whole files whose messages reach only a person whose own command ends, or has
 # just ended, every actor.
@@ -50,9 +51,10 @@ NO_WORDS = {
     ("cli/sol_smoke.py", "holds that host's lifecycle lock (a `dgxm up`"): "says what may run now",
     ("restart_reattach.py", "the loops restarted under this attached mesh"): "says what happened",
     ("restart_reattach.py", "That happens when the Worker loop on that box restarted"): "says what happened",
-    ("cli/legacy_init.py", "then {first}run `dgxm install-service` or `dgxm up`"): "first holds the words",
-    ("cli/legacy_init.py", "next: {first}dgxm up && dgxm doctor"): "first holds the words",
+    ("cli/legacy_init.py", "then {first}run `{dgxm} install-service` or `{dgxm} up`"): "first holds the words",
+    ("cli/legacy_init.py", "next: {first}{dgxm} up && {dgxm} doctor"): "first holds the words",
     ("cli/update_end_state.py", "every Worker stopped: when every host's link names the old"): "no Worker runs",
+    ("cli/update_end_state.py", "every host keeps the release it had, every Worker stopped"): "no Worker runs",
     ("cli/update_release_report.py", "every Worker is stopped: on "): "no Worker runs",
 }
 # The same for the documents, where the advice reads "run `dgxm restart`" or "rerun `dgxm install-service`".
@@ -165,6 +167,7 @@ def test_the_exempt_files_still_name_a_command():
     ('x = f"{reached}; rerun dgxm install-service."', True),
     ('x = "run `dgxm studio up`"', False),
     ('x = f"{START}, which syncs it"', False),
+    ('x = f"next: {dgxm} up"', True),
     ('x = f"pin {pin}" + ("" if same else "; run `dgxm update`")', True),
     ('x = f"pin {pin}{' + "'; run `dgxm restart`' if skew else ''" + '}"', True),
     ('x = "run `dgxm update --verify`"', False),

@@ -16,6 +16,7 @@ from typing import TextIO
 
 from .ask import ask, confirmed
 from .operator_receipt import OperatorReceiptBuilder, uncertain_receipt_note, write_receipt
+from .receipt_preflight import check_receipt_destination
 from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 
 _PRIVATE_FILE_MODE = 0o600
@@ -196,12 +197,6 @@ def _receipt_trouble(exc: BaseException) -> str:
     return uncertain_receipt_note(exc) or f"writing the repair receipt failed: {exc}"
 
 
-def _note_uncertain_receipt(exc: BaseException, output: TextIO) -> None:
-    note = uncertain_receipt_note(exc)
-    if note is not None:
-        print(note, file=output)
-
-
 def run_config_permission_repair(
     path: str | os.PathLike[str],
     *,
@@ -211,6 +206,12 @@ def run_config_permission_repair(
     output: TextIO,
 ) -> tuple[bool, Path | None]:
     """Inspect, optionally repair, and write a disclosure-safe receipt."""
+    if receipt_path is not None:  # found out only at the write, the file would be changed and no receipt left
+        try:
+            check_receipt_destination(receipt_path)
+        except (TypeError, ValueError, OSError) as exc:
+            print(f"safe repair stopped before it changed anything: --receipt: {exc}", file=output)
+            return False, None
     try:
         plan = inspect_config_permissions(path)
     except RepairError as exc:
@@ -251,7 +252,7 @@ def run_config_permission_repair(
             result = apply_config_permission_repair(
                 path, plan, confirm=lambda _plan: True
             )
-    except SetupConfigLockUnavailable:
+    except SetupConfigLockUnavailable as lock:
         error = RepairError("config_repair_lock_unavailable")
         receipt.add_step(
             "tighten_config_permissions", "failed", counts={"changed": 0}, notes=(str(error),)
@@ -261,8 +262,8 @@ def run_config_permission_repair(
             destination = write_receipt(final, receipt_path)
         except (OSError, ValueError) as exc:
             destination = None
-            _note_uncertain_receipt(exc, output)
-        print(f"safe repair stopped: {error}", file=output)
+            print(_receipt_trouble(exc), file=output)
+        print(f"safe repair stopped: {error}: {lock}", file=output)
         return False, destination
     except RepairError as exc:
         if exc.applied:
@@ -284,7 +285,7 @@ def run_config_permission_repair(
             destination = write_receipt(final, receipt_path)
         except (OSError, ValueError) as exc:
             destination = None
-            _note_uncertain_receipt(exc, output)
+            print(_receipt_trouble(exc), file=output)
         print(message, file=output)
         return False, destination
 

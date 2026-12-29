@@ -69,7 +69,9 @@ def _run(tmp_path: Path, mode: str,
     started = time.monotonic()
     child = subprocess.Popen([sys.executable, str(probe), mode], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=environment,
-                             start_new_session=True)
+                             start_new_session=True,
+                             # A suite in the background of a script hands an ignored Ctrl+C on.
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     try:
         if mode in ("sigint", "hold", "heal_sigint"):
             while not ready.exists() and child.poll() is None and time.monotonic() < started + 120:
@@ -118,7 +120,7 @@ def test_a_normal_exit_is_clean_with_or_without_a_call_in_flight(tmp_path, mode)
     if mode != "idle":
         # Calls were still running (hold, collect: the one call had not returned).
         assert last["calls"] >= (1 if mode in ("hold", "collect") else 3) and last["error"] is None, detail
-        assert last.get("held") is None, detail
+        assert last["held"] is None, detail
     if mode in ("sigint", "hold"):
         assert last.get("interrupted") is True, detail
         # Monarch starts each local actor process in its own group: Ctrl+C reaches the driver only.
@@ -145,7 +147,8 @@ def test_an_exit_inside_a_heals_own_stop_is_quiet(tmp_path, mode):
     assert _error_lines(proc.stderr) == [], detail
     assert [line for line in proc.stderr.splitlines() if " WARNING " in line] == [], detail
     assert proc.stderr.count(NOTICE) == 1, detail
-    assert records[-1]["calls"] == 1 and records[-1].get("held") is None, detail  # the heal never finished
+    assert records[-1]["calls"] == 1 and records[-1]["error"] is None, detail
+    assert records[-1]["held"] is None, detail  # the heal never finished
     if mode == "heal_sigint":
         assert records[-1].get("interrupted") is True, detail
 

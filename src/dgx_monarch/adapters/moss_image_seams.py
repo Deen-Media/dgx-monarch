@@ -14,17 +14,11 @@ bias, and the scan of a whole request for that bias, which the driver and every
 Worker rank share. Every raise sits in its own module-level function and goes
 through ``refusal()``, class P. Nothing imports ComfyUI at module level.
 
-ComfyUI 60aade0bb (2026-10-22) added reference images for edit LoRAs. Its
-``Block.forward`` reaches the fused norm through ``modulate`` and the gated
-residual through ``residual``, both module globals, where the earlier form
-calls ``modulated_rms_norm`` and ``gated_residual`` itself; without a reference
-split the two forms run the same calls. ``rope`` gained the reference shapes
-and the f offset, and ``_forward`` the reference arguments. Both trees are
-supported: the route follows whichever global the block reads. ComfyUI
-9fe7ef764 (2026-10-23) added ``context_attention_bias``, an additive logit
-bias on the text keys that the edit node sets from its image_strength;
-067f85330 (2026-10-24) frees tensors sooner in ``Block.forward``, which makes
-the same calls in the same order.
+Stock's ``Block.forward`` reaches the fused norm through ``modulate`` and the
+gated residual through ``residual``, both module globals. ``rope`` takes the
+reference shapes and the f offset of an edit LoRA's reference images, and
+``_forward`` the reference arguments. ``context_attention_bias`` is an additive
+logit bias on the text keys that the edit node sets from its image_strength.
 """
 from __future__ import annotations
 
@@ -45,7 +39,7 @@ from .flux3_adaln_parity import at_stock_rows, loads_global, route_global
 
 MOSS_MODEL_MODULE = "comfy.ldm.moss_image.model"
 NORM_GLOBAL = "modulated_rms_norm"
-# Since ComfyUI 60aade0bb Block.forward calls these two, and modulate calls the norm.
+# Block.forward calls these two, and modulate calls the norm.
 MODULATE_GLOBAL = "modulate"
 RESIDUAL_GLOBAL = "residual"
 ATTENTION_GLOBAL = "attention"
@@ -54,45 +48,28 @@ ATTENTION_GLOBAL = "attention"
 ADOPTED_ATTENTION_KEYWORDS = frozenset(
     {"mask", "attn_precision", "skip_reshape", "skip_output_reshape", "enable_gqa"})
 HEAD_DIM = 128
-_OPTIONS_ROPE = ("h", "w", "text_len", "device", "transformer_options")
-_V042_ROPE = ("h", "w", "text_len", "device")
-_REFERENCE_ROPE = (*_OPTIONS_ROPE, "ref_shapes", "f_offset")
+_STOCK_ROPE = ("h", "w", "text_len", "device", "transformer_options", "ref_shapes", "f_offset")
 _SKIPPED_OPS = frozenset({"RESUME", "NOP", "CACHE", "EXTENDED_ARG"})
 _VARIADIC = inspect.CO_VARARGS | inspect.CO_VARKEYWORDS
 
 
-def rope_with_options(model, h, w, text_len, device, options):
-    """ComfyUI b9b290e43 up to 60aade0bb: the options reach stock's table."""
-    return model.rope(h, w, text_len, device, options)
-
-
 def rope_with_references(model, h, w, text_len, device, options):
-    """ComfyUI master since 60aade0bb, called as stock's forward calls it with no reference."""
+    """Called as stock's forward calls it with no reference."""
     return model.rope(h, w, text_len, device, options, [], 0)
 
 
-def rope_without_options(model, h, w, text_len, device, options):
-    """v0.42.0 and v0.42.1, whose rope reads no options; stock ignores them there too."""
-    return model.rope(h, w, text_len, device)
-
-
 def rope_call(diffusion_model: Any) -> Callable[..., torch.Tensor]:
-    """The call that builds stock's rotary table, chosen once from ``rope``'s form."""
+    """The call that builds stock's rotary table, once ``rope`` has the arguments this release knows."""
     try:
         names = tuple(inspect.signature(type(diffusion_model).rope).parameters)[1:]
     except (AttributeError, TypeError, ValueError):
         names = ()
-    if names == _REFERENCE_ROPE:
+    if names == _STOCK_ROPE:
         return rope_with_references
-    if names == _OPTIONS_ROPE:
-        return rope_with_options
-    if names == _V042_ROPE:
-        return rope_without_options
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
         f"moss_image: ComfyUI's MOSSImage.rope takes ({', '.join(names)}) after self, and this "
-        "release knows only the v0.42 form (h, w, text_len, device), the later form that adds "
-        "transformer_options and the form that also adds ref_shapes and f_offset, so it cannot "
+        f"release knows only ({', '.join(_STOCK_ROPE)}), so it cannot "
         "show that the sharded forward builds stock's rotary table. "
         "Use topology 'single' (mode=local with gpus_per_host=1), or a dgx-monarch release that "
         "supports this ComfyUI (docs/MODELS.md).",
@@ -124,9 +101,9 @@ def assert_stock_tree(diffusion_model: Any) -> None:
     route = block_norm_route(moss.Block.forward)
     modulate = getattr(moss, MODULATE_GLOBAL, None)
     if route is None:
-        found.append(f"Block.forward reads neither the module global {NORM_GLOBAL} nor the pair "
+        found.append(f"Block.forward does not reach its norm through the module globals "
                      f"{MODULATE_GLOBAL} and {RESIDUAL_GLOBAL} alone")
-    elif route == MODULATE_GLOBAL and not (callable(modulate) and loads_global(modulate, NORM_GLOBAL)):
+    elif not (callable(modulate) and loads_global(modulate, NORM_GLOBAL)):
         found.append(f"{MODULATE_GLOBAL} no longer reads the module global {NORM_GLOBAL}")
     if not loads_global(moss.Block.forward, ATTENTION_GLOBAL):
         found.append(f"Block.forward no longer reads the module global {ATTENTION_GLOBAL}")
@@ -247,28 +224,22 @@ def shard_joint(stream: torch.Tensor, pe: torch.Tensor) -> JointShard:
 def block_norm_route(forward: Any) -> str | None:
     """The global through which a ``Block.forward`` reaches its fused norm, or None.
 
-    ``modulated_rms_norm`` before ComfyUI 60aade0bb; ``modulate``, read with
-    ``residual`` and no direct norm call, since. Any other mix is unknown.
+    ``modulate``, read with ``residual`` and no direct norm call. Any other mix is unknown.
     """
     reads = {name for name in (NORM_GLOBAL, MODULATE_GLOBAL, RESIDUAL_GLOBAL)
              if loads_global(forward, name)}
-    if reads == {NORM_GLOBAL}:
-        return NORM_GLOBAL
-    if reads == {MODULATE_GLOBAL, RESIDUAL_GLOBAL}:
-        return MODULATE_GLOBAL
-    return None
+    return MODULATE_GLOBAL if reads == {MODULATE_GLOBAL, RESIDUAL_GLOBAL} else None
 
 
 def bind_norm_parity(block: Any) -> bool:
     """Bind ``block.forward`` so its two fused-norm calls run at stock's row count.
 
     With ``stock_norm_rows`` (N), stock's own ``Block.forward`` code runs with
-    the global it reaches the norm through (``block_norm_route``) sent through
-    ``at_stock_rows``: each ``modulated_rms_norm`` call on the earlier form,
-    each ``modulate`` call, stock's own, on the later one. Without it, the
-    call is the class forward's own, reference arguments included, as stock's
-    ``preprocess_refs`` makes it. A repeat bind replaces the last; the class
-    and module never change. Returns whether a route exists.
+    each ``modulate`` call, stock's own, sent through ``at_stock_rows``
+    (``block_norm_route``). Without it, the call is the class forward's own,
+    reference arguments included, as stock's ``preprocess_refs`` makes it. A
+    repeat bind replaces the last; the class and module never change. Returns
+    whether a route exists.
     """
     stock_forward = type(block).forward
     route = block_norm_route(stock_forward)
@@ -296,10 +267,6 @@ def bind_norm_parity(block: Any) -> bool:
                     f"calls over its [{batch}, {rows}, D] stream with [{batch}, 1, D] modulation")
 
         def make(stock):
-            def parity(y, norm, scale, shift):
-                check(y, scale, shift)
-                return at_stock_rows(lambda call: stock(call, norm, scale, shift), y, stock_norm_rows)
-
             def modulate(y, norm, block_mod, index, ref):
                 if ref is not None:
                     refuse_stray_norm_call("a modulate call carries a reference split")
@@ -310,7 +277,7 @@ def bind_norm_parity(block: Any) -> bool:
                 check(y, scale, shift)
                 return at_stock_rows(lambda call: stock(call, norm, block_mod, index, None), y,
                                      stock_norm_rows)
-            return modulate if route == MODULATE_GLOBAL else parity
+            return modulate
 
         out = route_global(stock_forward, route, make)(self, x, mod, pe, transformer_options)
         if calls[0] != 2:

@@ -492,10 +492,10 @@ def test_a_cleanup_while_a_session_takes_its_lock_never_removes_its_folder(tmp_p
         removed.extend(remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME))
         return real_rename(source, target, *args, **kwargs)
 
-    monkeypatch.setattr(fcntl, "flock", flock)
-    monkeypatch.setattr(os, "rename", rename)
-    hold_session_lock(str(folder))
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(fcntl, "flock", flock)
+        patched.setattr(os, "rename", rename)
+        hold_session_lock(str(folder))
     try:
         assert removed == [] and (folder / _SESSION_LOCK).exists()
         assert remove_abandoned_session_folders(str(tmp_path), _STAND_IN_NAME) == []  # held now

@@ -241,13 +241,27 @@ test('a library is judged by the text its import sends, not by the size of its f
   assert.equal(compact, JSON.stringify(JSON.parse(indented)));
   // What the page exports reads back within the limit, whatever its nesting.
   assert.deepEqual(library.parseLibrary(compact), JSON.parse(indented));
-  const large = JSON.stringify({ pad: 'é'.repeat(library.LIBRARY_BYTES / 2) });
+  // One byte too many is refused with a count that shows it: "4 MiB" for both would not.
+  const filled = (size: number) => JSON.stringify({ pad: 'a'.repeat(size - '{"pad":""}'.length) });
+  library.parseLibrary(filled(library.LIBRARY_BYTES));
   assert.throws(
-    () => library.parseLibrary(large),
-    /^Error: This library is 4 MiB without indentation; library imports are limited to 4 MiB\./,
+    () => library.parseLibrary(filled(library.LIBRARY_BYTES + 1)),
+    /^Error: The companion counts this library as 4194305 bytes, .* The limit is 4 MiB \(4194304 bytes\)\./,
   );
+  library.checkLibraryFile(library.LIBRARY_FILE_BYTES);
   assert.throws(
     () => library.checkLibraryFile(library.LIBRARY_FILE_BYTES + 1),
-    /^Error: This file is 64 MiB; library files above 64 MiB are not read\./,
+    /^Error: This file is 67108865 bytes; library files above 64 MiB \(67108864 bytes\) are not read\./,
+  );
+});
+
+test('a library is counted as the companion counts it, with escapes for other alphabets', () => {
+  // The companion's canonical JSON writes these as \u00e9, \ud83d\ude00 and \u007f.
+  const text = JSON.stringify({ pad: 'é😀\u007f'.repeat(200000) });
+  assert.ok(new TextEncoder().encode(text).length < library.LIBRARY_BYTES);
+  const counted = '{"pad":""}'.length + 200000 * (6 + 12 + 6);
+  assert.throws(
+    () => library.parseLibrary(text),
+    new RegExp(`counts this library as ${counted} bytes`),
   );
 });

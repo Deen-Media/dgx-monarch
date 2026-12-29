@@ -129,7 +129,7 @@ const dispatchHarness = new Function(
   'submissionRefused',
   'dispatchAbsent',
   `'use strict';
-  let recoveryBlocked = false, preview = { id: 'review' }, confirmed = true, loadGeneration = 0;
+  let recoveryBlocked = false, retryPending = false, preview = { id: 'review' }, confirmed = true, loadGeneration = 0;
   let busy = false, error = '', dispatchPending = true, grid = null, requestKey = 'kept-key', saved = 0;
   const remember = () => { saved++; };
   const requireRecordIdentity = (value) => value, persist = remember;

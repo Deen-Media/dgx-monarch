@@ -90,7 +90,7 @@ def refuse_pinned(handle: Any, refused: WorkerDeliveryError, *, loaded_nothing: 
         raise refused
     if not isinstance(moves, rr.Moves):
         rr._stand_down_at_exit(refused, loaded_nothing=not_loaded)  # no id reading over ssh once the driver is exiting
-        moves = rr.read_moves(getattr(handle, "config", None), timeout=rr.PRECHECK_PROBE_S)
+        moves = rr.read_moves(getattr(handle, "config", None), timeout=rr.PRECHECK_PROBE_S, handle=handle)
     rr._stand_down_at_exit(refused, loaded_nothing=not_loaded)  # at exit, after a reading too: no lock wait, the exit's refusal
     held = _held(handle) if moves.verdict == rr.ALL else moves.verdict
     if held:

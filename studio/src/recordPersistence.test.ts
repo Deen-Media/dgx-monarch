@@ -136,7 +136,7 @@ const libraryHarness = new Function(
   'putRecord',
   'RecordSession',
   `'use strict';
-  let gridId = 'grid-1', name = 'Alpha', projectId = 'p', selected = '', notice = '', refreshed = 0;
+  let departed = false, gridId = 'grid-1', name = 'Alpha', projectId = 'p', selected = '', notice = '', refreshed = 0;
   const session = new RecordSession();
   async function refresh() { refreshed++; }
   ${saveCode}

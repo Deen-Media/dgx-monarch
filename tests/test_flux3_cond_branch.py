@@ -33,6 +33,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from module_location_helpers import from_checkout
 
 ACTOR = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch" / "actor"
@@ -165,7 +166,7 @@ def comfy():
                 pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options as options
             options.enable_args_parsing()
-            pytest.importorskip("comfy.ldm.flux3.model", reason="this ComfyUI predates FLUX.3")
+            stock_module("comfy.ldm.flux3.model")
             import comfy.lora
             import comfy.model_base
             import comfy.ops

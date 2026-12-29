@@ -83,7 +83,7 @@ order").
   executor (`_gpu_exec`) via `_on_gpu`, serialized by a single `asyncio.Lock`
   (`_gpu_lock`). Every endpoint that takes `_gpu_lock` must be
   `@concurrent_endpoint`. So must the slow reads that never take it
-  (`artifact_identity`, `capacity_quote`, `status`), and each awaits its body
+  (`artifact_identity`, `dual_bake_prequote`, `capacity_quote`, `status`), and each awaits its body
   on the I/O thread (`actor/worker_io.py`): a plain endpoint holds the actor's
   event loop until it returns, and cancellation and the client lease heartbeat
   run on that loop. Only three short endpoints that never take it stay plain:
@@ -119,8 +119,9 @@ order").
   and nothing clears it, because NCCL reads it once per process, at the first
   launch. At the default `fsdp_prefetch_depth` of 1,
   the empty FSDP2 forward-prefetch list in `adapters/fsdp.py` is a defensive
-  pin, not part of the fix. Measured 2026-07-04 at world=2: byte-identical to
-  resident, about 1/world of the weights per rank, about 2x slower.
+  pin, not part of the fix. At world=2 it is byte-identical to resident, with
+  about 1/world of the weights per rank, and took 0.97 to 2.05 times `uly2`'s
+  time in the September 2026 campaign, 1.53 in the middle.
   `ring2+fsdp` raises a typed refusal. `NCCL_PROTO` stays unset: the `PROTO=LL` rule
   (Appendix A) is a separate hazard and still holds.
 
@@ -151,7 +152,7 @@ a clean recorded run, report the hardware gate as **NOT RUN**. Worker services
 persist; stopping one requires explicit maintenance authorization and verified
 restoration. Native latent RDMA remains off by default. Keep
 [selected-rail return qualification](../../docs/VALIDATION.md#native-rdma)
-within its recorded scope; positive-step qualification is limited to the recorded at-threshold case.
+within its recorded scope; positive-step qualification is limited to the recorded at-threshold case and one full render.
 
 ## torchmonarch bump procedure (§6.3)
 
@@ -198,11 +199,14 @@ within its recorded scope; positive-step qualification is limited to the recorde
 6. Add the CHANGELOG entry.
 
 `git grep -lE '(from|import) monarch\b|import_module\("monarch' src` lists the
-modules that import torchmonarch. `git grep -l 'monarch\._src' src` adds the
-`cli/` modules that name its private bootstrap module as a string and find
-actor processes by it: process identity (`proc_identity`,
-`process_inspector`), the reap ledger (`actor_ledger`) and the two
-setup-service script modules. Review both sets on a bump.
+modules that import torchmonarch. `git grep -l 'monarch\._src' src` lists the
+modules that name one of its private modules. It adds those that only hold such
+a name as a string: the ones that find actor processes by the private bootstrap
+module (`actor_lifetime`, and in `cli/` process identity with `proc_identity`
+and `process_inspector`, the reap ledger `actor_ledger`, `sol_install_guard`
+and the two setup-service script modules), the list of lifecycle touchpoints
+(`monarch_lifecycle_touchpoints`) and the retired meshes (`retired_meshes`).
+Review both sets on a bump.
 
 ## Release checklist
 

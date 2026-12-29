@@ -102,10 +102,11 @@ const operations = () =>
   new Function(
     'options',
     `'use strict';
-    let action = '', parameters = {}, preview = { id: 'old-plan' }, confirmed = true,
-      consent = null, appliedId = '', reviewTicket = 0, busy = false, pending = false, unsettled = {};
+    let error = '', storageWarning = '', action = '', parameters = {}, preview = { id: 'old-plan' }, confirmed = true,
+      consent = null, appliedId = '', reviewTicket = 0, busy = false, pending = false, held = false,
+      unsettled = {};
     ${operationsCode}
-    return { open, useCard, state: () => ({ action, parameters, preview, confirmed, consent, appliedId }) };`,
+    return { open, useCard, review: (id) => { preview = { id }; confirmed = true; }, state: () => ({ action, parameters, preview, confirmed, consent, appliedId }) };`,
   )(OPTIONS);
 
 test('Operations preselects the consent operation and fills its fields from the request', () => {
@@ -123,7 +124,9 @@ test('Operations preselects the consent operation and fills its fields from the 
   // Choosing the open operation again from the palette keeps its fields and review.
   view.useCard({ key: 'memo-key', id: 'p-0a1b2c3d4e5f' });
   assert.deepEqual(view.state().parameters, { key: 'memo-key', id: 'p-0a1b2c3d4e5f' });
+  view.review('new-plan');
   view.open({ id: 'request-8', action: 'consent.apply' });
+  assert.deepEqual([view.state().preview, view.state().confirmed], [{ id: 'new-plan' }, true]);
   assert.deepEqual(view.state().parameters, { key: 'memo-key', id: 'p-0a1b2c3d4e5f' });
   assert.equal(view.state().appliedId, 'request-8');
   assert.equal(view.state().consent, request.consent);
@@ -154,10 +157,7 @@ test('the status line, the viewer and Queue all reach the same consent handler',
   );
   assert.match(operations, /if \(saved && keepsReview\(saved, request, options\)\) \{/);
   assert.match(operations, /pending, request: appliedId \}/);
-  assert.match(
-    operations,
-    /if \(request && request\.id !== appliedId && !pending\) open\(request\);/,
-  );
+  assert.match(operations, /\$effect\(takeRequest\);/);
 });
 
 test('a saved review comes back only for the request that made it', () => {

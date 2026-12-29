@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from .private_group import others_can_write
+from .private_group import open_folder, others_can_write
 
 # Plan blockers for a config folder that publication would refuse or could not write.
 FOLDER_WRITABLE = "config_folder_writable_by_others"
 FOLDER_LINKED = "config_folder_linked"
 FOLDER_UNUSABLE = "config_folder_unusable"
-
-_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
 
 def _replaceable(info: os.stat_result, descriptor: int, *, final: bool, private_group_ok: bool) -> bool:
@@ -25,26 +24,28 @@ def _replaceable(info: os.stat_result, descriptor: int, *, final: bool, private_
 
 def config_parent_blocker(path: Path) -> str | None:
     """Name what would stop a config publication into ``path``, by the rule the publication uses; change nothing."""
-    descriptor = os.open(path.anchor, _FLAGS)
+    descriptor = open_folder(path.anchor)
+    needed = os.W_OK | os.X_OK
     try:
         parts = path.parts[1:]
         for index, name in enumerate(parts):
+            final = index == len(parts) - 1
             try:
-                child = os.open(name, _FLAGS, dir_fd=descriptor)
+                child = open_folder(name, dir_fd=descriptor, last=final)
             except FileNotFoundError:
-                break  # the publication makes this folder and those below it, private to this account
+                needed |= os.R_OK  # the publication makes this folder and those below it, and flushes its entry
+                break
             except OSError:
                 found = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
                 return FOLDER_LINKED if stat.S_ISLNK(found.st_mode) else FOLDER_UNUSABLE
             parent, descriptor = descriptor, child  # never close a released number again
             os.close(parent)
             info = os.fstat(descriptor)
-            final = index == len(parts) - 1
             if _replaceable(info, descriptor, final=final, private_group_ok=True):
                 return FOLDER_WRITABLE
             if final and info.st_uid != os.geteuid():
                 return FOLDER_UNUSABLE
-        usable = os.access(".", os.W_OK | os.X_OK, dir_fd=descriptor, effective_ids=True)
+        usable = os.access(".", needed, dir_fd=descriptor, effective_ids=True)
         return None if usable else FOLDER_UNUSABLE
     except OSError:
         return FOLDER_UNUSABLE
@@ -62,27 +63,32 @@ def prepare_config_parent(
     """
     if not isinstance(path, Path) or not path.is_absolute():
         raise ValueError("setup config parent must be absolute")
-    descriptor = os.open(path.anchor, _FLAGS)
+    descriptor = open_folder(path.anchor)
     pending = -1
     try:
         parts = path.parts[1:]
         for index, name in enumerate(parts):
             created = False
+            final = index == len(parts) - 1
             try:
-                child = os.open(name, _FLAGS, dir_fd=descriptor)
+                child = open_folder(name, dir_fd=descriptor, last=final)
             except FileNotFoundError:
+                if not os.access(".", os.R_OK, dir_fd=descriptor, effective_ids=True):
+                    raise OSError("setup config parent may not be listed, so a new folder in it cannot be flushed") from None
                 os.mkdir(name, 0o700, dir_fd=descriptor)
                 created = True
                 fsync(descriptor)
-                child = os.open(name, _FLAGS, dir_fd=descriptor)
+                child = open_folder(name, dir_fd=descriptor, last=final)
             pending = child
             info = os.fstat(child)
-            final = index == len(parts) - 1
             safe_owner = info.st_uid == os.geteuid()
+            if _replaceable(info, child, final=final, private_group_ok=private_group_ok):
+                folder = str(Path(path.anchor, *parts[: index + 1]))
+                raise OSError(f"{folder} (mode {stat.S_IMODE(info.st_mode):04o}) can be written by its group or "
+                              f"others; run chmod go-w {shlex.quote(folder)}")
             if (
                 not stat.S_ISDIR(info.st_mode)
                 or (final and not safe_owner)
-                or _replaceable(info, child, final=final, private_group_ok=private_group_ok)
                 or (created and (not safe_owner or info.st_mode & 0o077))
             ):
                 raise OSError("setup config parent chain is unsafe")

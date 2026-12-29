@@ -1,11 +1,14 @@
 """Shape pins for the WanDancer global-to-local bridge workflow fixture.
 
-CPU only: valid JSON with the API-format envelope, only allowlisted stock and
-Monarch node classes, no `reference_latent` input, and two sampler stages
-joined by stock nodes. It never submits the graph or touches hardware.
+CPU only: valid JSON with the API-format envelope, the shipped template's own
+graph, only allowlisted stock and Monarch node classes, no `reference_latent`
+input, and two sampler stages joined by stock nodes. It never submits the graph
+or touches hardware.
 """
 import json
 import os
+import sys
+from pathlib import Path
 
 from workflow_pin_helpers import assert_uses_only_known_node_classes, load_workflow_prompt
 
@@ -21,6 +24,7 @@ WORKFLOW = os.path.join(
 _KNOWN_CLASS_TYPES = frozenset({
     "DGXMonarchInit",
     "DGXMonarchUNETLoader",
+    "DGXMonarchModelSamplingSD3",
     "DGXMonarchKSampler",
     "CLIPLoader",
     "CLIPTextEncode",
@@ -30,6 +34,9 @@ _KNOWN_CLASS_TYPES = frozenset({
     "WanDancerEncodeAudio",
     "WanDancerVideo",
     "WanDancerPadKeyframesList",
+    # One picture a latent frame of the global stage, and the first of a segment.
+    "LatentCutToBatch",
+    "ImageFromBatch",
     "SaveImage",
     # The global prompt and the frame-rate phrase, joined as the shipped
     # template and ComfyUI's own graph join them.
@@ -48,6 +55,37 @@ def _load_prompt() -> dict:
 
 def test_wandancer_bridge_workflow_is_valid_json_with_meta_envelope():
     _load_prompt()
+
+
+def test_the_fixture_is_the_shipped_templates_graph():
+    """Node for node and link for link. Its own are the preset, the seed, the segment count and the names
+    of files that need not exist."""
+    root = Path(HERE).parent
+    sys.path.insert(0, str(root / "tools"))
+    try:
+        import gen_templates
+    finally:
+        sys.path.remove(str(root / "tools"))
+    own = {"seed", "num_segments", "image", "audio", "filename_prefix"}
+    page_only = {"control_after_generate", "audioUI", "upload"}
+    doc = json.loads((root / "example_workflows" / "dgx-monarch-wandancer.json").read_text(encoding="utf-8"))
+    links = {link[0]: [str(link[1]), link[2]] for link in doc["links"]}
+    prompt = _load_prompt()
+    shipped = {str(node["id"]): node for node in doc["nodes"] if node["type"] != "Note"}
+    assert set(prompt) == set(shipped)
+    for key, node in shipped.items():
+        inputs = prompt[key]["inputs"]
+        assert prompt[key]["class_type"] == node["type"], key
+        wired = {row["name"]: links[row["link"]] for row in node.get("inputs", []) if row.get("link") is not None}
+        assert {name: value for name, value in inputs.items() if isinstance(value, list)} == wired, key
+        if node["type"] == "DGXMonarchInit":
+            assert inputs == {"topology": "uly2", "mode": "cluster"}
+            continue
+        names = gen_templates._widget_names(node["type"])
+        widgets = dict(zip(names, node.get("widgets_values") or [], strict=True))
+        assert set(inputs) == (set(widgets) - page_only) | set(wired), key
+        for name in set(widgets) - page_only - set(wired) - own:
+            assert inputs[name] == widgets[name], (key, name)
 
 
 def test_the_global_stage_prompt_carries_the_frame_rate_phrase():
@@ -120,3 +158,22 @@ def test_wandancer_bridge_workflow_has_two_sampler_stages_bridged_by_stock_nodes
         if node["class_type"] == "WanDancerPadKeyframesList"
     ]
     assert len(pad_keyframes) == 1, "expected exactly one keyframe-bridge node"
+
+    # The bridge itself: the global stage's decoded frames become the keyframes the local stage starts from.
+    def source(node_id, name):
+        return prompt[node_id]["inputs"][name][0]
+
+    (pad,) = pad_keyframes
+    cut = source(source(pad, "images"), "samples")
+    assert prompt[cut]["class_type"] == "LatentCutToBatch"
+    global_sampler = source(cut, "samples")
+    (local_sampler,) = set(samplers) - {global_sampler}
+    local_video = source(local_sampler, "latent_image")
+    assert [prompt[local_video]["inputs"][name] for name in ("start_image", "mask")] == [[pad, 0], [pad, 1]]
+    assert source(global_sampler, "latent_image") != local_video
+    (save,) = [node_id for node_id, node in prompt.items() if node["class_type"] == "SaveImage"]
+    assert source(source(save, "images"), "samples") == local_sampler
+    # Each stage samples a checkpoint of its own.
+    shifted = source(global_sampler, "model")
+    assert "_global_" in prompt[source(shifted, "model")]["inputs"]["unet_name"]
+    assert "_local_" in prompt[source(local_sampler, "model")]["inputs"]["unet_name"]

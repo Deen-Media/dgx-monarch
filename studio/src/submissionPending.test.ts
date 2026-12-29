@@ -213,6 +213,29 @@ test('a snapshot can find the submitted job before the reply and still allow it 
   assert.equal(submission.pending, null);
 });
 
+test('a lost answer reports nothing once the status read after it shows the job', async () => {
+  const lost = new Error('no answer'),
+    refused = new ApiError(409, 'expired', 'preview_expired');
+  for (const [failure, seen, reports] of [
+    [lost, true, false],
+    [lost, false, true],
+    [refused, false, true],
+  ] as const) {
+    const { submission, connection } = setup();
+    connection.client.request = async () => {
+      throw failure;
+    };
+    connection.refresh = async () => {
+      const key = submission.pending?.key;
+      if (seen) assert.equal(submission.observe([{ idempotency_key: key }]), true);
+    };
+    if (reports) await assert.rejects(submission.submit(), (error) => error === failure);
+    else assert.equal(await submission.submit(), undefined);
+    assert.equal(!!submission.pending, failure === lost && !seen);
+    assert.equal(!!submission.outcome, failure === lost && !seen);
+  }
+});
+
 test('clearing unreadable request remains visibly blocked when storage removal fails', () => {
   const { submission, store } = setup();
   store.set('dgxm.studio.pending', '{');

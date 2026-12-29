@@ -22,6 +22,8 @@ from dgx_monarch.nodes import (
     common,
     gate_inconclusive,
     gate_process_state,
+    gate_quarantine_scope,
+    gate_retest,
     guiders,
     render_preflight,
     samplers,
@@ -215,4 +217,8 @@ def fresh_process() -> None:
     """What a driver restart forgets: every process-local verdict and memo."""
     common._AUTO_GATE_SESSION.clear()
     gate_process_state._PROCESS_GATE_DENIALS = {}
+    gate_process_state._LEFT_OPEN.clear()
+    gate_retest.reset_fleet_aborts()
     gate_inconclusive._NO_MATERIAL_TOKENS.clear()
+    gate_inconclusive.forget_known_wrong_aborts()
+    gate_quarantine_scope.reset_quarantine_scope()

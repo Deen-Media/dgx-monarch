@@ -7,7 +7,6 @@ Monarch Workers. Unsupported unit layouts require an explicit adapter.
 from __future__ import annotations
 
 import asyncio
-import grp
 import ipaddress
 import os
 import pwd
@@ -21,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..cli.private_group import has_access_list
+from ..cli.private_group import has_access_list, shared_group
 from ..cli.proc_identity import LOOP_MODULE
 from ..config_schema import DRIVER_UNIT_PATTERN, WORKER_UNITS
 from .contracts import StudioError, digest
@@ -63,8 +62,8 @@ def _unsettled(unit: str, active: str, sub: str, pid: int) -> str:
     """Why a unit that is neither running nor stopped is refused, and the way out."""
     if active == "failed":
         return (f"systemd shows the driver unit {unit} as failed. Read the cause with journalctl --user -u {unit} "
-                f"-n 50, run systemctl --user reset-failed {unit}, then review again or start it with "
-                f"systemctl --user start {unit}.")
+                f"-n 50, run systemctl --user reset-failed {unit}, then start it with systemctl --user start {unit} "
+                f"or review again.")
     return (f"The driver unit {unit} is {active} ({sub}) with main process {pid}, so Studio cannot take it as "
             f"running or stopped. Check systemctl --user status {unit} and review again once it is one of the two.")
 
@@ -79,9 +78,8 @@ def validate_unit_name(unit: str) -> None:
 def _others_can_write(info: os.stat_result, where: Path | str | int) -> bool:
     """Write access for anyone but the owner, including POSIX access lists.
 
-    Group write counts only when the group holds another user or the path
-    carries a POSIX access list. A group of just the owner (the usual umask 002
-    setup) without an access list grants nothing more. ``where`` is a
+    Group write counts unless the group is the owner's private one (the usual
+    umask 002 setup) and the path carries no POSIX access list. ``where`` is a
     descriptor or a path; a path's list is read on the entry it resolves to,
     as a followed stat describes it (a link's own stat reads 0777 and is
     refused above).
@@ -90,15 +88,8 @@ def _others_can_write(info: os.stat_result, where: Path | str | int) -> bool:
         return True
     if not info.st_mode & 0o020:
         return False
-    try:
-        owner = pwd.getpwuid(info.st_uid).pw_name
-        group = grp.getgrgid(info.st_gid)
-        members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid} | set(group.gr_mem)
-    except KeyError:
-        return True
-    if members - {owner}:
-        return True
-    return has_access_list(where if isinstance(where, int) else os.path.realpath(where))
+    return shared_group(info.st_gid, info.st_uid) or has_access_list(
+        where if isinstance(where, int) else os.path.realpath(where))
 
 
 def _record(path: Path, owners: frozenset[int], *, limit: int = _IDENTITY_LIMIT) -> tuple[dict[str, Any], bytes]:
@@ -268,7 +259,7 @@ class DriverService:
         values: dict[str, list[str]] = {name: [] for name in _ENTRY_LISTS}
         try:
             # systemd prints the properties in its own order, so they are read by name only.
-            for line in result.stdout.decode("utf-8").splitlines():
+            for line in result.stdout.decode("utf-8").removesuffix("\n").split("\n"):
                 name, value = line.split("=", 1)
                 values.setdefault(name, []).append(value)
         except (UnicodeError, ValueError) as exc:

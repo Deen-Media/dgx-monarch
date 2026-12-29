@@ -97,6 +97,18 @@ def test_native_then_capacity_fallback_and_snapshot_cannot_ack(monkeypatch):
     assert actor_snapshot(worker)["tombstones"] == 1
 
 
+def test_a_reading_never_waits_for_a_registry_that_a_transfer_holds():
+    worker = Worker()
+    taken = []
+    with worker._latent_handoffs._lock:
+        reader = threading.Thread(target=lambda: taken.append(actor_snapshot(worker)), daemon=True)
+        reader.start()
+        reader.join(10.0)
+        assert taken, "the reading waits for the transfer"
+    assert "live_handoffs" not in taken[0] and "tombstones" not in taken[0]
+    assert actor_snapshot(worker)["live_handoffs"] == 0
+
+
 def test_ambiguous_pack_does_not_count_success_or_release_owner():
     worker = Worker()
     retained = object()

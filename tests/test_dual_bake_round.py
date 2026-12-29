@@ -320,7 +320,7 @@ def admission(paired, monkeypatch):
 def _consume(state, rank, payload):
     actor = state.actors[rank]
     request = deepcopy(payload)
-    with dual_bake_use.sample(actor, request, request["_dgxm_artifact_sets"], dispatch=True) as use:
+    with dual_bake_use.sample(actor, request, request["_dgxm_artifact_sets"]) as use:
         for slot, key in (("cond", "model"), ("uncond", "uncond_model")):
             with use.slot_load(slot):
                 dual_bake_use.require_load(actor, request, slot=slot, **request[key])
@@ -411,6 +411,9 @@ def test_failed_local_measurement_cannot_be_spent(admission, fault):
     assert admission.changed
     with pytest.raises(ArtifactBindingError):
         _consume(admission, 1, payload)
+    # Nor may the same render drop its binding and load the pair with no price.
+    with pytest.raises(ArtifactBindingError):
+        _consume(admission, 1, _stripped(payload))
     assert not admission.loads
 
 

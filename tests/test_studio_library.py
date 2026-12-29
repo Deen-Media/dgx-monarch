@@ -107,10 +107,11 @@ def size(document):
 def add_artifacts(store, count, project="p1", text=20_000):
     with store.lock, store.transaction():
         for index in range(count):
-            # Each observed output carries a repr of the full request as search text.
+            # The search text is as long as the real one of a large workflow, whose every key and value
+            # it holds: an export or a page that carried it along would show in the size.
             store._put("artifacts", {"id": f"artifact-{index:05d}", "job_id": "job", "kind": "image",
                                      "filename": f"{index}.png", "project_ids": [project], "created_at": index,
-                                     "search_text": "{'workflow': " + "x" * text + "}"}, 1)
+                                     "search_text": "x" * text}, 1)
 
 
 def test_export_and_reimport_with_artifacts_does_not_grow(library):

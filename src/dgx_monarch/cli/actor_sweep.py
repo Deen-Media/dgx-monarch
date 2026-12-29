@@ -7,8 +7,11 @@ hosts, which have no configured workers for ``down`` or ``up`` to visit.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import shlex
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -154,7 +157,8 @@ def sweep_host(
     summary. Every other missing summary is a failure because the summary is
     emitted only after the SIGTERM/SIGKILL sequence completes. A nonzero exit or
     timeout therefore leaves the survivor count unknown. The signal waits total
-    ``term_wait_s + kill_wait_s``, below ``SWEEP_TIMEOUT_S``; reaching that timeout
+    ``term_wait_s + kill_wait_s`` and at most ``SWEEP_FREE_MAX_S`` more for a large
+    actor, below ``SWEEP_TIMEOUT_S``; reaching that timeout
     can indicate an unresponsive host or uninterruptible target.
     """
     import subprocess
@@ -214,18 +218,28 @@ def report_result(host: Any, result: Any, *, dry_run: bool = False) -> bool:
         print(f"    {host.name}: {note}")
     print(f"    {host.name}: actor sweep {actor_reaper.summary_fields(summary)}")
     if summary["left"] and not dry_run:
-        unheld = [line for line in stderr.splitlines() if line.startswith(actor_reaper.UNHELD_PREFIX)]
-        if unheld:
-            print(f"    {host.name}: {len(unheld)} actor process(es) were not killed, because that host "
-                  "could not open a handle on them (the reason is below); clear that, then run dgxm reap")
-        if summary["left"] > len(unheld):
-            print(f"    {host.name}: {summary['left'] - len(unheld)} actor process(es) survived SIGKILL, so "
-                  "they are stuck in the kernel; a reboot is the only remedy")
+        _say_left(f"    {host.name}", summary["left"], stderr)
     if code:
         note = stderr.splitlines()[-1] if stderr else "non-zero exit after the summary"
         print(f"    {host.name}: actor sweep FAILED (exit {code}: {note}), so stray "
               "actor processes on this host are unaccounted for")
     return not code and (dry_run or not summary["left"])
+
+
+def _say_left(place: str, left: int, stderr: str) -> None:
+    """Say of the actors that outlived a sweep which were not killed, are stuck in the kernel or are still ending."""
+    unheld = [line for line in stderr.splitlines() if line.startswith(actor_reaper.UNHELD_PREFIX)]
+    if unheld:
+        print(f"{place}: {len(unheld)} actor process(es) were not killed, because that host "
+              "could not open a handle on them (the reason is below); clear that, then run dgxm reap")
+    stuck = [line for line in stderr.splitlines() if line.startswith(actor_reaper.STUCK_PREFIX)]
+    if stuck:
+        print(f"{place}: {len(stuck)} actor process(es) got SIGKILL and are stuck in the kernel; "
+              "a reboot is the only remedy")
+    ending = left - len(unheld) - len(stuck)
+    if ending > 0:
+        print(f"{place}: {ending} actor process(es) got SIGKILL and are still ending, which takes "
+              "longer the more memory they hold; run dgxm reap again in a minute")
 
 
 def reap_command(config: Any, *, dry_run: bool = False, grace_s: float = 0.0) -> bool:
@@ -246,8 +260,10 @@ def reap_command(config: Any, *, dry_run: bool = False, grace_s: float = 0.0) ->
             config, host, runner=lifecycle.run_on_host,
             grace_s=grace_s, dry_run=dry_run)
     if not any(lifecycle._is_local(host) for host in hosts):
+        told = io.StringIO()
         try:
-            summary = actor_reaper.run_sweep(grace_s=grace_s, dry_run=dry_run)
+            with contextlib.redirect_stderr(told):
+                summary = actor_reaper.run_sweep(grace_s=grace_s, dry_run=dry_run)
         except actor_reaper.ParentUnreadable as exc:
             print(f"  local: actor sweep FAILED ({exc.strerror}, so whether a live owner holds "
                   "that actor is unknown; nothing was signalled), so stray actor processes on "
@@ -258,5 +274,8 @@ def reap_command(config: Any, *, dry_run: bool = False, grace_s: float = 0.0) ->
                   "stray actor processes on this host are unaccounted for")
             return False
         print(f"  local: actor sweep {actor_reaper.summary_fields(summary)}")
+        if summary["left"] and not dry_run:
+            _say_left("  local", summary["left"], told.getvalue())
+        print(told.getvalue(), end="", file=sys.stderr)
         ok = ok and (dry_run or not summary["left"])
     return ok

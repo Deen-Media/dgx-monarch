@@ -26,9 +26,11 @@ export interface GraphConnection {
  * One recorded seed. A browser reads a JSON number as a double, exact only up to
  * Number.MAX_SAFE_INTEGER (2**53 - 1), while ComfyUI seeds reach 2**64 - 1. A job summary sends a
  * seed up to that limit as a JSON number and a larger one as its exact decimal digits, a string;
- * wire_records.browser_seeds in the companion applies the rule.
+ * wire_records.browser_seeds in the companion applies the rule. A full record holds the number
+ * itself, which exactJob reads as a BigInt above the limit; JSON.stringify cannot write that one,
+ * so use writeExactJSON.
  */
-export type SeedValue = number | string;
+export type SeedValue = number | string | bigint;
 /** Seeds by execution identity, `node id.input name`, as the companion records them. */
 export type Seeds = Record<string, SeedValue>;
 export interface JobPreview {
@@ -40,8 +42,8 @@ export interface JobPreview {
   effective: {
     /**
      * The seeds the prompt sends: the draft's under Fixed, those chosen at review under Random.
-     * A review's seeds are safe integers: Random picks at most 2**53 - 1, and a Fixed draft
-     * field refuses a larger value before review.
+     * Random picks at most 2**53 - 1. A Fixed draft read from a file may hold a larger seed, and
+     * the review, read by readExactJSON, then has it as a BigInt.
      */
     seeds?: Seeds;
     style_bindings?: Record<string, string>;
@@ -59,6 +61,16 @@ export interface JobPreview {
   created_at?: number;
   expires_at?: number;
   [key: string]: unknown;
+}
+/** One input that ComfyUI found fault with. What the driver did not name is null. */
+export interface NodeError {
+  node_id?: string | null;
+  class_type?: string | null;
+  input_name?: string | null;
+  /** ComfyUI's own code for the fault, such as value_not_in_list. */
+  type?: string | null;
+  /** What was raised while ComfyUI checked the node, in its own words; no other fault has one. */
+  reason?: string | null;
 }
 export interface Job {
   summary?: boolean;
@@ -81,8 +93,8 @@ export interface Job {
     requested?: Partial<Draft>;
     /**
      * A summary row carries only the seeds here, by the SeedValue rule, and an imported job's
-     * seeds come from its prompt. A full record carries the frozen numbers, which a browser
-     * rounds above 2**53 - 1.
+     * seeds come from its prompt. A full record carries the frozen numbers with every digit,
+     * read by exactJob.
      */
     effective?: { seeds?: Seeds | null; [key: string]: unknown };
     workflow?: Workflow;
@@ -95,16 +107,33 @@ export interface Job {
   ended_at?: number | null;
   /** The companion's own clock, like `server_time`, when it first saw the job running. */
   running_observed_at?: number | null;
-  error?: { code?: string; message?: string; [key: string]: unknown } | null;
+  /** A row of the snapshot holds the first `node_errors` only, and says how many it leaves out. */
+  error?: {
+    code?: string;
+    message?: string;
+    node_errors?: NodeError[] | null;
+    node_errors_omitted?: number;
+    [key: string]: unknown;
+  } | null;
+  /** What the driver found wrong and queued the job all the same, without the outputs concerned. */
+  driver_warnings?:
+    | {
+        code?: string;
+        message: string;
+        node_errors?: NodeError[] | null;
+        node_errors_omitted?: number;
+      }[]
+    | null;
   /** The files the job saved that Studio does not list, with the sentence that says so. */
   skipped_outputs?: { count: number; message: string; [key: string]: unknown } | null;
+  /** A job without evidence has no such block in its full record, and one of nulls in a summary. */
   monarch?: {
-    schema_version: number;
-    event_count: number;
-    render_count?: number;
-    render_status_counts?: Record<string, number>;
+    schema_version: number | null;
+    event_count: number | null;
+    render_count?: number | null;
+    render_status_counts?: Record<string, number> | null;
     renders?: Record<string, RuntimeRender>;
-    omitted_render_count?: number;
+    omitted_render_count?: number | null;
   };
   [key: string]: unknown;
 }

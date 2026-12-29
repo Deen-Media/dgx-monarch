@@ -114,16 +114,17 @@ auto_gate = ["uly2+fsdp"]
 "dgx-monarch-test-moss-image-base-turbo" = false
 
 # Template to the real LoRA files on this rig, one per loader in node-id order.
-# The templates carry placeholder names; put yours here, not in a graph. A
+# Most templates carry placeholder names; put yours here, not in a graph. A
 # template with no entry runs its lora-off cell only, so every graph carrying a
 # Load LoRA (DGX Monarch) is listed. Names here are placeholders too.
 [loras]
+# These five ship a real LoRA that the graph's steps and CFG are made for (step
+# distillation on Animate 2, DPO on SCAIL-2); map it to that file on your rig.
 "dgx-monarch-wan-animate2" = ["your_first_lora.safetensors"]
 "dgx-monarch-wan-animate2-bfloat16-warm" = ["your_first_lora.safetensors"]
 "dgx-monarch-wan-animate2-memory-saver" = ["your_first_lora.safetensors"]
 "dgx-monarch-wan-scail2" = ["your_first_lora.safetensors"]
 "dgx-monarch-test-wan-scail2" = ["your_first_lora.safetensors"]
-"dgx-monarch-test-wan-animate2-int8" = ["your_first_lora.safetensors"]
 "dgx-monarch-test-chroma-lora" = ["your_first_lora.safetensors"]
 "dgx-monarch-test-flux2-lora" = ["your_first_lora.safetensors"]
 "dgx-monarch-test-ideogram4-lora" = ["your_first_lora.safetensors"]

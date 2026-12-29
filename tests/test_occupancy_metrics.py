@@ -88,11 +88,23 @@ def test_each_gauge_is_set_to_the_level_when_it_changes(name):
                           (name, 1, {}), (name, 0, {})]
 
 
-def test_the_latch_rises_once_and_never_falls_within_a_process():
+def test_the_latch_gauge_rises_with_the_first_native_fault_and_stays():
+    """The levels come from the latch itself; nothing a process does later lowers it."""
+    from dgx_monarch import native_return_latch
+
     meter = _Meter()
     gauges = occupancy.LevelGauges(meter)
-    for latched in (0, 1, 1, 1):
-        gauges.sample({"dgxm.native_return.latched": latched})
+    name = "dgxm.native_return.latched"
+
+    def sample():
+        gauges.sample({name: occupancy.read_levels()[name]})
+
+    sample()
+    for fault in (TimeoutError("first"), TimeoutError("second")):
+        native_return_latch.record(fault)
+        sample()
+    native_return_latch.typed_read(lambda descriptor: descriptor, {"kind": "rdma"})  # a read that works
+    sample()
     assert [value for _name, value, _ in meter.sets] == [0, 1]
 
 

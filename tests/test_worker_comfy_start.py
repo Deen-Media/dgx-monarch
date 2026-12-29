@@ -152,7 +152,8 @@ print("RESULT " + json.dumps(found))
 
 # Files that find their own folder by their real path, so a link would lead back to the checkout.
 _COPIED = ("folder_paths.py", "main.py", "nodes.py")
-_OWN = ("models", "output", "input", "temp", "user", "custom_nodes", "extra_model_paths.yaml", ".git")
+# __pycache__ is the root's own too: through a link the child would write bytecode into the checkout.
+_OWN = ("models", "output", "input", "temp", "user", "custom_nodes", "extra_model_paths.yaml", ".git", "__pycache__")
 
 
 def _comfy_root(tmp_path: Path) -> Path:
@@ -190,7 +191,9 @@ def _comfy_root(tmp_path: Path) -> Path:
 
 def _bootstrap(tmp_path: Path, root: Path) -> dict:
     env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "CUDA_VISIBLE_DEVICES": "",
-           "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}
+           "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+           # The linked packages are the checkout's: their bytecode would go into it.
+           "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("DGXM_NO_CUSTOM_NODES", None)
     ran = subprocess.run([sys.executable, "-c", _CHILD, str(root)], capture_output=True, text=True,
                          timeout=240, env=env, cwd=tmp_path)

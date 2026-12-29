@@ -604,14 +604,30 @@ def test_every_fsdp_denial_names_the_model_and_the_preset():
         assert FSDP_UNPROVEN_ALTERNATIVES in text and text.startswith("[dgxm:P")
 
 
+def _once_a_render_waits(monkeypatch, end_the_claim):
+    """The thread of another render's check: it ends its claim once a render waits for it."""
+    import threading
+
+    waiting = threading.Event()
+    condition = gate_process_state._AUTO_GATE_CONDITION
+    wait_for = condition.wait_for
+
+    def noted(*args, **kwargs):
+        waiting.set()
+        return wait_for(*args, **kwargs)
+
+    monkeypatch.setattr(condition, "wait_for", noted, raising=False)
+    thread = threading.Thread(target=lambda: (waiting.wait(10), end_the_claim()))
+    thread.start()
+    return thread
+
+
 @pytest.mark.parametrize(("withdrew", "fsdp"), [(True, False), (False, False), (True, True)])
 def test_a_render_that_waited_for_a_withdrawn_check_follows_the_ledger(
         monkeypatch, withdrew, fsdp):
     """A render that waited on another thread's check reads that the check
     withdrew: it follows the ledger, or under FSDP refuses class P; a check
     that ended without a verdict for another cause keeps today's ERROR."""
-    import threading
-
     from dgx_monarch.nodes.gate_fsdp import FsdpGateProofError
 
     model, request, calls, token = _auto(monkeypatch)
@@ -628,8 +644,7 @@ def test_a_render_that_waited_for_a_withdrawn_check_follows_the_ledger(
             gate_process_state._AUTO_GATE_RUNNING.discard(token)
             gate_process_state._AUTO_GATE_CONDITION.notify_all()
 
-    timer = threading.Timer(0.2, owner)
-    timer.start()
+    check = _once_a_render_waits(monkeypatch, owner)
     try:
         if fsdp:
             with pytest.raises(FsdpGateProofError) as raised:
@@ -639,11 +654,11 @@ def test_a_render_that_waited_for_a_withdrawn_check_follows_the_ledger(
             verdict = common._maybe_auto_gate(model, request, {"samples": torch.zeros(1)}, 1.0, 4)
             assert verdict == (gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT if withdrew else "ERROR")
     finally:
-        timer.join()
+        check.join()
     assert calls == []  # the waiter runs no check of its own
 
 
-def test_a_withdrawal_the_ledger_did_not_take_says_the_denial_stands(caplog):
+def test_a_withdrawal_the_ledger_did_not_take_says_it_could_not_be_confirmed(caplog):
     class Ledger:
         def withdraw_retest(self, *_args):
             return False
@@ -871,8 +886,8 @@ def _class_c_price_refusal():
         return refused
 
 
-def _quote_refusal(*ranks, unmarked=False):
-    """A load's price refused for a fleet of ``len(ranks)``, as the driver's own
+def _quote_refusal(*ranks, unmarked=False, world=None):
+    """A load's price refused for a fleet of ``world`` (one a given rank unless said), as the driver's own
     ``capacity_agreement.decide`` raises it. Each rank is "priced" (it has room),
     "stalled" (the Worker's reply says a stuck read holds its I/O thread, read
     by the driver's own reply reader) or "late" (it did not answer in time).
@@ -900,7 +915,7 @@ def _quote_refusal(*ranks, unmarked=False):
     if unmarked:
         answers = [replace(answer, stalled=False) for answer in answers]
     try:
-        capacity_agreement.decide(answers, len(ranks))
+        capacity_agreement.decide(answers, len(ranks) if world is None else world)
     except capacity_agreement.FleetQuoteUnavailableError as refused:
         return refused
     raise AssertionError("the price was not refused")
@@ -938,24 +953,17 @@ def test_a_price_refused_only_for_stalled_io_threads_is_a_fleet_fault_with_the_s
 
 
 @pytest.mark.parametrize("ranks", [
-    ("stalled", "late"), ("late", "late"), ("priced", "late"), ("stalled",), ("priced", "priced", "stalled")],
-    ids=["one stalled, one late", "both late", "one late", "a rank missing", "a rank too many"])
+    ("stalled", "late"), ("late", "late"), ("priced", "late"), ("stalled",),
+    ("priced", "priced", "stalled"), ("priced", "priced", "priced")],
+    ids=["one stalled, one late", "both late", "one late", "a rank missing",
+         "a stalled rank too many", "a priced rank too many"])
 def test_a_price_refused_for_a_rank_that_did_not_answer_keeps_todays_rule(ranks):
     """A Worker made deaf by the path under test must still be read against that
     path, as a plain timeout is: one rank that did not answer in time among the
     silent ones, or an inventory that is short, is no fault of the fleet."""
     from dgx_monarch import capacity_agreement
 
-    if len(ranks) == 2:
-        refused = _quote_refusal(*ranks)
-    else:  # the fleet is two ranks and the answers are not one from each
-        answers = [capacity_agreement._answer_from(index, {
-            "host": f"host{index}", "rank": index,
-            "stalled": {"held_by": "the artifact identity", "held_s": 31.0}}, 0.01)
-            for index, kind in enumerate(ranks) if kind == "stalled"]
-        with pytest.raises(capacity_agreement.FleetQuoteUnavailableError) as raised:
-            capacity_agreement.decide(answers, 2 if len(ranks) == 1 else 1 + len(answers) + 1)
-        refused = raised.value
+    refused = _quote_refusal(*ranks, world=2)  # one answer from each rank, or a short or a surplus one
     assert type(refused) is capacity_agreement.FleetQuoteUnavailableError
     assert not gate_retest.fleet_fault(refused)
     assert gate_retest.fault_name(refused) == "FleetQuoteUnavailableError"
@@ -1179,10 +1187,10 @@ def _sample_stall():
     _class_c_price_refusal,
 ], ids=["TimeoutError", "endpoint TimeoutError", "endpoint RuntimeError",
         "endpoint error naming a loss", "SampleStallError", "class C price refusal"])
-def test_only_the_stalled_io_thread_is_read_through_an_endpoint_error(fault):
-    """An endpoint error is the Worker's own answer about the call, so it keeps
-    today's rule; only the typed stall of its I/O thread says the host could not
-    answer. A load's price the fleet could not give for any other reason than
+def test_an_endpoint_error_that_names_no_fleet_fault_keeps_todays_rule(fault):
+    """An endpoint error is the Worker's own answer about the call. Only two types
+    are read through it as a fault of the fleet, the stall of its I/O thread and
+    a CUDA context an earlier render poisoned. A load's price the fleet could not give for any other reason than
     stalled I/O threads or errors the closed list places stays the plain class C
     refusal."""
     assert not gate_retest.fleet_fault(fault())
@@ -1706,7 +1714,7 @@ def test_preexisting_cuda_poison_qualifies_while_fresh_kernel_faults_and_adverse
         if not expected:
             assert gate_retest.fault_name(chained) == type(outer).__name__
 
-    # Non-ActorError objects exposing `.exception` never match worker_fleet_fault or stalled_io.
+    # Non-ActorError objects exposing `.exception` never match worker_fleet_fault.
     class _FakeEndpoint(RuntimeError):
         def __init__(self, inner: BaseException) -> None:
             super().__init__("not an ActorError")
@@ -1714,7 +1722,6 @@ def test_preexisting_cuda_poison_qualifies_while_fresh_kernel_faults_and_adverse
 
     for fake_inner in (_stalled_endpoint_error().exception, bare):
         fake_ep = _FakeEndpoint(fake_inner)
-        assert gate_fleet_types.stalled_io(fake_ep) is None
         assert gate_fleet_types.worker_fleet_fault(fake_ep) is None
         assert not gate_retest.fleet_fault(fake_ep)
         assert gate_retest.fault_name(fake_ep) == "_FakeEndpoint"
@@ -1866,8 +1873,6 @@ def test_typed_refusals_keep_identity_and_outcomes_never_overstate_verdict_or_re
 
     # Resolved FSDP (e.g. FSDP with LoRA, fsdp_proof_required=False, fsdp_resolved=True) waiting on
     # a running ceremony whose withdrawal failed must also refuse via waited_on_withdrawal.
-    import threading
-
     model_wait, request_wait, _calls_wait, tok_wait = _auto(monkeypatch, raises=_lost, token=("tok-deny",))
     model_wait.mesh.topology_preset = "uly2+fsdp"
     monkeypatch.setattr(auto_gate, "token_requires_fsdp_proof", lambda _token: False)
@@ -1880,13 +1885,12 @@ def test_typed_refusals_keep_identity_and_outcomes_never_overstate_verdict_or_re
             gate_process_state._AUTO_GATE_RUNNING.discard(tok_wait)
             gate_process_state._AUTO_GATE_CONDITION.notify_all()
 
-    waiter_timer = threading.Timer(0.05, _release_waiter)
-    waiter_timer.start()
+    check = _once_a_render_waits(monkeypatch, _release_waiter)
     try:
         with pytest.raises(RuntimeError) as resolved_wait:
             common._maybe_auto_gate(model_wait, request_wait, {"samples": torch.zeros(1)}, 1.0, 4)
     finally:
-        waiter_timer.join()
+        check.join()
     assert str(resolved_wait.value).startswith("[dgxm:P")
     assert "could not confirm its retest withdrawal" in str(resolved_wait.value)
     assert "recorded no verdict" not in str(resolved_wait.value)
@@ -1971,8 +1975,9 @@ def test_dispatched_withdrawal_cap_control_across_modes_and_pre_dispatch_exempti
         r.withdraw(_stalled_endpoint_error(), origin="auto_first_use", run_id="", model="m")
     assert gate_retest.fleet_aborts(pre_tok) == 0
 
-    # Two dispatched stalls (same held read OR two independent stalls) cap at 2 in ordinary,
-    # comfy_managed, and FSDP modes; clear_fleet_aborts restores automatic checks.
+    # Two counted withdrawals reach the cap in ordinary, comfy_managed and FSDP modes, and
+    # clear_fleet_aborts restores the automatic check. ``_auto`` counts each one by hand;
+    # that one held read counts once is tested above.
     for mode, worker_args, fsdp_flag, cap_exc in (
         ("ordinary", {}, False, None),
         ("managed", {"comfy_managed": True}, False, ComfyManagedResidencyError),

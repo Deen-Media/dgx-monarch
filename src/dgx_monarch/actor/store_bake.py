@@ -432,7 +432,7 @@ def lazy_swap_transition(
         # Before the drop, and the frames first: a linked error keeps the callers of its
         # frames alive, and their locals are only reached through this traceback. It goes
         # too, since clearing leaves the closure the bake's own frame holds the model through.
-        _best_effort(slab_lifetime._clear_exception_frames, lazy_failed)
+        _best_effort(slab_lifetime.clear_exception_frames, lazy_failed)
         _best_effort(setattr, lazy_failed, "__traceback__", None)
         resident_ledger.discard_stopped(store, slot, lazy_failed, "lazy swap", logger)
         if (dual_open.current() is not None or isinstance(lazy_failed, (ArtifactBindingError, *typed))

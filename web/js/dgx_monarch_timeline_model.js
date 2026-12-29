@@ -45,7 +45,7 @@ export function fleetJobRows(block) {
         const box = String(job.box || host || "box unknown");
         // A job with no reply has no wall. Do not coerce with Number():
         // Number(null) is 0, which the panel would print as a measured 0.00s.
-        // An unknown wall stays null and the panel prints a dash.
+        // An unknown wall stays null and the panel prints "unknown".
         const seconds = Number.isFinite(job.wall_s) ? job.wall_s : null;
         const started = Number.isFinite(job.started_s) ? job.started_s : null;
         const ended = Number.isFinite(job.ended_s) ? job.ended_s : null;
@@ -78,32 +78,49 @@ export function fleetJobRows(block) {
     };
 }
 
+// Prompts can overlap (ComfyUI's --max-concurrent-workflows), so each has its own
+// recording. One whose end event was lost in a reconnect must not stay for the
+// tab's lifetime: past this many the oldest is dropped.
+const MAX_OPEN = 16;
+
 export function createTimelineRecorder(options) {
     const settings = options || {};
     const labelFor = settings.labelFor || ((id) => `node ${id}`);
     const clock = settings.clock || (() => Date.now());
     const limit = settings.maxRows || MAX_ROWS;
-    let recording = null;   // the prompt executing now
+    const recordings = new Map();  // the prompts executing now, by prompt id
+    let turn = null;        // the prompt whose node ComfyUI reported last
     let finished = null;    // the last prompt that ended
 
     function open(promptId) {
-        recording = { promptId: promptId ?? null, rows: [], truncated: false };
+        turn = promptId ?? null;
+        recordings.delete(turn);
+        recordings.set(turn, { rows: [], truncated: false });
+        if (recordings.size > MAX_OPEN) recordings.delete(recordings.keys().next().value);
     }
 
-    function closeOpenRow(at) {
-        const rows = recording ? recording.rows : null;
-        const row = rows && rows.length ? rows[rows.length - 1] : null;
+    // `executing` names a node and no prompt. ComfyUI reports the same node in
+    // progress_state right before it, and that message names the prompt.
+    function progress(promptId) {
+        turn = promptId ?? null;
+    }
+
+    function closeOpenRow(recording, at) {
+        const row = recording.rows.at(-1);
         if (row && row.seconds === null) row.seconds = (at - row.t0) / 1000;
     }
 
     function executing(detail) {
-        const at = clock();
-        // `executing` carries no prompt id, so a node event that arrives with
-        // nothing open (execution_start missed on a reconnect) opens its own.
-        if (!recording) open(null);
-        closeOpenRow(at);
+        // The null after a prompt's last node follows that prompt's end event,
+        // which closed its rows; another prompt may be running by then.
         const id = executingNodeId(detail);
         if (id === null) return;
+        const at = clock();
+        // A node event with nothing open (execution_start missed on a reconnect)
+        // opens its own recording.
+        if (!recordings.has(turn)) open(turn);
+        const recording = recordings.get(turn);
+        closeOpenRow(recording, at);
         if (recording.rows.length >= limit) {
             recording.truncated = true;
             return;
@@ -111,11 +128,13 @@ export function createTimelineRecorder(options) {
         recording.rows.push({ label: labelFor(id), t0: at, seconds: null });
     }
 
-    function end() {
+    function end(promptId) {
+        const id = promptId ?? null;
+        const recording = recordings.get(id);
         if (!recording) return;
-        closeOpenRow(clock());
+        closeOpenRow(recording, clock());
         if (recording.rows.length) finished = recording;
-        recording = null;
+        recordings.delete(id);
     }
 
     // The last completed prompt: {truncated, rows: [{label, seconds}]}.
@@ -130,5 +149,5 @@ export function createTimelineRecorder(options) {
         };
     }
 
-    return { open, executing, end, last };
+    return { open, progress, executing, end, last };
 }

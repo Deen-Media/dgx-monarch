@@ -321,7 +321,7 @@ def dispatch(stock, monkeypatch):
 
 def _load_pair(stock, request, *, on_use=None):
     transitions = []
-    with dual_bake_use.sample(stock.worker, request, deepcopy(stock.artifacts), dispatch=True) as use:
+    with dual_bake_use.sample(stock.worker, request, deepcopy(stock.artifacts)) as use:
         if on_use is not None:
             on_use(use)
         for slot, field in (("cond", "model"), ("uncond", "uncond_model")):

@@ -114,10 +114,7 @@ def test_the_footprint_caller_prices_the_h3_stock_arena(load, monkeypatch, targe
     monkeypatch.setattr(preflight.mesh_safety, "mem_available_bytes", lambda: 16 << 30)
     monkeypatch.setattr(driver_footprint, "reserve_bytes", lambda policy: 1 << 30)
     monkeypatch.setattr(driver_footprint, "file_size_bytes", lambda path: 10 << 30)
-    if hasattr(preflight, "box_names"):
-        monkeypatch.setattr(preflight.box_names, "driver_has_worker", lambda spec: True)
-    else:
-        monkeypatch.setattr(driver_footprint, "rank0_co_resident", lambda spec: True)
+    monkeypatch.setattr(preflight.box_names, "driver_has_worker", lambda spec: True)
     monkeypatch.setattr(preflight, "_CLEARED_UNETS", {})
     monkeypatch.setattr(preflight, "activation_sp_degree", lambda *a: 1)
     terms = Obj(resolved=True, total=1 << 30, guide_bytes=0, activation_bytes=0)
@@ -204,7 +201,7 @@ def cards(tmp_path, monkeypatch):
         (tmp_path / name).write_bytes(b"synthetic")
     monkeypatch.setattr(old_model_clear, "_local_path", lambda name: str(tmp_path / name))
     monkeypatch.setattr(loader_preflight, "reset_memos", lambda _fleet=None: None)
-    monkeypatch.setattr(pending_load_relief, "note_unloaded", lambda: None)
+    monkeypatch.setattr(pending_load_relief, "note_unloaded", lambda fleet=None: None)
     monkeypatch.setattr(routes, "invalidate_telemetry_caches", lambda: None)
     monkeypatch.setattr(routes, "_begin_recycle_request", lambda: True)
     monkeypatch.setattr(routes, "_finish_recycle_request", lambda: None)

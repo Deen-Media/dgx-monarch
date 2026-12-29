@@ -182,11 +182,13 @@ def test_a_load_and_a_swap_read_the_stat_keys_before_they_read_the_files():
                    "comfy_sd.load_diffusion_model(load_path"):
         assert keys < load.index(reader), reader
     assert "artifact_stat_keys=opened_keys" in load[keys:]
-    for name, build in (("store_hot_swap.py", "store._build_active(stored.base_patcher, lora_stack)"),
-                        ("store_bake.py", "store_identity.assert_stable_identity(")):
+    build = "store._build_active(stored.base_patcher, lora_stack)"  # it opens the new stack's LoRA files
+    for name in ("store_hot_swap.py", "store_bake.py"):
         swap = (actor / name).read_text()
-        keys = swap.index("opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)")
-        assert keys < swap.index(build, keys), name
+        read = "opened_keys = store_identity.swapped_stat_keys(stored, unet_name, lora_stack)"
+        assert (swap.count(read), swap.count(build)) == (1, 1), name
+        keys = swap.index(read)
+        assert keys < swap.index(build), name
         assert "stored.artifact_stat_keys = opened_keys" in swap[keys:], name
 
 

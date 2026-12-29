@@ -1,10 +1,10 @@
-"""Every Comfy name an adapter imports is a declared touchpoint.
+"""Every Comfy name the package imports is a declared touchpoint.
 
-A production ``from comfy... import X`` or ``import comfy...`` in an adapter is
-a live upstream dependency, and an undeclared one can be renamed upstream
-without the canary naming it. The manifest in ``comfy_surface`` is the one
-inventory; this scan checks adapter imports against it, at module level and
-inside functions.
+A production ``from comfy... import X`` or ``import comfy...`` is a live upstream
+dependency, and an undeclared one can be renamed upstream without the canary
+naming it. The manifest in ``comfy_surface`` is the one inventory; these scans
+check the adapters' imports and those of every other module against it, at
+module level and inside functions.
 
 Whole-module and dotted imports are checked member by member: for example,
 ``comfy.ldm.common_dit.pad_to_patch_size`` must be declared under that exact
@@ -18,7 +18,7 @@ from pathlib import Path
 from dgx_monarch.adapters import ADAPTERS as ADAPTER_CLASSES
 from dgx_monarch.adapters.detect import model_base_touchpoints
 from dgx_monarch.comfy_forward_contracts import STOCK_FORMS
-from dgx_monarch.comfy_surface import TOUCHPOINTS
+from dgx_monarch.comfy_surface import OPTIONAL_TOUCHPOINTS, TOUCHPOINTS
 
 ADAPTERS = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch" / "adapters"
 
@@ -166,6 +166,46 @@ def test_every_adapter_comfy_import_is_a_declared_touchpoint():
         "(declare the exact module/member in comfy_forward_contracts.py):\n"
         + "\n".join(missing)
     )
+
+
+_COMFY_ROOTS = frozenset({"comfy", "comfy_extras", "comfy_execution", "comfy_api", "nodes", "folder_paths", "server",
+                          "app", "utils"})
+
+
+def _comfy_reads(tree: ast.AST) -> set[tuple[str, int]]:
+    """Every dotted ComfyUI name a module reads, with its line; a bare import reads nothing yet."""
+    chains, reads = _maximal_attribute_chains(tree), set()
+    bound: list[tuple[str, str, bool, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bound += [(alias.name, alias.asname or alias.name.split(".")[0], alias.asname is None, 0)
+                      for alias in node.names if alias.name.split(".")[0] in _COMFY_ROOTS]
+        elif isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] in _COMFY_ROOTS:
+            bound += [(f"{node.module}.{alias.name}", alias.asname or alias.name, False, node.lineno) for alias in node.names]
+    for name, local, dotted, lineno in bound:
+        uses = _member_uses(chains, module=name, local_name=local, dotted_binding=dotted)
+        reads |= {(f"{name}.{member}", line) for member, line in uses}
+        if not uses and lineno:
+            reads.add((name, lineno))
+    return reads
+
+
+def test_every_comfy_name_read_outside_the_adapters_is_declared():
+    """A read, the object it stands on, or a member of it: any of the three names the change in the canary."""
+    declared = {f"{module}.{attribute}" for module, attribute in _declared()} | set(OPTIONAL_TOUCHPOINTS)
+    modules = {path.rpartition(".")[0] for path in declared} | {touchpoint.module for touchpoint in TOUCHPOINTS}
+    parts = {path[:end] for path in declared for end in (i for i, c in enumerate(path) if c == ".")} | declared
+    missing, seen = [], 0
+    for path in sorted(ADAPTERS.parent.rglob("*.py")):
+        if ADAPTERS in path.parents:
+            continue
+        for name, lineno in sorted(_comfy_reads(ast.parse(path.read_text()))):
+            seen += 1
+            heads = {name[:end] for end in (i for i, c in enumerate(name) if c == ".")}
+            if name not in parts and not heads & (declared - modules):
+                missing.append(f"{path.relative_to(ADAPTERS.parent)}:{lineno}: {name}")
+    assert seen > 100
+    assert not missing, "declare these ComfyUI names in comfy_render_reads.py:\n" + "\n".join(missing)
 
 
 def test_the_dynamic_module_coverage_allowlist_is_not_stale():

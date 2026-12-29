@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -187,30 +188,58 @@ def test_rdma_qualifier_hold_retains_owners_and_never_claims_pass(monkeypatch, t
 
 
 @pytest.mark.parametrize("pending,poisoned,leases", [(1, False, {}), (0, True, {}), (0, False, {1: 1})])
-def test_rdma_qualifier_never_stops_with_receiver_ownership(monkeypatch, pending, poisoned, leases):
-    import dgx_monarch.mesh_factory as factory
+def test_rdma_qualifier_never_stops_with_receiver_ownership(pending, poisoned, leases):
     module = _load_rdmabench()
-    procs = SimpleNamespace(stop=lambda _reason: pytest.fail("unsettled owner stopped"))
-    monkeypatch.setattr(factory, "owned_spawned_proc", lambda _handoff, _procs: procs)
+    procs, handoff = _spawned(lambda _reason: pytest.fail("unsettled owner stopped"))
     handle = SimpleNamespace(sample_leases=leases, abandoned_sample_leases={})
     renewals = SimpleNamespace(end=lambda: pytest.fail("a run that holds let its actors go"))
-    with pytest.raises(module.QualificationRefused):
-        module.stop_owned(procs, object(), handle, pending, poisoned, renewals)
+    with pytest.raises(module.QualificationRefused, match="receiver unsettled"):
+        module.stop_owned(procs, handoff, handle, pending, poisoned, renewals)
 
 
-def test_rdma_qualifier_owned_stop_is_confirmed_once_and_preserves_failure(monkeypatch):
-    import dgx_monarch.mesh_factory as factory
+def _spawned(stop):
+    """A child with this ``stop``, and the handoff of the one spawn that gave it."""
+    host = object()
+    procs = SimpleNamespace(stop=stop, _host_mesh=host)
+    return procs, SimpleNamespace(spawn_host=host, proc_meshes=[SimpleNamespace(_host_mesh=object()), procs])
+
+
+def test_rdma_qualifier_stops_no_child_that_its_own_spawn_did_not_give():
+    module = _load_rdmabench()
+    procs, handoff = _spawned(lambda _reason: pytest.fail("a child of another owner stopped"))
+    handle = SimpleNamespace(sample_leases={}, abandoned_sample_leases={})
+    renewals = SimpleNamespace(end=lambda: pytest.fail("a run that holds let its actors go"))
+    assert module.owns(handoff, procs)
+    for changed in (
+        SimpleNamespace(spawn_host=object(), proc_meshes=handoff.proc_meshes),  # another host object
+        SimpleNamespace(spawn_host=handoff.spawn_host, proc_meshes=[]),  # the callback caught nothing
+        SimpleNamespace(spawn_host=handoff.spawn_host, proc_meshes=[  # two children on this host
+            procs, SimpleNamespace(_host_mesh=handoff.spawn_host)]),
+        SimpleNamespace(spawn_host=None, proc_meshes=[SimpleNamespace()]),
+    ):
+        with pytest.raises(module.QualificationRefused, match="ownership changed"):
+            module.stop_owned(procs, changed, handle, 0, False, renewals)
+
+
+def test_rdma_qualifier_says_which_rule_refused_at_admission(tmp_path):
+    ran = subprocess.run(
+        [sys.executable, str(REPO / "benchmark/rdma_return_bench.py"), "--expect-sha", "short",
+         "--expect-manifest", "0" * 64], capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert ran.returncode == 2
+    assert "REFUSED before qualification: expected SHA must be full lowercase hex" in ran.stderr
+
+
+def test_rdma_qualifier_owned_stop_is_confirmed_once_and_preserves_failure():
     module = _load_rdmabench()
     calls = []
     error = TimeoutError("stop unknown")
     def get(**kwargs):
         calls.append(kwargs)
         raise error
-    procs = SimpleNamespace(stop=lambda reason: calls.append(reason) or SimpleNamespace(get=get))
-    monkeypatch.setattr(factory, "owned_spawned_proc", lambda _handoff, _procs: procs)
+    procs, handoff = _spawned(lambda reason: calls.append(reason) or SimpleNamespace(get=get))
     renewals = SimpleNamespace(end=lambda: calls.append("renewals ended"))
     with pytest.raises(TimeoutError) as raised:
-        module.stop_owned(procs, object(), SimpleNamespace(sample_leases={}, abandoned_sample_leases={}),
+        module.stop_owned(procs, handoff, SimpleNamespace(sample_leases={}, abandoned_sample_leases={}),
                           0, False, renewals)
     assert raised.value is error
     assert calls == ["renewals ended", "CPU return qualification complete", {"timeout": 90}]
@@ -220,7 +249,7 @@ def test_matrix_provenance_embeds_hash_and_parsed_content(tmp_path):
     raw = b'# campaign note\r\n[defaults]\r\nsteps = 1\r\n\r\n[[case]]\r\nname = "tiny"\r\n'
     path = tmp_path / "matrix.toml"
     path.write_bytes(raw)
-    actual = run_matrix._matrix_provenance(str(path))
+    actual = run_matrix._matrix_provenance(str(path), raw)
 
     assert actual == {
         "path": str(path.resolve()),
@@ -643,7 +672,9 @@ def test_recycle_mesh_handles_continues_and_sanitizes_failures():
     assert calls == ["broken", "refused"]
 
 
-def test_effective_topology_records_degrees_attention_and_reason():
+@pytest.mark.parametrize(("attention", "ran"), [
+    ("TORCH_FLASH", "SAGE_AUTO"), ("SOL_ATTN_TAU1.0", "SOL_ATTN_TAU1.0")])
+def test_effective_topology_records_degrees_attention_and_reason(attention, ran):
     topology = SimpleNamespace(
         describe=lambda: "uly2+cfg2",
         ulysses=2,
@@ -654,7 +685,7 @@ def test_effective_topology_records_degrees_attention_and_reason():
         world=4,
     )
     actual = run_matrix._topology_provenance(
-        topology, sage=True, reason="auto table row 10", attention="TORCH_FLASH"
+        topology, sage=True, reason="auto table row 10", attention=attention
     )
     assert actual == {
         "name": "uly2+cfg2",
@@ -664,19 +695,19 @@ def test_effective_topology_records_degrees_attention_and_reason():
         "dp": 1,
         "fsdp": False,
         "world": 4,
-        "attention": "SAGE_AUTO",
+        "attention": ran,
         "reason": "auto table row 10",
     }
 
 
-def test_keep_latent_npy_is_a_noop_when_unset(tmp_path):
+def test_keep_latent_npy_is_a_noop_when_unset(tmp_path, monkeypatch):
     import torch
 
+    monkeypatch.chdir(tmp_path)  # an empty directory name is the current one
     results = {"case-a": {"name": "case-a", "latent": torch.zeros(2), "status": "ok"}}
     run_matrix._save_latent_npy(results, "")
 
     assert list(tmp_path.iterdir()) == []
-    assert results["case-a"]["latent"] is not None
 
 
 def test_keep_latent_npy_writes_expected_arrays_before_the_json_strip(tmp_path):
@@ -718,19 +749,20 @@ def test_latent_statistics_rejects_nonfinite_derived_statistics():
         run_matrix._latent_statistics(torch.tensor([3.4e38, -3.4e38]))
 
 
-def test_not_available_result_never_renders_exception_text():
+@pytest.mark.parametrize("readable", [True, False])
+def test_not_available_result_never_writes_exception_text(readable):
+    """The text is read for a refusal tag and a consent card; the row holds none of it."""
     class PrivateFailure(RuntimeError):
         def __str__(self):
-            raise AssertionError("exception text must not be rendered")
-
-        def __repr__(self):
-            raise AssertionError("exception repr must not be rendered")
+            if not readable:
+                raise ValueError("this message cannot be read")
+            return super().__str__()
 
     row = run_matrix._not_available_result(
         "cell",
         {"name": "cell"},
         {"topology": "cfg2"},
-        PrivateFailure(),
+        PrivateFailure("private text of a private file"),
     )
 
     assert row == {

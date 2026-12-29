@@ -58,10 +58,10 @@ def test_only_degrees_that_divide_18_pass(degree, ok):
 def test_injection_refuses_uly4_before_any_forward_binds(monkeypatch):
     monkeypatch.setattr(pixeldit, "ulysses_degree", lambda: 4)
     model = _model()
+    before = dict(vars(model))
     with pytest.raises(UnsupportedModelError, match="18 attention heads"):
         Ideogram4Adapter().inject_usp(model, InjectionContext(topology_sp=4, usp_attention=None))
-    assert not hasattr(model, "forward")
-    assert not hasattr(model, "forward_orig")
+    assert vars(model) == before and "_forward" not in before
 
 
 def test_injection_passes_the_guard_at_a_dividing_degree(monkeypatch):
@@ -74,11 +74,9 @@ def test_injection_passes_the_guard_at_a_dividing_degree(monkeypatch):
 
     monkeypatch.setattr(pixeldit, "refuse_indivisible_heads", record)
     model = _model()
-    try:
-        Ideogram4Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=None))
-    except (AttributeError, TypeError):
-        pass  # the namespace model has no blocks to bind; the guard ran first
+    Ideogram4Adapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=None))
     assert seen == [(18, 2)]
+    assert callable(model._forward)
 
 
 def test_a_model_without_a_readable_head_count_skips_the_guard(monkeypatch):
@@ -86,9 +84,7 @@ def test_a_model_without_a_readable_head_count_skips_the_guard(monkeypatch):
     called = []
     monkeypatch.setattr(pixeldit, "refuse_indivisible_heads",
                         lambda *a, **k: called.append(a))
-    try:
-        Ideogram4Adapter().inject_usp(types.SimpleNamespace(),
-                                      InjectionContext(topology_sp=4, usp_attention=None))
-    except (AttributeError, TypeError):
-        pass
+    model = _model(None)
+    Ideogram4Adapter().inject_usp(model, InjectionContext(topology_sp=4, usp_attention=None))
     assert called == []
+    assert callable(model._forward)

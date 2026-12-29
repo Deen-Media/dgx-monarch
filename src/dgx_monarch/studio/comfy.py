@@ -4,7 +4,6 @@ from __future__ import annotations
 import errno
 import json
 import socket
-import unicodedata
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import PurePosixPath
@@ -15,8 +14,18 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 
 from .. import finite_json
+from ..cli.gate_last import HISTORY_WINDOW
+from ..cli.loopback_http import api_path
 from ..constants import RECYCLE_HTTP_DEADLINE_S
-from .contracts import MAX_BODY_BYTES, MAX_EVENT_BYTES, OBJECT_INFO_BYTES, StudioError, bounded_key
+from .contracts import (
+    MAX_BODY_BYTES,
+    MAX_EVENT_BYTES,
+    OBJECT_INFO_BYTES,
+    StudioError,
+    bounded_key,
+    clean_text,
+    fault_reason,
+)
 
 GET_PATHS = frozenset({"/object_info", "/queue", "/history", "/system_stats", "/dgxm/telemetry", "/dgxm/consents"})
 POST_PATHS = frozenset({"/prompt", "/queue", "/interrupt", "/free", "/dgxm/recycle", "/dgxm/consent"})
@@ -25,7 +34,6 @@ ERROR_BODY_BYTES = 256 * 1024
 NODE_ERROR_ROWS = 64
 DETAIL_CHARACTERS = 300
 DETAIL_PATHS = frozenset({"/dgxm/consent", "/dgxm/recycle"})
-HISTORY_WINDOW = 200
 # A page at most half the body cap can double without a forecast overflow.
 # The window doubles after this many such pages in a row, and the count
 # doubles (up to the limit) each time a doubled window overflows again.
@@ -90,44 +98,38 @@ def _route(path: str) -> str:
     route = path.split("?", 1)[0]
     if route.startswith("/history/"):
         return "/history/{prompt_id}"
-    if route.startswith("/api/jobs/"):
-        return "/api/jobs/{prompt_id}/cancel"
+    if route.startswith("/jobs/"):
+        return "/jobs/{prompt_id}/cancel"
     return route
 
 
-def _clean(value: Any, limit: int) -> str | None:
-    """Bounded text with control and format characters removed."""
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = "".join(" " if unicodedata.category(char)[0] == "C" else char for char in str(value))
-    return " ".join(text.split())[:limit] or None
-
-
-def node_error_rows(body: Any) -> list[dict[str, str | None]]:
-    """Name each refused input of a prompt; values, messages and details stay with the driver."""
+def node_error_rows(body: Any) -> tuple[list[dict[str, str | None]], int]:
+    """Name each refused input of a prompt, and count those above the bound; values stay with the driver."""
     rows: list[dict[str, str | None]] = []
+    omitted = 0
     if not isinstance(body, dict):
-        return rows
+        return rows, omitted
     errors = body.get("node_errors")
     for node_id, entry in (errors.items() if isinstance(errors, dict) else ()):
         reasons = entry.get("errors") if isinstance(entry, dict) else None
         for reason in reasons if isinstance(reasons, list) else ():
-            if len(rows) == NODE_ERROR_ROWS:
-                return rows
             if not isinstance(reason, dict):
                 continue
+            if len(rows) == NODE_ERROR_ROWS:
+                omitted += 1
+                continue
             extra = reason.get("extra_info")
-            rows.append({"node_id": _clean(node_id, 128), "class_type": _clean(entry.get("class_type"), 128),
-                         "input_name": _clean(extra.get("input_name"), 128) if isinstance(extra, dict) else None,
-                         "type": _clean(reason.get("type"), 64)})
+            rows.append({"node_id": clean_text(node_id, 128), "class_type": clean_text(entry.get("class_type"), 128),
+                         "input_name": clean_text(extra.get("input_name"), 128) if isinstance(extra, dict) else None,
+                         "type": clean_text(reason.get("type"), 64), **fault_reason(reason)})
     error = body.get("error")
     if not rows and isinstance(error, dict) and error.get("type") is not None:
         # A graph-level refusal (a missing node class, no outputs) names no input.
         extra = error.get("extra_info")
         extra = extra if isinstance(extra, dict) else {}
-        rows.append({"node_id": _clean(extra.get("node_id"), 128), "class_type": _clean(extra.get("class_type"), 128),
-                     "input_name": None, "type": _clean(error.get("type"), 64)})
-    return rows
+        rows.append({"node_id": clean_text(extra.get("node_id"), 128), "class_type": clean_text(extra.get("class_type"), 128),
+                     "input_name": None, "type": clean_text(error.get("type"), 64)})
+    return rows, omitted
 
 
 def _parsed(raw: bytes) -> Any:
@@ -145,7 +147,7 @@ def _short_message(raw: bytes) -> str | None:
         text = text.get("message") if isinstance(text, dict) else text
     else:
         text = raw.decode("utf-8", "replace") if body is None else None
-    return _clean(text, DETAIL_CHARACTERS) if isinstance(text, str) else None
+    return clean_text(text, DETAIL_CHARACTERS) if isinstance(text, str) else None
 
 
 def rejection(path: str, status: int, raw: bytes) -> StudioError:
@@ -155,7 +157,8 @@ def rejection(path: str, status: int, raw: bytes) -> StudioError:
     error.upstream_status = status
     if path == "/prompt":
         body = _parsed(raw)
-        error.upstream_detail = node_error_rows(body) if isinstance(body, dict) else None
+        if isinstance(body, dict):
+            error.upstream_detail, error.upstream_omitted = node_error_rows(body)
     elif path in DETAIL_PATHS:
         error.upstream_detail = _short_message(raw)
     return error
@@ -237,6 +240,10 @@ class ComfyClient:
         self._history_hold = HISTORY_REGROW_PAGES
         self._history_regrown = False
 
+    def url(self, path: str) -> str:
+        """The address of a driver route. Every call of the companion takes it from here, the event socket's apart."""
+        return self.origin + api_path(path)
+
     async def start(self) -> None:
         trace = aiohttp.TraceConfig()
         async def no_redirect(session: Any, context: Any, params: Any) -> None:
@@ -306,7 +313,7 @@ class ComfyClient:
     async def cancel_prompt(self, prompt_id: str) -> dict[str, Any]:
         # This upstream API checks identity and interrupts under the queue mutex.
         # /interrupt is intentionally not used: even its prompt_id variant races.
-        result = await self._request("POST", "/api/jobs/" + bounded_key(prompt_id, "prompt id") + "/cancel", {})
+        result = await self._request("POST", "/jobs/" + bounded_key(prompt_id, "prompt id") + "/cancel", {})
         if not isinstance(result, dict) or type(result.get("cancelled")) is not bool:
             raise StudioError("cancellation_unknown", "Driver did not confirm a prompt-specific cancellation request.", 503)
         return result
@@ -346,7 +353,7 @@ class ComfyClient:
         if self.session is None:
             raise StudioError("driver_offline", "The driver connection is not initialized.", 503)
         timeout = aiohttp.ClientTimeout(total=request_timeout("GET", "/queue"))
-        async with self.session.request("GET", self.origin + "/queue", allow_redirects=False, timeout=timeout) as response:
+        async with self.session.request("GET", self.url("/queue"), allow_redirects=False, timeout=timeout) as response:
             raw = await _bounded_body(response, "/queue", MAX_BODY_BYTES, response.status != 200)
             # A second empty field must never hide an earlier nonempty one.
             yield json.loads(raw, object_pairs_hook=_unique_fields)
@@ -362,7 +369,7 @@ class ComfyClient:
             action = {"/dgxm/recycle": "recycle", "/dgxm/consent": "consent"}.get(path)
             headers = {"Origin": self.origin, "X-DGXM-Action": action} if action else None
             timeout = aiohttp.ClientTimeout(total=request_timeout(method, path))
-            async with self.session.request(method, self.origin + path, json=data if method == "POST" else None,
+            async with self.session.request(method, self.url(path), json=data if method == "POST" else None,
                                             params=params, headers=headers, allow_redirects=False,
                                             timeout=timeout) as response:
                 raw = await _bounded_body(response, path, budget, response.status >= 300)
@@ -395,7 +402,7 @@ class ComfyClient:
                                         sock_read=REQUEST_TIMEOUT_S) if to_browser else session.timeout
         self.media_open += 1  # counted before the await, so reads in flight hold their slots
         try:
-            response = await session.request("GET", self.origin + "/view", params=safe,
+            response = await session.request("GET", self.url("/view"), params=safe,
                                              allow_redirects=False, timeout=timeout)
         except BaseException as exc:
             self.media_open -= 1

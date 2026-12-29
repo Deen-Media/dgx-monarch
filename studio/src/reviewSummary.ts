@@ -1,5 +1,6 @@
 import { bindingType, fieldLabel, type Binding } from './model.ts';
 import { seedText } from './recordedSettings.ts';
+import { bindingIndex, workflowGraph } from './workflowGraph.ts';
 import type { JobPreview, Seeds, Workflow } from './contracts';
 import { writeBody } from './exactJson.ts';
 
@@ -7,6 +8,8 @@ export interface ReviewText {
   label: string;
   /** The text the prompt sends. */
   text: string;
+  /** Whether the job sends the text as it was typed, and what ComfyUI's own page would send. */
+  note: string;
   /** The draft's own text, shown only when the review changed it, as styles do. */
   draft?: string;
 }
@@ -31,8 +34,6 @@ export interface ReviewSummary {
   linkedSeeds: string;
   texts: ReviewText[];
   styles: string;
-  /** Says that text ComfyUI's page would rewrite is sent as typed, or ''. */
-  asTyped: string;
   topology: string[];
   warnings: ReviewWarning[];
   expiry: string;
@@ -188,17 +189,21 @@ function sentText(preview: JobPreview, b: Binding): string | undefined {
 /** An opening brace or a comment: ComfyUI's page takes each of them out of a dynamic prompt. */
 const DYNAMIC_MARKS = /\{|\/\/|\/\*[^]*?\*\//;
 
+/** What the review says of a text that a subgraph node holds for an input. */
+const HELD = "Held by a subgraph node. Sent as typed, as from ComfyUI's own page.";
+const REWRITTEN =
+  "Studio sends braces and comments as typed. ComfyUI's own page would pick one choice from {a|b}, remove the braces and leave comments out.";
+
 /**
- * When ComfyUI's page queues an input that declares dynamicPrompts, it picks one choice from each
- * pair of braces, which removes the braces of a JSON prompt too, and drops the comments. Studio
- * sends the text as typed, so it says so.
+ * Whether the job sends one text as typed. When ComfyUI's page queues a prompt typed on the text
+ * node itself, it picks one choice from each pair of braces, which removes the braces of a JSON
+ * prompt too, and drops the comments. It does the same to a primitive node's text, which it first
+ * writes into the text node. A text that a subgraph node holds goes out untouched there.
  */
-function sentAsTyped(preview: JobPreview, bindings: Binding[]): string {
-  return bindings.some((b) => {
-    return !!b.schema?.dynamicPrompts && DYNAMIC_MARKS.test(sentText(preview, b) ?? '');
-  })
-    ? "Studio sends braces and comments as typed. ComfyUI's own page would pick one choice from {a|b}, remove the braces and leave comments out."
-    : '';
+function textNote(b: Binding, text: string, restyled: boolean, held: boolean): string {
+  if (held) return HELD;
+  if (b.schema?.dynamicPrompts && DYNAMIC_MARKS.test(text)) return REWRITTEN;
+  return restyled ? '' : 'Sent as typed.';
 }
 
 /**
@@ -230,25 +235,50 @@ function linkedSeeds(preview: JobPreview, seeds: Seeds): string {
     : '';
 }
 
+/** For each input that a primitive node feeds, by binding id: the node's value binding, if it has one. */
+function primitiveTexts(preview: JobPreview, bindings: Binding[]) {
+  const graph = workflowGraph(preview.workflow);
+  const inputs = bindingIndex(bindings);
+  const texts = new Map<string, Binding | undefined>();
+  for (const node of graph.nodes)
+    for (const [name, source] of node.sources) {
+      const primitive = source?.primitive ? graph.byKey.get(source.key) : undefined;
+      const target = primitive && inputs(node).get(name);
+      if (target) texts.set(target.id, inputs(primitive).get('value'));
+    }
+  return texts;
+}
+
 /**
  * The text inputs a reader checks before submitting: the multi-line ones, such as prompts, and
  * any input a style rewrote. A workflow with no multi-line text input shows every text input.
+ * The prompt decides what is sent: a connected input whose text a subgraph node or a primitive
+ * node holds has its text there, and one that another node feeds has a wire and no text.
  */
 function reviewTexts(preview: JobPreview, bindings: Binding[]): ReviewText[] {
   const styled = new Set(Object.values(preview.effective?.style_bindings ?? {}));
-  const strings = bindings.filter((b) => b.resolved !== false && bindingType(b) === 'STRING');
-  const prompts = strings.filter((b) => b.schema?.multiline || styled.has(b.id));
-  return (prompts.length ? prompts : strings).flatMap((b) => {
-    const text = sentText(preview, b);
-    if (text === undefined) return [];
-    const draft = preview.requested?.values?.[b.id] ?? b.value;
-    return [
-      {
-        label: `${fieldLabel(b)} · node ${b.node_id}`,
-        text,
-        ...(typeof draft === 'string' && draft !== text ? { draft } : {}),
-      },
-    ];
+  const strings = bindings.flatMap((b) => {
+    const text = bindingType(b) === 'STRING' ? sentText(preview, b) : undefined;
+    return text === undefined ? [] : [{ b, text }];
+  });
+  const primitives = strings.some(({ b }) => b.resolved === false)
+    ? primitiveTexts(preview, bindings)
+    : new Map<string, Binding | undefined>();
+  /** The binding that holds the draft's text. A connected input's own value is not that text. */
+  const holder = (b: Binding) => (b.resolved === false ? primitives.get(b.id) : b);
+  const prompts = strings.filter(
+    ({ b }) => b.schema?.multiline || styled.has(holder(b)?.id ?? b.id),
+  );
+  return (prompts.length ? prompts : strings).map(({ b, text }) => {
+    const from = holder(b);
+    const own = from ? (preview.requested?.values?.[from.id] ?? from.value) : text;
+    const restyled = typeof own === 'string' && own !== text;
+    return {
+      label: `${fieldLabel(b)} · node ${b.node_id}`,
+      text,
+      note: textNote(b, text, restyled, b.resolved === false && !primitives.has(b.id)),
+      ...(restyled ? { draft: own } : {}),
+    };
   });
 }
 
@@ -294,7 +324,6 @@ export function reviewSummary(
     styles: order?.length
       ? `Styles applied in this order: ${order.map((id) => names.get(id) ?? id).join(', ')}.`
       : '',
-    asTyped: sentAsTyped(preview, bindings),
     topology: (preview.requested_topology ?? [])
       .filter((entry) => Object.keys(entry.parameters ?? {}).length)
       .map(

@@ -12,6 +12,7 @@ from .setup_config_transaction import ConfigTransaction
 from .setup_models import SetupOps, SetupOutcome, SetupPlan, SetupRequest
 from .setup_recheck import recheck_setup
 from .setup_services import ServiceCertainty, SetupServiceRequest, SetupServiceResult
+from .setup_services_report import say_stopped
 from .setup_verification import SetupVerification, SetupVerificationProgress
 
 
@@ -145,6 +146,7 @@ def run_confirmed_setup(
                     plan,
                     builder,
                     mutation,
+                    verification,
                     services_changed=services_changed,
                 )
             if not verification.smoke_ok or not verification.doctor_ok:
@@ -185,6 +187,7 @@ def run_confirmed_setup(
             "succeeded", plan, True, mutation.changed, services_changed, request.verify, None, receipt, written
         )
     except BaseException as primary:
+        say_stopped(primary)
         interruption = primary if not isinstance(primary, Exception) else None
         if mutation is None:
             try:
@@ -239,7 +242,6 @@ def run_confirmed_setup(
             receipt = _settlement_receipt(
                 builder,
                 plan,
-                ops,
                 status,
                 failure,
                 config_rolled_back=config_rolled_back,
@@ -384,20 +386,19 @@ def _uncertain_verification_outcome(
     plan: SetupPlan,
     builder: Any,
     mutation: ConfigMutation,
+    verification: SetupVerification,
     *,
     services_changed: bool,
 ) -> SetupOutcome:
     failure = "verification_unknown"
     builder.add_step("setup_compensation", "unknown", counts={"config_rolled_back": 0, "service_compensated": 0})
     builder.add_step(failure, "unknown")
-    receipt = builder.finish(
-        "partial",
-        notes=["Verification outcome is unknown; config and Worker service state were retained for inspection."],
-    )
+    receipt = builder.finish("partial", notes=verification.unknown_notes())
     written = publish_receipt(ops.write_receipt, receipt, request.receipt_path, required=True)
     if not written:
         failure = receipt_failure(failure, written)
-    return SetupOutcome("partial", plan, True, mutation.changed, services_changed, False, failure, receipt, written)
+    return SetupOutcome("partial", plan, True, mutation.changed, services_changed, False, failure, receipt, written,
+                        verification.unanswered)
 
 
 def _failed_outcome(
@@ -447,7 +448,6 @@ def _record_service_step(builder: Any, name: str, result: SetupServiceResult) ->
 def _settlement_receipt(
     builder: Any,
     plan: SetupPlan,
-    ops: SetupOps,
     status: operator_receipt.ReceiptStatus,
     failure: str,
     *,

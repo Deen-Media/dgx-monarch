@@ -29,6 +29,15 @@ def test_browser_logos_are_self_contained_and_accessible(path):
         assert not any(key.lower().startswith("on") or key.endswith("href") for key in node.attrib)
 
 
+@pytest.mark.parametrize("path", sorted([*(ROOT / "web/js/brand").glob("*.svg"), *(ROOT / "docs/media").glob("*mon*.svg")]))
+def test_a_description_names_green_only_where_green_is_drawn(path):
+    text = path.read_text()
+    described = ET.fromstring(text).find(f"{{{brand.NS}}}desc").text
+    assert "green" not in described or brand.GREEN in text
+    if "mono" in path.name:
+        assert ("light" if "dark" in path.name else "dark") in described and "one" in described.split()
+
+
 def test_export_shapes_and_transparency():
     exported = brand.outputs()
     for name in ("monarch-256.png", "monarch-dark-1024.png"):

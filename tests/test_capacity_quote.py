@@ -503,7 +503,7 @@ def test_a_resident_slot_admits_because_no_load_would_run(monkeypatch):
     ``ModelStore.ensure`` returns the resident patcher above the ladder. A
     quote that prices a fresh load against the availability that resident
     already consumed refuses every render of a settled checkpoint, which the
-    2026-09-03 shmem record (docs/VALIDATION.md) shows rendering.
+    samples in tests/fixtures/meminfo_credit_corpus.jsonl show rendering.
     """
     _slab(monkeypatch, SLAB_SHORT)
     row = cq.price(**_kwargs(store_snapshot=_resident("slab", cq.RUNG_EXPLICIT),
@@ -597,7 +597,7 @@ def test_a_resident_of_the_same_name_under_another_key_reads_swap(monkeypatch):
 def test_the_bake_credit_follows_only_the_adopting_swap(monkeypatch, overrides, credited):
     """A same-checkpoint stock swap is credited one file against the stray term
     only where the store adopts it instead of reloading (docs/VALIDATION.md,
-    2026-09-29 comfy-bump validation)."""
+    "Memory calibration")."""
     seen = []
     _slab(monkeypatch)
     monkeypatch.setattr(capacity_fit, "slab_load_fit",
@@ -636,6 +636,26 @@ def test_a_managed_refusal_carries_its_numbers_and_names_the_shortfall(monkeypat
     assert "short" in short.reason
     assert fits.reason == (
         "this worker runs comfy-managed residency (ComfyUI's DynamicVRAM)")
+
+
+@pytest.mark.parametrize("fsdp_launch", [False, True])
+def test_a_load_left_less_than_nothing_says_what_the_other_model_takes(monkeypatch, fsdp_launch):
+    from dgx_monarch.adapters import fsdp
+
+    _slab(monkeypatch)
+    for module in (cq.mesh_safety, fsdp):
+        monkeypatch.setattr(module, "gpu_is_integrated", lambda: True)
+        monkeypatch.setattr(module, "mem_available_bytes", lambda: 60 * 2 ** 30)
+    monkeypatch.setattr(fsdp, "fsdp_load_capacity_check", lambda *_a, **_k: None)
+    monkeypatch.setattr(cq.os.path, "getsize", lambda _p: 20 * 2 ** 30)
+    monkeypatch.setattr(cq.os.path, "exists", lambda _p: True)
+    row = cq.price(**_kwargs(comfy_managed=lambda: not fsdp_launch, pinned_staging=False, fsdp_launch=fsdp_launch,
+                             budget_bytes_already_charged=62 * 2 ** 30))
+    assert row.verdict == cq.VERDICT_REFUSE
+    assert row.measured["mem_available_bytes"] == -2 * 2 ** 30  # what the driver checks and sorts by
+    needed = row.measured["required_gib"]
+    assert (f"needs {needed} GiB against 0.0 GiB of available unified memory left beside the 62.0 GiB this "
+            f"request's other model takes, {needed + 2:.1f} GiB short") in row.reason
 
 
 def test_the_fsdp_rung_spends_what_an_earlier_slot_already_charged(monkeypatch):
@@ -743,24 +763,24 @@ def test_every_row_carries_the_shmem_and_retained_slab_fields(monkeypatch):
     assert set(row.to_row()) == cq.ROW_KEYS
 
 
-def test_two_ranks_with_different_memory_build_one_agreeable_descriptor(monkeypatch):
-    """Built from real per-rank fits, not from synthetic identical rows.
+def test_the_descriptors_of_two_ranks_share_only_what_names_no_box(monkeypatch):
+    """Built from real per-rank fits, each box with its own copy of the file.
 
-    ``measured`` and ``human_reason`` differ on every rank by construction, so
-    a driver that agreed descriptors whole would refuse every world-2 rescue.
-    The rank-invariant half is what the grant is keyed on.
+    ``measured`` and ``human_reason`` differ on every rank by construction, as do
+    the file's identity and the consent id made from it, so a driver that compared
+    any of them would refuse every world-2 rescue.
     """
     lean = StockFit(False, True, 62 * 2 ** 30, 47 * 2 ** 30)
     fat = StockFit(False, True, 62 * 2 ** 30, 107 * 2 ** 30)
     rows = [cq.build_descriptor(
         unet_name="m.safetensors", path="/models/m.safetensors", fit=fit,
-        model_options={}, file_identity=lambda _p: "1:2:3:4:5",
-        family_hint="krea2", host=lambda: "one-box") for fit in (lean, fat)]
-    invariant = [(d.consent_id, d.kind, d.file_identity, d.context_fingerprint,
-                  tuple(sorted(d.memo_context.items())), d.family_hint) for d in rows]
-    assert invariant[0] == invariant[1]
-    assert rows[0].measured != rows[1].measured
-    assert rows[0].human_reason != rows[1].human_reason
+        model_options={}, file_identity=lambda _p, identity=identity: identity,
+        family_hint="krea2", host=lambda: "one-box")
+        for fit, identity in ((lean, "1:2:3:4:5"), (fat, "6:7:3:8:9"))]
+    shared = [(d.kind, d.context_fingerprint, tuple(sorted(d.memo_context.items())), d.family_hint) for d in rows]
+    assert shared[0] == shared[1]
+    for field in ("consent_id", "file_identity", "measured", "human_reason"):
+        assert getattr(rows[0], field) != getattr(rows[1], field)
 
 
 def test_a_reuse_row_reports_the_headroom_the_box_actually_has(monkeypatch):

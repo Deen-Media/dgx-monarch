@@ -18,6 +18,7 @@
       items = [];
       cursor = null;
       loaded = false;
+      error = '';
     }
   });
   async function load(more = false) {
@@ -51,7 +52,8 @@
     Evidence joins this exact Comfy prompt and render identity. Output validation, native owner ACK
     and graph completion are separate facts.
   </p>
-  {#if job.monarch}
+  <!-- A job of the list has this block without evidence too, and its counts are null then. -->
+  {#if job.monarch?.event_count}
     <p>
       {job.monarch.render_count ?? Object.keys(job.monarch.renders ?? {}).length} renders · {job
         .monarch.event_count} observed events
@@ -70,6 +72,7 @@
         loaded = false;
         cursor = null;
         items = [];
+        error = '';
       }}
       ><option value="renders">Per-render outcomes</option><option value="events"
         >Exact runtime events</option

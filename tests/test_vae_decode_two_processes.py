@@ -29,6 +29,7 @@ from types import CellType, FunctionType
 import pytest
 import torch
 
+from comfy_version_helpers import PENDING_CASTS_RELEASE, skip_or_fail
 from dgx_monarch import vae_decode_remote, vae_decode_route, vae_decode_telemetry
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
@@ -36,6 +37,7 @@ from dgx_monarch.vae_decode_compare import differences
 from dgx_monarch.vae_decode_env import mismatches
 from dgx_monarch.vae_decode_families import megapixels
 from dgx_monarch.vae_decode_process import _as_in_file, _own_release, process_state
+from dgx_monarch.vae_decode_protocol import with_input
 from dgx_monarch.vae_decode_reads import loaded_root
 from dgx_monarch.vae_decode_schedule import UnitBoard
 from test_vae_decode_coverage import _model
@@ -87,8 +89,8 @@ def ranks(worker, vae_folder, monkeypatch):
     class Remote(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
                 return self.pool.submit(worker.ask, "decode", request)
             return send
 
@@ -750,7 +752,7 @@ def test_a_cast_in_flight_is_compared(served):
     import comfy.model_management as management
 
     if not hasattr(management, "PENDING_VBAR_CASTS"):
-        pytest.skip("this ComfyUI keeps no table of pending casts")
+        skip_or_fail(management, "comfy.model_management.PENDING_VBAR_CASTS", PENDING_CASTS_RELEASE)
     vae, before = served
     management.PENDING_VBAR_CASTS[1] = (2, 3)
     try:
@@ -761,18 +763,18 @@ def test_a_cast_in_flight_is_compared(served):
 
 @pytest.fixture
 def lazy(comfy, monkeypatch, tmp_path):
-    """A Linear with and one without a bias, in a decoder ComfyUI built without weights, and its census."""
+    """A decoder ComfyUI built without weights, one of its Linears that has a bias, and its census."""
     path = tmp_path / "small.safetensors"
     save_family("minimax_h3", path)
     as_served(monkeypatch)
     with torch.inference_mode():
         vae = family_vae("minimax_h3", path)
         layers = [layer for layer in vae.first_stage_model.modules() if "comfy_need_lazy_init_bias" in vars(layer)]
-        yield vae, next(layer for layer in layers if layer.bias is not None), layers, census(vae)
+        yield vae, next(layer for layer in layers if layer.bias is not None), census(vae)
 
 
 def test_a_bias_that_was_never_filled_ends_the_split(lazy):
-    vae, layer, _layers, _before = lazy
+    vae, layer, _before = lazy
     layer.bias = None
     with pytest.raises(NoCensus, match="comfy_need_lazy_init_bias"):
         census(vae)
@@ -780,7 +782,7 @@ def test_a_bias_that_was_never_filled_ends_the_split(lazy):
 
 
 def test_a_plain_bias_that_is_not_none_ends_the_split(lazy):
-    vae, layer, _layers, before = lazy
+    vae, layer, before = lazy
     del layer._parameters["bias"]
     vars(layer)["bias"] = 0.0
     try:

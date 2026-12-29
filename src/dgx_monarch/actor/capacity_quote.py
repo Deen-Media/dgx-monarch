@@ -7,8 +7,8 @@ rank allocates; the driver owns fleet-wide refusal so it can name the rank
 instead of receiving an actor traceback.
 
 This module owns the shared rung vocabulary and pricing helpers. It imports
-no torch, ComfyUI, or ``store_residency`` code, takes no GPU lock, and performs
-no mutation. The endpoint supplies the ComfyUI-derived ``pinned_staging`` input.
+no ComfyUI or ``store_residency`` code, takes no GPU lock, and performs no
+mutation. The endpoint supplies the ComfyUI-derived ``pinned_staging`` input.
 """
 from __future__ import annotations
 
@@ -136,6 +136,12 @@ class RankPrice:
         """Whether this rank's own answer stops the load."""
         return self.verdict == VERDICT_REFUSE
 
+    def spent_bytes(self) -> int | None:
+        """What this load leaves less for the request's next one; None where nothing tells."""
+        block = self.slab_measured if self.use_slab else self.measured
+        required = 0 if self.would_load == WOULD_LOAD_REUSE else (block or {}).get("required_bytes")
+        return required if isinstance(required, int) else int(self.checkpoint_bytes) or None
+
     def to_row(self) -> dict[str, Any]:
         """The wire row: JSON-native, descriptor as its public mapping."""
         descriptor = self.descriptor
@@ -243,8 +249,7 @@ def _charge(fit: Any, charged: int) -> Any:
     """
     if charged <= 0 or not fit.applies or fit.avail_bytes is None:
         return fit
-    left = fit.avail_bytes - charged
-    return replace(fit, avail_bytes=left, fits=fit.required_bytes <= left)
+    return replace(fit, avail_bytes=(left := fit.avail_bytes - charged), fits=fit.required_bytes <= left)
 
 
 def _resident_word(entry: Any) -> str | None:
@@ -314,15 +319,16 @@ def _managed(path: str, model_options: dict, pinned_staging: bool | None,
     fits = required <= avail
     if not fits:
         # The sentence says which residency this rank runs. A refusal owes the shortfall too.
-        common["reason"] += _shortfall(required, avail)
+        common["reason"] += _shortfall(required, avail, charged)
     return RankPrice(VERDICT_FITS if fits else VERDICT_REFUSE, priced=True, **common,
                      measured=preflight_wall_measured(size, avail, required, fits))
 
 
-def _shortfall(required: int, avail: int) -> str:
-    """What a wall-priced refusal adds to its rung's own sentence."""
-    return (f", and this load needs {capacity_fit.gib(required)} GiB against {capacity_fit.gib(avail)} GiB of "
-            f"available unified memory, {reported_shortfall_gib(required - avail)} GiB short")
+def _shortfall(required: int, avail: int, charged: int = 0) -> str:
+    """What a wall-priced refusal adds to its rung's own sentence. ``avail`` is what an earlier slot leaves."""
+    left = f" left beside the {capacity_fit.gib(charged)} GiB this request's other model takes" if charged else ""
+    return (f", and this load needs {capacity_fit.gib(required)} GiB against {capacity_fit.gib(max(avail, 0))} GiB of "
+            f"available unified memory{left}, {reported_shortfall_gib(required - avail)} GiB short")
 
 
 def _slab_rung(rung: str, reason: str, slab_fit: SlabFit, size: int,
@@ -460,14 +466,9 @@ def price(
     # Only a detected eager no-op may retain slab; unknown models stay stock.
     memo = None
     compile_active = bool(compile_dit())
-    if not family_override and ((auto and not authoritative_slab_retry)
-                                or (compile_active and bool(slab_weights))):
+    if not family_override and ((auto and not authoritative_slab_retry) or compile_active):
         memo = memoized_family(path)
     compile_blocks_slab = compile_policy.compile_dit_blocks_slab(memo, compile_active)
-    compile_block_reason = (
-        "compile_dit is on and this model is not known to be a family that compile leaves eager; "
-        "compiled fp8 GEMM templates reject slab-resident weights"
-    )
 
     if slab_weights is True and slab_capable_path and not compile_blocks_slab:
         return _slab_rung(RUNG_EXPLICIT, "slab_weights=on was requested",
@@ -506,8 +507,7 @@ def price(
     blocker = rescue_blocker(
         slab_capable_path=slab_capable_path, lora_low_rss=lora_low_rss,
         fsdp_launch=fsdp_launch, compile_dit=compile_blocks_slab,
-        explicit_stock=explicit_stock,
-        blocked_reason=blocked_reason or (compile_block_reason if compile_blocks_slab else ""),
+        explicit_stock=slab_weights is False, blocked_reason=blocked_reason,
         slab_fit=slab_fit, discrete=slab_posture.gpu_is_discrete(),
     )
     both = {"measured": fit.measured(), "checkpoint_bytes": size, "priced": True,

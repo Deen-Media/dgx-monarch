@@ -14,7 +14,9 @@ helper on its own rows in one call. Above 8,192 tokens stock runs the
 feed-forward in four pieces and, in every release through 0.49.3, the query and
 key in two, so an NVFP4 layer there takes one activation scale a piece. With the
 shared scale on, each rank runs those layers over stock's pieces of the whole
-stream.
+stream. From ComfyUI 0.50.0 each norm of a visual block is comfy-kitchen's fused
+call, whose kernel may follow its row count (on 0.2.45 on a GB10 it does not at
+this width), so the blocks run it at one GPU's (adapters/adaln_parity_blocks.py).
 For the 4096-dim video model, full-grid `h*w >= 14080` controls RoPE scaling, so
 USP leaves `_forward` stock: it computes the frequencies from the full grid
 before `forward_orig` shards them.
@@ -31,6 +33,7 @@ import torch
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import cfg_pad_rows, scale_rows
+from .adaln_parity_blocks import bind_blocks, bind_kandinsky5_norm_parity, with_norm_rows
 from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
@@ -77,17 +80,13 @@ def _trim_context_or_raise(context, rows=None):
     ``rows`` is the stamp (adapters/cfg_pad_rows.py); None means the call was
     not padded and keeps every row, zero rows included. Kandinsky5 has no mask
     input for its text blocks or cross-attention. cfg2 places cond and uncond
-    on separate ranks, so each local batch normally has one real length; any
-    residual mask requirement receives a typed refusal.
+    on separate ranks, so each local batch normally has one real length. A
+    ragged one is refused on every rank before this call
+    (cfg_scale_calls.split_call, cfg_step.step), and here as the backstop.
     """
     context, residual = cfg_pad_rows.trim(context, rows, "kandinsky5")
     if residual is not None:
-        raise UnsupportedModelError(
-            "kandinsky5: one model call batches conditionings with different real text "
-            "lengths; the model is maskless, so the residual pad cannot be masked off. "
-            "Equalize the prompt lengths or run this workflow on topology 'single' "
-            "(for a batch of one, single needs mode=local with gpus_per_host=1)."
-        )
+        cfg_pad_rows.refuse_two_lengths("kandinsky5")
     return context
 
 
@@ -99,6 +98,7 @@ class Kandinsky5Adapter(Adapter):
     # embeddings because this model has no attention-mask path.
     cfg_cond_padding = "pad"
     cfg_pad_restores_stock_call = True
+    cfg_pad_cuts_one_length = True
 
     @staticmethod
     def require_plain_network(base_model) -> None:
@@ -185,7 +185,8 @@ class Kandinsky5Adapter(Adapter):
             blocks_replace = patches_replace.get("dit", {})
             transformer_options["total_blocks"] = len(self.visual_transformer_blocks)
             transformer_options["block_type"] = "double"
-            # The zero rows an odd visual stream took to divide the shard get
+            with_norm_rows(transformer_options, visual=orig_len)
+            # The zero rows an odd visual stream took to split evenly get
             # zero RoPE, so each is a zero key: logit 0 still takes softmax
             # weight. Named on every topology, pure Ulysses drops them and ring
             # or hybrid refuses them (class K, ring_pad waiver). The same rows
@@ -223,6 +224,7 @@ class Kandinsky5Adapter(Adapter):
         for block in diffusion_model.visual_transformer_blocks:
             self.bind(block.self_attention, "forward", usp_self_attention)
             self.bind(block.feed_forward, "forward", usp_feed_forward)
+        bind_blocks(diffusion_model.visual_transformer_blocks, bind_kandinsky5_norm_parity, "kandinsky5")
         self.bind(diffusion_model, "forward_orig", usp_forward_orig)
         log.info("kandinsky5 USP injected: %d visual blocks, sp=%d",
                  len(diffusion_model.visual_transformer_blocks), ctx.topology_sp)

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 FOREGROUND_ONLY = ("--driver, --state-dir, --allow-management and --no-open apply only to dgxm studio itself; "
                    "give up its own --allow-management after the word up.")
-LOST_ANSWER = "The user manager stopped answering; check systemctl --user status dgxm-studio.service."
+LOST_ANSWER = "The user manager stopped answering; check Studio yourself: systemctl --user status dgxm-studio.service"
 ENABLE_FAILED = "systemctl --user enable dgxm-studio.service failed:"
 INSTALLED_FAILED = "dgxm-studio.service is installed but failed; starting Studio in this terminal."
 INSTALLED_INACTIVE = "dgxm-studio.service is installed but inactive; starting Studio in this terminal."
@@ -35,7 +35,7 @@ OTHER_ORIGIN = launch.OTHER_ORIGIN
 OPEN_HINT = "Run dgxm studio or dgxm studio open to open it in a browser."
 ROTATED = "Issued a new token. Tabs signed in with the old one must use the new link."
 REMOVED = "Stopped Studio and removed its unit. Studio's records stay in {state}; dgxm studio up starts it again."
-LEFT_DROPINS = "Left drop-ins dgxm did not write: {paths}."
+LEFT_DROPINS = "Left drop-ins dgxm did not write: {paths}"
 NO_CONFIG = ("Config: none found (looked at $DGXM_CLUSTER_TOML, ./cluster.toml and "
              "~/.config/dgx-monarch/cluster.toml); cluster actions stay unavailable.")
 DRIVER_FROM = {"--driver": "from --driver", "[studio] driver": "from [studio] driver",
@@ -402,10 +402,12 @@ def _install(args: argparse.Namespace, hold: contextlib.ExitStack) -> int:
     if status is None:
         _refuse(unit.NO_ANSWER, code=UNKNOWN)
     running = ownership == "ours" and unit_state.unit_active(status)
+    # The running unit holds the lock of its own directory; any other directory must be free.
+    own = running and os.path.realpath(_state_dir(installed)) == os.path.realpath(state)
+    if not own and unit_state.lock_probe(state) == "held":
+        _refuse(unit.LOCK_HELD)
     if running:
         hold.enter_context(operations_lock.quiesced(_state_dir(installed), status))
-    elif unit_state.lock_probe(state) == "held":
-        _refuse(unit.LOCK_HELD)
     if (not running or installed.get("port") != str(settings.port)) and unit_state.port_in_use(settings.port):
         _refuse(sign_in.PORT_IN_USE, f"See which program holds it: ss -ltnp 'sport = :{settings.port}'")
     digest = runtime_provenance.dgx_source_manifest_sha256(runtime.source / "dgx_monarch")

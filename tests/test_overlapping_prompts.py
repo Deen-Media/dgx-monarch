@@ -91,6 +91,26 @@ def test_a_second_run_of_an_id_still_in_flight_reads_no_mark_of_the_first(queue)
     assert driver_spend_marks.charged(FIRST, GUIDE) == 0
 
 
+def test_of_one_id_in_flight_twice_the_second_still_knows_once_the_first_has_ended(queue):
+    """A node's context names the id alone, so the second run's question was noted under the first run."""
+    first = queue.begin(FIRST, {"1": {}})
+    second = queue.begin(FIRST, {"1": {}, "2": {}})
+    assert _marked(FIRST) == 0
+    queue.end(first)
+    assert driver_spend_marks.void_reason(FIRST) == "another prompt ran beside this one"
+    queue.end(second)
+    queue.begin(FIRST)
+    assert driver_spend_marks.void_reason(FIRST) == "", "a third run, alone from its start"
+
+
+def test_of_one_id_in_flight_twice_a_node_gets_the_graph_that_holds_it(queue):
+    queue.begin(FIRST, {"1": {}, "2": {}})
+    queue.begin(FIRST, {"1": {}})
+    assert set(driver_spend_price.running_graph(FIRST, "2")) == {"1", "2"}
+    assert set(driver_spend_price.running_graph(FIRST, "1")) == {"1"}, "both hold it: the newest"
+    assert set(driver_spend_price.running_graph(FIRST, "9")) == {"1"}
+
+
 def test_a_prompt_that_starts_after_the_last_one_ended_keeps_its_marks(queue):
     """One prompt at a time: the second is queued while the first runs, and starts when it ends."""
     first = queue.begin(FIRST)

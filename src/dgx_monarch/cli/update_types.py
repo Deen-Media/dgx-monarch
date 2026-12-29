@@ -20,6 +20,8 @@ class OperationResult:
     certainty: Certainty
     # For a FAILED result that no check decided: a lowercase identifier the
     # update names in its result code (``update_transaction.FAILURE_CAUSES``).
+    # For an UNKNOWN activation: why no host was sent one (``update_end_state.NOT_SENT``).
+    # For a check or the driver commit: what changed beside the update (``update_end_state.CHANGED_MEANWHILE``).
     cause: str = ""
     # Counts the receipt step records beside the outcome, such as how many
     # hosts an activation switched; names are lowercase identifiers.
@@ -91,6 +93,7 @@ class ExactReadback:
     version: str = ""
     torchmonarch_pin: str = ""
     source_manifest: str = ""
+    cause: str = ""  # as for ``OperationResult``
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,6 @@ class UpdateOps(Protocol):
     def compensate(self, staged: StagedRelease) -> OperationResult: ...
     def start_target_workers(self, staged: StagedRelease) -> OperationResult: ...
     def start_prior_workers(self, staged: StagedRelease) -> OperationResult: ...
-    def start_workers_without_sync(self) -> OperationResult: ...
     def doctor(self) -> OperationResult: ...
     def cluster_smoke(self, staged: StagedRelease) -> OperationResult: ...
     def exact_readback(self, staged: StagedRelease) -> ExactReadback: ...

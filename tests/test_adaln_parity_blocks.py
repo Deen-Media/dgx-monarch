@@ -1,6 +1,8 @@
-"""Fused-norm parity for the Flux-family and Qwen Image 2.1 sharded blocks (issue #54).
+"""Fused-norm parity for the Flux-family, Hunyuan, Kandinsky 5 and Qwen Image 2.1 sharded
+blocks (issue #54).
 
-comfy-kitchen's fused AdaLN picks its CUDA kernel by a call's rows, and on
+comfy-kitchen's fused AdaLN picks its CUDA kernel by a call's rows (up to 0.2.41
+at 1024 rows, from 0.2.42 on a GB10 only below a width of 512), and on
 2026-11-07 uly2 at 512 square read one-step NRMS 0.006 to 0.062 against one
 GPU on Flux 1, Flux 2, Chroma and Qwen Image 2.1 for that reason, while 1024
 square read bit-identical. The bound blocks fill each norm call to stock's row
@@ -9,13 +11,17 @@ count for its stream and keep the window's rows (adapters/adaln_parity_blocks.py
 The stand-in blocks below read their norm through a module global, as comfy's
 ``DoubleStreamBlock``, ``SingleStreamBlock`` and ``QwenImage21TransformerBlock``
 do; the norm records each launch's rows and is row-local, so the filled call
-must return the window's own values. The real-Comfy checks spawn a child that
-imports the installed ComfyUI on the CPU and skip where none is named.
+must return the window's own values. Two of the real-ComfyUI checks import the
+installed ComfyUI into this process, on the CPU, and take it out again
+(``comfy_blocks``); the third imports it in two child processes, one a rank.
+They skip where no ComfyUI is importable.
 """
 from __future__ import annotations
 
 import ast
+import inspect
 import os
+import platform
 import sys
 import types
 from pathlib import Path
@@ -24,10 +30,15 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import adaln_parity_blocks as parity
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import ChromaAdapter, Flux2Adapter, FluxAdapter, LongCatAdapter
+from dgx_monarch.adapters.hunyuan import HunyuanAdapter
 from rank_exit_helpers import leave
+
+# Off aarch64 a CPU kernel may round a row apart in a call of another row count.
+_EXACT_ROWS = platform.machine() == "aarch64"
 
 LAUNCHES: list[int] = []
 
@@ -99,6 +110,30 @@ class _Qwen21BlockNewParameter(_Qwen21Block):
         return super().forward(x, mod, pe, attn_fn, prefix_len, transformer_options)
 
 
+def apply_scale_shift_norm(norm, x, scale, shift):
+    """Kandinsky 5's norm global, which names the norm module first."""
+    LAUNCHES.append(x.shape[1])
+    return x * (1 + scale) + shift + norm.offset
+
+
+class _Kandinsky5Block:
+    """comfy's TransformerDecoderBlock call pattern: three norms of the visual stream."""
+
+    def __init__(self) -> None:
+        self.self_attention_norm, self.cross_attention_norm = _Norm(1.0), _Norm(2.0)
+        self.feed_forward_norm = _Norm(3.0)
+
+    def forward(self, visual_embed, text_embed, time_embed, freqs, transformer_options=None):
+        for norm in (self.self_attention_norm, self.cross_attention_norm, self.feed_forward_norm):
+            visual_embed = visual_embed + apply_scale_shift_norm(norm, visual_embed, time_embed, time_embed)
+        return visual_embed
+
+
+class _Kandinsky5BlockNewParameter(_Kandinsky5Block):
+    def forward(self, visual_embed, text_embed, time_embed, freqs, transformer_options=None, extra=None):
+        return apply_scale_shift_norm(self.self_attention_norm, visual_embed, time_embed, time_embed)
+
+
 class _Unroutable:
     def forward(self, x, vec, pe, attn_mask=None, transformer_options=None):
         return x
@@ -140,6 +175,32 @@ def test_a_bound_single_block_launches_at_the_joint_rows_and_passes_through_with
     assert LAUNCHES == [4]
 
 
+def test_a_stream_without_rows_keeps_stocks_own_call():
+    """Hunyuan's text stream is empty where a render has no text conditioning."""
+    block = _Double()
+    parity.bind_flux_norm_parity(block)
+    _img, txt = block(torch.randn(1, 3, 4), torch.randn(1, 0, 4), torch.randn(1, 1, 4), None,
+                      transformer_options=parity.with_norm_rows({}, img=6, txt=0))
+    assert LAUNCHES == [6, 0, 6, 0] and txt.shape == (1, 0, 4)
+
+
+def test_a_bound_kandinsky5_block_launches_its_three_norms_at_the_whole_visual_stream():
+    block, plain = _Kandinsky5Block(), _Kandinsky5Block()
+    assert parity.bind_kandinsky5_norm_parity(block) is True
+    x, time = torch.randn(2, 4, 3), torch.randn(2, 1, 3)
+    options = parity.with_norm_rows({}, visual=7)
+    got = block.forward(x, None, time, freqs=None, transformer_options=options)
+    assert LAUNCHES == [7, 7, 7]
+    LAUNCHES.clear()
+    want = plain.forward(x, None, time, None)
+    # No count, as on a topology without sequence parallelism: the class forward.
+    assert torch.equal(block.forward(x, None, time, None, {}), want)
+    assert LAUNCHES == [4] * 6
+    assert torch.equal(got, want)
+    changed = _Kandinsky5BlockNewParameter()
+    assert parity.bind_kandinsky5_norm_parity(changed) is False and "forward" not in vars(changed)
+
+
 def test_options_passed_by_position_route_as_options_passed_by_name():
     """The bound forward takes the call as the class forward does: options in their
     positional slot reach the route, and nothing arrives twice."""
@@ -175,6 +236,7 @@ def test_a_block_whose_class_reads_no_norm_global_is_left_unbound_and_logged(cap
     block = _Unroutable()
     assert parity.bind_flux_norm_parity(block) is False
     assert parity.bind_qwen21_norm_parity(block) is False
+    assert parity.bind_kandinsky5_norm_parity(block) is False
     assert parity.bind_flux_norm_parity(types.SimpleNamespace()) is False
     # A Qwen Image 2.1 forward with other parameters stays unbound, not a TypeError later.
     changed = _Qwen21BlockNewParameter()
@@ -209,15 +271,36 @@ class _FluxShaped:
         self.double_blocks, self.single_blocks = blocks, singles
 
 
-@pytest.mark.parametrize("adapter_cls", [FluxAdapter, Flux2Adapter, LongCatAdapter, ChromaAdapter])
-def test_the_flux_family_binds_its_blocks_under_sequence_parallelism_only(adapter_cls):
-    sharded = _FluxShaped([_Double(), _Double()], [_Single(), _Unroutable()])
-    adapter_cls().inject_usp(sharded, InjectionContext(topology_sp=2, usp_attention=None))
-    bound = [("forward" in vars(block)) for block in (*sharded.double_blocks, *sharded.single_blocks)]
-    assert bound == [True, True, True, False]
-    # One GPU never reaches inject_usp, so its blocks keep the class forward.
-    single = _FluxShaped([_Double()], [_Single()])
-    assert not any("forward" in vars(block) for block in (*single.double_blocks, *single.single_blocks))
+def _load_hook(monkeypatch, adapter, diffusion_model, ulysses: int) -> None:
+    """The Worker's load hook, which hands a model to ``inject_usp`` under sequence parallelism."""
+    from dgx_monarch.actor import held_rows_price, partial_load_guard, store_fsdp
+    from dgx_monarch.actor import worker as worker_mod
+    from dgx_monarch.adapters import attention_capability, quant_activation_scale, sol_attention
+
+    monkeypatch.setattr("dgx_monarch.adapters.adapter_for", lambda *_: adapter)
+    for module, name in ((store_fsdp, "validate_injection"), (partial_load_guard, "install"),
+                         (held_rows_price, "install"), (sol_attention, "bind_sol_scope"),
+                         (attention_capability, "assert_kernel_capability"),
+                         (worker_mod, "assert_ulysses_adapter_heads"), (worker_mod, "_maybe_compile_dit"),
+                         (quant_activation_scale, "install")):
+        monkeypatch.setattr(module, name, lambda *_args, **_kwargs: None)
+    worker = types.SimpleNamespace(
+        topology={"cfg": 1, "ulysses": ulysses, "ring": 1, "dp": 1, "fsdp": False}, world=ulysses,
+        _attn=types.SimpleNamespace(bind_capability=lambda *_: None, effective_kernel="TORCH_FLASH"),
+        store=types.SimpleNamespace(family_override=None))
+    patcher = types.SimpleNamespace(
+        model=types.SimpleNamespace(diffusion_model=diffusion_model), model_options={})
+    worker_mod.GPUWorker._inject_for_topology(worker, patcher, "bf16", [], None)
+
+
+@pytest.mark.parametrize("ulysses", [1, 2])
+@pytest.mark.parametrize("adapter_cls", [FluxAdapter, Flux2Adapter, LongCatAdapter, ChromaAdapter,
+                                         HunyuanAdapter])
+def test_the_flux_family_binds_its_blocks_under_sequence_parallelism_only(monkeypatch, adapter_cls, ulysses):
+    model = _FluxShaped([_Double(), _Double()], [_Single(), _Unroutable()])
+    _load_hook(monkeypatch, adapter_cls(), model, ulysses)
+    bound = [("forward" in vars(block)) for block in (*model.double_blocks, *model.single_blocks)]
+    assert bound == ([True, True, True, False] if ulysses > 1 else [False] * 4)
 
 
 class _Qwen21Shaped:
@@ -225,14 +308,13 @@ class _Qwen21Shaped:
         self.transformer_blocks = blocks
 
 
-def test_qwen21_binds_its_transformer_blocks_under_sequence_parallelism_only():
+@pytest.mark.parametrize("ulysses", [1, 2])
+def test_qwen21_binds_its_transformer_blocks_under_sequence_parallelism_only(monkeypatch, ulysses):
     from dgx_monarch.adapters.qwen_image21 import QwenImage21Adapter
 
-    sharded = _Qwen21Shaped([_Qwen21Block(), _Qwen21Block()])
-    QwenImage21Adapter().inject_usp(sharded, InjectionContext(topology_sp=2, usp_attention=None))
-    assert all("forward" in vars(block) for block in sharded.transformer_blocks)
-    single = _Qwen21Shaped([_Qwen21Block()])
-    assert "forward" not in vars(single.transformer_blocks[0])
+    model = _Qwen21Shaped([_Qwen21Block(), _Qwen21Block()])
+    _load_hook(monkeypatch, QwenImage21Adapter(), model, ulysses)
+    assert ["forward" in vars(block) for block in model.transformer_blocks] == [ulysses > 1] * 2
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -264,8 +346,9 @@ def comfy_blocks():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            flux_layers = pytest.importorskip("comfy.ldm.flux.layers")
-            qwen21 = pytest.importorskip("comfy.ldm.qwen_image21.model")
+            flux_layers = stock_module("comfy.ldm.flux.layers")
+            qwen21 = stock_module("comfy.ldm.qwen_image21.model")
+            stock_module("comfy.ldm.kandinsky5.model")
         finally:
             sys.argv = original_argv
         yield ops, flux_layers, qwen21
@@ -285,6 +368,9 @@ def test_the_installed_comfy_blocks_still_read_the_norm_globals(comfy_blocks):
     assert loads_global(flux_layers.DoubleStreamBlock.forward, parity.NORM_GLOBAL)
     assert loads_global(flux_layers.SingleStreamBlock.forward, parity.NORM_GLOBAL)
     assert loads_global(qwen21.QwenImage21TransformerBlock.forward, parity.QWEN21_NORM_GLOBAL)
+    kandinsky5 = sys.modules["comfy.ldm.kandinsky5.model"].TransformerDecoderBlock.forward
+    assert loads_global(kandinsky5, parity.KANDINSKY5_NORM_GLOBAL)
+    assert tuple(inspect.signature(kandinsky5).parameters) == parity._KANDINSKY5_FORWARD_PARAMETERS
     # The norm modules the plan keys on are the ones the stock blocks build,
     # so every call a bound block makes finds its stream's count.
     operations = ops.disable_weight_init
@@ -299,7 +385,7 @@ def test_a_bound_real_flux_block_launches_at_stock_rows_and_keeps_its_output(com
     """comfy's own DoubleStreamBlock and SingleStreamBlock, bound: stock's code
     runs with its real ``modulated_norm`` sent through ``at_stock_rows``, the
     CPU ``ck.adaln`` takes the filled call, and the window's output is the
-    unbound block's to the bit."""
+    unbound block's, to the bit on aarch64 and to 1e-6 elsewhere."""
     import comfy.quant_ops
 
     ops, flux_layers, _qwen21 = comfy_blocks
@@ -337,7 +423,8 @@ def test_a_bound_real_flux_block_launches_at_stock_rows_and_keeps_its_output(com
     got = run(parity.with_norm_rows({}, img=6, txt=5), parity.with_norm_rows({}, joint=11))
     assert launches == [6, 5, 6, 5, 11]
     for value, reference in zip(got, want, strict=True):
-        assert torch.equal(value, reference) or torch.allclose(value, reference, rtol=0, atol=1e-6)
+        assert torch.equal(value, reference) or (
+            not _EXACT_ROWS and torch.allclose(value, reference, rtol=0, atol=1e-6))
 
 
 def _named_comfy_dir() -> Path | None:

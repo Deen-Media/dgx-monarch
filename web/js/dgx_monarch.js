@@ -22,6 +22,9 @@ app.registerExtension({
             }
         });
 
+        // ComfyUI's toast manager gives a notice an id only through these, and
+        // dismiss(id) is its one way to take a single notice down again.
+        const shows = { error: "error", info: "info", success: "success", warn: "warning" };
         let openNotice = null;
         api.addEventListener("dgx-monarch.notice", (event) => {
             const detail = event.detail || {};
@@ -32,30 +35,21 @@ app.registerExtension({
             // does not stack toasts on the canvas.
             if (!message || detail.toast === false) return;
             const toast = app.extensionManager?.toast;
-            if (!toast || typeof toast.add !== "function") {
+            const show = shows[detail.severity] || "info";
+            if (typeof toast?.[show] !== "function") {
                 console.info("[dgx-monarch]", message);
                 return;
             }
             // A sticky notice (the identity gate runs for minutes) stays on
             // screen until the next shown notice replaces it.
-            if (openNotice && typeof toast.remove === "function") {
-                toast.remove(openNotice);
-            }
-            openNotice = null;
+            if (openNotice !== null) toast.dismiss(openNotice);
             // Not every notice is about the first render (queue-time graph
             // advice sends its own title); a payload with no summary, from an
             // older driver, gets the first-render title.
-            const item = {
-                severity: detail.severity || "info",
-                summary: detail.summary || "DGX Monarch: first render",
-                detail: message,
-            };
-            if (detail.sticky === true) {
-                openNotice = item;
-            } else {
-                item.life = 15000;
-            }
-            toast.add(item);
+            const sticky = detail.sticky === true;
+            const id = toast[show](detail.summary || "DGX Monarch: first render",
+                { description: message, duration: sticky ? undefined : 15000 });
+            openNotice = sticky ? id : null;
         });
     },
 });

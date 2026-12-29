@@ -21,6 +21,7 @@ from dgx_monarch.actor.slab_certificate import SlabCertificateError
 from dgx_monarch.gate_audit_vocab import waiver_key
 from dgx_monarch.nodes import consent_quarantine as quarantine
 from dgx_monarch.nodes import consent_rescue, loaders, render_session, residency_record
+from dgx_monarch.refusal import parse_refusal_tag
 
 _HOSTS = ("192.0.2.1", "198.51.100.2")
 
@@ -127,8 +128,9 @@ def _unloaded():
 @pytest.mark.parametrize("case,ranks", [
     ("empty", []), ("partial", [0]), ("duplicate", [0, 0]),
     ("missing_certificate", [0, 1]), ("stock", [1, 0]), ("slab", [1, 0]),
-    ("ordinary", [0, 1]), ("unmeasured_slab", [1, 0]),
-], ids=["empty", "partial", "duplicate", "missing", "stock", "slab", "ordinary", "unmeasured_slab"])
+    ("ordinary", [0, 1]), ("unmeasured_slab", [1, 0]), ("two_copies", [0, 1]), ("another_file", [0, 1]),
+], ids=["empty", "partial", "duplicate", "missing", "stock", "slab", "ordinary", "unmeasured_slab",
+        "two_copies", "another_file"])
 def test_credit_waits_for_required_evidence(_rig, monkeypatch, loader_type, slot, endpoint, case, ranks):
     # A synthetic non-header name takes the no-estimate path. No checkpoint exists.
     name = "synthetic.ckpt"
@@ -165,6 +167,8 @@ def test_credit_waits_for_required_evidence(_rig, monkeypatch, loader_type, slot
         wire = {"algorithm": "memcmp-tensor-sampled-v1", "digest": "d" * 64, "complete": True,
                 "tensors_verified": 2, "tensors_total": 2, "bytes_verified": 8, "checkpoint_bytes": 8,
                 "artifact_signature": "a" * 24, "file_identity": f"1:{rank + 2}:8:4:5"}
+        if case == "another_file" or (case == "two_copies" and rank == 1):
+            wire["artifact_signature"] = "b" * 24  # whole and verified, of a file with other bytes
         stock = case in ("stock", "ordinary")
         cert = None if stock or (case == "missing_certificate" and rank == 1) else wire
         return Reply(rank=rank, host=_HOSTS[rank], gpu_evicted=[], **{slot: {
@@ -206,8 +210,14 @@ def test_credit_waits_for_required_evidence(_rig, monkeypatch, loader_type, slot
         (model,) = loader_type().load(mesh, name)
         assert (model.slot, model.unet_name) == (slot, name)
     else:
-        with pytest.raises(SlabCertificateError):
+        with pytest.raises(SlabCertificateError) as refused:
             loader_type().load(mesh, name)
+        text = str(refused.value)
+        assert parse_refusal_tag(text).refusal_class.value == "P" and "See docs/TROUBLESHOOTING.md #54" in text
+        says = {"two_copies": "copy the right file over the other one",
+                "another_file": "read another file than the consent names"}.get(case, "no byte-verify certificate")
+        assert says in text
+        assert ("dgxm restart" in text) is (case not in ("two_copies", "another_file"))  # it would change nothing
     assert calls == ([endpoint] if succeeds else [endpoint, "unload"])
     assert len(in_flight) == 1 and not in_flight[0]()
     assert price() == ((True, 0) if succeeds else (False, 8))

@@ -367,8 +367,8 @@ CITATION_LABEL = re.compile(r"`[^`]+\.py:(?P<start>\d+)-(?P<end>\d+)`")
 SECURITY = REPO / "SECURITY.md"
 
 # The claim is "dgx-monarch never passes anything but trust_all_connections".
-# These are the only two places in the tree that pass `ca` at all, so the claim
-# is exactly as true as these two spans are.
+# These are the two places in the package that pass `ca` at all, and
+# test_no_other_call_passes_certificate_material looks for a third.
 REQUIRED_ANCHORS: tuple[tuple[str, str], ...] = (
     ("src/dgx_monarch/mesh_runtime.py", "attach_once"),
     ("src/dgx_monarch/cli/worker_loop.py", "main"),
@@ -455,10 +455,32 @@ def test_the_attach_path_still_passes_only_trust_all_connections():
         )
 
 
+def test_no_other_call_passes_certificate_material():
+    """The package passes ``ca`` at the two cited places only, and no program beside it passes another value."""
+    places: dict[str, set[str]] = {}
+    for root in ("src", "benchmark", "scripts", "tools"):
+        for path in sorted((REPO / root).rglob("*.py")):
+            passed = {keyword.value.value if isinstance(keyword.value, ast.Constant) else ast.unparse(keyword.value)
+                      for call in ast.walk(ast.parse(path.read_text())) if isinstance(call, ast.Call)
+                      for keyword in call.keywords if keyword.arg == "ca"}
+            if passed:
+                places[path.relative_to(REPO).as_posix()] = passed
+    assert {relative for relative in places if relative.startswith("src/")} == {
+        relative for relative, _name in REQUIRED_ANCHORS}
+    assert all(passed == {"trust_all_connections"} for passed in places.values()), places
+
+
 # Part 3: every quoted timeout is formatted from its live constant
 
 TROUBLESHOOTING = REPO / "docs" / "TROUBLESHOOTING.md"
 DESIGN = REPO / "docs" / "DESIGN.md"
+
+def _shipped_attach_wait() -> int:
+    """The wait under the budget the pack ships, whatever budget the shell of this run exports."""
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv(mesh_runtime.ATTACH_CONFIG_TIMEOUT_ENV, dgx_monarch.ATTACH_CONFIG_TIMEOUT)
+        return mesh_runtime._attach_init_wait()
+
 
 # (doc, quoted sentence fragment, live value, formatter). Change a constant and
 # the doc assertion fails, so no doc keeps quoting a number the code no longer
@@ -467,7 +489,7 @@ QUOTED_TIMEOUTS: tuple[tuple[Path, str, object, str], ...] = (
     (TROUBLESHOOTING, "attach timeout to {} before the first monarch import",
      dgx_monarch.ATTACH_CONFIG_TIMEOUT, "{}"),
     (TROUBLESHOOTING, "waits {}s for the attach to initialize",
-     mesh_runtime.ATTACH_INIT_WAIT_S, "{}"),
+     _shipped_attach_wait(), "{}"),
     (TROUBLESHOOTING, "after {} seconds rather than parking every waiter",
      mesh_runtime._DEFAULT_MESH_CREATION_TIMEOUT_S, "{:g}"),
     (TROUBLESHOOTING, "finite positive value up to {} seconds",
@@ -555,8 +577,10 @@ def test_active_rdma_docs_pin_the_token_ack_and_manual_recycle_contract():
         assert "incomplete" in section and "ambiguous drop" in section
     assert "configured world-size responses" in sections[0]
     assert "configured worker count" in sections[1]
-    assert all("Production does not recycle automatically" in section
-               for section in sections)
+    # The pack recycles by itself after an abandoned lease (nodes/abandoned_heal.py); both guides say so.
+    assert all("Production does not recycle automatically" not in section
+               and "abandoned lease" in section and "resets the attached mesh" in section
+               for section in (" ".join(text.split()) for text in sections))
     assert "client/operator" in sections[0]
     assert "client-owned ProcMesh" in sections[1]
 

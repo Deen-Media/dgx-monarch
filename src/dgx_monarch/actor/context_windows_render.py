@@ -49,7 +49,7 @@ def spec_of(request: dict) -> ContextWindowsWire | None:
 
 
 def stock_node() -> Any:
-    """ComfyUI's MiniMax H3 context-window node, or None on ComfyUI 0.43 and older."""
+    """ComfyUI's MiniMax H3 context-window node, or None where this ComfyUI has none."""
     try:
         from comfy_extras.nodes_context_windows import MiniMaxH3ContextWindowsNode
     except ImportError:

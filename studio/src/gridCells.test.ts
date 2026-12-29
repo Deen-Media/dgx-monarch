@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ApiError, StudioClient } from './api.ts';
+import { secondSide } from './artifactDraft.ts';
+import type { Artifact } from './contracts.ts';
 import { readExactJSON, showExactJSON, writeExactJSON } from './exactJson.ts';
 import { dispatchAbsent, GridPassivePoll } from './gridPassivePoll.ts';
 import { GridReviewGuard } from './gridReview.ts';
@@ -44,6 +46,46 @@ test('a grid summary is read with every digit of each cell seed, and shown that 
   assert.match(source, /<pre>\{showExactJSON\(cell\)\}<\/pre>/);
 });
 
+test('the digest in the line of a grid preview wraps on a narrow page', () => {
+  assert.match(
+    source,
+    /<div class="surface">\s+<h2>[^]*?<p>\s+Preview \{preview\.id\} · digest \{/,
+  );
+  // The rule of the whole page: a word wider than its line breaks, also in a list, a card or a refusal.
+  const base = readFileSync(new URL('./styles/base.css', import.meta.url), 'utf8');
+  assert.match(base, /\nbody \{[^}]*\n  overflow-wrap: break-word;\n\}/);
+});
+
+test('a box that carries a name may be narrower than the name', () => {
+  const css = ['pages', 'dialogs']
+    .map((name) => readFileSync(new URL(`./styles/${name}.css`, import.meta.url), 'utf8'))
+    .join('\n');
+  for (const box of [
+    '.operation-grid > *', // a saved record
+    '.surface fieldset', // what an operation says of a typed value
+    '.workflow-actions > span', // the file name of a cell's output
+    '.command-row > span:first-child', // a packaged workflow in the command palette
+  ]) {
+    const at = css.indexOf(`\n${box}`);
+    assert.ok(at >= 0, box);
+    assert.match(css.slice(at, css.indexOf('}', at)), /\{\s+min-width: 0;\s+$/, box);
+  }
+  // The name of the workflow stands beside the heading of Grids, whole when it is short.
+  assert.match(source, /<span class="tag">\{draft\.workflowName \|\| 'No workflow'\}<\/span>/);
+  assert.match(
+    css,
+    /\.page-section > \.section-heading > \.tag \{\s+display: inline-block;\s+max-width: 45%;\s+white-space: normal;\s+\}/,
+  );
+});
+
+test('the grid viewer shows an output chosen for both sides once', () => {
+  const [a, b] = ['a', 'b'].map((id) => ({ id }) as Artifact);
+  assert.equal(secondSide(a, b), b);
+  assert.equal(secondSide(b, b), null);
+  assert.equal(secondSide(b, null), null);
+  assert.match(source, /<Viewer\s+artifact=\{output\}\s+compare=\{secondSide\(output, compare\)\}/);
+});
+
 // --- The shipped handlers ---------------------------------------------------------------------
 
 const handlers = await componentFunctions('./views/Grids.svelte', [
@@ -81,7 +123,7 @@ function grids(client: unknown, change: Record<string, unknown> = {}, storage?: 
     const exportText = (text, name) => downloads.push([name, text]);
     ${handlers}
     return { prepare, dispatch, retry, exportGrid, downloads,
-      state: () => ({ error, busy, dispatchPending, retryPending, preview }) };`,
+      state: () => ({ error, busy, dispatchPending, retryPending, preview, grid }) };`,
   )(
     client,
     gridState,
@@ -206,6 +248,27 @@ test('a grid id is encoded in the retry and export paths', async () => {
   ]);
 });
 
+test('a retry without an answer holds the submit of another grid and keeps its own', async () => {
+  const paths: string[] = [];
+  const view = grids({
+    request: async (path: string) => {
+      paths.push(path);
+      if (paths.length === 1) throw new Error('no answer');
+      return { id: path.startsWith('/grids?') ? 'another-grid' : 'grid/1?x', cells: [] };
+    },
+  });
+  await view.retry();
+  assert.equal(view.state().retryPending, true);
+  await view.dispatch();
+  assert.equal(paths.length, 1, 'the reviewed grid is not sent');
+  await view.retry();
+  assert.deepEqual(paths, Array(2).fill('/grids/grid%2F1%3Fx/retry?summary=true'));
+  assert.deepEqual([view.state().retryPending, view.state().grid.id], [false, 'grid/1?x']);
+  await view.dispatch();
+  assert.equal(view.state().grid.id, 'another-grid');
+  assert.match(source, /busy \|\| retryPending \|\| !confirmed[^}]*\}\n\s+onclick=\{dispatch\}/);
+});
+
 test('a refused dispatch or retry still says why when the session store cannot be written', async () => {
   // The store takes the first write (the pending mark) and refuses the one after the refusal.
   const full = () => {
@@ -295,7 +358,8 @@ test('Validate every cell says why a base seed or a missing seed input stops it'
   );
 });
 
-test('a cleared, partial or unsafe base seed never replaces the stored seed', async () => {
+test('a base seed box without a number keeps the stored seed', async () => {
+  // Which text counts as a number is numberField's to decide; gridSeedBox.test.ts types into the box.
   const code = await componentFunctions('./components/GridDefinition.svelte', ['commitSeed']);
   const box = new Function(`'use strict'; let baseSeed = 7; ${code}
     return { commitSeed, seed: () => baseSeed };`)();

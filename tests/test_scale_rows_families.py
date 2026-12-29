@@ -26,6 +26,7 @@ import torch
 
 import test_minimax_h3_image_comfy as hi
 import test_p_h3_image_comfy_exactness as ph
+from comfy_version_helpers import FLUX_PIECES_RELEASE, H3_IMAGE_RELEASE, H3_MLP_PIECES_RELEASE, skip_or_fail
 from pad_rows_comfy_helpers import (
     ScaleRecorder,
     assert_scales_match,
@@ -325,7 +326,7 @@ def test_minimax_h3_image(monkeypatch, case, limit=None):
     with real_comfy("scale-h3i", "comfy.ldm.minimax.model", "comfy.ldm.minimax.vae",
                     "comfy.model_base") as (ops, h3, vae, model_base):
         if not hasattr(h3, "MiniMaxH3ImageModel"):
-            pytest.skip("this ComfyUI predates MiniMax-H3-Image")
+            skip_or_fail(h3, "comfy.ldm.minimax.model.MiniMaxH3ImageModel", H3_IMAGE_RELEASE)
         comfy = SimpleNamespace(h3=h3, model_base=model_base, ops=ops, vae=vae)
         _halve_the_mlp_above(monkeypatch, h3, limit)
         lat, text, run = hi._case(case, 0.5)
@@ -368,7 +369,7 @@ def _halve_the_mlp_above(monkeypatch, h3, limit) -> None:
     if limit is None:
         return
     if not hasattr(h3, "MLP_CHUNK_TOKENS"):
-        pytest.skip("this ComfyUI runs the MLP of a MiniMax H3 block in one call")
+        skip_or_fail(h3, "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS", H3_MLP_PIECES_RELEASE)
     monkeypatch.setattr(h3, "MLP_CHUNK_TOKENS", limit)
 
 
@@ -523,7 +524,7 @@ def _cut_flux_rows_above(monkeypatch, layers, limit) -> None:
     if limit is None:
         return
     if not hasattr(layers, "CHUNK_TOKENS"):
-        pytest.skip("this ComfyUI runs every layer of a FLUX block in one call")
+        skip_or_fail(layers, "comfy.ldm.flux.layers.CHUNK_TOKENS", FLUX_PIECES_RELEASE)
     monkeypatch.setattr(layers, "CHUNK_TOKENS", limit)
 
 
@@ -556,11 +557,16 @@ def test_chroma(monkeypatch, hw, text_rows):
             return m._forward(x, t, context, guidance, None, {})
 
         recorder, expected = _whole(monkeypatch, cc._tiny_chroma((ops, chroma_model)), call)
+        with torch.no_grad():
+            stock = call(cc._tiny_chroma((ops, chroma_model)))
         nan_pads(monkeypatch)
         recorder.on_inject(monkeypatch, ChromaAdapter)
-        _generic_ranks(monkeypatch, ChromaAdapter(), cc._tiny_chroma((ops, chroma_model)),
-                       flux_math.optimized_attention, call, patch=_flux_patches())
+        outputs = _generic_ranks(monkeypatch, ChromaAdapter(), cc._tiny_chroma((ops, chroma_model)),
+                                 flux_math.optimized_attention, call, patch=_flux_patches())
         assert_scales_match(expected, recorder.take(), WORLD)
+        assert stock.abs().max() > 1e-3
+        for output in outputs:
+            assert same(output, stock)
 
 
 # Qwen-Image: separate text and image streams in its dual-stream blocks; odd
@@ -595,13 +601,18 @@ def test_qwen_image(monkeypatch, hw, text_rows):
             return m._forward(x, t, context, transformer_options={})
 
         recorder, expected = _whole(monkeypatch, build(), call)
+        with torch.no_grad():
+            stock = call(build())
         nan_pads(monkeypatch)
         recorder.on_inject(monkeypatch, QwenImageAdapter)
-        _generic_ranks(monkeypatch, QwenImageAdapter(), build(), _sdpa_kernel,
-                       call, patch=((qwen_image, "sp_rank", fpe._rank),
-                                    (chroma_text, "sp_rank", fpe._rank),
-                                    (chroma_text, "sp_world", lambda: WORLD)))
+        outputs = _generic_ranks(monkeypatch, QwenImageAdapter(), build(), _sdpa_kernel,
+                                 call, patch=((qwen_image, "sp_rank", fpe._rank),
+                                              (chroma_text, "sp_rank", fpe._rank),
+                                              (chroma_text, "sp_world", lambda: WORLD)))
         assert_scales_match(expected, recorder.take(), WORLD)
+        assert stock.abs().max() > 1e-3
+        for output in outputs:
+            assert same(output, stock)
 
 
 # LTX 2.3 (LTXAV): the video and the audio stream each pad at their own tail,

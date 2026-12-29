@@ -10,7 +10,7 @@ prefetch queue recording its module list. What the stand-in checks is what
 the real-model file (tests/test_moss_image_comfy_exactness.py) cannot see
 without ComfyUI: the guard order before any tensor work, the options the text
 embedder and each block get, the pad rows each attention call names, and the
-quantization gate. The registry rows (adapters/__init__.py) are the lead's.
+quantization gate.
 """
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def test_declarations_match_the_spec():
     assert adapter.sp_validated_quants == frozenset({"bf16", "int8"})
     assert adapter.sp_honours_block_replace is True
     reason = adapter.sp_quant_refusal_reason
-    for phrase in ("divisibility pad rows", "NVFP4", "adapters/mage_nvfp4_scale.py",
+    for phrase in ("divisibility pad rows", "NVFP4", "adapters/scale_rows.py",
                    "fp8 weight_dtype cast", "a format this release does not know reads as fp8",
                    "grouped INT8 formats (w4a8) and ConvRot W4A4 (w4a4) have no MOSS-Image file",
                    "INT8 ConvRot, which takes no statistic across rows",

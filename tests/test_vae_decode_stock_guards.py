@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import sys
+import time
 import types
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from dgx_monarch import vae_decode_tiled as tiled
 from dgx_monarch.vae_decode_code import NoCensus, unwrapped
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family, classify
 from dgx_monarch.vae_decode_placement import reviewed_placement_consumer
+from dgx_monarch.vae_decode_schedule import UnitBoard
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_file as vae_file
@@ -24,6 +26,20 @@ from test_vae_decode_split_comfy import comfy as comfy
 from vae_attention_helpers import own_digest
 from vae_decode_witness import stand_ins as stand_ins
 from vae_decode_witness import tiles_counted
+
+
+def _hold_for_the_rank(monkeypatch, claimed, limit_s=20.0):
+    """The driver asks for its second unit only when ``claimed()``: the simulated rank then has one,
+    however slowly its thread runs. A decode that stays on the driver asks for no unit and never waits."""
+    take = UnitBoard.take
+
+    def held(board, unit, **kwargs):
+        until = time.monotonic() + limit_s
+        while unit == 1 and not claimed() and time.monotonic() < until:
+            time.sleep(0.002)
+        return take(board, unit, **kwargs)
+
+    monkeypatch.setattr(UnitBoard, "take", held)
 
 
 def _handle():
@@ -168,10 +184,9 @@ def test_omitted_device_and_model_dtype_reads_are_rejected_by_census():
             return x
 
     # Non-parameter or non-dtype *_comfy_model_dtype is rejected rather than silently skipped.
-    with pytest.raises(NoCensus):
-        vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain("ghost_comfy_model_dtype", torch.float16)))
-    with pytest.raises(NoCensus):
-        vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain("weight_comfy_model_dtype", "fp16")))
+    for name, value in (("ghost_comfy_model_dtype", torch.float16), ("weight_comfy_model_dtype", "fp16")):
+        with pytest.raises(NoCensus, match="unsupported model dtype setting"):
+            vae_decode_census.census(SimpleNamespace(first_stage_model=_Plain(name, value)))
 
 
 _TINY_H3_DECODER = """
@@ -221,7 +236,6 @@ def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_
         comfy, monkeypatch):
     """Real MiniMaxH3VideoVAE + comfy.sd.VAE splits with real review_driver (no mock) and rejects foreign shadow."""
     import contextlib
-    import time
 
     from dgx_monarch import mesh_session, mesh_setup, vae_decode_env
 
@@ -234,16 +248,10 @@ def test_real_h3_splits_through_own_shadow_under_real_review_driver_and_rejects_
     with torch.inference_mode():
         expected = worker_fsm.decode(z)
 
-    delayed = [True]
-
-    def pause_first():
-        if delayed[0]:
-            delayed[0] = False
-            time.sleep(0.08)
-
     monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
-    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    _hold_for_the_rank(monkeypatch, lambda: simulated.seen)
     source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
               "dtype": "torch.float32", "weight_fingerprint": "w"}
     monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
@@ -706,7 +714,6 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
         comfy, vae_file, vae_folder, monkeypatch, mutation):
     """Real review_driver (no mock) revalidates live census, env, and route identity before dispatch."""
     import contextlib
-    import time
 
     import comfy.ldm.wan.vae as wan_vae_mod
 
@@ -732,14 +739,8 @@ def test_pre_dispatch_revalidation_catches_late_wan_mutations_with_real_review_d
     vae_decode_route.install()
     monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
-    delayed = [True]
-
-    def pause_first():
-        if delayed[0]:
-            delayed[0] = False
-            time.sleep(0.08)
-
-    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    _hold_for_the_rank(monkeypatch, lambda: simulated.seen)
 
     initial_census = vae_decode_census.census(driver_vae)
     initial_env = vae_decode_env.describe(driver_vae)
@@ -830,7 +831,6 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
         comfy, monkeypatch, mutation):
     """Real review_driver catches late H3 hooks, metadata-preserving body swaps, and missing methods."""
     import contextlib
-    import time
 
     import comfy.ldm.minimax.vae as h3_mod
 
@@ -850,14 +850,8 @@ def test_pre_dispatch_revalidation_catches_late_h3_hook_with_real_review_driver(
 
     monkeypatch.setattr(mesh_session, "mutation_render_session", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(mesh_setup, "current_setup_token", lambda _h: "tok")
-    delayed = [True]
-
-    def pause_first():
-        if delayed[0]:
-            delayed[0] = False
-            time.sleep(0.08)
-
-    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    _hold_for_the_rank(monkeypatch, lambda: simulated.seen)
     source = {"folder": "vae", "name": "h3.safetensors", "signature": "s", "metadata": None,
               "dtype": "torch.float32", "weight_fingerprint": "w"}
     monkeypatch.setattr(vae_decode_remote, "weighed_source", lambda _vae: dict(source))
@@ -968,7 +962,6 @@ def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_r
         comfy, monkeypatch):
     """Pre-baseline matching H3 replacements (stateful or stateless) refuse on both peers, and census rejects stateful decoder helpers."""
     import contextlib
-    import time
 
     import comfy.ldm.minimax.vae as h3_mod
     import comfy.ldm.wan.vae as wan_mod
@@ -1091,14 +1084,8 @@ def test_pre_baseline_matching_h3_replacement_and_stateful_helpers_refuse_with_r
 
     # 3. Unchanged stock H3 positive control still splits cleanly under real review_driver & review_worker.
     vae_decode_stock.review_worker(None, worker_vae, SimpleNamespace(kind=H3_CHUNK))
-    delayed = [True]
-
-    def pause_first():
-        if delayed[0]:
-            delayed[0] = False
-            time.sleep(0.08)
-
-    monkeypatch.setattr(vae_decode_route, "_interrupt", pause_first)
+    monkeypatch.setattr(vae_decode_route, "_interrupt", lambda: None)
+    _hold_for_the_rank(monkeypatch, lambda: sim_clean.seen)
     sent_clean: list[int] = []
     sim_clean = _Ranks(lambda window: (sent_clean.append(1), worker_fsm._adaptive_decode(window))[1], delay_s=0.0)
     monkeypatch.setattr(vae_decode_remote, "sender", sim_clean.sender)
@@ -1383,9 +1370,13 @@ def test_cross_package_external_captures_objects_class_state_and_module_setattr_
     )
     monkeypatch.setitem(sys.modules, "ext_capture_override", ext_cap)
     try:
-        for attr in ("fwd_pop", "fwd_fn", "fwd_partial", "fwd_empty"):
+        # Every function from outside is refused in the end; the reason shows which check met it first.
+        for attr, reason in (("fwd_pop", "a bound builtin method cannot be compared, in ext_"),
+                             ("fwd_fn", "may rebind a global, in ext_"),
+                             ("fwd_partial", "a partial decoder callback passes on mutable state"),
+                             ("fwd_empty", "has an empty closure cell")):
             child_cls.forward = getattr(ext_cap, attr)
-            with pytest.raises(NoCensus):
+            with pytest.raises(NoCensus, match=reason):
                 vae_decode_census.census(wan_driver)
     finally:
         child_cls.forward = orig_forward
@@ -1422,9 +1413,11 @@ def test_cross_package_external_captures_objects_class_state_and_module_setattr_
     )
     monkeypatch.setitem(sys.modules, "ext_object_override", ext_obj)
     try:
-        for attr in ("fwd_counter_obj", "fwd_spoof_meta", "fwd_spoof_plain"):
+        for attr, reason in (("fwd_counter_obj", r"value of type ext_object_override\.CounterObj cannot be verified"),
+                             ("fwd_spoof_meta", "uses a custom metaclass"),
+                             ("fwd_spoof_plain", r"inherits from an unverified class torch\.SpoofedTorchPlain")):
             child_cls.forward = getattr(ext_obj, attr)
-            with pytest.raises(NoCensus):
+            with pytest.raises(NoCensus, match=reason):
                 vae_decode_census.census(wan_driver)
     finally:
         child_cls.forward = orig_forward
@@ -1639,9 +1632,10 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     )
     monkeypatch.setitem(sys.modules, "ext_lazy_obj_probe", lazy_mod)
     try:
-        for attr in ("fwd_lazy", "fwd_call_enum"):
+        for attr, reason in (("fwd_lazy", r"value of type ext_lazy_obj_probe\.LazyCounter cannot be verified"),
+                             ("fwd_call_enum", "uses a custom metaclass")):
             child_cls.forward = getattr(lazy_mod, attr)
-            with pytest.raises(NoCensus):
+            with pytest.raises(NoCensus, match=reason):
                 vae_decode_census.census(wan_driver)
     finally:
         child_cls.forward = orig_forward
@@ -1719,7 +1713,7 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     try:
         for attr in ("fwd_static_pop", "fwd_prop_pop", "fwd_cached_pop"):
             child_cls.forward = getattr(desc_mod, attr)
-            with pytest.raises(NoCensus):
+            with pytest.raises(NoCensus, match="a bound builtin method cannot be compared, in ext_"):
                 vae_decode_census.census(wan_driver)
     finally:
         child_cls.forward = orig_forward
@@ -3168,11 +3162,11 @@ def test_module_aliases_attention_callbacks_method_siblings_lazy_objects_ctor_re
     monkeypatch.setitem(sys.modules, "ext_evil_desc_probe", evil_mod)
     try:
         child_cls.forward = evil_mod.fwd_evil_dict
-        with pytest.raises(NoCensus):
+        with pytest.raises(NoCensus, match=r"value of type ext_evil_desc_probe\.EvilDictProp cannot be verified"):
             vae_decode_census.census(wan_driver)
         assert evil_mod.SIDE_EFFECTS == []
         child_cls.forward = evil_mod.fwd_subpartial
-        with pytest.raises(NoCensus):
+        with pytest.raises(NoCensus, match=r"value of type ext_evil_desc_probe\.SubPartial cannot be verified"):
             vae_decode_census.census(wan_driver)
         assert evil_mod.SIDE_EFFECTS == []
     finally:
@@ -5530,6 +5524,7 @@ def test_census_enum_cfg_aliases_graph_ctors_safe_outputs_native_mutators_and_31
     # Direct analyzer checks for __call__ wrappers, generator send descriptors, and descriptor-safe probes.
     assert vae_decode_stock.is_store_callable(set.add.__call__) is True
     assert vae_decode_stock.is_store_callable(dec_mod._NameSideEffectProbe()) is False
+    assert vae_decode_stock.is_store_callable(torch.add) is True  # by its name alone: the safe side
     assert enum_ext.SIDE_EFFECTS == []
     assert vae_decode_declarations.is_native_tensor_mutator(torch.Tensor.add_.__call__) is True
     assert vae_decode_declarations.is_native_tensor_mutator(types.GeneratorType.send) is True

@@ -91,6 +91,21 @@ async def gate_plan(client: Any, parameters: dict[str, Any], uploads: frozenset[
             "scope": "Run the reviewed Identity Gate graph; retain its own prompt and report identities."}
 
 
+async def _history_entry(client: Any, prompt_id: str) -> dict[str, Any] | None:
+    """The driver's history entry of a prompt: empty while its queue holds the prompt, None when it does not know it."""
+    for _ in range(2):  # A prompt can end between the two reads; the next history then has it.
+        history = await client.history_prompt(prompt_id)
+        if isinstance(history, dict) and isinstance(history.get(prompt_id), dict):
+            return history[prompt_id]
+        queue = await client.request("GET", "/queue")
+        rows: list[Any] = [queue.get(key) if isinstance(queue, dict) else None for key in ("queue_running", "queue_pending")]
+        if not all(isinstance(held, list) for held in rows):
+            return {}
+        if any(isinstance(row, list) and row[1:2] == [prompt_id] for held in rows for row in held):
+            return {}
+    return None
+
+
 async def gate(client: Any, parameters: dict[str, Any], plan: dict[str, Any],
                checkpoint: Callable[[dict], None]) -> tuple[str, dict]:
     if digest(await client.request("GET", "/object_info")) != plan["schema_digest"]:
@@ -106,14 +121,23 @@ async def gate(client: Any, parameters: dict[str, Any], plan: dict[str, Any],
     checkpoint(receipt)
     deadline = time.monotonic() + parameters["timeout_s"]
     while time.monotonic() < deadline:
-        history = await client.history_prompt(prompt_id)
-        if isinstance(history, dict) and prompt_id in history:
-            status = history[prompt_id].get("status", {})
-            if status.get("completed") is True or status.get("status_str") in {"success", "error"}:
-                report = await asyncio.to_thread(_find_gate_report, str(absolute(parameters["report_dir"])), plan["run_id"])
-                receipt.update(phase="completed", backend_status=status, report=report)
-                verdict = report.get("verdict") if isinstance(report, dict) else None
-                return ("succeeded" if verdict == "PASS" and status.get("status_str") == "success" else
-                        "failed" if verdict == "FAIL" else "unknown", receipt)
-        await asyncio.sleep(min(3.0, max(0, deadline - time.monotonic())))
+        try:
+            entry = await _history_entry(client, prompt_id)
+        except StudioError as exc:
+            if exc.code == "driver_not_running":
+                # That driver is gone with its queue, and starting one waits for the lock this run holds.
+                return "unknown", {**receipt, "phase": "driver_not_running", "recovery": "The driver ended while it "
+                                   "held this prompt. Look for its report, then start the driver before retrying."}
+            entry = {}  # A driver busy with the render can miss a poll. The render goes on, and so does the wait.
+        if entry is None:
+            return "unknown", {**receipt, "phase": "prompt_not_found", "recovery": "The driver answered that it does "
+                               "not hold this prompt, as after a restart. Look for its report before retrying."}
+        status = entry.get("status") or {}
+        if status.get("completed") is True or status.get("status_str") in {"success", "error"}:
+            report = await asyncio.to_thread(_find_gate_report, str(absolute(parameters["report_dir"])), plan["run_id"])
+            receipt.update(phase="completed", backend_status=status, report=report)
+            verdict = report.get("verdict") if isinstance(report, dict) else None
+            return ("succeeded" if verdict == "PASS" and status.get("status_str") == "success" else
+                    "failed" if verdict == "FAIL" else "unknown", receipt)
+        await _sleep(min(3.0, max(0, deadline - time.monotonic())))
     return "unknown", {**receipt, "phase": "deadline", "recovery": "Inspect the retained prompt id before retrying."}

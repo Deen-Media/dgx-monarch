@@ -110,7 +110,8 @@ def _bind(store: Store, job: dict[str, Any], prompt_id: str, state: str) -> None
     store.update("jobs", job["id"], updates)
 
 
-async def reconcile_cycle(owner: Jobs) -> None:
+async def reconcile_cycle(owner: Jobs) -> bool:
+    """Settle every job from the driver's queue and history; whether the driver answered."""
     store, client = owner.store, owner.client
     quarantined: list[dict[str, Any]] = []
     try:
@@ -165,27 +166,35 @@ async def reconcile_cycle(owner: Jobs) -> None:
         if quarantined:
             driver["quarantine"] = {"count": len(quarantined), "rows": quarantined[:QUARANTINE_ROWS],
                                     "reason": "Driver rows that could not be read were skipped; other jobs reconciled."}
-        # The snapshot route reads owner.telemetry at every await too, so one
-        # report pairs this cycle's runtime event status with this cycle's sample.
-        await owner.runtime_events.poll()
-        try:
-            sample = await client.request("GET", "/dgxm/telemetry")
-            telemetry: dict[str, Any] | None = {"sample": sample, "observed_at": timestamp(), "state": "connected",
-                                                "runtime_events": owner.runtime_events.status}
-        except StudioError:
-            telemetry = None
         # Read the event watcher's fault after the last await, so the report is current.
         events_fault = getattr(owner, "events_fault", None)
         if events_fault:
             driver["events"] = dict(events_fault)
-        if telemetry is None:
-            # Keep the last report whole and mark it, as Jobs.degrade does.
-            owner.telemetry = {**owner.telemetry, "state": "stale" if owner.telemetry else "unavailable"}
-        else:
-            owner.telemetry, owner.telemetry_clock = telemetry, time.monotonic()
         owner.driver = driver
     except StudioError as exc:
         owner.degrade(exc.code)
+        return False
+    return True
+
+
+async def observe_telemetry(owner: Jobs) -> None:
+    """Read the runtime events and the telemetry, which no job's state depends on.
+
+    The driver answers the telemetry only after 10 seconds when a Worker is silent, so this
+    runs outside the observation lock: neither a cancel nor a live event waits for it.
+    """
+    # The snapshot route reads owner.telemetry at every await, so one report
+    # pairs this cycle's runtime event status with this cycle's sample.
+    await owner.runtime_events.poll()
+    try:
+        sample = await owner.client.request("GET", "/dgxm/telemetry")
+    except StudioError:
+        # Keep the last report whole and mark it, as Jobs.degrade does.
+        owner.telemetry = {**owner.telemetry, "state": "stale" if owner.telemetry else "unavailable"}
+        return
+    owner.telemetry = {"sample": sample, "observed_at": timestamp(), "state": "connected",
+                       "runtime_events": owner.runtime_events.status}
+    owner.telemetry_clock = time.monotonic()
 
 
 async def _lookups(owner: Jobs, known: dict[str, Any], history: dict[str, Any], active: set[str]) -> dict[str, str]:

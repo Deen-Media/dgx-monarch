@@ -16,6 +16,7 @@ from typing import Any
 import torch
 
 from .. import safetensors_header as _safetensors_header
+from .load_renames import CANDIDATE_NAMESPACES, PATCHER_NAMESPACE
 
 # Sampled-byte verification windows (start, middle and end of each tensor),
 # shared with the slab load path through the torch-free certificate module.
@@ -139,12 +140,9 @@ def _candidate_file_bindings(key: str) -> list[tuple[str, str | None]]:
     spelling, but the loader in ComfyUI ``bd34f338`` does not strip that prefix,
     so it must not authorize a namespace-local legacy marker.
     """
-    if key.startswith("diffusion_model."):
-        return [
-            (key, None),
-            (key[len("diffusion_model.") :], ""),
-            ("model." + key, "model.diffusion_model."),
-        ]
+    if key.startswith(PATCHER_NAMESPACE):
+        bare = key[len(PATCHER_NAMESPACE):]
+        return [(namespace + bare, prefix) for namespace, prefix in CANDIDATE_NAMESPACES.items()]
     return [(key, ""), ("model." + key, "model.")]
 
 

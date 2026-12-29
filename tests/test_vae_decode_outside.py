@@ -26,6 +26,7 @@ from dgx_monarch import vae_decode_remote, vae_decode_route
 from dgx_monarch.actor.vae_decode import _run_unit
 from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_coverage import _generated
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_file as vae_file
@@ -321,8 +322,8 @@ def test_an_outside_function_that_answers_per_host_leaves_the_image_the_drivers(
     class _WorkerRanks(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
 
                 def run():
                     replies.append(vae_decode.run(worker, request))

@@ -44,6 +44,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import fail_if_supported
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.moss_image import MOSSImageAdapter
 from dgx_monarch.adapters.moss_image_seams import REFERENCE_IMAGES_REFUSAL, worker_on_one_gpu
@@ -74,7 +75,7 @@ def moss(request):
     """The exactness file's module-scoped ComfyUI import, on a tree with references."""
     moss = request.getfixturevalue("comfy_moss")
     if not hasattr(moss.model.MOSSImage, "preprocess_refs"):
-        pytest.skip("this ComfyUI predates MOSS-Image reference images (60aade0bb)")
+        fail_if_supported(moss.model, "MOSS-Image reference images (preprocess_refs)")
     return moss
 
 
@@ -458,7 +459,7 @@ def _biased_conds():
 
 def _bias_tree(moss) -> None:
     if "context_attention_bias" not in inspect.signature(moss.model.MOSSImage._forward).parameters:
-        pytest.skip("this ComfyUI predates the MOSS-Image text attention bias (9fe7ef764)")
+        fail_if_supported(moss.model, "the MOSS-Image text attention bias")
 
 
 @pytest.mark.parametrize("name", sorted(_UNSHARDED_CLUSTER))

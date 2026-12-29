@@ -212,6 +212,16 @@ def test_a_held_fleet_never_reads_as_healing_on_the_next_render():
     assert mesh_health_row.doctor_verdict(held.as_dict())[0] == "fail"
 
 
+def test_a_held_fleet_whose_stop_timed_out_is_not_said_to_end_with_a_restart():
+    """The hold outlives new Worker loops, so the row names the hold's own remedy and not the restart."""
+    blocked = {"verdict": "blocked", "block_cause": mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE}
+    assert mesh_health.MeshHealth(cached=True, **blocked).attach_fails_until.startswith("every Worker loop has restarted")
+    held = _health(**blocked)
+    assert held.attach_fails_until == "this clears" and held.remedy == REMEDY
+    level, text = mesh_health_row.doctor_verdict(held.as_dict())
+    assert level == "fail" and "every Worker loop has restarted" not in text
+
+
 def test_an_unreadable_verdict_stays_unknown_beside_a_hold():
     """The doors raise the verdict's own error first, so the block says unknown, not the hold."""
     unknown = _health(verdict="unknown")

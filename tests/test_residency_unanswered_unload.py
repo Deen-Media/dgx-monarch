@@ -9,9 +9,9 @@ crediting what the slot named: it turns MAY HOLD, and the render site credits
 only a name this box's Workers confirm.
 
 Each door is driven through its own code with ``call_all`` raising, on the
-rigs of ``test_residency_doors``; the last test reads the source, so a new
-all-rank unload cannot be written past the one function that keeps the rule.
-CPU only.
+rigs of ``test_residency_doors``; the last test reads the source for a call of
+``call_all`` that sends an unload, or an endpoint it cannot read, past the one
+function that keeps the rule. CPU only.
 """
 from __future__ import annotations
 
@@ -196,8 +196,9 @@ def test_a_dispatch_in_flight_does_not_settle_a_slot_an_unanswered_unload_doubte
 
 
 def _unload_calls() -> dict[str, list[str]]:
-    """Per source file outside the Workers' own code: the functions that send
-    every rank an ``unload``, or a ``clear_vram``, by a call of their own."""
+    """Per source file outside the Workers' own code: the functions whose own
+    ``call_all`` sends every rank an ``unload`` or a ``clear_vram``, or an endpoint
+    that is neither a text nor a constant of the module (its expression is given)."""
     root = Path(dgx_monarch.__file__).parent
     found: dict[str, list[str]] = {}
     for path in sorted(root.rglob("*.py")):
@@ -205,20 +206,38 @@ def _unload_calls() -> dict[str, list[str]]:
         if relative.startswith("actor/"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = {target.id: node.value.value for node in tree.body
+                     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                     for target in node.targets if isinstance(target, ast.Name)}
         for function in (n for n in ast.walk(tree)
                          if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
             for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
-                func, args = call.func, call.args
-                if (isinstance(func, ast.Attribute) and func.attr == "call_all" and args
-                        and isinstance(args[0], ast.Constant)
-                        and args[0].value in ("unload", "clear_vram")):
-                    found.setdefault(relative, []).append(f"{function.name}:{args[0].value}")
+                if not (isinstance(call.func, ast.Attribute) and call.func.attr == "call_all"):
+                    continue
+                named = [*call.args[:1], *(item.value for item in call.keywords
+                                           if item.arg == "endpoint_name")][0]
+                sent = (named.value if isinstance(named, ast.Constant)
+                        else constants.get(ast.unparse(named), f"<{ast.unparse(named)}>"))
+                if sent in ("unload", "clear_vram") or sent.startswith("<"):
+                    found.setdefault(relative, []).append(f"{function.name}:{sent}")
     return found
 
 
 def test_every_all_rank_unload_goes_through_the_one_function_that_keeps_the_record():
     """``pending_load_relief.all_ranks_unload`` names its endpoint by a
-    parameter, so no ``call_all("unload", ...)`` is left anywhere; the Clear
-    VRAM node keeps one ``clear_vram`` call of its own, for the levels that
-    unload nothing, and its hard level is held by the tests above."""
-    assert _unload_calls() == {"nodes/ops.py": ["clear:clear_vram"]}
+    parameter, so no ``call_all("unload", ...)`` is left anywhere. Two calls send
+    ``clear_vram`` themselves, at levels that unload nothing: the Clear VRAM node,
+    whose hard level is held by the tests above, and the driver's trim. The
+    handle's own ``call_all`` passes on what it was given, and the loaders' ENDPOINT
+    is a load."""
+    from dgx_monarch.nodes import loaders
+
+    assert _unload_calls() == {
+        "driver_unload.py": ["trim_actors:clear_vram"],
+        "mesh.py": ["call_all:<self>"],
+        "nodes/loaders.py": ["load:<self.ENDPOINT>", "eager_load:<self.ENDPOINT>"],
+        "nodes/ops.py": ["clear:clear_vram"],
+        "nodes/pending_load_relief.py": ["all_ranks_unload:<endpoint>"],
+    }
+    assert {loaders.DGXMonarchUNETLoader.ENDPOINT, loaders.DGXMonarchUncondUNETLoader.ENDPOINT} == {
+        "load_model", "load_uncond_model"}

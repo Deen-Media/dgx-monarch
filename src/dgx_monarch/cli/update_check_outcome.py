@@ -12,6 +12,7 @@ a Worker host, and the check process itself has already exited or was reaped.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from .cluster_smoke import CLEANUP_CODES
 from .probe_certainty import UNKNOWN_EXIT
@@ -27,16 +28,20 @@ def doctor_outcome(returncode: int) -> OperationResult:
     return KILLED if returncode < 0 else operation_from_exit(returncode)
 
 
-def smoke_outcome(returncode: int, stdout: str) -> OperationResult | None:
-    """The smoke's result from its exit status, or None when it passed and its payload decides."""
-    if returncode == UNKNOWN_EXIT:
-        try:
-            payload = json.loads(stdout.splitlines()[-1])
-        except (IndexError, json.JSONDecodeError):
-            return OperationResult(Certainty.UNKNOWN)
-        if isinstance(payload, dict) and payload.get("error") in CLEANUP_CODES:
-            return OperationResult(Certainty.FAILED, "cleanup_unconfirmed")
-        return OperationResult(Certainty.UNKNOWN)
+def smoke_outcome(returncode: int, stdout: str) -> tuple[OperationResult, dict[str, Any] | None]:
+    """The smoke's result from its exit status and the payload in its last line, and that payload when it passed."""
     if returncode < 0:
-        return KILLED
-    return OperationResult(Certainty.FAILED) if returncode != 0 else None
+        return KILLED, None
+    if returncode not in (0, UNKNOWN_EXIT):
+        return OperationResult(Certainty.FAILED), None
+    try:
+        payload = json.loads(stdout.splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        return OperationResult(Certainty.UNKNOWN), None
+    if returncode == UNKNOWN_EXIT:
+        if isinstance(payload, dict) and payload.get("error") in CLEANUP_CODES:
+            return OperationResult(Certainty.FAILED, "cleanup_unconfirmed"), None
+        return OperationResult(Certainty.UNKNOWN), None
+    if not isinstance(payload, dict) or payload.get("result") != "PASS":
+        return OperationResult(Certainty.FAILED), None
+    return OperationResult(Certainty.SUCCEEDED), payload

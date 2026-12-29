@@ -305,7 +305,7 @@ def test_the_wire_shape():
                    "dtype": "torch.bfloat16", "weight_fingerprint": "a" * 32}, environment(), torch.float32)
     assert set(base) == {"schema", "kind", "vae", "env", "output_dtype", "context"}
     base["census"] = evidence()["census"]
-    assert base["schema"] == 3 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
+    assert base["schema"] == 4 and base["kind"] == MULTIDIM and base["output_dtype"] == "torch.float32"
     assert vae_decode_remote.request_base(H3_CHUNK, {}, {}, None)["output_dtype"] is None
     sent = {}
 
@@ -331,11 +331,12 @@ def test_the_wire_shape():
         mesh_setup.dispatch_endpoint = original
     assert calls == [("vae_decode", None)]
     assert sent["unit"] == 0 and sent["input"] is latent and sent["input"].dtype == torch.bfloat16
+    assert sent["strides"] == [5120, 320, 64, 8, 1]
 
 
 def test_a_reply_is_used_only_as_the_expected_tensor():
     accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, None, None), census="abc", **destination())
-    good = {"schema": 3, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
+    good = {"schema": 4, **destination(), "census": "abc", "ok": True, "unit": 2, "rank": 1, "host": "sibling", "output": torch.zeros(1, 3, 8, 9)}
     assert accept(good, 2) is None
     assert "declined: not the driver's file" in accept({**good, "ok": False, "reason": "not the driver's file"}, 2)
     assert "returned torch.float16" in accept({**good, "output": torch.zeros(1, 3, 8, 9, dtype=torch.float16)}, 2)
@@ -349,7 +350,7 @@ _REPLY_SHAPES = [(1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 8, 9), (1, 3, 4, 4)]
 
 def _made_for(unit, label=None):
     """A Worker's reply holding the tensor made for ``unit``, labelled ``label`` (the unit itself by default)."""
-    return {"schema": 3, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
+    return {"schema": 4, "ok": True, "census": "abc", **destination(), "host": "sibling", "unit": unit if label is None else label,
             "output": torch.full(_REPLY_SHAPES[unit], float(unit))}
 
 
@@ -502,6 +503,11 @@ def test_a_cancelled_decode_is_not_reported_as_finished(monkeypatch, caplog, rem
     assert line == ("VAE decode stopped before it finished (test, VAE Decode (Tiled)): Interrupted, "
                     f"with {3 + remote} of 40 units taken")
     assert vae_decode_telemetry.last() == before
+    # Every reader of the events (dgxm top, the panel, the route) sees which of the two ended early.
+    from dgx_monarch import telemetry
+
+    done, stopped = [event for event in telemetry.events_tail(16) if event["kind"] == "vae_decode"][-2:]
+    assert "stopped" not in done and stopped["stopped"] == "Interrupted" and stopped["units"] == 40
     route.record.failures.append("rank 1: lost")
     assert "one-host decode" not in vae_decode_telemetry.warning_line(route.record)
 
@@ -634,7 +640,7 @@ class _Sends:
             latent = inputs[unit]
             if not base.get("piece"):
                 self.built.append((unit, threading.current_thread().name))
-            return {"schema": 3, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
+            return {"schema": 4, "ok": True, "unit": unit, "host": "sibling", "census": digest(base["census"]),
                     **vae_decode_remote.address(handle, rank, base["context"]),
                     "output": self.compute(latent)}
         return send
@@ -762,8 +768,8 @@ def test_an_input_that_cannot_be_built_retires_the_rank_and_the_decode_keeps_its
 
 
 def test_a_latent_that_cannot_be_copied_to_host_memory_decodes_here_with_the_stock_bytes(monkeypatch):
-    """The host copy of a device latent is made before any rank is asked. One that fails (no room,
-    or a layout a copy cannot keep, such as an expanded batch) costs the split and nothing else."""
+    """The host copy of a device latent is made before any rank is asked. One that fails for want of
+    room costs the split and nothing else."""
     from dgx_monarch import vae_decode_plan
     from vae_decode_witness import driver_example
 
@@ -773,7 +779,7 @@ def test_a_latent_that_cannot_be_copied_to_host_memory_decodes_here_with_the_sto
     vae = SimpleNamespace(vae_dtype=torch.float32, vae_output_dtype=lambda: torch.float32)
 
     def no_copy(latent, dtype=None):
-        raise RuntimeError("more than one element of the written-to tensor refers to a single memory location")
+        raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
 
     monkeypatch.setattr(vae_decode_plan, "host_latent", no_copy)
     simulated = _Sends(_tile_decode)

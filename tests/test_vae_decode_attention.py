@@ -22,6 +22,7 @@ from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_attention import check_attention, sites
 from dgx_monarch.vae_decode_census import attention_digest, for_driver
 from dgx_monarch.vae_decode_code import NoCensus
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_coverage import _generated
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_file as vae_file
@@ -93,7 +94,7 @@ def test_a_custom_nodes_attention_keeps_the_decode_on_the_driver(comfy, monkeypa
 @pytest.mark.parametrize("case", FAMILIES)
 def test_comfyuis_and_this_packages_attention_can_be_shared(comfy, monkeypatch, case):
     """Their code can. Two options under which ComfyUI on a GPU takes three of them end the split before this check
-    (below). ComfyUI on a CPU, as here, takes the same three without an option."""
+    (below). ComfyUI on a CPU, as here, takes two of the three without an option."""
     from comfy.ldm.modules import attention
     from comfy.ldm.modules.diffusionmodules import model as vae_attention
 
@@ -191,8 +192,8 @@ def test_attention_that_answers_per_host_leaves_the_image_the_drivers(
     class _WorkerRanks(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
 
                 def run():
                     replies.append(vae_decode.run(worker, request))

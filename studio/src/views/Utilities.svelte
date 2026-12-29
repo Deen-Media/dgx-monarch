@@ -1,7 +1,13 @@
 <script lang="ts">
   import type { Connection } from '../connection.svelte';
   import type { Binding, Draft } from '../model';
-  import type { ChangeDraft, InspectWorkflow, OperationRequest, ReuseArtifact } from '../contracts';
+  import type {
+    ChangeDraft,
+    InspectWorkflow,
+    OperationRequest,
+    ReportError,
+    ReuseArtifact,
+  } from '../contracts';
   import { utilities } from '../navigation';
   import Grids from './Grids.svelte';
   import Fleet from './Fleet.svelte';
@@ -17,6 +23,7 @@
     inspect,
     navigate,
     setNotice,
+    fail,
     request = null,
     onrefresh,
   }: {
@@ -31,6 +38,7 @@
     inspect: InspectWorkflow;
     navigate: (view: string) => void;
     setNotice: (message: string) => void;
+    fail: ReportError;
     /** The operation Operations opens next, from the palette or a failed job's consent. */
     request?: OperationRequest | null;
     onrefresh: () => void;
@@ -55,6 +63,7 @@
     {draft}
     {bindings}
     {restoreDraft}
+    {fail}
   />{:else if tab.id === 'fleet'}<Fleet
     client={connection.client}
     jobs={connection.snapshot.jobs}

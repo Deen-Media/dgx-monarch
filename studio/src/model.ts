@@ -185,12 +185,13 @@ export function bindingError(b: Binding, value: unknown): string | null {
     return 'A value is required.';
   const type = bindingType(b);
   if (['INT', 'INTEGER', 'FLOAT', 'NUMBER'].includes(type)) {
-    if (typeof value === 'bigint')
-      return ['INT', 'INTEGER'].includes(type)
-        ? 'Enter a whole number within the browser safe integer range.'
-        : 'Enter a finite number.';
-    if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a finite number.';
-    if (['INT', 'INTEGER'].includes(type) && !Number.isSafeInteger(value))
+    const integer = ['INT', 'INTEGER'].includes(type);
+    // A BigInt, read from a file or a record, holds every digit and is sent with them. A plain
+    // number beyond the safe range may have lost some.
+    if (typeof value !== 'number' && !(integer && typeof value === 'bigint'))
+      return 'Enter a finite number.';
+    if (typeof value === 'number' && !Number.isFinite(value)) return 'Enter a finite number.';
+    if (integer && typeof value === 'number' && !Number.isSafeInteger(value))
       return 'Enter a whole number within the browser safe integer range.';
     const min = b.schema?.min ?? b.min ?? b.validation?.min,
       max = b.schema?.max ?? b.max ?? b.validation?.max;
@@ -331,12 +332,12 @@ export function seedFields(workflow: Draft['workflow'], bindings: Binding[]): Bi
  * The draft change that puts recorded seeds into the draft's seed fields with the Fixed policy.
  * Seeds are keyed by execution identity, `node id.input name`. A single seed also fits a draft
  * with a single seed field whose node id differs. Returns the reason instead when none fits, or
- * when a seed is too large for a draft field to hold exactly.
+ * when a seed is above 2**53 - 1.
  */
 export function seedChange(
   draft: Draft,
   bindings: Binding[],
-  seeds: Record<string, number | string>,
+  seeds: Record<string, number | string | bigint>,
 ): { change: Partial<Draft>; notice: string } | { error: string } {
   const recorded = Object.entries(seeds);
   if (!draft.workflow) return { error: 'Load a workflow before using a recorded seed.' };
@@ -355,11 +356,11 @@ export function seedChange(
     return {
       error: `The draft has ${fields.length} seed field(s), and none matches the node of the ${recorded.length} recorded seed(s). Reuse settings loads the workflow that made this output.`,
     };
-  // A draft value is a JavaScript number, exact only up to 2**53 - 1; a larger seed would round.
+  // Only a safe number goes in: a larger seed comes as its digits, or rounded by a plain JSON read.
   const large = matched.find(([, seed]) => !Number.isSafeInteger(seed));
   if (large)
     return {
-      error: `Seed ${large[1]} is too large for a draft field, which holds whole numbers exactly only up to ${Number.MAX_SAFE_INTEGER}. The draft is unchanged.`,
+      error: `Seed ${large[1]} is above ${Number.MAX_SAFE_INTEGER}, the largest that Use this seed takes. The draft is unchanged.`,
     };
   const left = recorded.length - matched.length;
   return {

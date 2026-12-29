@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import shlex
-import socket
 import subprocess
 import time
 from pathlib import Path
 
-from ..config import ClusterConfig, HostConfig, tcp_endpoint
+from ..config import ClusterConfig, HostConfig
 from ..log import get_logger
 from ..restart_words import OTHERS_FIRST, START
 from . import actor_sweep
@@ -101,12 +100,14 @@ def run_on_host(
     if locality is None and require_known_locality:
         raise OSError("Worker host locality is unknown")
     if locality:
-        return subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, errors="replace",
+                              timeout=timeout)
     return subprocess.run(
         [*_ssh_base(config, host), "bash", "-s"],
         input=script,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=timeout,
     )
 
@@ -303,8 +304,9 @@ def _stop_host(
         began = partial is None or STOP_BEGAN in partial.splitlines()
         if stopped is not None and began:
             stopped.append(host)
-        print(f"  {host.name}: UNKNOWN (the stop did not answer within {STOP_RUN_TIMEOUT_S} s"
-              + ("; it may have stopped the Worker)" if began else "; it had changed nothing)"))
+        # The script has all its text there: one that waits for another command's lock still runs after that.
+        print(f"  {host.name}: UNKNOWN (the stop did not answer within {STOP_RUN_TIMEOUT_S} s; it may have stopped the "
+              "Worker, or may still do so once another Worker command there ends, so read dgxm status before you go on)")
         return None
     except OSError:
         print(f"  {host.name}: UNKNOWN (lifecycle transport unavailable)")
@@ -465,18 +467,3 @@ echo PIN_OK
             detail = (result.stderr or result.stdout or "no output").strip()
             print(f"    {detail[-500:]}")
     return ok
-
-
-def _tcp_probe(address: str, timeout: float = 3.0) -> bool | None:
-    # True means connected, None means timed out, False means another error.
-    # A timeout cannot establish that the port is free.
-    try:
-        host, port = tcp_endpoint(address)
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except TimeoutError:
-        return None
-    except (OSError, ValueError):
-        return False
-
-

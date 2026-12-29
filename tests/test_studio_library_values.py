@@ -87,6 +87,21 @@ def test_identical_extension_skips_but_an_approved_stale_replace_writes_nothing(
     assert library.store.all("library_imports") == []
 
 
+def test_a_kept_record_leaves_nothing_to_repair(library):
+    """The incoming record is not written, so its project and output are no gap of this library's."""
+    mine = library.save("styles", "a", {"name": "mine"}, 0)
+    incoming = {"schema_version": "1.0", "records": {"styles": [
+        {"id": "a", "data": {"name": "theirs", "project_ids": ["gone"], "selected_artifact_id": "out-1"}}]}}
+    gaps = {"project_missing", "source_reference_missing"}
+    replaced = library.preview({"library": incoming, "choices": {"styles:a": {"action": "replace", "revision": 1}}})
+    assert {row["reason"] for row in replaced["repair_list"]} == gaps
+    kept = library.preview({"library": incoming, "choices": {"styles:a": {"action": "skip", "revision": 1}}})
+    assert kept["repair_list"] == []
+    receipt = _apply(library, kept)
+    assert receipt["imported"] == 0 and receipt["repair_list"] == []
+    assert library.store.get("styles", "a") == mine and library.store.all("library_references") == []
+
+
 def _preview(library, **membership):
     schema = {"Text": {"input": {"required": {"text": ["STRING", {}]}}, "output": [], "output_node": True}}
     workflow = {"1": {"class_type": "Text", "inputs": {"text": "ink"}}}

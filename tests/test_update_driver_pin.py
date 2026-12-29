@@ -221,18 +221,19 @@ def test_explicit_site_payload_digest_detects_remote_copy_drift(
 
 
 @pytest.mark.parametrize(
-    ("member", "symlink_member"),
+    ("member", "symlink_member", "reason"),
     [
-        ("../escape", False),
-        ("/absolute", False),
-        ("torchmonarch\\escape", False),
-        ("torchmonarch-0.7.0.data/data/outside", False),
-        (None, True),
+        ("../escape", False, "wheel contains an unsafe path"),
+        ("/absolute", False, "wheel contains an unsafe path"),
+        ("torchmonarch\\escape", False, "wheel contains an unsafe path"),
+        ("torchmonarch-0.7.0.data/data/outside", False, "wheel uses an unsupported install scheme"),
+        (None, True, "wheel contains a non-regular member"),
     ],
 )
 def test_prepare_rejects_unsafe_or_unverifiable_wheel_members(
-    tmp_path: Path, member: str | None, symlink_member: bool,
+    tmp_path: Path, member: str | None, symlink_member: bool, reason: str,
 ) -> None:
+    """The archive check gives each reason, before pip gets the wheel."""
     wheels = tmp_path / "wheels"
     wheels.mkdir()
     prior = _make_wheel(wheels, "0.6.0")
@@ -241,7 +242,7 @@ def test_prepare_rejects_unsafe_or_unverifiable_wheel_members(
     _extract_wheel(prior, live)
     runner = FakeRunner({"0.6.0": prior, "0.7.0": target}, live)
     release = tmp_path / "release"
-    with pytest.raises(DriverPinError):
+    with pytest.raises(DriverPinError, match=reason):
         DriverPinTransition(command_runner=runner).prepare(release, "0.6.0", "0.7.0")
     assert not (release / "driver-pin").exists()
     assert runner.live_installs == 0
@@ -263,15 +264,17 @@ def test_prepare_rejects_wrong_wheel_metadata(tmp_path: Path, name: str, version
 
 
 def test_prepare_rejects_non_private_or_symlink_release_roots(tmp_path: Path) -> None:
-    open_root = tmp_path / "open"
-    open_root.mkdir(mode=0o755)
+    open_root, private_root = tmp_path / "open", tmp_path / "private"
+    open_root.mkdir()
+    open_root.chmod(0o755)  # whatever the umask of the run
+    private_root.mkdir(mode=0o700)
     link_root = tmp_path / "link"
-    link_root.symlink_to(open_root, target_is_directory=True)
-    for root in (open_root, link_root):
-        with pytest.raises(DriverPinError):
-            DriverPinTransition(command_runner=FakeRunner({}, tmp_path / "live")).prepare(
-                root, "0.6.0", "0.7.0",
-            )
+    link_root.symlink_to(private_root, target_is_directory=True)
+    for root, reason in ((open_root, "is not private"), (link_root, "is not a real directory")):
+        runner = FakeRunner({}, tmp_path / "live")
+        with pytest.raises(DriverPinError, match=reason):
+            DriverPinTransition(command_runner=runner).prepare(root, "0.6.0", "0.7.0")
+        assert runner.calls == [] and list(root.iterdir()) == []
 
 
 @pytest.mark.parametrize("ordinary_primary", [False, True])
@@ -429,6 +432,17 @@ def test_restore_refuses_ambiguous_live_state_without_mutation(
     runtime.write_text("partial\n", encoding="utf-8")
     assert transition.restore_prior().certainty == Certainty.UNKNOWN
     assert runner.live_installs == 0
+
+
+def test_a_live_package_off_the_prior_pin_names_the_command_for_that_pin(transition_fixture):
+    """The checkout that runs decides the pin: the target's would leave the next update refused as well."""
+    from dgx_monarch.cli.update_pin_diagnostic import driver_pin_command, pin_refusal_message
+
+    transition, runner, _release, _prior, _target = transition_fixture
+    (runner.live_site / "torchmonarch" / "runtime.py").write_text("changed\n", encoding="utf-8")
+    assert transition.matches_prior() is False
+    said = pin_refusal_message(transition)
+    assert f"Run `{driver_pin_command('0.6.0')}`, then run the update again" in said and "0.7.0" not in said
 
 
 def test_pin_match_retains_bounded_ownership_reason_and_clears_it(transition_fixture, monkeypatch):

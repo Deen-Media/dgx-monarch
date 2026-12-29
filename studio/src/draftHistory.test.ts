@@ -8,6 +8,7 @@ import { exactJob } from './jobProvenance.ts';
 import { emptyDraft, type Draft } from './model.ts';
 import { componentFunctions } from './renderHarness.js';
 import { freshGraphNotice, inspectDraft, rebuildBindings } from './workflowInspector.ts';
+import { typedJSON } from './workflowLayout.ts';
 
 // Run the shipped App handlers on one tab's draft: connecting, editing, Undo and Reuse settings.
 const code = await componentFunctions('./App.svelte', [
@@ -20,6 +21,7 @@ const code = await componentFunctions('./App.svelte', [
   'undo',
   'inspect',
   'loadArtifact',
+  'applyRecord',
 ]);
 const graph = { nodes: [{ id: 6, type: 'CLIPTextEncode' }] };
 const kept: Draft = {
@@ -40,6 +42,7 @@ function app(start: Draft, page: Page) {
     catalog: {},
     client: client(),
     fromLink: false,
+    snapshot: { artifacts: [] },
     degradedNotice: () => '',
     connect: async () => void (connection.client = client()),
   };
@@ -49,22 +52,24 @@ function app(start: Draft, page: Page) {
     'helpers',
     `'use strict';
     const { InspectionGuard, droppedInspection, inspectDraft, rebuildBindings, freshGraphNotice,
-      exactJob, artifactDraft, droppedReuse, reuseNotice } = helpers;
-    let undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, error = '',
+      typedJSON, exactJob, artifactDraft, droppedReuse, reuseNotice } = helpers;
+    let undoDraft = null, undoWorkflowId = '', undoText = '', workflowId = '', dirty = false, error = '',
       notice = '', bindings = [], connections = [], bindingErrors = [], rawWorkflow = '',
       controlTab = 'inputs', pendingActions = 0, busy = false;
     const guard = new InspectionGuard(), submission = { preview: null, connected() {} },
       tracker = {}, sessionStorage = { getItem: () => null };
     const $state = { snapshot: (value) => value };
     const errorText = (cause) => (typeof cause === 'string' ? cause : cause.message);
-    const navigate = () => {}, refresh = async () => {}, recoverSubmission = async () => {};
+    let view = '', width = 0, showTelemetry = false, showConsole = false;
+    const restoreDraft = (value) => value;
+    const navigate = (id) => void (view = id), refresh = async () => {}, recoverSubmission = async () => {};
     ${code}
     return {
-      connect, changeDraft, undo, inspect, loadArtifact,
+      connect, changeDraft, undo, inspect, loadArtifact, fail, applyRecord,
       open: (tab, text) => { controlTab = tab; rawWorkflow = text; },
       review: () => { submission.preview = { id: 'reviewed' }; },
       state: () => ({ draft, undoDraft, workflowId, dirty, error, notice, bindings, controlTab,
-        rawWorkflow, preview: submission.preview }),
+        rawWorkflow, view, preview: submission.preview }),
     };`,
   )(start, connection, {
     InspectionGuard,
@@ -72,6 +77,7 @@ function app(start: Draft, page: Page) {
     inspectDraft,
     rebuildBindings,
     freshGraphNotice,
+    typedJSON,
     exactJob,
     droppedReuse: undefined,
     ...artifactDraft,
@@ -152,6 +158,56 @@ test('only the first read of the inputs may leave the Inputs tab or fill the JSO
   await empty.connect();
   assert.equal(empty.state().controlTab, 'inputs');
   assert.equal(empty.state().rawWorkflow, '');
+});
+
+test('Undo brings back JSON text that was not checked yet, and keeps text typed since', async () => {
+  const page = app(kept, { answer: inspected });
+  await page.connect();
+  const own = page.state().rawWorkflow;
+  page.open('layout', '{ "nodes": [ typed');
+  await page.inspect({ nodes: [{ id: 1, type: 'LoadImage' }] }, 'mine.json');
+  assert.doesNotMatch(
+    page.state().rawWorkflow,
+    /typed/,
+    'the box shows the workflow that was loaded',
+  );
+  await page.undo();
+  assert.equal(page.state().draft.workflowName, 'kroma');
+  assert.equal(page.state().rawWorkflow, '{ "nodes": [ typed');
+  // Text typed after an edit is not taken away by the Undo of that edit.
+  page.changeDraft({ operation: 'edit' });
+  page.open('layout', '{ "nodes": [ typed more');
+  await page.undo();
+  assert.equal(page.state().rawWorkflow, '{ "nodes": [ typed more');
+  // A box that shows the draft's own workflow follows the draft.
+  page.open('layout', own);
+  page.changeDraft({ operation: 'edit' });
+  await page.undo();
+  assert.equal(page.state().rawWorkflow, own);
+});
+
+test('a load judges its own errors only, so an older banner does not stop it half way', async () => {
+  for (const kind of ['presets', 'sessions']) {
+    let refuse = false;
+    const answer = (path: string, body?: { workflow?: unknown }) => {
+      if (refuse) throw new Error('The driver is not running.');
+      return inspected(path, body);
+    };
+    const page = app(kept, { answer });
+    page.fail('An older action was refused.');
+    await page.applyRecord({ id: 'r', data: { draft: emptyDraft() } }, kind);
+    assert.equal(page.state().error, '', kind);
+    assert.equal(page.state().view, 'workspace');
+    assert.match(page.state().notice, /Draft replaced from saved record/);
+    page.fail('An older action was refused.');
+    await page.undo();
+    assert.equal(page.state().error, '');
+    assert.equal(page.state().notice, 'Draft change undone.');
+    // The load's own failure still stands, and says why Create did not open.
+    refuse = true;
+    await page.applyRecord({ id: 'r', data: { draft: kept } }, kind);
+    assert.match(page.state().error, /not running/);
+  }
 });
 
 test('Undo brings back the Workflow choice with the draft it belongs to', async () => {

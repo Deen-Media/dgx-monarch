@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Connection } from '../connection.svelte';
   import type { Job } from '../contracts';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { finalOutput } from '../jobFollow';
   import { jobSummary } from '../jobProvenance';
   import { focusPlace, queueFocus, queueRowId } from '../queueFocus';
@@ -36,11 +36,17 @@
   let history = $state<Job[]>([]),
     cursor = $state<string | null>(null),
     loading = $state(true),
+    unread = $state(false),
     query = $state(''),
     status = $state(''),
     page = $state(0);
   let revision = 0,
     revealing = 0;
+  // A read that ends after the view was left changes and reports nothing.
+  onDestroy(() => {
+    revision++;
+    revealing++;
+  });
   const active = $derived(jobs.filter(isActive));
   const terminal = $derived(
     history
@@ -56,6 +62,7 @@
   async function load(reset = false, keepPosition = false) {
     const ticket = reset ? ++revision : revision;
     loading = true;
+    unread = false;
     const params = new URLSearchParams({ limit: '100', q: query, status });
     if (!reset && cursor) params.set('cursor', cursor);
     try {
@@ -66,10 +73,16 @@
       const replace = reset || history.length >= 2000;
       history = replace ? result.items : [...history, ...result.items];
       cursor = result.next_cursor;
-      if (replace) page = keepPosition ? keptPage(page, history.length) : 0;
+      // The pages hold the settled rows alone; the active ones of this load stand above them.
+      if (replace) page = keepPosition ? keptPage(page, terminal.length) : 0;
     } catch (cause) {
       // A search that a newer one overtook reports nothing: its failure is not about this list.
-      if (ticket === revision) fail(cause);
+      if (ticket === revision) {
+        // The rows on show are of the earlier read, so nothing goes on from them.
+        if (reset) cursor = null;
+        unread = true;
+        fail(cause);
+      }
     } finally {
       if (ticket === revision) {
         loading = false;
@@ -105,10 +118,11 @@
   });
   const empty = $derived(emptyQueueText(query, status, loading));
   $effect(() => {
-    const search = query + status;
-    const timer = setTimeout(() => {
-      if (search !== undefined) void load(true);
-    }, 200);
+    // Read again for another filter, and for the new client that a Reconnect hands this view.
+    client;
+    query;
+    status;
+    const timer = setTimeout(() => void load(true), 200);
     return () => clearTimeout(timer);
   });
 </script>
@@ -155,7 +169,10 @@
       }}
       {jobAction}
       {onconsent}
-    />{/each}{#if !shown.length}<div class="empty-state">
+    />{/each}{#if unread}<p class="warning" role="status">
+      The job history could not be read, so jobs may be missing from this list.
+      <button onclick={() => void load(true)}>Try again</button>
+    </p>{:else if !shown.length}<div class="empty-state">
       <h2>{empty.title}</h2>
       <p>{empty.detail}</p>
     </div>{/if}

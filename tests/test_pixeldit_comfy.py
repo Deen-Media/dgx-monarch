@@ -201,10 +201,11 @@ class _FakePiD:
 
 def test_missing_lq_latent_raises_typed_before_any_comfy_import():
     model = _FakePiD()
+    stock = model._forward
     PixelDiTAdapter().inject_usp(
         model, InjectionContext(topology_sp=2, usp_attention=object())
     )
-    assert model._forward is not object
+    assert model._forward is not stock
     with pytest.raises(UnsupportedModelError, match="lq_latent"):
         # Dummy x/timesteps: the guard fires first, so comfy is never imported.
         model._forward(torch.zeros(1, 3, 32, 32), torch.zeros(1), lq_latent=None)
@@ -222,13 +223,13 @@ def test_pixel_blocks_are_bound_for_distributed_execution():
             self._forward = object()
 
     model = _FakeT2I()
-    stock = [b.forward for b in model.pixel_blocks]
+    stock, stock_forward = [b.forward for b in model.pixel_blocks], model._forward
     PixelDiTAdapter().inject_usp(
         model, InjectionContext(topology_sp=2, usp_attention=object())
     )
     for blk, was in zip(model.pixel_blocks, stock, strict=True):
         assert blk.forward is not was  # rebound to the L-sharded PiTBlock forward
-    assert model._forward is not object
+    assert model._forward is not stock_forward
 
 
 def test_validated_sp_forward_has_no_accuracy_waiver_gate():

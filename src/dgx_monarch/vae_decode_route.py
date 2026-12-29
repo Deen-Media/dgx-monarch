@@ -164,10 +164,11 @@ def _entry_wrapper(original: Callable[..., Any], entry: str) -> Callable[..., An
         try:
             route = _open(self, samples, entry)
         except Exception as exc:
-            log.warning("VAE decode not split: planning the split failed (%s: %s), so the whole decode "
-                        "runs here", type(exc).__name__, exc)
-            publish(DecodeRecord(family=_class_name(self), entry=entry,
-                                 reason=f"planning the split failed ({type(exc).__name__}: {exc})"))
+            from .vae_decode_env import said
+
+            reason = f"planning the split failed ({said(exc)})"
+            log.warning("VAE decode not split: %s, so the whole decode runs here", reason)
+            publish(DecodeRecord(family=_class_name(self), entry=entry, reason=reason))
             route = None
         if route is None:
             return original(self, *args, **kwargs)

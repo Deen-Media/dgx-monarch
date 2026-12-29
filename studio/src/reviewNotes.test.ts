@@ -16,7 +16,9 @@ const node = (class_type: string, inputs: Record<string, unknown>) => ({ class_t
 async function review(
   prompt: Record<string, unknown>,
   seeds: Record<string, number> = {},
-  binding = text(),
+  binding: object = text(),
+  workflow: object = {},
+  others: object[] = [],
 ) {
   const body = await renderComponent('./components/SubmissionReview.svelte', {
     submission: {
@@ -28,12 +30,12 @@ async function review(
         requested: { ...emptyDraft(), seed_policy: 'random', values: {} },
         effective: { seeds },
         prompt,
-        workflow: {},
+        workflow,
         created_at: 1000,
         expires_at: 1600,
       },
       refusal: null,
-      reviewed: [binding],
+      reviewed: [binding, ...others],
       pending: null,
       acknowledged: [],
       acknowledge() {},
@@ -106,4 +108,72 @@ test('text that ComfyUI’s own page would rewrite is said to be sent as typed',
   for (const value of ['a fox', 'red|blue', 'a } b', 'and/or', '*/ a /*'])
     assert.doesNotMatch(await sent(value), note, value);
   assert.doesNotMatch(await sent('a {red|blue} fox', false), note, 'the input takes text as it is');
+});
+
+test('each text says whether it goes out as typed, and a wire shows no text', async () => {
+  const held = { ...text(true), id: 'inner:4:text', node_id: '4', resolved: false, value: 'old' };
+  const prompt = {
+    '4': node('CLIPTextEncode', { text: 'a {red|blue} fox' }),
+    '6': node('CLIPTextEncode', { text: ['4', 0] }),
+  };
+  const shown = await review(prompt, {}, held);
+  assert.match(shown, /a \{red\|blue\} fox Held by a subgraph node\. Sent as typed/);
+  assert.doesNotMatch(shown, /would pick one choice|Your draft text before review/);
+  const wired = await review(prompt, {}, { ...text(true), resolved: false });
+  assert.match(wired, /No text input\./);
+  const plain = await review({ '6': node('CLIPTextEncode', { text: 'a fox' }) });
+  assert.match(plain, /Your draft text before review: \(empty\)/);
+  assert.doesNotMatch(plain, /Sent as typed/, 'the review changed this one');
+});
+
+test('a primitive node’s text reads like one typed on the text node it feeds', async () => {
+  const feed = (type: string) => ({
+    id: 'main',
+    nodes: [
+      { id: 1, type: 'PrimitiveNode', widgets_values: ['a red fox'] },
+      { id: 4, type, inputs: [{ name: 'text', type: 'STRING', link: 2 }] },
+    ],
+    links: [[2, 1, 0, 4, 0, 'STRING']],
+  });
+  const held = { ...text(true), id: 'main:4:text', node_id: '4', resolved: false, value: 'old' };
+  const own = { ...text(), id: 'main:1:value', node_id: '1', input_name: 'value' };
+  const sent = (value: string, draft: string) =>
+    review({ '4': node('CLIPTextEncode', { text: value }) }, {}, held, feed('CLIPTextEncode'), [
+      { ...own, value: draft },
+    ]);
+  const marked = await sent('a {red|blue} fox', 'a {red|blue} fox');
+  assert.match(marked, /fox Studio sends braces and comments as typed\./);
+  assert.doesNotMatch(marked, /Held by|Your draft text/);
+  assert.match(await sent('a red fox', 'a red fox'), /a red fox Sent as typed\./);
+  const styled = await sent('a red fox, oil painting', 'a red fox');
+  assert.match(styled, /Your draft text before review: a red fox/);
+  assert.doesNotMatch(styled, /Sent as typed/);
+  // One that feeds a subgraph node reaches the text node inside it the same way.
+  const inside = {
+    ...feed('inner'),
+    definitions: {
+      subgraphs: [
+        {
+          id: 'inner',
+          inputs: [{ name: 'text', type: 'STRING' }],
+          nodes: [{ id: 5, type: 'CLIPTextEncode', inputs: [{ name: 'text', link: 1 }] }],
+          links: [[1, -10, 0, 5, 0, 'STRING']],
+        },
+      ],
+    },
+  };
+  const deep = {
+    ...held,
+    id: 'deep',
+    node_id: '5',
+    execution_node_id: '4:5',
+    instance_path: ['4'],
+  };
+  const nested = await review(
+    { '4:5': node('CLIPTextEncode', { text: 'a {red|blue} fox' }) },
+    {},
+    deep,
+    inside,
+  );
+  assert.match(nested, /fox Studio sends braces and comments as typed\./);
 });

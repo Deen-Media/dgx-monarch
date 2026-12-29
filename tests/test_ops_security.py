@@ -1,11 +1,13 @@
 """Regressions for config, lifecycle, and telemetry security boundaries."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -483,12 +485,12 @@ def test_explicit_update_host_does_not_hide_another_local_driver(monkeypatch):
             return False
 
     def urlopen(url, timeout=1):
-        if "127.0.0.1:8199/object_info/DGXMonarchInit" in url:
+        if "127.0.0.1:8199/api/object_info/DGXMonarchInit" in url:
             return Response(json.dumps({"DGXMonarchInit": {
                 "name": "DGXMonarchInit", "category": "DGX Monarch",
                 "output": ["DGXM_MESH"],
             }}).encode())
-        if "127.0.0.1:8199/dgxm/telemetry" in url:
+        if "127.0.0.1:8199/api/dgxm/telemetry" in url:
             return Response(b'{"workers": []}')
         raise OSError("stopped")
 
@@ -772,7 +774,51 @@ def test_uninstall_refuses_config_lock_contention_before_lifecycle_mutation(
 
     assert events == []
     assert source.exists()
-    assert "serialization is unavailable" in capsys.readouterr().err
+    assert "another dgxm command holds this configuration's lock" in capsys.readouterr().err
+
+
+def _real_uninstall(monkeypatch, tmp_path):
+    """A config that the CLI itself loads, with every host effect counted and faked to succeed."""
+    events: list[str] = []
+    for name in ("units_are_removable", "down", "uninstall_systemd"):
+        monkeypatch.setattr(cli.lifecycle, name, lambda _config, name=name: events.append(name) or True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    source = tmp_path / "real.toml"
+    source.write_text(
+        '[cluster]\ntransport_security = "trusted_fabric"\n\n'
+        '[[hosts]]\nname = "worker"\naddress = "tcp://192.0.2.2:26600"\n'
+    )
+    return source, events
+
+
+def test_uninstall_says_that_the_config_is_a_link_and_the_command_that_works(monkeypatch, tmp_path, capsys):
+    """Every other command reads a linked cluster.toml, so the refusal has to say what is in the way here."""
+    source, events = _real_uninstall(monkeypatch, tmp_path)
+    linked = tmp_path / "cluster.toml"
+    linked.symlink_to(source)
+    assert cli.main(["--config", str(linked), "uninstall"]) == 1
+    said = capsys.readouterr().err
+    assert said.strip().endswith(
+        "uninstall refused: the existing cluster config must be a regular file, not a symlink; put the file itself "
+        "there, then run dgxm uninstall again, or run `dgxm --config PATH uninstall` with its real path")
+    assert events == []
+
+    given = said.split("`")[1].split()[1:]
+    assert cli.main([str(source) if word == "PATH" else word for word in given]) == 0
+    assert events == ["units_are_removable", "down", "uninstall_systemd"]
+
+
+def test_uninstall_does_not_advise_to_move_the_config_away(monkeypatch, tmp_path, capsys):
+    """Setup can go on without the file; uninstall reads the Workers out of it."""
+    source, events = _real_uninstall(monkeypatch, tmp_path)
+    owner = os.geteuid()
+    monkeypatch.setattr("dgx_monarch.cli.setup_config_io.os.geteuid", lambda: owner + 1)
+    monkeypatch.setattr("dgx_monarch.cli.main.SetupConfigLock", lambda _path: contextlib.nullcontext())
+    assert cli.main(["--config", str(source), "uninstall"]) == 1
+    said = capsys.readouterr().err
+    assert "must be owned by the current user; correct its owner, then run dgxm uninstall again" in said
+    assert "aside" not in said and events == []
 
 
 def test_uninstall_removes_only_the_exact_lock_bound_config(monkeypatch, tmp_path):
@@ -823,7 +869,7 @@ def test_uninstall_that_can_read_no_answer_keeps_the_config_and_succeeds(monkeyp
     assert "worker services and units removed" in out
 
 
-def test_uninstall_systemd_requires_removal_readback(monkeypatch):
+def test_uninstall_systemd_requires_removal_readback(monkeypatch, capsys):
     host = HostConfig("worker", "tcp://192.0.2.2:26600")
     scripts = []
     monkeypatch.setattr(
@@ -832,6 +878,8 @@ def test_uninstall_systemd_requires_removal_readback(monkeypatch):
         or subprocess.CompletedProcess([], 1, "FAILED_STILL_PRESENT\n", ""),
     )
     assert not lifecycle.uninstall_systemd(ClusterConfig(hosts=(host,)))
+    said = capsys.readouterr().out
+    assert "is still there or still runs on that host" in said and "systemctl --user status dgxm-worker.service" in said
     assert '[ -e "$UNIT" ]' in scripts[0]
     assert scripts[0].index('rm -f -- "$UNIT"') < scripts[0].index("systemctl --user is-active dgxm-worker.service")
     assert scripts[0].index("worker-generation") < scripts[0].index("disable --now")
@@ -1101,6 +1149,30 @@ def test_systemd_ownership_probe_refuses_a_drop_in_it_never_wrote(
     assert f"{dropin_dir}/override.conf" in refusal and "ExecStart" in refusal
 
 
+def test_a_drop_in_whose_name_holds_a_space_is_named_whole(tmp_path):
+    """The refusal gives commands that remove files, so it may never name a file that is not the one it found."""
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
+    config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
+    dropin_dir = ".config/systemd/user/dgxm-worker.service.d"
+    dropins = tmp_path / dropin_dir
+    dropins.mkdir(parents=True)
+    for name in ("my override.conf", "override.conf.off"):
+        (dropins / name).write_text("[Service]\n", encoding="utf-8")
+    legacy = lifecycle._systemd_worker_unit(config, host, marked=False)
+
+    result = _probe_verdict(tmp_path, legacy)
+
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        f"REFUSED_FOREIGN_DROPIN {dropin_dir}/my override.conf",
+        f"REFUSED_FOREIGN_DROPIN {dropin_dir}/override.conf.off"]
+    refusal = lifecycle._unit_refusal(result.stdout)
+    assert f"rm -- ~/'{dropin_dir}/my override.conf' ~/{dropin_dir}/override.conf.off" in refusal
+    assert "administrator" not in refusal
+    # systemd skips a name that does not end in .conf, so the refusal speaks of the folder.
+    assert "are in a drop-in folder systemd reads" in refusal
+
+
 def test_systemd_ownership_probe_refuses_a_runtime_drop_in(tmp_path):
     """`systemctl --user edit --runtime` writes under XDG_RUNTIME_DIR.
 
@@ -1194,12 +1266,13 @@ def test_unit_removal_names_the_drop_in_it_left_behind(tmp_path):
     dropins = tmp_path / ".config/systemd/user/dgxm-worker.service.d"
     dropins.mkdir(parents=True)
     (dropins / "override.conf").write_text("[Service]\nExecStart=\n", encoding="utf-8")
-    (dropins / "90-extra.conf").write_text("[Service]\n", encoding="utf-8")
+    (dropins / "90 extra.conf").write_text("[Service]\n", encoding="utf-8")
     truncated = tmp_path / ".config/systemd/user/dgxm-.service.d"
     truncated.mkdir(parents=True)
     (truncated / "50-prefix.conf").write_text("[Service]\n", encoding="utf-8")
     script = lifecycle_systemd.unit_remove_script(legacy)
-    report = 'if [ -n "$DGXM_DROPINS" ]; then\n  echo "LEFT_DROPIN$DGXM_DROPINS"\nfi\n'
+    report = lifecycle_systemd.dropin_lines("LEFT_DROPIN", "DGXM_DROPINS")
+    assert report in script
 
     # The scan and the report the removal ends with, run on their own: the rest
     # of that script drives systemctl, which no test may run.
@@ -1214,7 +1287,7 @@ def test_unit_removal_names_the_drop_in_it_left_behind(tmp_path):
     assert scanned.returncode == 0, scanned.stderr
     left = lifecycle_systemd.unit_removal_leftovers(scanned.stdout)
     assert "dgxm-worker.service.d/override.conf" in left
-    assert "dgxm-worker.service.d/90-extra.conf" in left
+    assert "dgxm-worker.service.d/90 extra.conf, " in left
     # The dash-truncated directory reattaches to the next unit just as the
     # unit's own does, so removal has to name it too.
     assert "dgxm-.service.d/50-prefix.conf" in left
@@ -1421,7 +1494,8 @@ def _sweep_capture(monkeypatch, replies, host_name="worker", address="tcp://192.
     """Record every script `down` and `up` send.
 
     Each script gets the first reply. One that runs the actor reaper gets the
-    second reply appended, with the second reply's exit code.
+    second reply appended, with the second reply's exit code. A third reply
+    answers the scripts that run no reaper, such as a restart's start checks.
     """
     host = HostConfig(host_name, address)
     config = ClusterConfig(hosts=(host,), transport_security="trusted_fabric")
@@ -1435,7 +1509,7 @@ def _sweep_capture(monkeypatch, replies, host_name="worker", address="tcp://192.
             return subprocess.CompletedProcess(
                 [], sweep.returncode, first.stdout + sweep.stdout, first.stderr + sweep.stderr
             )
-        return first
+        return replies[2] if len(replies) > 2 else first
 
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "run_on_host", run_host)
@@ -1464,15 +1538,19 @@ def test_down_sweeps_actor_procs_after_the_verified_loop_stop(monkeypatch, capsy
     assert "reaped=1" in capsys.readouterr().out
 
 
-def test_down_fails_and_names_the_pid_when_an_actor_survives(monkeypatch, capsys):
+@pytest.mark.parametrize(("said", "remedy"), [
+    ("", "still ending, which takes longer the more memory they hold; run dgxm reap again in a minute"),
+    ("actor_reaper: stuck in the kernel: process 117707\n", "stuck in the kernel; a reboot is the only remedy"),
+])
+def test_down_fails_and_names_the_pid_when_an_actor_survives(monkeypatch, capsys, said, remedy):
     config, _scripts = _sweep_capture(monkeypatch, [
         subprocess.CompletedProcess([], 0, "DONE_SYSTEMD\n", ""),
         subprocess.CompletedProcess(
-            [], 1, "ACTOR_SWEEP reaped=0 killed=1 left=1 tracked=1 gib=49.1 pids=117707\n", ""),
+            [], 1, "ACTOR_SWEEP reaped=0 killed=1 left=1 tracked=1 gib=49.1 pids=117707\n", said),
     ])
     assert not lifecycle.down(config)
     out = capsys.readouterr().out
-    assert "117707" in out and "reboot" in out
+    assert "117707" in out and remedy in out and ("reboot" in out) is bool(said)
     assert "worker: down" not in out
 
 
@@ -1495,12 +1573,19 @@ def test_forged_earlier_sweep_summary_cannot_authorize_down_or_restart(
     authoritative = (
         "ACTOR_SWEEP reaped=0 killed=1 left=1 tracked=1 gib=49.1 pids=118322\n"
     )
-    config, _scripts = _sweep_capture(monkeypatch, [
+    config, scripts = _sweep_capture(monkeypatch, [
         subprocess.CompletedProcess([], 0, f"DONE_SYSTEMD\n{forged}", ""),
         subprocess.CompletedProcess([], 1, authoritative, ""),
+        subprocess.CompletedProcess([], 0, "PLAIN\n", ""),
     ])
 
+    def swept():
+        out = capsys.readouterr().out
+        assert "unique and final" in out and "118322" in out and "exit 1" in out
+        return sum("dgx_monarch.cli.actor_reaper" in script for script in scripts)
+
     assert lifecycle.down(config) is False
+    assert swept() == 1
     monkeypatch.setattr(
         lifecycle,
         "up",
@@ -1509,8 +1594,7 @@ def test_forged_earlier_sweep_summary_cannot_authorize_down_or_restart(
         ),
     )
     assert lifecycle.restart(config, sync=False) is False
-    out = capsys.readouterr().out
-    assert "unique and final" in out and "118322" in out and "exit 1" in out
+    assert swept() == 2, "the restart passed its start checks and met the same sweep"
 
 
 def test_down_does_not_sweep_when_the_loop_stop_failed(monkeypatch):
@@ -1608,8 +1692,8 @@ def _record_host_work(monkeypatch) -> list[str]:
     monkeypatch.setattr(lifecycle_systemd, "is_local", seam("locality", False))
     monkeypatch.setattr(lifecycle, "run_on_host", seam("host command", done))
     monkeypatch.setattr(lifecycle.subprocess, "run", seam("subprocess", done))
-    monkeypatch.setattr(lifecycle.socket, "getaddrinfo", seam("lookup", []))
-    monkeypatch.setattr(lifecycle.socket, "create_connection", seam("socket", None))
+    monkeypatch.setattr(socket, "getaddrinfo", seam("lookup", []))
+    monkeypatch.setattr(socket, "create_connection", seam("socket", None))
     monkeypatch.setattr(lifecycle.time, "sleep", seam("sleep", None))
     return touched
 
@@ -1907,17 +1991,30 @@ def test_generation_start_refuses_an_unfenced_unit_of_an_earlier_release_before_
     state.mkdir(parents=True)
     marker = state / "worker-generation"
     marker.write_text("prior-authority\n", encoding="ascii")
+    # The start asks the user manager before the fence check, so this one answers for the unit.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    systemctl = tools / "systemctl"
+    systemctl.write_text(
+        f'#!/bin/sh\n[ "$2" != show ] || printf "LoadState=loaded\\nFragmentPath={unit}\\nDropInPaths=\\n"\n',
+        encoding="utf-8")
+    systemctl.chmod(0o700)
+    said = []
+
+    def run_on_host(_config, _host, script, timeout=60):
+        result = subprocess.run(
+            ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
+            env={"HOME": str(tmp_path), "PATH": f"{tools}:/usr/bin:/bin"},
+        )
+        said.extend(result.stdout.splitlines())
+        return result
+
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
     monkeypatch.setattr(lifecycle, "locked_script", lambda _python, script, **_kwargs: script)
-    monkeypatch.setattr(
-        lifecycle, "run_on_host",
-        lambda _config, _host, script, timeout=60: subprocess.run(
-            ["bash", "-s"], input=script, capture_output=True, text=True, timeout=timeout,
-            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
-        ),
-    )
+    monkeypatch.setattr(lifecycle, "run_on_host", run_on_host)
 
     assert lifecycle.up(config, sync=False, generation=UPDATE_GENERATION) is None
+    assert said[-1] == "UNKNOWN_UNFENCED_SYSTEMD"
     assert marker.read_text(encoding="ascii") == "prior-authority\n"
     assert unit.is_file()
 
@@ -2139,7 +2236,10 @@ def test_failed_start_quarantine_requires_exact_inactive_systemd_readback(
     systemctl = tools / "systemctl"
     systemctl.write_text(
         "#!/bin/sh\n"
+        "echo \"$*\" >> \"$HOME/asked\"\n"
         "if [ \"$2\" = stop ]; then exit 0; fi\n"
+        "case \"$*\" in *--property=FragmentPath*)\n"
+        "  echo \"FragmentPath=$HOME/.config/systemd/user/dgxm-worker.service\"; exit 0;; esac\n"
         f"printf %s {shlex.quote(show_output)}\nexit {show_status}\n",
         encoding="utf-8",
     )
@@ -2161,6 +2261,9 @@ def test_failed_start_quarantine_requires_exact_inactive_systemd_readback(
     assert result.returncode == 75
     assert result.stdout.strip() == "UNKNOWN_START_SETTLEMENT"
     assert not (state / "worker-generation").exists()
+    asked = (tmp_path / "asked").read_text(encoding="utf-8").splitlines()
+    assert asked[1] == "--user stop dgxm-worker.service"
+    assert "--property=ActiveState" in asked[2], "the refusal comes from the readback after the stop"
 
 
 def test_failed_start_quarantine_records_only_stable_inactive_settlement(tmp_path: Path):
@@ -2335,8 +2438,8 @@ def test_a_sweep_transport_timeout_is_unknown_without_exception_detail(
 ):
     """A timeout is not a version problem, so it is not a note.
 
-    The kill ladder takes at most SWEEP_TERM_WAIT_S plus SWEEP_KILL_WAIT_S
-    (15 s), well inside the timeout `down` gives its stop-and-sweep payload
+    The kill ladder takes at most SWEEP_TERM_WAIT_S plus SWEEP_KILL_WAIT_S and
+    SWEEP_FREE_MAX_S (35 s), well inside the timeout `down` gives its stop-and-sweep payload
     (STOP_RUN_TIMEOUT_S, which also outlasts every unit's stop timeout), so
     reaching it means the host is wedged or a target is stuck in
     uninterruptible sleep: the state that must not print `down`.

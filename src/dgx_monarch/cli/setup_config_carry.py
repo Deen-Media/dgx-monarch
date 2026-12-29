@@ -15,10 +15,16 @@ for the hosts this setup lists, stays out of the candidate and blocks the
 apply, so setup never drops one silently. An existing file that is not valid
 TOML blocks the apply too, because setup cannot tell which tables it holds.
 docs/CLUSTER.md#re-running-setup describes the operator's view.
+
+``dgxm init`` and Studio's init action write no profile, so over an existing
+file they keep ``[worker_args]`` whole as well. They block nothing: their
+review (``review_replacement``) names each table that goes and shows the
+difference, and the earlier file stays beside the new one.
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import tomllib
@@ -31,9 +37,12 @@ from .. import config_schema as _schema
 from ..config import _toml_string
 from ..monarch_policy import parse_policy
 from ..operator_profiles import ProfileResolution
+from .setup_config_types import ConfigSnapshot
 
 KEPT_WARNING = "existing_config_overrides_kept"
 INVALID_TOML_BLOCKER = "existing_config_invalid_toml"
+UNKNOWN_TABLE_BLOCKER = "existing_config_unknown_table"
+_STALE_TARGETS = "monarch.rdma.host_targets"
 # Emission order: [worker_args] sits where the renderer puts it, and the
 # tables setup never writes follow it in this order.
 KINDS = ("worker_args", "fabric", "monarch", "studio")
@@ -82,12 +91,68 @@ def carry_existing_tables(
     _carry_fabric(raw, lines, kept, refused)
     _carry_monarch(raw, tuple(host_names), lines, kept, refused)
     _carry_studio(raw, lines, kept, refused)
+    unknown = [_header((name,)) for name in raw if name not in {"cluster", "hosts", *KINDS}]
     # The renderer cannot write a carried non-boolean such as reserve_vram_gb,
     # so when [worker_args] is kept the merged table replaces its block.
     base = render(replace(resolution, worker_args_set={}) if worker_args_kept else resolution)
     text = (base + "\n".join(lines) + "\n") if lines else base
-    blockers = sorted({f"existing_config_{header.split('.', 1)[0]}_invalid" for header in refused})
-    return CarriedCandidate(text, tuple(kept), tuple(refused), tuple(blockers))
+    blockers = {f"existing_config_{header.split('.', 1)[0]}_invalid" for header in refused}
+    if unknown:
+        blockers.add(UNKNOWN_TABLE_BLOCKER)
+    return CarriedCandidate(text, tuple(kept), (*refused, *unknown), tuple(sorted(blockers)))
+
+
+@dataclass(frozen=True)
+class ReplacementReview:
+    """What a new file without a profile would do to the one that stands there."""
+
+    text: str
+    diff: str = ""
+    kept: tuple[str, ...] = ()
+    gone: tuple[str, ...] = ()
+    unreadable: bool = False
+
+    def notes(self) -> list[str]:
+        """The sentences an operator reads beside the difference."""
+        notes = []
+        if self.unreadable:
+            notes.append("The file that is there now is not valid TOML, so none of its tables can be kept.")
+        if self.kept:
+            notes.append(f"Kept from the file that is there now: {self._named(self.kept)}. Comments in them go.")
+        if self.gone:
+            notes.append(f"Goes, because it would not load in the new file: {self._named(self.gone)}.")
+        return notes
+
+    @staticmethod
+    def _named(headers: Sequence[str]) -> str:
+        return ", ".join(f"[{header}]" for header in headers)
+
+
+def config_diff(existing: str, text: str) -> str:
+    lines = difflib.unified_diff(
+        existing.splitlines(keepends=True), text.splitlines(keepends=True),
+        fromfile="current/cluster.toml", tofile="planned/cluster.toml", lineterm="\n")
+    return "".join(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n" for line in lines)
+
+
+def review_replacement(
+    render: Callable[[], str], snapshot: ConfigSnapshot, host_names: Sequence[str],
+) -> ReplacementReview:
+    """Render a file without a profile, keep the operator tables of the one at its place, and say what goes."""
+    if not snapshot.existed:
+        return ReplacementReview(render())
+    shown = snapshot.content.decode("utf-8", "replace")  # for the eye; the copy beside it keeps the exact bytes
+    try:
+        tomllib.loads(snapshot.content.decode("utf-8"))
+    except ValueError:  # neither TOML nor, perhaps, UTF-8
+        text = render()
+        return ReplacementReview(text, config_diff(shown, text), unreadable=True)
+    no_profile = ProfileResolution("balanced", "unknown", {}, {}, (), {}, ())
+    carried = carry_existing_tables(lambda _resolution: render(), shown, no_profile, host_names)
+    # One entry of a host that is gone keeps the whole of [monarch] out.
+    whole = ("monarch",) if _STALE_TARGETS in carried.refused else ()
+    return ReplacementReview(
+        carried.text, config_diff(shown, carried.text), carried.kept, (*whole, *carried.refused))
 
 
 def _carry_worker_args(
@@ -150,7 +215,7 @@ def _carry_monarch(
         rdma = table.get("rdma") if isinstance(table, dict) else None
         targets = rdma.get("host_targets") if isinstance(rdma, dict) else None
         stale = isinstance(targets, dict) and bool(set(targets) - set(host_names))
-        refused.append("monarch.rdma.host_targets" if stale else "monarch")
+        refused.append(_STALE_TARGETS if stale else "monarch")
         return
     _keep(("monarch",), table, lines, kept, refused)
 

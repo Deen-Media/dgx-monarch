@@ -44,6 +44,12 @@ FAT_ANON_GIB = 4.0
 SWEEP_TERM_WAIT_S = 10.0
 SWEEP_KILL_WAIT_S = 5.0
 SWEEP_POLL_S = 0.25
+# A killed actor frees its memory before it is gone. On the pair one with a 12 GiB model took 1.1 to
+# 2.7 s (docs/TROUBLESHOOTING.md), so a larger one is given longer, up to what the caller's timeout allows.
+SWEEP_FREE_S_PER_GIB = 0.25
+SWEEP_FREE_MAX_S = 20.0
+# This many looks in a row at the end of that wait, 2 s, must find an actor asleep in the kernel.
+STUCK_LOOKS = 8
 
 # One stdout line, parsed by `actor_sweep.report_result`. `pids` lists the
 # processes selected for signalling (`-` when none), so a failing host names them.
@@ -304,13 +310,18 @@ def select_targets(
 
 
 def _still_alive(
-    targets: list[ActorProc], wait_s: float, proc_root: str, sleep: Callable[[float], None]
+    targets: list[ActorProc], wait_s: float, proc_root: str, sleep: Callable[[float], None],
+    asleep: dict[int, int] | None = None,
 ) -> list[ActorProc]:
+    """Wait for the targets to end; ``asleep`` gets how many last looks in a row found each in kernel sleep."""
     remaining = list(targets)
     for _ in range(max(int(wait_s / SWEEP_POLL_S), 1)):
         remaining = [t for t in remaining if pi.alive(t.pid, t.starttime, proc_root)]
         if not remaining:
             break
+        if asleep is not None:
+            asleep.update({t.pid: asleep.get(t.pid, 0) + 1 if pi.in_kernel_sleep(t.pid, proc_root) else 0
+                           for t in remaining})
         sleep(SWEEP_POLL_S)
     return [t for t in remaining if pi.alive(t.pid, t.starttime, proc_root)]
 
@@ -319,6 +330,8 @@ def _still_alive(
 _PIDFD_UNSUPPORTED = frozenset({errno.ENOSYS, errno.ENODEV, errno.EOPNOTSUPP, errno.ENOTSUP})
 # Starts the stderr line for a target that got no SIGKILL; ``actor_sweep`` reads it.
 UNHELD_PREFIX = "actor_reaper: no handle on process "
+# Starts the stderr line for a target that got SIGKILL and sleeps in the kernel; ``actor_sweep`` reads it.
+STUCK_PREFIX = "actor_reaper: stuck in the kernel: process "
 
 
 def _signal(
@@ -411,11 +424,16 @@ def run_sweep(
         failed = _signal(target, signal.SIGKILL, killer, proc_root=proc_root, uid=uid)
         if failed is not None:
             unheld[target.pid] = failed
-    left = _still_alive(survivors, kill_wait_s, proc_root, sleep)
+    asleep: dict[int, int] = {}
+    held_gib = max((max(target.gib, target.rss_gib) for target in survivors), default=0.0)
+    left = _still_alive(survivors, kill_wait_s + min(held_gib * SWEEP_FREE_S_PER_GIB, SWEEP_FREE_MAX_S),
+                        proc_root, sleep, asleep)
     for target in left:
         if target.pid in unheld:
             print(f"{UNHELD_PREFIX}{target.pid} ({unheld[target.pid].strerror}), so it was not killed",
                   file=sys.stderr)
+        elif asleep.get(target.pid, 0) >= STUCK_LOOKS:
+            print(f"{STUCK_PREFIX}{target.pid}", file=sys.stderr)
     summary.update(
         reaped=len(targets) - len(left), killed=len(survivors) - len(unheld), left=len(left))
     actor_ledger.prune_dead_rows(ledger_file, proc_root=proc_root)

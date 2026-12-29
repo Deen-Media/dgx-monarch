@@ -125,8 +125,9 @@ def test_rotary_shards_identically_to_stream(sp, total):
         s_local, s_orig = base.shard_seq(stream, allow_padding=False)
         r_local, r_orig = base.shard_seq(rotary, allow_padding=False)
         assert s_orig == r_orig == total
-        # same chunk positions: values differ by construction, shapes align
-        assert s_local.shape == r_local.shape
+        run = range(rank * total // 2, (rank + 1) * total // 2)
+        assert s_local.flatten().tolist() == list(run)
+        assert r_local.flatten().tolist() == [500 + position for position in run]
 
 
 def test_uniform_batch_passes():
@@ -221,7 +222,8 @@ def test_ring_path_refuses_unvouched_divisibility_padding(monkeypatch, sp):
     )
     with pytest.raises(
         UnsupportedModelError,
-        match=r"omnigen2 joined-token stream.*requires exact divisibility",
+        match=r"omnigen2: the text, reference image and picture tokens of one model call add up to 5, "
+              r"and ring attention over 2 GPUs.*Use cfg2 as the Init node",
     ):
         model.forward(
             torch.zeros(1, 1, 1, 3),
@@ -229,6 +231,19 @@ def test_ring_path_refuses_unvouched_divisibility_padding(monkeypatch, sp):
             torch.zeros(1, 2, 4),
             2,
         )
+
+
+@pytest.mark.parametrize(("degree", "says", "not_said"), [
+    (2, "every length works. Two prompts", "cluster of two"),
+    (3, "cfg2 needs an even number of GPUs", "cluster of two"),
+    (4, "On 4 GPUs cfg2 needs a batch that is a multiple of 2; for a batch of one use a cluster of two", "even number"),
+    (8, "On 8 GPUs cfg2 needs a batch that is a multiple of 4", "even number"),
+])
+def test_the_refusal_says_what_cfg2_needs_on_more_than_two_gpus(degree, says, not_said):
+    og2.refuse_undivided_stream(4 * 24, degree)
+    with pytest.raises(UnsupportedModelError) as refused:
+        og2.refuse_undivided_stream(4 * 24 + 1, degree)
+    assert says in str(refused.value) and not_said not in str(refused.value)
 
 
 def test_declared_contract():
@@ -239,13 +254,13 @@ def test_declared_contract():
     assert Omnigen2Adapter.cfg_cond_padding == "none"
 
 
-def test_proposed_omnigen2_signature_excludes_boogu():
-    # The needles copy the omnigen2 row of detect._SIGNATURES. Boogu shares the
-    # Lumina2 timestep embedder but replaces the single `layers` stack with
-    # double_stream_layers and single_stream_layers, so `layers.` tells them apart.
-    from dgx_monarch.adapters.detect import _has_segment, _strip_prefix
+def test_the_omnigen2_signature_excludes_boogu():
+    # Boogu shares the Lumina2 timestep embedder but replaces the single `layers`
+    # stack with double_stream_layers and single_stream_layers, so `layers.` tells
+    # them apart.
+    from dgx_monarch.adapters.detect import _SIGNATURES, _has_segment, _strip_prefix
 
-    needles = ("time_caption_embed.timestep_embedder.", "layers.")
+    (needles,) = [row for family, row in _SIGNATURES if family == "omnigen2"]
     og2_keys = [_strip_prefix(k) for k in _OMNIGEN2_KEYS]
     boogu_keys = [_strip_prefix(k) for k in _BOOGU_KEYS]
 
@@ -256,10 +271,8 @@ def test_proposed_omnigen2_signature_excludes_boogu():
     assert not _has_segment(boogu_keys, "layers.")
 
 
-def test_current_detect_never_mislabels_omnigen2_or_boogu():
-    # The omnigen2 keys never read as another family, and the Boogu keys never
-    # read as omnigen2.
+def test_detection_tells_omnigen2_from_boogu():
     from dgx_monarch.adapters.detect import detect_family_from_keys
 
-    assert detect_family_from_keys(_OMNIGEN2_KEYS) in ("unknown", "omnigen2")
-    assert detect_family_from_keys(_BOOGU_KEYS) != "omnigen2"
+    assert detect_family_from_keys(_OMNIGEN2_KEYS) == "omnigen2"
+    assert detect_family_from_keys(_BOOGU_KEYS) == "boogu"

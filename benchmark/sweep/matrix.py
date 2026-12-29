@@ -30,7 +30,7 @@ import sys
 import tomllib
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -46,6 +46,7 @@ from dgx_monarch.adapters import (  # noqa: E402
     ADAPTERS,
     DUAL_MODEL_CFG_FAMILIES,
     attention_capability,
+    cfg_cond_padding_for,
     minimax_h3,
     minimax_h3_image,
     omnigen2,
@@ -68,10 +69,12 @@ from dgx_monarch.adapters.flux3_packing import refuse_indivisible_heads  # noqa:
 from dgx_monarch.adapters.fsdp import validate_fsdp_launch_loras, validate_fsdp_launch_quant  # noqa: E402
 from dgx_monarch.adapters.fsdp_lora_admission import refuse_fsdp_lora_checkpoint_property  # noqa: E402
 from dgx_monarch.capacity_lora_bake import patched_base_keys  # noqa: E402
+from dgx_monarch.config_schema import ClusterConfigError, home_path  # noqa: E402
 from dgx_monarch.latent_scale import spatial_megapixels  # noqa: E402
 from dgx_monarch.lora_quant_guard import lora_refused  # noqa: E402
 from dgx_monarch.mesh_runtime import ATTACH_INIT_WAIT_S  # noqa: E402
 from dgx_monarch.mesh_safety import REF_POSE_TOKEN_FAMILIES  # noqa: E402
+from dgx_monarch.nodes import auto_streams  # noqa: E402
 from dgx_monarch.nodes.common import resolve_sample_attention  # noqa: E402
 from dgx_monarch.nodes.render_validation import (  # noqa: E402
     indivisible_batch_refusal,
@@ -94,7 +97,8 @@ from dgx_monarch.topology_cfg_evidence import (  # noqa: E402
     sniffed_checkpoint_variant,
 )
 
-from .convert import probe_support  # noqa: E402
+from .convert import PROBE_SAMPLER, blind_samplers, probe_support  # noqa: E402
+from .records import lora_stand_ins, names_replacer, surviving_names, whole_name  # noqa: E402
 
 UNET_CLASSES = ("DGXMonarchUNETLoader", "DGXMonarchUncondUNETLoader")
 # The driver node that carries ComfyUI's Skip Layer Guidance to the Workers,
@@ -308,7 +312,7 @@ log = logging.getLogger(__name__)
 def tokenizer_dir(config: dict) -> Path:
     """Where the comfy tokenizer files live for this rig."""
     named = config.get("tokenizer_dir") or ""
-    return Path(named).expanduser() if named \
+    return home_path(named, "tokenizer_dir") if named \
         else Path(config["comfy_dir"]) / "comfy" / "text_encoders"
 
 
@@ -337,14 +341,22 @@ def attach_pace_default() -> float:
 def load_config(path: Path) -> dict:
     config = dict(DEFAULTS)
     config.update(tomllib.loads(path.read_text()))
-    config["comfy_dir"] = Path(config["comfy_dir"]).expanduser()
-    config["out_dir"] = Path(config["out_dir"]).expanduser()
-    dirs = [Path(entry).expanduser() for entry in config["template_dirs"]]
+    for name in ("comfy_dir", "out_dir"):
+        config[name] = home_path(config[name], name)
+    dirs = [home_path(entry, "template_dirs") for entry in config["template_dirs"]]
     config["template_dirs"] = [d if d.is_absolute() else REPO / d for d in dirs]
     config["model_dir"] = config["comfy_dir"] / "models" / "diffusion_models"
     config["tokenizer_dir"] = tokenizer_dir(config)
     config["attach_pace_s"] = float(config["attach_pace_s"]) or attach_pace_default()
     return config
+
+
+def read_config(parser: argparse.ArgumentParser, path: str) -> dict:
+    """``load_config`` for a command: a folder of an account that is not here ends it as a usage error."""
+    try:
+        return load_config(Path(path))
+    except ClusterConfigError as exc:
+        parser.error(f"{path}: {exc}")
 
 
 class TokenCounter:
@@ -495,6 +507,25 @@ def auto_pair_differs(facts: dict, cell: dict | None = None) -> bool:
     return len(set(facts.get("prompts", {}).values())) > 1
 
 
+def cfg_pair_refused(facts: dict, cell: dict) -> bool:
+    """Whether the Worker refuses this prompt pair on every cfg topology (nodes/auto_streams.py).
+
+    Only a pixel-space grid does: the pad mask of an unequal pair has no latent
+    grid to land on there. The graph shows that grid by the node that builds it.
+    """
+    channels = 3 if facts.get("pixel_space") else 4
+    return auto_streams.cfg_pair_refused(cfg_cond_padding_for(cell["family"]), (1, channels, 8, 8),
+                                         auto_pair_differs(facts, cell), None)
+
+
+def auto_tags(facts: dict, cell: dict) -> dict:
+    """What auto reads beside the family, the quant, the size and the world (nodes/common.resolve_topology)."""
+    return {"cfg_value": facts["cfg"], "batch_size": cell["batch"],
+            "keeps_uncond": bool(facts.get("auto_keeps_uncond")), "variant": cell.get("variant"),
+            "pair_differs": auto_pair_differs(facts, cell), "pair_kind": auto_pair_kind(cell),
+            "cfg_refused": cfg_pair_refused(facts, cell)}
+
+
 def auto_pair_kind(cell: dict) -> str | None:
     """The runtime's pair-scope kind for this cell (topology_cfg_evidence.pair_kind).
 
@@ -642,6 +673,7 @@ def graph_facts(graph: dict) -> dict:
                               and sampler_class in UNCOND_TAGGING_SAMPLERS),
         "batch_node": batch_node, "batch_widget": bool(batch_node),
         "klass": "video" if video else "image",
+        "pixel_space": "EmptyChromaRadianceLatentImage" in classes,
         "prompts": prompt_texts(graph),
         # The graph itself, for the rules that hand it to a runtime check
         # rather than restate what the check would read. It rides in the facts
@@ -806,10 +838,10 @@ def _comfy_load_fails(config: object, *, binds_spark: bool | None = True) -> boo
                 continue
             if binds_spark is None:
                 return True
-            # ComfyUI 834c9a9f raises unless 0 < keep_percent < 100 (or on a share that is not a number).
+            # ComfyUI 834c9a9f raises unless 0 < keep_percent < 100 (or on a share that is not a
+            # number). Its comparison takes a JSON true for 1, so that file loads at one percent.
             keep = entry.get("keep_percent", 20.0)
-            return not (isinstance(keep, (int, float)) and not isinstance(keep, bool)
-                        and 0 < keep < 100)
+            return not (isinstance(keep, (int, float)) and 0 < keep < 100)
     return False
 
 
@@ -1006,12 +1038,7 @@ def label_cell(cell: dict, facts: dict, world: int) -> tuple[str, str, bool, lis
         return "refuse:untyped", "guard", False, []
     try:
         topo = (choose_auto_topology(family, quant, facts["megapixels"], world,
-                                     cfg_value=facts["cfg"],
-                                     batch_size=cell["batch"],
-                                     keeps_uncond=bool(facts.get("auto_keeps_uncond")),
-                                     variant=cell.get("variant"),
-                                     pair_differs=auto_pair_differs(facts, cell),
-                                     pair_kind=auto_pair_kind(cell)).topology
+                                     **auto_tags(facts, cell)).topology
                 if cell["preset"] == "auto" else topology_from_preset(cell["preset"], world))
     except Exception as exc:
         return _label_from(exc), "guard", False, []
@@ -1222,6 +1249,8 @@ def label_cell(cell: dict, facts: dict, world: int) -> tuple[str, str, bool, lis
     if topo.cfg > 1 and not dual and facts["cfg"] is not None \
             and abs(facts["cfg"] - 1.0) < 1e-6 and not facts["sampler_keeps_uncond"]:
         return "refuse:P", "guard", False, guards
+    if topo.cfg > 1 and cfg_pair_refused(facts, cell):
+        return "refuse:P", "guard", False, guards
     # One rule reads the encoded prompt, which the graph does not carry: a
     # family that shards its text stream apart from its image stream needs
     # every text stream to divide the SP degree. It refuses typed, under FSDP
@@ -1232,7 +1261,7 @@ def label_cell(cell: dict, facts: dict, world: int) -> tuple[str, str, bool, lis
     # below is unexercised: no family that shards text exactly takes a sol
     # kernel under the shipped sol_families.
     #
-    # No cfg cell refuses for two prompts of different length. On a family that
+    # No other cfg cell refuses for two prompts of different length. On a family that
     # pads no conditioning comfy can make two model calls of batch 1
     # (resolved_cfg_path says when), which the slice cannot cut, and the
     # per-cond dispatch (adapters/cfg_dispatch.py) catches that pair on every
@@ -1282,8 +1311,13 @@ ID_KEYS = ("template", "session", "preset", "mode", "gpus_per_host", "attention"
            "unets", "loras", "levers", "batch", "auto_gate")
 
 
-def fp32_patched_count(cond: Path, config: dict, lora_names: list[str]) -> int:
-    """fp32-stored checkpoint weights the named LoRA files patch, from headers only."""
+def fp32_patched_count(cond: Path, config: dict, lora_names: list[str]) -> int | None:
+    """fp32-stored checkpoint weights the named LoRA files patch, from headers only.
+
+    None where a LoRA file cannot be read or its header does not say what it
+    patches (LoKr, LoHa and the like). The label then stands on the other
+    rules, and a class P refusal of the bake is the Worker's own finding.
+    """
     if not lora_names or not cond.is_file():
         return 0
     loras = config["comfy_dir"] / "models" / "loras"
@@ -1291,8 +1325,8 @@ def fp32_patched_count(cond: Path, config: dict, lora_names: list[str]) -> int:
         tensors = read_safetensors_header(str(cond)).tensors
     except Exception:
         return 0
-    keys = patched_base_keys(tensors, [str(loras / name) for name in lora_names]) or set()
-    return sum(tensors[key].dtype == "F32" for key in keys)
+    keys = patched_base_keys(tensors, [str(loras / name) for name in lora_names])
+    return None if keys is None else sum(tensors[key].dtype == "F32" for key in keys)
 
 
 def capacity_risk_basis_for(family: str, checkpoint_gib: float,
@@ -1359,12 +1393,7 @@ def resolved_kernel(cell: dict, facts: dict, world: int) -> str:
     try:
         if cell["preset"] == "auto":
             row = choose_auto_topology(cell["family"], cell["quant"], facts["megapixels"],
-                                       world, cfg_value=facts["cfg"],
-                                       batch_size=cell["batch"],
-                                       keeps_uncond=bool(facts.get("auto_keeps_uncond")),
-                                       variant=cell.get("variant"),
-                                       pair_differs=auto_pair_differs(facts, cell),
-                                       pair_kind=auto_pair_kind(cell))
+                                       world, **auto_tags(facts, cell))
             sage, topo = row.sage, row.topology
         else:
             topo = topology_from_preset(cell["preset"], world)
@@ -1387,12 +1416,7 @@ def resolved_cfg_degree(cell: dict, facts: dict, world: int) -> int:
     """
     try:
         topo = (choose_auto_topology(cell["family"], cell["quant"], facts["megapixels"],
-                                     world, cfg_value=facts["cfg"],
-                                     batch_size=cell["batch"],
-                                     keeps_uncond=bool(facts.get("auto_keeps_uncond")),
-                                     variant=cell.get("variant"),
-                                     pair_differs=auto_pair_differs(facts, cell),
-                                     pair_kind=auto_pair_kind(cell)).topology
+                                     world, **auto_tags(facts, cell)).topology
                 if cell["preset"] == "auto" else topology_from_preset(cell["preset"], world))
     except Exception:
         return 1
@@ -1423,7 +1447,11 @@ def resolved_cfg_path(cell: dict, facts: dict, world: int) -> str:
 
 
 def collapse_twins(cells: list[dict]) -> tuple[list[dict], int]:
-    """Keep one cell per resolved kernel and move the references onto it."""
+    """Keep one cell per resolved kernel and move the references onto it.
+
+    Two cells of one id are one cell too: a toggle that repeats the row's own
+    value derives the row's cell again.
+    """
     groups: dict[str, list[dict]] = {}
     for cell in cells:
         groups.setdefault(json.dumps({**{name: cell[name] for name in ID_KEYS},
@@ -1433,15 +1461,15 @@ def collapse_twins(cells: list[dict]) -> tuple[list[dict], int]:
     for group in groups.values():
         # Never a sampled-out survivor: the run would skip the whole group.
         winner = next((cell for cell in group if not cell["sampled_out"]), group[0])
-        keep.add(winner["id"])
-        moved.update({cell["id"]: winner["id"] for cell in group if cell is not winner})
-    kept = [cell for cell in cells if cell["id"] in keep]
+        keep.add(id(winner))
+        moved.update({cell["id"]: winner["id"] for cell in group if cell["id"] != winner["id"]})
+    kept = [cell for cell in cells if id(cell) in keep]
     for cell in kept:
         # Only where a reference names one: a resident-leg spec carries no cell
         # key, and writing one would hand the runner a null to compare against.
         if cell["reference"].get("cell") in moved:
             cell["reference"]["cell"] = moved[cell["reference"]["cell"]]
-    return kept, len(moved)
+    return kept, len(cells) - len(kept)
 
 
 def _make(template: str, facts: dict, unets: dict[str, str], attention: str,
@@ -1640,6 +1668,10 @@ def build_cells(config: dict, count_tokens=None) -> tuple[list[dict], list[str],
             pruned.append(f"{template}: no one-step probe leg, so the cross-topology score "
                           f"is two full warm renders at the {FULL_RENDER_BAR} bar; "
                           f"{facts['probe_reason']}")
+        elif probe_steps == 1 and (blind := blind_samplers(graph)):
+            pruned.append(f"{template}: the one-step probe leg samples with {PROBE_SAMPLER}, "
+                          f"since one step of {', '.join(blind)} returns the starting noise "
+                          "whatever the model answers")
         # Every kernel is derived; the ones outside `wanted` ride as sampled_out
         # rather than vanishing from the count.
         kernels = list(config["image_attention"])
@@ -1737,7 +1769,11 @@ def build_cells(config: dict, count_tokens=None) -> tuple[list[dict], list[str],
                     str(cond), comfy_dir=config["comfy_dir"]) is not None,
                 "upstream_gated": gated,
             }
-            base_local = [_make(template, row, names, kernels[0], "single", "local",
+            # The reference of a sol cell: a stock kernel this template runs,
+            # since a sampled-out cell renders nothing to compare against.
+            stock = next((kernel for kernel in kernels if kernel in wanted
+                          and not sol_attention.is_sol_kernel(kernel)), kernels[0])
+            base_local = [_make(template, row, names, stock, "single", "local",
                                 config, loras=loras, **common)["id"]
                           for loras in lora_options]
             for attention in kernels:
@@ -1792,7 +1828,8 @@ def build_cells(config: dict, count_tokens=None) -> tuple[list[dict], list[str],
     if collapsed:
         pruned.append(f"{collapsed} cells collapsed onto a twin: the auto row's sage "
                       "flag, or a head dimension the declared kernel cannot "
-                      "carry, resolves their declared kernels to one")
+                      "carry, resolves their declared kernels to one, or a toggle "
+                      "repeats the value the row already has")
     unmatched = sorted({path.name for path in files} - claimed)
     return cells, pruned, unmatched
 
@@ -1854,53 +1891,54 @@ def rig_identities(config: dict, drivers: Iterable[str] = ()) -> list[str]:
     return sorted(names, key=lambda name: (-len(name), name))
 
 
-def _whole_name(name: str) -> re.Pattern:
-    """``name`` as a whole name, as the RDMA qualifier's disclosure guard reads one.
+def redact_rig(value: object, identities: list[str], loras: Mapping[str, str] | None = None) -> object:
+    """A copy with every rig name, private address and LoRA name in a string replaced.
 
-    A dot may follow, so a qualified name matches its host too; a letter,
-    digit, underscore or hyphen on either side makes it part of another word,
-    such as a short host name inside a template's name. Case does not count,
-    as it does not in a host name.
+    Keys keep their words: ``report.render`` reads the rows by them.
     """
-    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", re.IGNORECASE)
-
-
-def redact_rig(value: object, identities: list[str]) -> object:
-    """A copy with every rig name and private address in a string replaced."""
     if isinstance(value, dict):
-        return {redact_rig(key, identities): redact_rig(item, identities)
-                for key, item in value.items()}
+        return {key: redact_rig(item, identities, loras) for key, item in value.items()}
     if isinstance(value, list):
-        return [redact_rig(item, identities) for item in value]
+        return [redact_rig(item, identities, loras) for item in value]
     if not isinstance(value, str):
         return value
+    value = names_replacer(loras or {})(value)
     for name in identities:
-        value = _whole_name(name).sub(HOST_REDACTED, value)
+        value = whole_name(name).sub(HOST_REDACTED, value)
     return PRIVATE_IPV6.sub(HOST_REDACTED, PRIVATE_IPV4.sub(HOST_REDACTED, value))
 
 
-def shareable(payload: dict, config: dict,
-              drivers: Iterable[str] = ()) -> tuple[dict, Callable[[str], list[str]]]:
+def shareable(payload: dict, config: dict, drivers: Iterable[str] = (),
+              loras: Iterable[str] = ()) -> tuple[dict, Callable[..., list[str]]]:
     """The payload as a shared file may carry it, and the check every file must pass.
 
     The matrix runner's redactor takes private paths and host keys; this rig's
     names (``rig_identities``, with the records' own ``drivers``) and private
-    addresses go too. The check returns what survives in one serialized file,
-    read the way each was redacted: a private path as a substring, a rig name
-    as a whole name in any case, and any private IPv4 or IPv6 address. Each
+    addresses go too, and a LoRA the config names, or a record (``loras``),
+    reads ``lora_N``: numbered by the config first, so every file of one sweep
+    gives it the same number. The check returns what survives in one serialized
+    file, read the way each was redacted: a private path as a substring, a rig
+    or LoRA name as a whole name in any case, and any private IPv4 or IPv6 address. Each
     caller runs it on every file before writing any: the sweep report's two
-    files and the counts table.
+    files and the counts table. With ``written_from``, LoRA names are looked for
+    in that payload's values, since a file can be named like a column.
     """
     run_matrix = run_matrix_module()
     identities = rig_identities(config, drivers)
     path_secrets = list(run_matrix.private_path_secrets(payload))
+    configured = config.get("loras") or {}
+    stand_ins = lora_stand_ins([*(name for template in sorted(configured) for name in configured[template]),
+                                *sorted(set(loras))])
 
-    def survivors(text: str) -> list[str]:
+    def survivors(text: str, written_from: object = None) -> list[str]:
+        values = text if written_from is None else "\n".join(run_matrix.string_values(written_from))
         return [*run_matrix.leaked_secrets(text, path_secrets),
-                *(name for name in identities if _whole_name(name).search(text)),
-                *private_addresses(text)]
+                *(name for name in identities if whole_name(name).search(text)),
+                *surviving_names(values, stand_ins), *private_addresses(text)]
 
-    return redact_rig(run_matrix.sanitize_report(payload), identities), survivors
+    # The LoRA names go first: a name in a folder would else be cut as a private path.
+    return (redact_rig(run_matrix.sanitize_report(redact_rig(payload, [], stand_ins)), identities),
+            survivors)
 
 
 def counts_table(cells: list[dict]) -> str:
@@ -1948,7 +1986,7 @@ def _main(argv: list[str] | None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="derive from the graphs on disk and print the counts only")
     parser.add_argument("--convert", action="store_true", help="convert the templates first (driver if up, repo widget map if not)")
     args = parser.parse_args(argv)
-    config = load_config(Path(args.config))
+    config = read_config(parser, args.config)
     if args.convert:
         from .convert import convert_dir, widget_source
 

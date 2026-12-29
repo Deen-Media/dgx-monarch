@@ -12,8 +12,8 @@
 #   gate-bf16-cfg35-short-equal   0.016
 # All cases were below the floor, locating the discrepancy in the sweep probe
 # rather than the unequal prompt pair (third outcome in the table below). The 2026-10-02 Chroma text
-# projection fix later matched one GPU exactly on pure Ulysses bf16.
-# docs/VALIDATION.md records both.
+# projection fix later matched one GPU exactly on pure Ulysses bf16
+# (docs/VALIDATION.md, Chroma). The four readings above stand only here.
 # The run read this file under an earlier header ("NOT RUN as of 2026-09-06");
 # only comments have changed since, so its results.json names an older digest.
 #
@@ -21,9 +21,9 @@
 # the even-token template reads 0.031 on the same build and the same kernels.
 # It is not a masked text row: this family's encoder pads to a floor of one row
 # and attaches no attention mask, so every text row the model reads is a real
-# token on one GPU and on two alike (docs/VALIDATION.md, 2026-09-06 chroma text
-# stream record; the chroma text stream seam in
-# tests/canary/comfy_seam_contracts.py holds the encoder contract). It is also
+# token on one GPU and on two alike (docs/VALIDATION.md, Chroma; the chroma
+# text stream seam in tests/canary/comfy_seam_contracts.py holds the encoder
+# contract). The 0.150 and 0.031 stand in no entry of that file. It is also
 # not the divisibility pad path: every prompt below divides the SP degree, so
 # nothing pads in any of these legs, and
 # benchmark/reports/chroma_pad_fidelity_matrix.toml tests a different path.
@@ -39,8 +39,8 @@
 # The two candidates. ComfyUI folds this family's two conditionings
 # (CONDRegular) into one model call only when their shapes match, so a pair of
 # different lengths runs two calls whose rounding is independent while a
-# matching pair runs one call whose rounding is common-mode (docs/VALIDATION.md
-# records the fold rule in its 2026-09-05 per-cond dispatch record). Either
+# matching pair runs one call whose rounding is common-mode (docs/VALIDATION.md,
+# Chroma: stock batches both conditions of an equal pair together). Either
 # that split carries the term, or the 28-row stream deviates on its own and the
 # combine weights it 2.5.
 #

@@ -431,13 +431,6 @@ class LatentReturn:
                     "holds no RDMA resources", caught)
         return {"kind": "message", "tensor": tensor}
 
-    def abort_handoff(self, handoff: dict, primary: BaseException) -> None:
-        try:
-            rdma_ownership.abort_handoff(
-                handoff, primary, _fail_closed, _safe_note)
-        finally:
-            _report_poison_safely()
-
     def _retain(self, key: str, seq: int, tensor, depth: int) -> None:
         window = max(int(depth), self._depth)
         self._keepalive.pop((key, seq), None)

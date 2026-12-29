@@ -143,7 +143,7 @@ def mesh(monkeypatch):
         monkeypatch.setattr(module, "ensure_live", lambda h, **kw: handle)
     monkeypatch.setitem(sys.modules, "folder_paths", SimpleNamespace(get_full_path=lambda _, name: name))
     monkeypatch.setattr(detect, "sniff_checkpoint", lambda path: handle.header)
-    monkeypatch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path: {})
+    monkeypatch.setattr("dgx_monarch.attention_pin_scope.read_safetensors_pin_configs", lambda _path, **_kw: {})
     return MeshSpec(handle, "cfg2", "TORCH_FLASH", True)
 
 
@@ -231,10 +231,12 @@ def test_missing_positive_schedule_cannot_confirm_a_load(mesh, responses):
     assert not residency_record.held(_NAME)
 
 
-def test_zero_denoise_preserves_an_empty_schedule(mesh):
-    mesh.handle.responses = [_Schedule(), _Schedule()]
-    result, = _request(ModelSpec(mesh, _NAME), denoise=0.0)
+@pytest.mark.parametrize("preset", ["uly2", "auto"])
+def test_zero_denoise_gives_an_empty_schedule_without_a_worker(mesh, preset):
+    spec = MeshSpec(mesh.handle, preset, "TORCH_FLASH", True)
+    result, = _request(ModelSpec(spec, _NAME), denoise=0.0)
     assert result.numel() == 0
+    assert mesh.handle.events == [] and not residency_record.held(_NAME)
 
 
 def test_wrapped_worker_refusal_leads_the_error_without_confirming_residency(mesh):
@@ -421,14 +423,6 @@ def test_discount_still_requires_a_reply_from_every_rank(priced):
     assert not residency_record.held(_NAME, options=priced.model.options)
 
 
-def test_zero_denoise_accepts_empty_owner_and_skipped_peer(priced):
-    priced.live.responses[0]["sigmas"] = _Schedule()
-    result, = _request(priced.model, denoise=0.0)
-    assert result.numel() == 0
-    assert residency_record.held(_NAME, options=priced.model.options)
-    _fresh_before_and_after(priced)
-
-
 def _two_owners(priced, reverse=False):
     priced.live.header = ("krea2", "bf16")
     priced.discount = False
@@ -453,7 +447,6 @@ def test_equal_shape_cannot_hide_a_disagreement_between_owners(priced, reverse):
 @pytest.mark.parametrize("denoise,values", [
     (1.0, (1.0, 0.5, 0.0)),
     (0.0001, (0.125, 0.0)),
-    (0.0, ()),
 ])
 def test_independent_owner_schedules_keep_their_actual_length(priced, reverse, denoise, values):
     priced.live.schedule = _Schedule(values)
@@ -555,7 +548,7 @@ def test_numeric_boundaries_preserve_the_request_without_allocating_a_grid(mesh,
     model = ModelSpec(mesh, _NAME)
     _worker_input(model, "simple", steps, denoise)
     sent = []
-    values = _Schedule((1.0, 0.0)) if denoise else _Schedule()
+    values = _Schedule((1.0, 0.0))
 
     def dispatch(endpoint, request, name, count, strength, *, timeout_s, setup_token, sigma_request):
         sent.append((endpoint, name, count, strength))
@@ -566,6 +559,9 @@ def test_numeric_boundaries_preserve_the_request_without_allocating_a_grid(mesh,
 
     monkeypatch.setattr(mesh.handle, "call_all", dispatch)
     result, = samplers.DGXMonarchBasicScheduler().get_sigmas(model, "simple", steps, denoise)
+    if not denoise:
+        assert result.numel() == 0 and sent == []
+        return
     assert result is values
     assert sent == [("compute_sigmas", "simple", steps, denoise)]
 

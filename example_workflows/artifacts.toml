@@ -651,7 +651,7 @@ sha256 = "911d59bb4cb7708179c9a0045ea0fe41212ecfb77aed3a02702b7c0a8274911f"
 [[artifact]]
 file = "mage_qwen3vl_4b_bf16.safetensors"
 dest = "text_encoders"
-note = "Official Mage encoder under a distinct local filename; preserves other models encoder files."
+note = "The same file as qwen3vl_4b_bf16.safetensors, byte for byte, under the name the Mage graphs load. If you have that one, link or copy it to this name instead of a second download."
 url = "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/6ff68fbf3c667325e961d551691b246791d5eec0/text_encoders/qwen3vl_4b_bf16.safetensors"
 size = 8875719384
 sha256 = "36f3ff447ef59201722e8f9ce6020c9819fdcfba6aa2608c4e09b1c0ce114e34"
@@ -671,11 +671,11 @@ size = 35584897447
 sha256 = "7d79902f60b1aeb3a6de2cfad02f4367b5e300a1387de3d03ac717cfa3df117c"
 
 [[artifact]]
-file = "p-h3-image_prompt_upsampler_bf16.safetensors"
+file = "p-h3-image_prompt_upsampler_w4a8.safetensors"
 dest = "text_encoders"
-url = "https://huggingface.co/PrunaAI/P-H3-Image-Comfy/resolve/44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543/text_encoders/p-h3-image_prompt_upsampler_bf16.safetensors"
-size = 19306305552
-sha256 = "122b4a8cc63ab4ef21d81e54e761dcc8613ef55b3ad7205ac3a9d47d2414c94f"
+url = "https://huggingface.co/PrunaAI/P-H3-Image-Comfy/resolve/44a0fb73f299da1bb715bdb5ff59ce3fd3c6f543/text_encoders/p-h3-image_prompt_upsampler_w4a8.safetensors"
+size = 6724096116
+sha256 = "74b206c0e3133aa0d1983fd8658c1526a53863cdcca5184538388e927f4e989b"
 
 [[artifact]]
 file = "p-h3-image_text_encoder_bf16.safetensors"
@@ -1255,7 +1255,7 @@ sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
 ]
 "dgx-monarch-p-h3-image" = [
     "diffusion_models/p-h3-image_bf16.safetensors",
-    "text_encoders/p-h3-image_prompt_upsampler_bf16.safetensors",
+    "text_encoders/p-h3-image_prompt_upsampler_w4a8.safetensors",
     "text_encoders/p-h3-image_text_encoder_bf16.safetensors",
     "vae/p-h3-image_vae_bf16.safetensors",
 ]
@@ -1583,20 +1583,20 @@ sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
 ]
 "tests/fixtures/workflows/generated/dgx-monarch-test-p-h3-image-int8" = [
     "diffusion_models/p-h3-image_int8_convrot.safetensors",
-    "text_encoders/p-h3-image_prompt_upsampler_bf16.safetensors",
+    "text_encoders/p-h3-image_prompt_upsampler_w4a8.safetensors",
     "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
     "vae/p-h3-image_vae_int8_convrot.safetensors",
 ]
 "tests/fixtures/workflows/generated/dgx-monarch-test-p-h3-image-lora" = [
     "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
     "loras/test_lora_placeholder.safetensors",
-    "text_encoders/p-h3-image_prompt_upsampler_bf16.safetensors",
+    "text_encoders/p-h3-image_prompt_upsampler_w4a8.safetensors",
     "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
     "vae/p-h3-image_vae_int8_convrot.safetensors",
 ]
 "tests/fixtures/workflows/generated/dgx-monarch-test-p-h3-image-w4a8" = [
     "diffusion_models/p-h3-image_w4a8.safetensors",
-    "text_encoders/p-h3-image_prompt_upsampler_bf16.safetensors",
+    "text_encoders/p-h3-image_prompt_upsampler_w4a8.safetensors",
     "text_encoders/p-h3-image_text_encoder_w4a8.safetensors",
     "vae/p-h3-image_vae_int8_convrot.safetensors",
 ]
@@ -1609,13 +1609,6 @@ sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
 "tests/fixtures/workflows/generated/dgx-monarch-test-wan-animate2-distilled-int8" = [
     "clip_vision/clip_vision_h.safetensors",
     "diffusion_models/wan_animate_2_distill_int8_convrot.safetensors",
-    "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
-    "vae/Wan2_1_VAE_bf16.safetensors",
-]
-"tests/fixtures/workflows/generated/dgx-monarch-test-wan-animate2-int8" = [
-    "clip_vision/clip_vision_h.safetensors",
-    "diffusion_models/wan_animate_2_int8_convrot.safetensors",
-    "loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
     "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
     "vae/Wan2_1_VAE_bf16.safetensors",
 ]

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
+
+
 def test_named_spans_include_decorators():
     repin = _repin_tool()
     assert ("target", 1, 3) in repin.named_spans("@decorator\ndef target():\n    pass\n")
@@ -126,8 +131,123 @@ def test_a_whole_span_citation_still_means_the_whole_definition():
     repin = _repin_tool()
 
     assert repin.remapped((236, 247), (236, 247), (240, 260)) == ((240, 260), False)
-    # No baseline span to read the range against: the citation covers the span.
-    assert repin.remapped((240, 245), None, (236, 248)) == ((236, 248), False)
+
+
+def _cited(tmp_path, monkeypatch, before: str, after: str, start: int, end: int, anchor: str = "g"):
+    """The tool, and a runner: exit code and lines cited after a rewrite of a document that cites start-end."""
+    repin = _repin_tool()
+    trust, source = tmp_path / "docs" / "TRUST.md", tmp_path / "src" / "sample.py"
+    trust.parent.mkdir()
+    source.parent.mkdir()
+    document = f'[`sample.py:{start}-{end}`](../src/sample.py#L{start}-L{end} "anchor:{anchor}")\n' * 100
+    trust.write_text(document)
+    source.write_text(after)
+    monkeypatch.setattr(repin, "TRUST", trust)
+    monkeypatch.setattr(repin, "REPO", tmp_path)
+    files = {"../docs/TRUST.md": document, "../src/sample.py": before}
+    monkeypatch.setattr(repin, "baseline_source", lambda _base, relative: files.get(relative))
+
+    def run(base: str = "baseline") -> tuple[int, set[tuple[int, int]]]:
+        code = repin.repin(base, check=False)
+        return code, set(repin.citation_ranges(trust.read_text())[("../src/sample.py", anchor)])
+
+    return repin, run
+
+
+_CLASS_B = "class B:\n    def f(self):\n        return 0\n\n    def g(self):\n        a = 1\n        return a\n"
+_CLASS_A = "class A:\n    def g(self):\n        a = 2\n        return a\n\n"
+_MODULE_G = "def g():\n    a = 3\n    return a\n\n"
+
+
+@pytest.mark.parametrize(("before", "after", "cited", "expected"), [
+    (_CLASS_B, _CLASS_A + _CLASS_B, (6, 7), (11, 12)),
+    (_CLASS_A + _CLASS_B, _CLASS_B + "\n" + _CLASS_A, (11, 12), (6, 7)),
+    (_CLASS_A + _CLASS_B, _CLASS_B + "\n" + _CLASS_A, (3, 4), (11, 12)),
+    (_CLASS_B, _MODULE_G + _CLASS_B, (6, 7), (10, 11)),
+    (_CLASS_B, _MODULE_G + _CLASS_B, (5, 7), (9, 11)),
+], ids=["a namesake is added above", "the cited class moves up", "the other class moves down",
+        "a function of the name is added", "the whole method is cited"])
+def test_a_citation_stays_with_its_definition_beside_a_namesake(
+        tmp_path, monkeypatch, before, after, cited, expected):
+    _, run = _cited(tmp_path, monkeypatch, before, after, *cited)
+
+    assert run() == (0, {expected})
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    (_CLASS_B, _CLASS_A + _CLASS_B.replace("class B", "class C")),
+    (_CLASS_B, _CLASS_A + "\n\n\n"),
+    ("x = 1\n" * 8, "\n\n" + _CLASS_A + _CLASS_B),
+    (None, "\n\n" + _CLASS_A + _CLASS_B),
+], ids=["its class has another name", "only a namesake is left", "the baseline lacks the name", "the baseline lacks the file"])
+def test_a_citation_that_cannot_be_followed_is_reported_and_never_widened(
+        tmp_path, monkeypatch, capsys, before, after):
+    _, run = _cited(tmp_path, monkeypatch, before, after, 6, 7)
+
+    # The lines stay as written: neither a namesake's lines nor a whole definition.
+    assert run() == (1, {(6, 7)})
+    assert "set the range by hand" in capsys.readouterr().err
+
+
+_GROWN_B = _CLASS_B.replace("        a = 1\n", "        z = 9\n        a = 1\n")
+_PROPERTY = "class B:\n    @property\n    def g(self):\n        a = 1\n        return a\n"
+_SETTER = "\n    @g.setter\n    def g(self, value):\n        self.a = value\n"
+
+
+@pytest.mark.parametrize(("before", "after", "cited", "code"), [
+    (_CLASS_B, _GROWN_B.replace("class B", "class C"), (6, 7), 1),
+    (_PROPERTY, _PROPERTY.replace("        a = 1\n", "        z = 9\n        a = 1\n") + _SETTER, (4, 5), 1),
+    (_CLASS_B.replace("def g", "def h"), _CLASS_B, (6, 7), 0),
+    (_CLASS_B, _CLASS_B + "\n\nx = 1\n", (6, 7), 0),
+], ids=["its class has another name", "a setter stands beside it", "the baseline lacks the name", "nothing moved"])
+def test_a_citation_with_no_pair_is_reported_when_its_definition_has_none(
+        tmp_path, monkeypatch, capsys, before, after, cited, code):
+    repin, run = _cited(tmp_path, monkeypatch, before, after, *cited)
+    document = repin.TRUST.read_text()
+    repin.TRUST.write_text(document + document.splitlines(keepends=True)[0])  # one citation more than the baseline
+
+    assert run() == (code, {cited})
+    assert ("check it by hand" in capsys.readouterr().err) == bool(code)
+
+
+def test_two_definitions_in_one_place_pair_in_file_order(tmp_path, monkeypatch):
+    pair = ("class A:\n    @property\n    def g(self):\n        return 1\n\n"
+            "    @g.setter\n    def g(self, value):\n        self.v = value\n")
+    _, run = _cited(tmp_path, monkeypatch, pair, "\n\n" + pair, 8, 8)
+
+    assert run() == (0, {(10, 10)})
+
+
+def test_an_unknown_base_is_refused_before_anything_is_read(tmp_path, monkeypatch):
+    repin, _ = _cited(tmp_path, monkeypatch, _CLASS_B, "\n\n" + _CLASS_B, 6, 7)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    before = repin.TRUST.read_text()
+    monkeypatch.setattr(repin.sys, "argv", ["repin_trust_citations.py", "--base", "nosuchrev"])
+
+    with pytest.raises(SystemExit, match=r"nosuchrev.*no such commit"):
+        repin.main()
+
+    assert repin.TRUST.read_text() == before
+
+
+@pytest.mark.parametrize("link", [
+    '[`sample.py:4-5`](../src/missing.py#L4-L5 "anchor:Class.method")',
+    "[`sample.py:900`](../src/sample.py#L900)",
+    '[`sample.py:4`](../src/sample.py#L4 "anchor:target")',
+    "[`sample.py`](../tools/sample.py#L4-L5)",
+])
+def test_a_link_in_another_form_is_a_problem_and_not_passed_over(tmp_path, monkeypatch, link):
+    repin = _repin_tool()
+    trust, source = tmp_path / "docs" / "TRUST.md", tmp_path / "src" / "sample.py"
+    trust.parent.mkdir()
+    source.parent.mkdir()
+    source.write_text("\n\n\ndef target():\n    pass\n")
+    good = '[`sample.py:4-5`](../src/sample.py#L4-L5 "anchor:target")\n' * 100
+    monkeypatch.setattr(repin, "TRUST", trust)
+
+    assert repin.live_citation_problems(good + "[a file](../src/sample.py)\n") == []
+    assert [problem.split(":")[0].split("#")[0] for problem in repin.live_citation_problems(good + link + "\n")] == [
+        link.partition("](")[2].partition("#")[0]]
 
 
 def test_a_range_the_new_anchor_cannot_hold_reports_the_cut():
@@ -139,6 +259,40 @@ def test_a_range_the_new_anchor_cannot_hold_reports_the_cut():
 
     assert clamped is True
     assert (start, end) == (104, 104)
+
+
+_TEN_LINES = "def target():\n" + "    value = 1\n" * 9
+
+
+@pytest.mark.parametrize(("line", "now", "copies", "reported"), [
+    ("5-9", "def target():\n    value = 1\n    return value\n", 100, "'target' can no longer hold 5-9"),
+    ("1-10", "def another():\n    pass\n", 100, "anchor 'target' no longer exists"),
+    # The document gained a citation, so none pairs with the baseline, and the anchor grew by a line.
+    ("2-4", _TEN_LINES + "    return value\n", 101, "this citation has no baseline pair, so 2-4 was left alone"),
+], ids=["cut", "anchor-gone", "unpaired"])
+def test_the_write_reports_a_range_it_cannot_carry_over_and_writes_nothing(
+        tmp_path, monkeypatch, capsys, line, now, copies, reported):
+    repin = _repin_tool()
+    trust = tmp_path / "docs" / "TRUST.md"
+    source = tmp_path / "src" / "sample.py"
+    trust.parent.mkdir()
+    source.parent.mkdir()
+    start, end = line.split("-")
+    citation = f'[`sample.py:{line}`](../src/sample.py#L{start}-L{end} "anchor:target")\n'
+    # This one could be carried over, and is not written either.
+    moved, other = "def moved():\n    return 1\n", '[`moved.py:1-2`](../src/moved.py#L1-L2 "anchor:moved")\n'
+    trust.write_text(citation * copies + other)
+    source.write_text(now)
+    (source.parent / "moved.py").write_text("\n" + moved)
+    monkeypatch.setattr(repin, "TRUST", trust)
+    monkeypatch.setattr(repin, "baseline_source", lambda _base, relative: {
+        "../docs/TRUST.md": citation * 100 + other, "../src/sample.py": _TEN_LINES,
+        "../src/moved.py": moved}.get(relative))
+
+    assert repin.repin("baseline", check=False) == 1
+    said = capsys.readouterr()
+    assert reported in said.err and "moved: 1-2 -> 2-3" in said.out
+    assert trust.read_text() == citation * copies + other
 
 
 def test_citation_ranges_group_by_file_and_anchor_in_document_order():
@@ -158,8 +312,6 @@ def test_citation_ranges_group_by_file_and_anchor_in_document_order():
 
 
 def test_baseline_follows_main_or_master_without_remote(tmp_path, monkeypatch):
-    import subprocess
-
     repin = _repin_tool()
     monkeypatch.setattr(repin, "REPO", tmp_path)
     def git(*args):
@@ -180,10 +332,6 @@ def test_baseline_follows_main_or_master_without_remote(tmp_path, monkeypatch):
 
 
 def test_baseline_remote_head_resolves_ambiguous_local_branches(tmp_path, monkeypatch):
-    import subprocess
-
-    import pytest
-
     repin = _repin_tool()
     monkeypatch.setattr(repin, "REPO", tmp_path)
     def git(*args):

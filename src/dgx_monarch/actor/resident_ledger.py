@@ -154,7 +154,9 @@ def unload_dropped(mm: Any, stored: Any, other: Any, everything: bool = False) -
     model both slots share stays.
 
     - A model ComfyUI holds whole is pinned to its load device and unloaded by
-      ComfyUI's own ``model_unload``, so its detach moves nothing.
+      ComfyUI's own ``model_unload``, so its detach moves no weight off the
+      device. A LoRA stack held under ComfyUI's backup does move: the unpatch
+      copies the backup back onto the device before the model goes.
     - A partly loaded model cannot be pinned (the pin would copy its host part
       to the device), and ComfyUI's detach would copy its device part to the
       host. Both are waste for weights about to be thrown away. It leaves the
@@ -216,6 +218,34 @@ def mark_after_drop(store: Any, slot: str, alone: bool) -> None:
         store._gpu_evicted.discard(slot)
     else:
         store._mark_other_slot_evicted(slot)
+
+
+def keep_other_slot(store: Any, slot: str) -> None:
+    """Get the slot that stays ready for the global unload after a failed load of ``slot``.
+
+    It is pinned to its device where a drop pins it (``unload_dropped``), and
+    the unload then copies none of it to the host. Where it cannot be pinned
+    the unload does move it, so the store marks it: the next use loads its
+    weights again, and no price may count them as placed.
+    """
+    name = "cond" if slot == "uncond" else "uncond"
+    other = store._stored(name)
+    if other is None or name in store._gpu_evicted:  # nothing there, or an earlier unload moved it already
+        return
+    store._gpu_evicted.add(name)
+    try:
+        if mesh_safety.env_enabled(COPY_FREE_DROP_DISABLE_ENV) or not mesh_safety.gpu_is_integrated() \
+                or not stays_on_device(other):
+            return
+        import comfy.model_management as mm
+
+        pin_to_load_device(mm, tuple(patcher for patcher in (other.base_patcher, other.active_patcher)
+                                     if patcher is not None))
+    except Exception as exc:
+        log.warning("model store [%s]: the other slot's model could not be kept in place while a failed "
+                    "load is cleaned up (%s); it loads again on its next use", slot, failure_summary(exc))
+        return
+    store._gpu_evicted.discard(name)
 
 
 def unload_without_offload(mm: Any, patchers: tuple) -> None:
@@ -314,7 +344,7 @@ def discard_stopped(store: Any, slot: str, error: BaseException, what: str, logg
     """
     safe_call(logger.warning, "model store [%s]: %s stopped (%r); dropping "
               "the slot for a clean reload", slot, what, error)
-    safe_call(slab_lifetime._clear_exception_frames, error)
+    safe_call(slab_lifetime.clear_exception_frames, error)
     try:
         store._drop(slot)
     except BaseException as discard_exc:
@@ -326,7 +356,7 @@ def discard_stopped(store: Any, slot: str, error: BaseException, what: str, logg
         safe_note(error, f"{label}; slot blocked", evidence)
         strongest, cause = reconcile_error(error, discard_exc, label)
         if strongest is error:
-            safe_call(slab_lifetime._clear_exception_frames, discard_exc)
+            safe_call(slab_lifetime.clear_exception_frames, discard_exc)
             safe_call(setattr, discard_exc, "__traceback__", None)
         raise_with_distinct_cause(strongest, cause)
     store._drop_failed.discard(slot)

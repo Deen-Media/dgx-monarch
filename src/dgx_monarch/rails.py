@@ -14,9 +14,10 @@ returns the four keys host_stats() publishes:
   slower readings in host_stats(), is not timed by when the reader saw it,
   and a wall-clock step cannot stretch or shrink the interval. On Linux the
   monotonic clock counts from boot for every process on the box, so stamps
-  from the driver and a worker on one box compare. When a stamp is missing
-  (an older driver) or did not move forward (the same reading again, or a
-  reboot), the reader times the rate by its own monotonic clock.
+  from the driver and a worker on one box compare. An equal stamp is the same
+  reading again, so the reader keeps its last rates. When a stamp is missing
+  (an older driver) or went back (a reboot), the reader times the rate by its
+  own monotonic clock.
 * ``rail_state``, the port state and physical state per rail, read from the
   same files and parsed the same way as the RDMA rails row in ``dgxm doctor``.
 

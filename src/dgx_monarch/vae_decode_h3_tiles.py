@@ -27,6 +27,7 @@ from typing import Any
 
 from .vae_decode_env import Decline
 from .vae_decode_host_memory import in_host_memory_in_turn
+from .vae_decode_protocol import unit_price
 
 FIELD = "tiles_per_call"
 # Free bytes that a split asks for each latent of the batch, beyond everything that ``room`` counts. ComfyUI's largest
@@ -62,7 +63,7 @@ def room(vae: Any, plan: list[Any], z: Any, output_buffer: Any) -> tuple[int, in
     # An encoder counts too, although no decode loads it: the patcher does not say which part of the weights is loaded.
     weights = sum(tensor.numel() * max(tensor.element_size(), width) for tensor in fsm.state_dict().values())
     device = max(0, weights - int(vae.patcher.loaded_size()))
-    device += batch * (int(vae.memory_used_decode(z.shape, vae.vae_dtype)) + SPARE_BYTES)  # ComfyUI's price is for one latent
+    device += unit_price(vae, z.shape) + batch * SPARE_BYTES
     reply = math.prod(h3_canvas_shape(fsm, plan[0])) * z.element_size()
     host = min(len(plan) * reply, max(REPLY_BUDGET_BYTES, reply))
     if output_buffer is None:  # ComfyUI's loop makes the picture, in fp32

@@ -15,3 +15,11 @@ path_glob = "tests/test_run_matrix_sanitize.py"
 value_glob = "examplebox-*"
 expected_matches = 5
 reason = "The sanitizer tests use an explicitly fictional machine-label namespace."
+
+[[allow]]
+id = "clsx-copyright-line"
+rule = "email-address"
+path_glob = "THIRD-PARTY-NOTICES.txt"
+value_glob = "luke*gmail.com"
+expected_matches = 1
+reason = "The MIT licence of clsx asks for its copyright line, which holds its author's published address."

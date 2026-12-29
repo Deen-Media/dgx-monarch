@@ -27,6 +27,7 @@ test('a full operation receipt is read, shown and exported with every digit of a
       'writeExactJSON',
       'exportText',
       `'use strict';
+      let exportError = '';
       ${code}
       return { read, exportReceipt };`,
     )(new StudioClient('token'), readExactJSON, writeExactJSON, (text: string, name: string) =>
@@ -42,6 +43,29 @@ test('a full operation receipt is read, shown and exported with every digit of a
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test('a good export takes away the alert of the one that failed before it', () => {
+  let broken = true;
+  const view = new Function(
+    'writeExactJSON',
+    'exportText',
+    `'use strict';
+    let exportError = '';
+    ${code}
+    return { exportReceipt, error: () => exportError };`,
+  )(
+    () => {
+      if (broken) throw new Error('A number was rounded.');
+      return '{}';
+    },
+    () => {},
+  );
+  view.exportReceipt({ id: 'operation-1' });
+  assert.equal(view.error(), 'A number was rounded.');
+  broken = false;
+  view.exportReceipt({ id: 'operation-1' });
+  assert.equal(view.error(), '');
 });
 
 test('the receipt view writes its text with the exact writer', async () => {

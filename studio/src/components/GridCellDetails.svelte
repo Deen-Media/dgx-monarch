@@ -30,7 +30,8 @@
     const page = await client.request<{ items: Artifact[]; next_cursor: string | null }>(
       `/artifacts?limit=100&job_id=${encodeURIComponent(jobId)}${next ? '&cursor=' + encodeURIComponent(next) : ''}`,
     );
-    outputs = page.items;
+    // The approximate live preview is stored under the job too, but it is no output of the cell.
+    outputs = page.items.filter((artifact) => artifact.source !== 'live_preview');
     cursor = next;
     nextCursor = page.next_cursor;
     pageNumber = number;

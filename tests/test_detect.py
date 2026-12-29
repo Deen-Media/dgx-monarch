@@ -524,9 +524,8 @@ def test_fsdp_lora_admission_property_admits_a_weight_scale_beside_bf16(
 # above). krea2_raw_bf16 is the one campaign row that still needs the in-bake
 # backstop (actor/fsdp_lora.py) rather than this header check.
 # chroma-radiance-x0 is admitted from code, not proven by a LoRA cell of its
-# own: the 2026-08-26 base FSDP census found its 2 fp32 island parameters
-# replicated at fp32 (docs/VALIDATION.md, Radiance evidence history;
-# docs/TROUBLESHOOTING.md #17).
+# own: its base FSDP run replicated its 2 fp32 island parameters
+# (docs/VALIDATION.md, Radiance; docs/TROUBLESHOOTING.md #17).
 _ORACLE_DIR = Path("~/ComfyUI/models/diffusion_models").expanduser()
 _ORACLE_REFUSE = (
     "Chroma1-HD-fp8_scaled_defaultloader_hybrid_large_rev2.safetensors",
@@ -921,7 +920,9 @@ def test_the_cached_near_miss_accessor_agrees_with_the_pure_helper(tmp_path: Pat
     })
     cached = sniff_nearest_signatures(path)
     assert cached[0].family == "ltx"
-    assert cached == sniff_nearest_signatures(path)
+    assert cached == nearest_signatures([
+        "adaln_single.linear.weight", "transformer_blocks.0.attn1.to_q.weight", "pos_embed.proj.weight"])
+    assert sniff_nearest_signatures(path) is cached
 
 
 def _write_metadata_checkpoint(path: Path, metadata: dict) -> None:
@@ -1081,8 +1082,8 @@ def test_the_acceptance_log_line_names_a_nested_decoder_spelling(
 # of the qwen_image row; Lens carries them too, with its own block keys. Lens
 # also carries Mage's 128-wide `img_in` input and the `txt_norm.` and
 # `proj_out.` paths, so a Mage test on the `img_in` input width, run ahead of
-# the key table, reads the real Lens file as mage_flow (docs/VALIDATION.md,
-# "Lens and Mage Flow header sniff").
+# the key table, reads the real Lens file as mage_flow. These two lists are the
+# record of that.
 LENS_BF16_LAYOUT = {
     "img_in.weight": [1536, 128], "img_in.bias": [1536],
     "txt_in.weight": [1536, 11520], "txt_in.bias": [1536],

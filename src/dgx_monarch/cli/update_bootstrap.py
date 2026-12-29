@@ -20,6 +20,8 @@ from ..config import ClusterConfig, load_cluster_config
 from ..runtime_provenance import dgx_source_manifest_sha256
 from .private_group import make_private_directories
 from .receipt_preflight import check_receipt_destination
+from .update_cancellation import mark_end_said
+from .update_repository import git_command
 
 # Verify the inventory before importing its package initializer.
 _LOADER = r'''
@@ -132,13 +134,7 @@ def _snapshot(source: Path, root: Path, request: dict[str, Any]) -> tuple[Path, 
 
 
 def _recovery_git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-         "-c", "core.untrackedCache=false", "-C", str(repo), *args],
-        capture_output=True, text=True, timeout=30,
-        env={"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
-             "LANG": "C", "LC_ALL": "C", "PATH": os.defpath},
-    )
+    result = git_command(repo, subprocess.run, *args, timeout=30)
     if result.returncode:
         raise ValueError("recovery checkout Git inspection failed")
     return result.stdout.strip()
@@ -238,6 +234,7 @@ def make_output_optional() -> None:
 def _child(root: Path, manifest: dict[str, Any]) -> int:
     from .update_command import SystemUpdateOps
     from .update_entrypoint import run_serialized_update
+    from .update_receipt import interrupted_result
     from .update_transaction import UpdateRequest
 
     make_output_optional()
@@ -245,6 +242,8 @@ def _child(root: Path, manifest: dict[str, Any]) -> int:
     def interrupt(_signum: int, _frame: object) -> None:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # No stack below what the update printed; any other fault keeps its own, and Python still ends by SIGINT.
+        sys.excepthook = lambda kind, *rest: None if kind is KeyboardInterrupt else sys.__excepthook__(kind, *rest)
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGINT, interrupt)
@@ -281,12 +280,24 @@ def _child(root: Path, manifest: dict[str, Any]) -> int:
         if dgx_source_manifest_sha256(repo / "src" / "dgx_monarch") != manifest["source_manifest"]:
             raise ValueError("original checkout source changed before update")
         ops = SystemUpdateOps(repo, config, driver_host=request["driver_host"], **options)
-    result = run_serialized_update(
-        repo=repo, request=UpdateRequest(request["target_ref"], request["assume_yes"]),
-        ops=ops,
-        receipt_path=request["receipt_path"],
-    )
-    _write_private(root / "settled.json", json.dumps({"exit_code": result}).encode())
+    try:
+        result = run_serialized_update(
+            repo=repo, request=UpdateRequest(request["target_ref"], request["assume_yes"]),
+            ops=ops,
+            receipt_path=request["receipt_path"],
+        )
+    except KeyboardInterrupt as error:
+        if interrupted_result(error) is not None:  # else it came before the update began, and no end was printed
+            with suppress(OSError):
+                _write_private(root / "settled.json", json.dumps({"interrupted": True}).encode())
+        raise
+    try:
+        _write_private(root / "settled.json", json.dumps({"exit_code": result}).encode())
+    except OSError as exc:
+        # The update is over and its receipt holds the outcome: keep its result. Without this record the
+        # parent keeps the controller's folder and names it.
+        print(f"warning: the update has ended, but the controller's own end record could not be written ({exc})",
+              file=sys.stderr)
     return result
 
 
@@ -299,18 +310,21 @@ def _wait_child(process: subprocess.Popen[bytes], snapshot: Path, *, timeout: fl
     try:
         try:
             return process.wait()
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit) as error:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            try:
-                process.send_signal(signal.SIGINT)
-            except ProcessLookupError:
-                pass
+            process.send_signal(signal.SIGINT)  # of a process that has ended it takes no notice
+            # Said before the wait: the controller's own end, where the hosts are, stays last on the screen.
+            with suppress(OSError, ValueError):
+                print(f"update controller retained for recovery: {snapshot}", file=sys.stderr)
             try:
                 process.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
                 print(f"update settlement is still pending; controller PID {process.pid}; recovery: {snapshot}", file=sys.stderr)
-            print(f"update controller retained for recovery: {snapshot}", file=sys.stderr)
+            else:
+                # The controller leaves this record only after it has printed how the update ended.
+                if (snapshot / "settled.json").is_file():
+                    mark_end_said(error)
             raise
     finally:
         signal.signal(signal.SIGTERM, prior_term)

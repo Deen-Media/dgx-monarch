@@ -76,6 +76,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def parse_request(self) -> bool:
+        """Serve every route under /api too, as ComfyUI does."""
+        parsed = super().parse_request()
+        if parsed and self.path.startswith("/api/"):
+            self.path = self.path.removeprefix("/api")
+        return parsed
+
     def respond(self, body, content_type="application/json", status=200):
         data = json.dumps(body).encode() if content_type == "application/json" else body
         self.send_response(status)

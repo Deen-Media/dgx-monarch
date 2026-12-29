@@ -167,10 +167,14 @@ def _two_rows_an_image(self, pixel_samples):
                                   "a batch that cannot be sliced"])
 def test_it_steps_aside_once_when_comfyui_does_not_behave_as_expected(case, caplog):
     """Drift in ComfyUI's call must not break a render: stock's whole batch answers, with one warning."""
-    calls = []
+    calls, answers = [], []
 
     def original(self, pixel_samples, *args, **kwargs):
         calls.append((pixel_samples.shape[0], args, tuple(kwargs)))
+        answers.append(answer_of(self, pixel_samples))
+        return answers[-1]
+
+    def answer_of(self, pixel_samples):
         if case == "results that are not tensors":
             return _not_a_tensor(self, pixel_samples)
         if case == "a result that is not one row an image":
@@ -196,8 +200,8 @@ def test_it_steps_aside_once_when_comfyui_does_not_behave_as_expected(case, capl
             "an unknown keyword": lambda: wrapped(_image_vae(), pixels, tiled=True)}.get(
                 case, lambda: wrapped(_image_vae(), pixels))
     with caplog.at_level("WARNING"):
-        call()
-    assert calls[-1][0] == 6  # the answer is stock's own call on the whole batch
+        answer = call()
+    assert calls[-1][0] == 6 and answer is answers[-1]  # the answer is stock's own call on the whole batch
     assert caplog.text.count("stepped aside") == 1
     assert vae_encode_item.state() == vae_encode_item.STEPPED_ASIDE
     # An argument the rule does not know is never dropped: no call on one image is made without it.
@@ -207,7 +211,7 @@ def test_it_steps_aside_once_when_comfyui_does_not_behave_as_expected(case, capl
         assert calls == [(6, (), ("tiled",))]
     # From then on every call is stock's, a plain batch included, and nothing more is logged.
     calls.clear()
-    wrapped(_image_vae(), torch.zeros(4, 4, 4, 3))
+    assert wrapped(_image_vae(), torch.zeros(4, 4, 4, 3)) is answers[-1]
     assert calls == [(4, (), ())] and caplog.text.count("stepped aside") == 1
 
 

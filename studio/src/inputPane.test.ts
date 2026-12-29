@@ -37,7 +37,7 @@ async function create(
   };
   return renderComponent('./views/Generation.svelte', {
     client: {},
-    draft: { ...emptyDraft(), workflow, workflowName: 'dgx-monarch-krea2-t2i', values, ...change },
+    draft: { ...emptyDraft(), workflow, workflowName: 'dgx-monarch-krea2-t2i', ...change, values },
     bindings,
     rawWorkflow: '',
     controlTab,
@@ -103,6 +103,8 @@ test('a negative prompt that holds text stays open on Inputs', async () => {
   const body = await create('inputs', { values: { [`${KREA}:6:text`]: 'blurry' } });
   assert.doesNotMatch(body, /field-opener/);
   assert.match(visibleText(body), /Negative prompt blurry/);
+  // The template's other values stay, as they do when a person types into one field.
+  assert.doesNotMatch(body, /Choose an available value/);
   assert.doesNotMatch(tag(body, 'textarea', 'id', `${KREA}:6:text`), /\shidden/);
 });
 

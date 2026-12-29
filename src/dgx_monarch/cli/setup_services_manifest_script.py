@@ -7,19 +7,13 @@ from ..studio_resource_validation import studio_resource_validation_source
 
 def trusted_manifest_source() -> str:
     """Return code defining ``trusted_manifest`` without importing candidate code."""
-    # The validator's text defines has_access_list (private_group), which unsafe() calls too.
+    # The validator's text defines others_can_write (private_group), which unsafe() calls too.
     return studio_resource_validation_source() + r"""
 def trusted_manifest(root, validate_resources=True):
- import grp,hashlib,importlib.machinery,os,pathlib,pwd,stat
+ import hashlib,importlib.machinery,os,pathlib,stat
  def unsafe(info,where):
   # where: the path or descriptor info was read from, for its access list (private_group).
-  if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
-  if not info.st_mode&0o020: return False
-  try:
-   current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
-   users={entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}|set(group.gr_mem)
-  except KeyError: return True
-  return bool(users-{current}) or has_access_list(where)
+  return info.st_uid!=os.geteuid() or others_can_write(info,where)
  raw=pathlib.Path(root); raw_info=raw.lstat()
  if stat.S_ISLNK(raw_info.st_mode): raise RuntimeError('source root is a symlink')
  root=raw.resolve(strict=True)

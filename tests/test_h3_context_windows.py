@@ -243,7 +243,7 @@ def test_the_worker_belt_refuses_another_family(monkeypatch, family):
 
 def test_the_worker_belt_refuses_a_comfy_without_the_stock_node(monkeypatch):
     monkeypatch.setattr(context_windows_render, "stock_node", lambda: None)
-    with pytest.raises(UnsupportedModelError, match=r"ComfyUI 0\.44\.0 or newer"):
+    with pytest.raises(UnsupportedModelError, match=r"ComfyUI 0\.45\.0 or newer"):
         context_windows_render.assert_supported(_request(**STOCK), "minimax_h3")
 
 

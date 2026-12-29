@@ -13,6 +13,7 @@ from typing import Protocol
 
 from ..restart_words import START
 from .release_slot import TROUBLESHOOTING as _SLOT_ENTRY
+from .update_types import Certainty, OperationResult
 
 _ENTRY = "TROUBLESHOOTING entry " + _SLOT_ENTRY.rsplit("#", 1)[1]
 _FORWARD = f"use the forward repair in {_ENTRY}"
@@ -21,6 +22,9 @@ END_STATES: Mapping[str, str] = {
     "old_some_stopped": (
         "Nothing was activated: every host still runs the old release and some Workers may be stopped; "
         f"{START}, then rerun the update."),
+    "old_stopped": (
+        "Nothing was activated: every host keeps the release it had, every Worker stopped; clear the cause, "
+        "run `dgxm up`, then rerun the update."),
     "old_running": "Every host runs the old release again with its Worker; clear the cause and rerun the update.",
     "old_not_running": (
         f"Every host is back on the old release, but not every Worker runs (named above); {START}."),
@@ -42,6 +46,40 @@ END_STATES: Mapping[str, str] = {
 }
 _RESTORE_AFTER = frozenset({"activation", "worker_start", "doctor", "cluster_smoke", "exact_readback", "driver_commit"})
 RESTORE_UNCONFIRMED = "The restore was not confirmed. "
+# Causes found after the Worker stop and before any host was sent an activation: no host is in doubt then.
+NOT_SENT: Mapping[str, str] = {
+    "config_changed": "the cluster config file changed or could not be read",
+    "release_changed": "the release of a Worker changed after staging, or could not be read back",
+    "checkout_unread": "the driver checkout could not be read",
+    "checkout_changed": "the driver checkout has changed or untracked files, or its commit moved",
+    "release_unrecorded": "the old release was not recorded on every host",
+}
+
+# Causes of a failed check or driver commit that lie beside the new release: something else changed meanwhile.
+CHANGED_MEANWHILE: Mapping[str, str] = {
+    "config_changed": NOT_SENT["config_changed"],
+    "checkout_changed": ("files in the driver's checkout changed during the update: git status shows them, and the "
+                         "driver keeps them as they are"),
+}
+
+
+def because(cause: str) -> str:
+    """The end of a message for a failure whose cause is a key of CHANGED_MEANWHILE; for any other it is empty."""
+    return f", because {CHANGED_MEANWHILE[cause]}" if cause in CHANGED_MEANWHILE else ""
+
+
+def activation_not_sent(cause: str, hosts: int) -> OperationResult:
+    """An activation that stopped before the first of ``hosts`` hosts was sent one."""
+    return OperationResult(Certainty.UNKNOWN, cause, {"hosts_switched": 0, "hosts_not_reached": hosts})
+
+
+def activation_stop(cause: str) -> tuple[str, str]:
+    """The result code and message for an activation that did not confirm; ``cause`` is a key of NOT_SENT or empty."""
+    if cause in NOT_SENT:
+        return "activation_not_sent", f"no host was sent an activation, because {NOT_SENT[cause]}"
+    return "activation_unknown", (
+        "activation could not be read back on one host and no later host was switched; "
+        "the update did not roll back or start workers")
 
 
 class _Step(Protocol):
@@ -57,7 +95,7 @@ def end_sentence(steps: Sequence[_Step]) -> str:
     """The sentence for ``end_state``, saying first when a restore of the old release fell short."""
     key = end_state(steps)
     restoring = any(step.name in _RESTORE_AFTER and step.status == "failed" for step in steps)
-    prefix = RESTORE_UNCONFIRMED if restoring and key != "old_running" else ""
+    prefix = RESTORE_UNCONFIRMED if restoring and key not in ("old_running", "old_stopped") else ""
     return prefix + END_STATES[key]
 
 
@@ -88,8 +126,11 @@ def end_state(steps: Sequence[_Step]) -> str:
     if compensation is not None:
         return "old_not_running" if compensation == "succeeded" else "split"
     if last("activation") != "succeeded":
-        counts = seen["activation"][-1].counts if last("activation") == "unknown" else None
-        return "split_switched" if counts and counts.get("hosts_switched", 0) > 0 else "split"
+        counts = seen["activation"][-1].counts if "activation" in seen else None
+        if counts and "hosts_not_reached" in counts and not {"hosts_unknown", "hosts_failed"} & counts.keys():
+            return "old_stopped"
+        switched = last("activation") == "unknown" and counts and counts.get("hosts_switched", 0) > 0
+        return "split_switched" if switched else "split"
     if "fail_closed_stop" in seen:
         # The first stop after target start decides; a later one follows a restore.
         return "new_stopped" if seen["fail_closed_stop"][0].status == "succeeded" else "new_unconfirmed"

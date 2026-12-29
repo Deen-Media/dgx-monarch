@@ -20,6 +20,12 @@ from dgx_monarch.gate_ledger import (
 )
 
 
+def _current_source() -> str:
+    """The source digest a lookup compares with: a row that carries it reads stale
+    for its protocol number alone."""
+    return ledger_mod.runtime_provenance.cached_dgx_source_manifest_sha256()
+
+
 def test_combo_key_ignores_lora_order_and_detects_name_change():
     a = combo_key("m.safetensors", {"weight_dtype": "default"}, ["x", "y"])
     b = combo_key("m.safetensors", {"weight_dtype": "default"}, ["y", "x"])
@@ -280,6 +286,7 @@ def test_v5_pass_without_frozen_transaction_inputs_reads_stale(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 5,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     led.path = str(tmp_path / "dgxm_gate_ledger.jsonl")
@@ -299,6 +306,7 @@ def test_divergent_v6_lineages_read_stale_under_current_protocol(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 6,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -324,11 +332,11 @@ def test_burned_v4_rows_read_stale_not_current_trust(tmp_path):
         {"key": "k", "artifacts": "artifact", "comfy": "commit",
          "verdict": "PASS", "slab_unreferenced": True,
          "cross_mode": "UNREFERENCED", "gate_protocol": 4,
-         "dgx_monarch": ledger_mod.__version__,
+         "dgx_monarch": ledger_mod.__version__, "dgx_source": _current_source(),
          "capability_context": context_value},
         {"key": "k2", "artifacts": "artifact", "comfy": "commit",
          "verdict": "PASS", "stamped": "slab-mode-equivalence",
-         "gate_protocol": 4, "dgx_monarch": ledger_mod.__version__,
+         "gate_protocol": 4, "dgx_monarch": ledger_mod.__version__, "dgx_source": _current_source(),
          "capability_context": context_value},
     ]
     led.path = str(tmp_path / "dgxm_gate_ledger.jsonl")
@@ -943,6 +951,7 @@ def test_v7_pass_without_fsdp_clean_reload_reads_stale_under_v8(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 7,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -971,6 +980,7 @@ def test_v8_pass_without_the_byte_verify_rule_reads_stale_under_v9(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 8,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -1001,6 +1011,7 @@ def test_v11_pass_reads_stale_under_v12(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 11,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -1029,6 +1040,7 @@ def test_v12_pass_reads_stale_under_v13(tmp_path):
         "verdict": "PASS",
         "gate_protocol": 12,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -1095,6 +1107,7 @@ def test_v9_cross_mode_pass_without_repeat_identity_reads_stale_under_v10(tmp_pa
         "verdict": "PASS",
         "gate_protocol": 9,
         "dgx_monarch": ledger_mod.__version__,
+        "dgx_source": _current_source(),
         "capability_context": led._context_value(context),
     }
     with open(led.path, "w") as f:
@@ -1323,9 +1336,8 @@ def test_the_first_append_to_a_fresh_directory_syncs_the_directory(tmp_path, mon
     ``consent_routes`` writes the permanent audit row here before the consent
     memo, and the memo syncs its own parent, so a power cut right after a first
     grant on a fresh output directory could take the whole ledger while the
-    memo survived (CHANGELOG, 2026-09-09). Reversed on purpose since its first
-    form: a later append syncs the directory too, because nothing the process
-    saw earlier proves the name is still the one it synced.
+    memo survived. A later append syncs the directory too, because nothing the
+    process saw earlier proves the name is still the one it synced.
     """
     directory = tmp_path / "fresh"
     gate = GateLedger(str(directory))
@@ -1596,11 +1608,11 @@ def _replace_while_the_writer_waits(monkeypatch, gate, replace, times):
 
     real_lock, calls = gate_ledger_io._lock, []
 
-    def lock(handle, exclusive, *, strict):
+    def lock(handle, exclusive, **how):
         calls.append(handle)
         if exclusive and len(calls) <= times:
             replace()
-        return real_lock(handle, exclusive, strict=strict)
+        return real_lock(handle, exclusive, **how)
 
     monkeypatch.setattr(gate_ledger_io, "_lock", lock)
     return calls

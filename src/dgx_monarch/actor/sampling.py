@@ -13,6 +13,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from .. import start_noise_rows
 from ..cfg_pair import unpadded_because
 from ..log import get_logger
 from ..sampling_contract import custom_schedule_steps
@@ -223,7 +224,7 @@ def split_batch_for_dp(latent_samples: torch.Tensor) -> torch.Tensor:
     """data-parallel: each dp group renders its slice of the latent batch.
 
     Start noise is generated for the full batch from the request seed and
-    sliced identically, and dp_rows.whole_batch_noise does the same for the
+    sliced identically, and dp_rows.whole_batch_answers does the same for the
     noise a sampler draws at each step, so each row gets its single-GPU noise.
     """
     dp_rank, dp_world = _dp_info()
@@ -243,6 +244,20 @@ def split_batch_for_dp(latent_samples: torch.Tensor) -> torch.Tensor:
             "Raise the batch to a multiple of the dp degree, or lower the degree."
         )
     return torch.chunk(latent_samples, dp_world, dim=0)[dp_rank]
+
+
+def split_noise_for_dp(noise: torch.Tensor, latent_batch: int, request: dict) -> torch.Tensor:
+    """This rank's rows of the start noise, which must have one row for each latent row.
+
+    Shared out over the ranks, too few rows could stretch over a rank's rows, and too
+    many could make pictures of their own, where ComfyUI on one GPU stops. The driver
+    asks first, from the latent's list; ``start_noise_rows`` has both refusals.
+    """
+    _, dp_world = _dp_info()
+    rows = int(noise.shape[0])
+    if dp_world > 1 and rows != latent_batch:
+        start_noise_rows.refuse(dp_world, rows, latent_batch, listed=start_noise_rows.draws_from_the_list(request))
+    return split_batch_for_dp(noise)
 
 
 def split_mask_for_dp(
@@ -435,7 +450,7 @@ def run_ksampler(
         noise = latent_outputs.zeros_like_latent(latent_image, "KSampler latent")
     else:
         noise = comfy_sample.prepare_noise(full_latent, seed, latent.get("batch_index"))
-        noise = split_batch_for_dp(noise)
+        noise = split_noise_for_dp(noise, latent_batch, request)
 
     noise_mask = split_mask_for_dp(latent.get("noise_mask"), latent_batch, len(full_latent.shape))
 
@@ -448,7 +463,7 @@ def run_ksampler(
     force_full_denoise = bool(advanced) and not advanced.get("return_with_leftover_noise", False)
 
     try:
-        with dp_rows.whole_batch_noise(*_dp_info()):
+        with dp_rows.whole_batch_answers(*_dp_info(), full_latent):
             samples = comfy_sample.sample(
                 model_patcher,
                 noise,
@@ -496,7 +511,11 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
     latent_image = split_batch_for_dp(full_latent)
     sigmas = request["sigmas"]
     schedule_steps = custom_schedule_steps(sigmas)
-    if schedule_steps == 0:
+    # One sigma runs no step, yet ComfyUI lays its noise on the latent: a split schedule's
+    # first stage hands that to the second. At 0.0 there is none to lay on.
+    if schedule_steps == 0 and float(sigmas[0]) != 0.0:
+        latent_outputs.refuse_dividing_by_zero(model_patcher, float(sigmas[0]))
+    elif schedule_steps == 0:
         samples, denoised = latent_outputs.zero_step_outputs(
             latent_image, _normalize_sample_output
         )
@@ -515,10 +534,10 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
         # does. Its seed gives every rank the same full-batch noise; each then takes its dp slice.
         fixed = dict(latent)
         fixed["samples"] = full_latent
-        noise = split_batch_for_dp(noise_object.generate_noise(fixed))
+        noise = split_noise_for_dp(noise_object.generate_noise(fixed), latent_batch, request)
     elif request.get("add_noise", True):
         noise = comfy_sample.prepare_noise(full_latent, seed, latent.get("batch_index"))
-        noise = split_batch_for_dp(noise)
+        noise = split_noise_for_dp(noise, latent_batch, request)
     else:
         noise = latent_outputs.zeros_like_latent(latent_image, "custom sampler latent")
 
@@ -542,7 +561,7 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
             callback(step, x0, x, total)
 
     try:
-        with dp_rows.whole_batch_noise(*_dp_info()):
+        with dp_rows.whole_batch_answers(*_dp_info(), full_latent):
             samples = guider.sample(
                 noise, latent_image, sampler, sigmas,
                 denoise_mask=noise_mask, callback=wrapped_callback,
@@ -571,8 +590,7 @@ def run_custom(model_patcher, request: dict, uncond_patcher=None, progress_port=
                     "custom sampler could not reconstruct packed denoised output"
                 ) from exc
             safe_call(log.debug, "denoised preview extraction failed: %s", failure_summary(exc))
-    elif latent_outputs.is_direct_nested_tensor(samples):
-        raise RuntimeError(
-            "custom sampler returned packed samples without a denoised x0 callback"
-        )
+    elif schedule_steps == 0 or latent_outputs.is_direct_nested_tensor(samples):
+        # No prediction came, as from a sampler that never calls its callback: ComfyUI's second output is the first.
+        out["samples"], out["denoised"] = latent_outputs.zero_step_outputs(samples, _normalize_sample_output)
     return samples, out

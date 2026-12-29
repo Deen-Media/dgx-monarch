@@ -12,7 +12,14 @@ the rank's real rows bit for bit with the same rows of the full call:
 - ``qkv_proj`` and ``out_proj``: the attention projections (INT8 ConvRot or
   W4A8 GEMMs in the quantized files);
 - ``rms_rope_split_half_``: comfy-kitchen's fused q/k RMS norm and rope;
-- ``mlp``: ``linear_input_act(fc2, fc1(x), "swiglu")``, the fused MLP.
+- ``mlp``: ``linear_input_act(fc2, fc1(x), "swiglu")``, the fused MLP, in the
+  pieces the block of the installed ComfyUI gives it: whole before 0.48.0, and
+  since then in two halves above ``MLP_CHUNK_TOKENS`` rows. A rank's rows are cut
+  by the same rule, as its block cuts them.
+
+An NVFP4 layer without its own input scale takes its scale from the rows it is
+given. The Workers share one scale over the ranks and this tool does not, so it
+could call a correct render different: it judges no such file and exits 3.
 
 The canary seam "minimax h3 image row calls" holds that these are the calls a
 block makes. ``--checkpoint`` loads a real file through ComfyUI's own loader
@@ -79,6 +86,13 @@ def _checkpoint_block(path: str, device):
     return model, patcher.model.get_dtype_inference()
 
 
+def _scaled_by_its_rows(block) -> list[str]:
+    """The layers of ``block`` that take their activation scale from the rows they are given."""
+    return [name for name, layer in block.named_modules()
+            if getattr(layer, "layout_type", None) == "TensorCoreNVFP4Layout"
+            and getattr(layer, "input_scale", None) is None]
+
+
 def _world(text: str) -> int:
     """The ``--world`` value: a rank count, so 1 or more."""
     try:
@@ -112,6 +126,20 @@ def _local(x, start: int, stop: int, local: int):
         return part
     pad = torch.zeros((local - part.shape[0], *part.shape[1:]), dtype=x.dtype, device=x.device)
     return torch.cat([part, pad])
+
+
+def _mlp_call(h3, mlp):
+    """The MLP over rows as ``DiTBlock.forward`` runs it, on the whole stream and on a rank's rows alike."""
+    import torch
+
+    limit = getattr(h3, "MLP_CHUNK_TOKENS", None)
+
+    def call(rows, _angles):
+        if limit is None or rows.shape[0] <= limit:
+            return mlp(rows)
+        return torch.cat([mlp(half) for half in rows.tensor_split(2)])
+
+    return call
 
 
 def run(h3, model, dtype, latent: tuple[int, int], text_rows: int, world: int,
@@ -149,7 +177,7 @@ def run(h3, model, dtype, latent: tuple[int, int], text_rows: int, world: int,
         "qkv_proj": (x, lambda t, _a: attn.qkv_proj(t)),
         "rms_rope_split_half_": (x, rms_rope),
         "out_proj": (attended, lambda t, _a: attn.out_proj(t)),
-        "mlp": (x, lambda t, _a: block.mlp(t)),
+        "mlp": (x, _mlp_call(h3, block.mlp)),
     }
     if self_check:
         # A negative control: a call whose rows depend on the row count, so the
@@ -157,7 +185,8 @@ def run(h3, model, dtype, latent: tuple[int, int], text_rows: int, world: int,
         # largest, will not do: in BF16 every rank can hold the same one.
         calls["self_check_row_dependent"] = (x, lambda t, _a: t / t.shape[0])
     record = {"rows": rows, "world": world, "local_rows": local, "latent": list(latent),
-              "text_rows": text_rows, "device": str(device), "dtype": str(dtype), "calls": []}
+              "text_rows": text_rows, "device": str(device), "dtype": str(dtype),
+              "mlp_chunk_rows": getattr(h3, "MLP_CHUNK_TOKENS", None), "calls": []}
     with torch.inference_mode():
         for name, (source, call) in calls.items():
             full = call(source, angles)
@@ -204,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
         model, dtype = _tiny_block(h3, torch.device("cpu"))
     else:
         model, dtype = _checkpoint_block(args.checkpoint, None)
+        if layers := _scaled_by_its_rows(model.blocks[0]):
+            print(f"no verdict for this file: {', '.join(layers)} are NVFP4 without an input scale. The Workers "
+                  "share that scale over the ranks and this tool does not. Compare a render instead.")
+            return 3
     with torch.inference_mode():
         record = run(h3, model.requires_grad_(False), dtype, tuple(args.latent),
                      args.text_rows, args.world, self_check=args.self_check)

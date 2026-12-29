@@ -5,7 +5,6 @@ import ast
 import hashlib
 import importlib.machinery
 import json
-import os
 import re
 import subprocess
 import tomllib
@@ -14,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from ..runtime_provenance import dgx_source_manifest_sha256
 from ..studio_resource_validation import validate_studio_resources
 from .update_release import ReleaseMetadata
+from .update_repository import git_command
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
@@ -21,21 +21,7 @@ _EXTENSIONS = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 
 
 def _git(checkout: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
-         "-c", "core.untrackedCache=false", "-C", str(checkout), *args],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env={
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-            "LANG": "C",
-            "LC_ALL": "C",
-            "PATH": os.defpath,
-        },
-    )
+    return git_command(checkout, subprocess.run, *args, timeout=30)
 
 
 def _literal_assignments(path: Path) -> dict[str, str]:

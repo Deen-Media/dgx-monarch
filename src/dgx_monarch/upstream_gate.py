@@ -48,7 +48,7 @@ ZIMAGE_L2P_REFUSAL = (
     "Use the latent Z-Image checkpoint or the DCT PixelSpace checkpoint "
     "instead; both are hardware validated. This refusal retires when ComfyUI "
     "carries the L2P model contract (upstream draft Comfy-Org/ComfyUI#14055) "
-    "and the L2P forward lands (issue #279 section 1)."
+    "and the L2P forward lands."
 )
 
 DROPPED_SCALE_REFUSAL = (

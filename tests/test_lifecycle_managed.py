@@ -8,7 +8,8 @@ import sys
 
 import pytest
 
-from dgx_monarch.cli import lifecycle, lifecycle_host, lifecycle_systemd
+from account_helpers import only_group
+from dgx_monarch.cli import lifecycle, lifecycle_host, lifecycle_managed, lifecycle_systemd
 from dgx_monarch.cli.lifecycle_managed import managed_source_probe, managed_start_guard, probe_kind, probe_refusal
 from dgx_monarch.config import ClusterConfig, HostConfig
 
@@ -222,6 +223,21 @@ def test_unknown_aliases_and_multiple_local_hosts_are_refused(monkeypatch):
     assert 'duplicate' in lifecycle_host.remote_colocation_error((first, second), lambda h: False)
 
 
+@pytest.mark.parametrize('address, local', [
+    ('192.0.2.1', True), ('192.0.2.255', False), ('198.51.100.1', True), ('198.51.100.2', False),
+    ('2001:db8::1', True), ('2001:db8:1::1', True), ('2001:db8:1::2', False), ('192.0.2.9', False),
+])
+def test_only_this_end_of_a_link_is_an_address_of_this_machine(monkeypatch, address, local):
+    printed = (
+        '2: eth0    inet 192.0.2.1/24 brd 192.0.2.255 scope global eth0\\       valid_lft forever\n'
+        '2: eth0    inet6 2001:db8::1/64 scope global \\       valid_lft forever\n'
+        '3: cable0    inet 198.51.100.1 peer 198.51.100.2/32 scope global cable0\\       valid_lft forever\n'
+        '3: cable0    inet6 2001:db8:1::1 peer 2001:db8:1::2/128 scope global \\       valid_lft forever\n')
+    monkeypatch.setattr(lifecycle_host.subprocess, 'run',
+                        lambda command, **_kw: subprocess.CompletedProcess(command, 0, printed, ''))
+    assert lifecycle_host.is_local(HostConfig(name=address, address='tcp://192.0.2.7:26600')) is local
+
+
 def test_ordinary_up_keeps_release_slot(tmp_path, monkeypatch):
     config, _host, _base, site, _unit = layout(tmp_path, monkeypatch)
     from dataclasses import replace
@@ -354,7 +370,7 @@ def test_local_setup_external_checkout_needs_exact_proof(tmp_path, monkeypatch, 
     ],
 )
 def test_managed_ownership_private_primary_group_only(
-    directory, permissions, owner, gid, group_name, members, other_primary, accepted,
+    monkeypatch, directory, permissions, owner, gid, group_name, members, other_primary, accepted,
 ):
     import shlex
     import stat
@@ -364,18 +380,11 @@ def test_managed_ownership_private_primary_group_only(
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
-    exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec'), namespace)  # noqa: S102 - definitions from our generated probe
+    exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec', dont_inherit=True), namespace)  # noqa: S102 - definitions from our generated probe
     namespace['has_access_list'] = lambda _where: False  # these fake paths carry no access list
-    users = [SimpleNamespace(pw_uid=1000, pw_gid=1000)]
-    if other_primary:
-        users.append(SimpleNamespace(pw_uid=1001, pw_gid=1000))
-    namespace['os'] = SimpleNamespace(geteuid=lambda: 1000, getegid=lambda: 1000)
-    namespace['pwd'] = SimpleNamespace(
-        getpwuid=lambda uid: SimpleNamespace(pw_name='alice'), getpwall=lambda: users,
-    )
-    namespace['grp'] = SimpleNamespace(
-        getgrgid=lambda group: SimpleNamespace(gr_name=group_name, gr_mem=members),
-    )
+    namespace['os'] = SimpleNamespace(geteuid=lambda: 1000)
+    only_group(monkeypatch, gid, *members, name='alice', group=group_name, primary=1000,
+               others=('bob',) if other_primary else ())
     info = SimpleNamespace(st_uid=owner, st_gid=gid,
                            st_mode=(stat.S_IFDIR if directory else stat.S_IFREG) | permissions)
     path = SimpleNamespace(lstat=lambda: info)
@@ -417,12 +426,11 @@ def test_strict_managed_directory_needs_no_group_lookup():
     script = managed_source_probe(ClusterConfig(python_bin=sys.executable), host)
     code = shlex.split(script.partition(' -c ')[2])[0]
     namespace = {}
-    exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec'), namespace)  # noqa: S102 - definitions from our generated probe
+    exec(compile(code.partition('try: verdict()')[0], '<fixture ownership probe>', 'exec', dont_inherit=True), namespace)  # noqa: S102 - definitions from our generated probe
     def unexpected(*args):
         pytest.fail('strict directories must not depend on group lookup')
-    namespace['os'] = SimpleNamespace(geteuid=lambda: 1000, getegid=unexpected)
-    namespace['grp'] = SimpleNamespace(getgrgid=unexpected)
-    namespace['pwd'] = SimpleNamespace(getpwuid=unexpected, getpwall=unexpected)
+    namespace['os'] = SimpleNamespace(geteuid=lambda: 1000)
+    namespace['shared_group'] = namespace['others_can_write'] = unexpected
     for permissions in (0o755, 0o700):
         info = SimpleNamespace(st_uid=1000, st_gid=1000, st_mode=stat.S_IFDIR | permissions)
         namespace['safe'](SimpleNamespace(lstat=lambda info=info: info), stat.S_ISDIR)
@@ -475,3 +483,15 @@ def test_managed_policy_change_reads_stale_not_tampered(tmp_path, monkeypatch):
     assert run(managed_source_probe(edited, host)).stdout.strip() == 'MANAGED'
     result = run(managed_source_probe(config, host))
     assert result.returncode == POLICY_STALE_EXIT and result.stdout.strip() == POLICY_STALE
+
+
+@pytest.mark.parametrize(("fault", "busy"), [(subprocess.TimeoutExpired("ssh", 60), True), (OSError("no route"), False)])
+def test_a_source_probe_that_runs_out_of_time_names_the_other_command_as_a_cause(fault, busy):
+    """The probe waits for the lock that a start or a stop from another terminal holds on that host."""
+    def runner(*_args, **_kwargs):
+        raise fault
+
+    host = HostConfig("worker", "tcp://192.0.2.2:26600")
+    verdict, line = lifecycle_managed.start_check_refusal(ClusterConfig(hosts=(host,)), host, runner)
+    assert verdict is None and "fix the host or SSH fault, then rerun" in line
+    assert ("wait for any other Worker command there to end" in line) is busy

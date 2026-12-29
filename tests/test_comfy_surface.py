@@ -1228,7 +1228,8 @@ def test_version_tolerant_contracts_are_exactly_the_reviewed_set():
 def test_a_tolerated_trailing_suffix_admits_both_pinned_signatures(contract):
     """Comfy ff6c8a8 appended H3's mask parameters, 60aade0bb and 9fe7ef764
     MOSS-Image's reference parameters and text attention bias, and 503d785f0
-    Qwen Image 2.1's prefix_cache; both trees stay supported for each. A tree
+    Qwen Image 2.1's prefix_cache. The contract admits both forms of each, though
+    the oldest supported ComfyUI, 0.45.0, has the longer one of all three. A tree
     one name short is drift: MOSS-Image's three-name form lived on master
     between 60aade0bb and 9fe7ef764, in no release."""
     declared = inspect.signature(_rebound_callable(contract))
@@ -1297,7 +1298,8 @@ def test_version_tolerant_infix_contracts_are_exactly_the_reviewed_set():
 
 def test_a_tolerated_infix_admits_both_pinned_signatures():
     """Comfy 3b4c0b0e/1568e6cf inserted Ming-Image params before transformer_options;
-    both trees stay supported, and any other insertion fails."""
+    the contract admits both forms, though the oldest supported ComfyUI, 0.45.0, has
+    the longer one, and any other insertion fails."""
     contract = next(
         contract
         for contract in REBOUND_METHOD_CONTRACTS

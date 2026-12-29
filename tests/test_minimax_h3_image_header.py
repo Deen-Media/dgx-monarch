@@ -129,9 +129,12 @@ def test_a_pinned_bf16_file_of_any_family_now_proves_bf16(tmp_path):
         offset += size
     import struct
 
+    data = bytearray(offset)
+    for start, payload in payloads:
+        data[start:start + len(payload)] = payload
     blob = json.dumps(header).encode()
-    with open(path, "wb") as handle:
-        handle.write(struct.pack("<Q", len(blob)) + blob + b"\0" * offset)
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob + data)
+    assert path.read_bytes().endswith(h3i.PIN.encode())
     assert detect.sniff_checkpoint(str(path)) == ("flux3", "bf16")
     assert detect.sniff_fsdp_launch_quant(str(path)) == "bf16"
 

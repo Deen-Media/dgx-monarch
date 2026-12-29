@@ -4,10 +4,13 @@ A refusal ends "See docs/TROUBLESHOOTING.md #N." from ``refusal(...,
 troubleshooting=N)``, and some texts name the entry inline. Entries are
 numbered in order, so a merge that renumbers them leaves a pointer on a
 neighboring entry with the suite green unless something reads the headings.
-The first test reads every pointer in src. The second raises the MOSS-Image,
-Skip Layer Guidance, LoRA quantization, reference-image, text attention-bias
-and Qwen Image 2.1 writable-cache refusals and checks that each lands on its
-own entry, and the third checks the documentation links to those entries.
+The first test reads every pointer in src that is a number: an argument, a
+constant or a text. The second raises the MOSS-Image, Skip Layer Guidance,
+LoRA quantization, reference-image, text attention-bias and Qwen Image 2.1
+writable-cache refusals and checks that each lands on its own entry. The third
+reads the LoRA shape guard's number from its source, and the fourth checks the
+documentation links to these entries. The last one reads every place that src
+names as a file and an anchor, and every ``docs_ref`` of an operator action.
 """
 from __future__ import annotations
 
@@ -38,7 +41,12 @@ from dgx_monarch.topology import topology_from_preset
 
 REPO = Path(__file__).resolve().parents[1]
 TROUBLESHOOTING = REPO / "docs" / "TROUBLESHOOTING.md"
-POINTERS = (re.compile(r"troubleshooting\s*=\s*(\d+)"), re.compile(r"TROUBLESHOOTING\.md\s*#(\d+)"))
+POINTERS = (
+    # troubleshooting=62, TROUBLESHOOTING = 93, _BAKE_TROUBLESHOOTING: Final = 103
+    re.compile(r"\w*troubleshooting\w*(?:\s*:\s*[\w.\[\]]+)?\s*=\s*(\d+)", re.IGNORECASE),
+    # TROUBLESHOOTING.md #143 and TROUBLESHOOTING #143, also over a line's end
+    re.compile(r"TROUBLESHOOTING(?:\.md)?[\s\"'#]*#(\d+)"),
+    re.compile(r"TROUBLESHOOTING(?:\.md)?[\s\"'#]*entry\s+(\d+)"))
 SKIP = "Skip Layer Guidance (DGX Monarch) refuses on cfg2"
 SHAPE = "A LoRA that changes a weight's shape refuses before any bake"
 SHIFT = "Model Sampling SD3 (DGX Monarch) refuses on a family whose ComfyUI sampling multiplier is 1.0"
@@ -81,7 +89,7 @@ def test_every_pointer_in_src_names_an_existing_entry():
                 line = text.count("\n", 0, match.start()) + 1
                 assert number in headings, (
                     f"{path.relative_to(REPO)}:{line} points at TROUBLESHOOTING #{number}, which has no heading")
-    assert seen > 100, "the scan found almost no pointers; the patterns no longer match the source"
+    assert seen > 200, "the scan found almost no pointers; the patterns no longer match the source"
     assert sorted(headings) == list(range(1, max(headings) + 1)), "TROUBLESHOOTING numbers skip or repeat"
 
 
@@ -213,3 +221,38 @@ def test_the_documentation_links_to_the_moss_entries_name_their_headings():
     floor = next(number for number, title in entries.items() if title == FLOOR)
     assert f"TROUBLESHOOTING.md#{_slug(floor, FLOOR)})" in install
     assert linked >= 12
+
+
+def _anchors(document: Path) -> set[str]:
+    """Every anchor of a Markdown file: its headings, by GitHub's rule, and the ids it writes itself."""
+    text = re.sub(r"^```.*?^```", "", document.read_text(), flags=re.MULTILINE | re.DOTALL)
+    named = set(re.findall(r'<a id="([^"]+)"', text))
+    for heading in re.findall(r"^#{1,6} (.+)$", text, re.MULTILINE):
+        slug = re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+        named.add(slug if slug not in named else f"{slug}-1")
+    return named
+
+
+def test_every_document_that_src_names_exists_and_has_the_anchor():
+    """``docs/TROUBLESHOOTING.md#65`` opens the top of the page: a heading's anchor is its whole title."""
+    refs: dict[str, str] = {}
+    actions = 0
+    for path in sorted((REPO / "src").rglob("*.py")):
+        text = path.read_text()
+        where = str(path.relative_to(REPO))
+        refs.update(dict.fromkeys(re.findall(r"\bdocs/\w+\.md#[\w\-]+", text), where))
+        if "docs_ref" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.keyword) and node.arg == "docs_ref":
+                assert isinstance(node.value, ast.Constant), f"{where}:{node.value.lineno} builds its docs_ref"
+                refs[node.value.value] = where
+                actions += 1
+    assert actions >= 6 and len(refs) >= 7, "the scan found almost no references"
+    wrong = []
+    for ref, where in refs.items():
+        name, _, anchor = ref.partition("#")
+        document = REPO / name
+        if not document.is_file() or (anchor and anchor not in _anchors(document)):
+            wrong.append(f"{where}: {ref}")
+    assert wrong == []

@@ -11,6 +11,12 @@ from ..transfer_utils import safe_call
 
 log = get_logger(__name__)
 
+# Why the effective policy holds a slab off beside the setting itself
+# (worker_env.slab_mode_reason). rescue_offer finds the remedy by the same words.
+FSDP_REASON = ("FSDP is active for this render and reshards weights into DTensors, "
+               "so a slab would be an unused extra copy")
+LORA_OFF_REASON = "lora_low_rss is off in the effective worker args, and slab residency requires it"
+
 
 def gpu_is_discrete() -> bool:
     """True only when CUDA device 0 answers and is not integrated; a probe that cannot tell is not discrete."""

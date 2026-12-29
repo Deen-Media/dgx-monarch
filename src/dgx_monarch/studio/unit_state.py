@@ -40,8 +40,8 @@ from .unit import (
 from .unit_paths import UnitRuntime, make_private_directories, printable, service_command
 
 UNIT_BUSY = "Another dgxm studio up, down or token --rotate is running; wait for it."
-BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself with systemctl --user stop dgxm-studio.service."
-BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself with systemctl --user stop dgxm-studio.service."
+BUSY = "Studio is running a management operation; wait for it to finish, or stop the service yourself: systemctl --user stop dgxm-studio.service"
+BUSY_UNKNOWN = "Cannot tell whether Studio is running a management operation; wait, or stop the service yourself: systemctl --user stop dgxm-studio.service"
 # Filled at print time by the service command check and the unit lock's own checks.
 UNIT_LOCK_UNSAFE = "The Studio unit lock must be a regular file you own, in a folder you own that no other account can write, and flock must work there:"
 CHECK_FAILED = "The service command cannot start the companion:"
@@ -97,7 +97,7 @@ def show_unit(properties: Sequence[str], *, unit: str = UNIT_NAME, run: Run | No
     if result.returncode != 0:
         return None
     fields: dict[str, str] = {}
-    for line in str(result.stdout).splitlines():
+    for line in str(result.stdout).split("\n"):
         name, separator, value = line.partition("=")
         if separator:
             fields.setdefault(name, value)

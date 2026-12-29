@@ -34,16 +34,53 @@ const LOADERS: Record<string, Media> = {
   VHS_LoadVideoPath: 'video',
 };
 /**
- * Nodes that enlarge an image or a latent by a factor or a model. A resize to a fixed size, such
- * as Upscale Image or Scale To Total Pixels, also shrinks, so it does not count.
+ * Nodes that enlarge a picture, a clip or a latent by a factor or a model, and the loaders of such
+ * models. A resize to a fixed size, such as Upscale Image or Scale To Total Pixels, also shrinks,
+ * so it does not count. The first is another node pack's; the rest are all of ComfyUI's own from
+ * 0.45.0 to 0.50.0: tests/fixtures/studio/stock_upscale_classes.json lists them, and a test fails
+ * when one is missing here.
  */
 const UPSCALERS = new Set([
-  'ImageUpscaleWithModel',
-  'UpscaleModelLoader',
-  'ImageScaleBy',
-  'LatentUpscaleBy',
-  'PiDConditioning',
   'UltimateSDUpscale',
+  'BriaIncreaseResolution',
+  'BriaUpscaleExact',
+  'ByteDanceVideoEnhanceNode',
+  'ClarityCrystalUpscaleNode',
+  'ClarityCrystalVideoUpscaleNode',
+  'FluxVideoUpscaleNode',
+  'FluxVideoUpscaleNodeV2',
+  'GeminiNanoBanana3Upscale',
+  'HitPawGeneralImageEnhance',
+  'HitPawVideoEnhance',
+  'HunyuanVideo15LatentUpscaleWithModel',
+  'HunyuanVideo15SuperResolution',
+  'ImageScaleBy',
+  'ImageUpscaleWithModel',
+  'KandinskyImageSRScheduler',
+  'LTXVLatentUpsampler',
+  'LatentUpscaleBy',
+  'LatentUpscaleModelLoader',
+  'LtxApiVideoUpscale',
+  'MagnificImageUpscalerCreativeNode',
+  'MagnificImageUpscalerPreciseV2Node',
+  'MiniMaxH3LatentUpscaleWithModel',
+  'PiDConditioning',
+  'PrunaPVideoUpscaleNode',
+  'RecraftCreativeUpscaleNode',
+  'RecraftCrispUpscaleNode',
+  'RelayVSRConditioning',
+  'SD_4XUpscale_Conditioning',
+  'SamplerLCMUpscale',
+  'SeedVR2Conditioning',
+  'StableCascade_SuperResolutionControlnet',
+  'TopazImageEnhance',
+  'TopazImageEnhanceV2',
+  'TopazVideoEnhance',
+  'TopazVideoEnhanceV2',
+  'TopazVideoEnhanceV3',
+  'UpscaleModelLoader',
+  'WavespeedFlashVSRNode',
+  'WavespeedImageUpscaleNode',
 ]);
 const FLEET = 'DGXMonarchFleetKSampler';
 
@@ -274,7 +311,10 @@ export function operationChoices(traits: WorkflowTraits | null, current: string)
 export function fittedOperation(current: string, traits: WorkflowTraits): OperationId {
   const known = OPERATIONS.find((operation) => operation.id === current);
   if (known && !operationNeed(known.id, traits)) return known.id;
-  return PRIMARY.find((id) => !operationNeed(id, traits)) ?? 'workflow';
+  // A clip made from a picture is a video, also when one of its steps enlarges the latent.
+  const made = traits.motion && !traits.inputs.has('video');
+  const order = made ? PRIMARY.filter((id) => id !== 'upscale') : PRIMARY;
+  return order.find((id) => !operationNeed(id, traits)) ?? 'workflow';
 }
 
 /** Words for some outputs: "one MP4 video", "2 WebM videos" or, with no count, "PNG frames". */

@@ -76,6 +76,7 @@ def test_doctor_treats_local_torchmonarch_version_skew_as_failure(monkeypatch, c
     torch = types.ModuleType("torch")
     torch.__version__ = "2.test"
     torch.cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    torch.jit = SimpleNamespace(script=None)  # yunchang loads on it
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: "999.0")
     monkeypatch.setattr(
@@ -93,12 +94,11 @@ def test_doctor_treats_local_torchmonarch_version_skew_as_failure(monkeypatch, c
     assert "1 failures" in output
 
 
-def test_doctor_remote_version_token_does_not_accept_postrelease_suffix():
+def test_the_version_token_keeps_a_post_release_suffix():
     fields = doctor._env_tokens(
-        "torchmonarch=0.5.0.post1 torch=2.test comfy=True nccl_proto=unset"
+        f"torchmonarch={TORCHMONARCH_PIN}.post1 torch=2.test comfy=True nccl_proto=unset"
     )
-    assert fields["torchmonarch"] == "0.5.0.post1"
-    assert fields["torchmonarch"] != TORCHMONARCH_PIN
+    assert fields["torchmonarch"] == f"{TORCHMONARCH_PIN}.post1"
 
 
 def test_doctor_rejects_remote_torchmonarch_postrelease(monkeypatch, capsys):
@@ -129,7 +129,7 @@ def test_doctor_rejects_remote_torchmonarch_postrelease(monkeypatch, capsys):
         },
     )
     output = (
-        "torchmonarch=0.5.0.post1 torch=2.test comfy=True nccl_proto=unset\n"
+        f"torchmonarch={TORCHMONARCH_PIN}.post1 torch=2.test comfy=True nccl_proto=unset\n"
         "fabric_iface=up rdma_active=1\n"
         "loop=running\n"
     )
@@ -391,11 +391,8 @@ def test_browser_listener_carries_both_driver_events_and_the_toast_opt_out():
     assert '"dgx-monarch.notice"' in source
     assert "detail.toast === false" in source
     assert source.count("app.extensionManager?.toast") == 2
-    # A phase that runs for minutes holds its toast until the next notice
-    # replaces it, and a non-PASS verdict is not styled as a success.
-    assert "detail.sticky === true" in source
-    assert 'detail.severity || "info"' in source
-    assert "toast.remove(openNotice)" in source
+    # tests/test_browser_notices.py runs the script: a sticky notice leaves with
+    # the next one, and a severity styles its toast.
     # Callers that are not the first-render spine title their own toast.
     assert 'detail.summary || "DGX Monarch: first render"' in source
 

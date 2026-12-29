@@ -7,15 +7,23 @@ that stamps a single render twice, each time into a fresh waiver-audit slot.
 """
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
-from dgx_monarch import mesh_setup
+from dgx_monarch import mesh_runtime, mesh_session, mesh_setup
 from dgx_monarch.mesh import MeshHandle
 from dgx_monarch.nodes import (
     abandoned_heal,
+    adaptive_steps,
+    attention_waiver_preflight,
     common,
     consent_waiver,
+    h3_ring_pad,
+    pipeline,
     recycle_drain,
+    render_preflight,
     render_submit,
 )
 from dgx_monarch.nodes.pending import PendingRenderHandoff
@@ -171,7 +179,7 @@ def test_a_healed_retry_frees_the_first_attempt_s_waiver_audit_slot(monkeypatch)
 
     spec = _stub_direct_submit(monkeypatch, handle, submit_sample)
     monkeypatch.setattr(consent_waiver, "stamp_request", stamp_request)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
 
     pending = render_submit.submit_render(
         spec, {}, {"samples": object()}, 1.0, 2, handoff=PendingRenderHandoff())
@@ -276,7 +284,7 @@ def _wire_session(monkeypatch, events, init, spares):
     monkeypatch.setattr(abandoned_heal, "log", log)
     monkeypatch.setattr(
         recycle_drain, "drop_residency_memos",
-        lambda: events.append(("drop_memos",)))
+        lambda *_fleet: events.append(("drop_memos",)))
     return spec, log
 
 
@@ -357,6 +365,78 @@ def test_a_retired_init_handle_s_stale_count_never_triggers_a_recycle(monkeypatc
     assert log.lines == []
 
 
+def _asks_the_session(handle, events) -> None:
+    """The recycle as ComfyUI's loop runs it: on a thread of its own, behind the real authority check."""
+    stop = handle.recycle_detailed
+
+    def recycle():
+        try:
+            mesh_runtime.run_blocking_off_loop(
+                lambda: mesh_session.require_mutation_authority(handle, "reset the Attached mesh"), 10, "recycle")
+        except mesh_session.ConcurrentRenderSessionError:
+            events.append(("blocked", handle.name))
+            return _Outcome(False)
+        return stop()
+
+    handle.recycle_detailed = recycle
+
+
+def _pipeline(monkeypatch) -> pipeline.RenderPipeline:
+    """A pipeline whose checks before the submit have nothing to say."""
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request", lambda *_a: None)
+    for module, name in ((attention_waiver_preflight, "preflight_before_gate"), (h3_ring_pad, "preflight_for_render"),
+                         (adaptive_steps, "preflight_for_render"), (common, "_restore_requested_levers")):
+        monkeypatch.setattr(module, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(common, "auto_gate_required", lambda *_a, **_k: False)
+    return pipeline.RenderPipeline(depth=2)
+
+
+@pytest.mark.parametrize("sampler", ["KSampler", "KSampler Pipeline"])
+def test_both_sampler_paths_reset_a_fleet_with_an_abandoned_lease(monkeypatch, sampler):
+    """The pipeline's own session held the fleet, so its reset waited for itself and every
+    queue of the graph refused until a manual Reset."""
+    events: list[tuple] = []
+    init = _fleet_handle("init", events, abandoned=1)
+    spec, log = _wire_session(monkeypatch, events, init, [_fleet_handle("second", events)])
+    _asks_the_session(init, events)
+
+    async def on_comfyuis_loop() -> None:
+        if sampler == "KSampler":
+            render_submit.submit_render(
+                spec, {}, {"samples": object()}, 1.0, 2, handoff=PendingRenderHandoff()).abandon()
+            return
+        pipe = _pipeline(monkeypatch)
+        pipe.push(spec, {}, {"samples": object()}, 1.0, 2)
+        [pending] = pipe._inflight
+        assert pipe._session._handle_id == id(pending._handle) != id(init)
+        pipe._abort()
+
+    asyncio.run(on_comfyuis_loop())
+    assert [event for event in events if event[0] in ("recycle", "blocked", "submit")] == [
+        ("recycle", "init"), ("submit", "second")]
+    assert log.lines == [_heal_line(1)]
+
+
+@pytest.mark.parametrize("holds", ["another session", "an earlier result", "an identity check"])
+def test_the_reset_leaves_a_session_that_still_needs_the_fleet(monkeypatch, holds):
+    events: list[tuple] = []
+    handle = _fleet_handle("init", events, abandoned=1)
+    _asks_the_session(handle, events)
+    monkeypatch.setattr(abandoned_heal, "log", _Log())
+    session = mesh_session.RenderSession()
+    session.bind(handle)
+    if holds == "an earlier result":
+        session._holds.add(object())
+    if holds == "an identity check":
+        monkeypatch.setattr(abandoned_heal, "_AUTO_GATE_ACTIVE", SimpleNamespace(on=True))
+    inside = mesh_session.RenderSession() if holds == "another session" else session
+    with inside.activate():
+        outcome = abandoned_heal.heal_abandoned_wedge_once(handle, blocker="b", then="t")
+    assert outcome is not abandoned_heal.HealOutcome.HEALED
+    assert ("recycle", "init") not in events and not handle.defunct
+    assert mesh_session._handle_state(handle).owner is session._owner  # still bound
+
+
 # Eager-setup sites. Init with an explicit preset, the UNET Loader and the
 # BasicScheduler set the fleet up before any render. On hardware (2026-10-13)
 # an untagged worker crash left one abandoned lease, and every later Init that
@@ -408,7 +488,7 @@ def eager_seams(monkeypatch):
                         lambda _handle: contextlib.nullcontext())
     monkeypatch.setattr(abandoned_heal, "log", log)
     monkeypatch.setattr(recycle_drain, "drop_residency_memos",
-                        lambda: events.append(("drop_memos",)))
+                        lambda *_fleet: events.append(("drop_memos",)))
     return events, log, setup_on_handle
 
 
@@ -654,7 +734,7 @@ def test_a_healed_loader_keeps_the_credit_a_second_loader_of_its_checkpoint_read
     monkeypatch.setattr(loader_preflight, "record_rescue_row", lambda *_a, **_k: None)
     monkeypatch.setattr(capacity_agreement, "agree_load", lambda *_a, **_k: None)
     # The real drop: the memos the first price wrote go with the old fleet.
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: (
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: (
         events.append(("drop_memos",)), loader_preflight.reset_memos()))
     price = loader_preflight.preflight_loader_footprint
     key = loader_preflight._memo_key(name, 0)

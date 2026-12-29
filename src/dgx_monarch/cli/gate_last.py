@@ -16,20 +16,37 @@ from typing import Any
 
 SAMPLERS = frozenset({"DGXMonarchKSampler", "DGXMonarchKSamplerAdvanced", "DGXMonarchKSamplerPipeline"})
 GATE_INPUTS = ("model", "positive", "negative", "latent_image")
+# How many of the last history entries the CLI and Studio ask ComfyUI for.
+HISTORY_WINDOW = 200
+
+
+def _finished_at(entry: object) -> float | None:
+    """The time of a history entry's last status message, which ComfyUI adds as the prompt ends; None without one."""
+    status = entry.get("status") if isinstance(entry, Mapping) else None
+    messages = status.get("messages") if isinstance(status, Mapping) else None
+    last = messages[-1] if isinstance(messages, (list, tuple)) and messages else None
+    data = last[1] if isinstance(last, (list, tuple)) and len(last) > 1 else None
+    stamp = data.get("timestamp") if isinstance(data, Mapping) else None
+    return stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else None
 
 
 def latest_entry(history: object) -> tuple[str, Any] | None:
-    """Return the newest finished prompt in a ComfyUI /history response.
+    """Return the prompt of a ComfyUI /history response that finished last; None means no history.
 
-    ComfyUI keeps history in the order prompts finished, and `max_items`
-    returns the end of that order, so the last key is the newest prompt. The
-    queue number cannot rank prompts: Queue Front stores it negated, and a
-    number given in the request arrives as a float. None means no history.
+    ComfyUI adds each finished prompt at the end, but a prompt id that is sent
+    again keeps its first place there, so the time of completion decides. The
+    order decides where an entry carries no time. The queue number cannot rank
+    prompts: Queue Front stores it negated, and a number given in the request
+    arrives as a float.
     """
     if not isinstance(history, Mapping) or not history:
         return None
-    identity = list(history)[-1]
-    return str(identity), history[identity]
+    newest, newest_at = None, None
+    for identity, entry in history.items():
+        finished = _finished_at(entry)
+        if finished is None or newest_at is None or finished >= newest_at:
+            newest, newest_at = identity, finished
+    return str(newest), history[newest]
 
 
 def source_graph(entry: object) -> dict[str, Any]:

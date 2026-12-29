@@ -68,13 +68,23 @@ def stock_by_rule(request: dict, topology: Any) -> bool:
     return request.get("uncond_model") is not None and _cfg_degree(topology) > 1
 
 
-def forced_stock_state(request: dict, topology: Any) -> str:
-    """The state a stock dispatch notes (``refusal_lead``): why it could not keep slab."""
+def forced_stock_state(request: dict, topology: Any, mesh: Any = None) -> str | None:
+    """The state a stock dispatch notes (``refusal_lead``): why it could not keep slab.
+
+    None is no note, so the Worker's own words stand. ``mesh`` without
+    ``auto_gate=first_use`` runs no gate that could prove the pair, and the
+    settings arrive off by the driver's hand (``gate_identity.model_for_request``),
+    so neither the gate nor a setting the user turned off may be named.
+    """
     from .refusal_lead import DUAL_MODEL, DUAL_UNPROVEN
 
     if request.get("uncond_model") is None:
         return "unknown"
-    return DUAL_MODEL if stock_by_rule(request, topology) else DUAL_UNPROVEN
+    if stock_by_rule(request, topology):
+        return DUAL_MODEL
+    if mesh is not None and getattr(mesh, "auto_gate", "off") != "first_use":
+        return None
+    return DUAL_UNPROVEN
 
 
 def refuse_unprovable(model: Any, latent: dict, cfg_value: float, handle: Any) -> None:

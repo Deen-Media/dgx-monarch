@@ -375,8 +375,6 @@ def test_the_summary_refuses_one_complete_pair_and_names_the_missing_order(tmp_p
 def test_the_summary_command_imports_no_native_runtime(monkeypatch, tmp_path, capsys):
     import builtins
 
-    module = _bench()
-    paths = _campaign(module, tmp_path)
     original = builtins.__import__
 
     def guarded(name, *args, **kwargs):
@@ -384,6 +382,8 @@ def test_the_summary_command_imports_no_native_runtime(monkeypatch, tmp_path, ca
             raise AssertionError("the timing summary imported a native runtime")
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, "__import__", guarded)
+    module = _bench()  # its own imports are watched too
+    paths = _campaign(module, tmp_path)
     assert module.main(["--expect-sha", SHA, "--expect-manifest", MANIFEST,
                         "--timing-summary", *paths]) == 0
     assert len(json.loads(capsys.readouterr().out)["strata"]) == 8

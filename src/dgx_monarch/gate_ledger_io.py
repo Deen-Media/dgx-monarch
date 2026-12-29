@@ -1,6 +1,6 @@
 """Gate ledger file I/O: ComfyUI commit stamping, locked durable appends, and bounded reads.
 
-Every append takes an advisory exclusive lock, syncs the row and directory fd under lock,
+Every append takes an advisory exclusive lock, waits for it 30 s at most, syncs the row and directory fd under lock,
 and holds no state or descriptor between calls; every read takes a bounded shared lock.
 The path comes with its links already followed (``gate_ledger_path``), so a link met here,
 in the directory or at the ledger's own name, is refused.
@@ -17,12 +17,12 @@ import stat
 import time
 from typing import IO, Any
 
+from .file_lock import WRITE_DEADLINE_S, flock_within, missed
 from .finite_json import replace_nonfinite
 from .gate_ledger_path import UNSYNCED_MARKER_PREFIX, Opened, open_part, pass_through, walk
 
 READ_LOCK_DEADLINE_S = 1.5
 DIR_LOCK_DEADLINE_S = READ_LOCK_DEADLINE_S
-READ_LOCK_POLL_S = 0.01
 _OPEN_TRIES = 3
 _IN_NONBLOCK, _IN_CLOEXEC, _IN_DIR_MUTATED = 0x800, 0x80000, 0x0FC0
 _ACTIVE_SYNC_DIR: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
@@ -92,8 +92,12 @@ def comfy_commit_at(checkout: str) -> str:
         return "unknown"
 
 
-def _lock(handle: IO[bytes], exclusive: bool, *, strict: bool) -> bool:
-    """Take the advisory lock; True when held. Only a strict caller sees a failure."""
+def _lock(handle: IO[bytes], exclusive: bool, *, strict: bool, path: str, stop: float) -> bool:
+    """Take the advisory lock on ``path`` by ``stop``; True when held.
+
+    Another holder past ``stop`` raises for every caller: a row beside a writer at work
+    could tear its row. Any other failure is a strict caller's alone.
+    """
     try:
         import fcntl
     except ImportError as exc:
@@ -102,11 +106,15 @@ def _lock(handle: IO[bytes], exclusive: bool, *, strict: bool) -> bool:
             raise OSError("identity-gate retest requires advisory file locking") from exc
         return False
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        held = flock_within(
+            handle.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH,
+            max(0.0, stop - time.monotonic()), path=path)
     except OSError:
         if strict:
             raise
         return False
+    if not held:
+        raise TimeoutError(missed(path, WRITE_DEADLINE_S))
     return True
 
 
@@ -122,21 +130,6 @@ def _unlock(handle: IO[bytes]) -> None:
     _unlock_fd(handle.fileno())
 
 
-def _flock_within(fd: int, op: int, deadline_s: float) -> bool:
-    """Try nonblocking ``flock`` until ``deadline_s``; True when held, False on timeout."""
-    import fcntl
-    flags = op | fcntl.LOCK_NB
-    stop = time.monotonic() + deadline_s
-    while True:
-        try:
-            fcntl.flock(fd, flags)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= stop:
-                return False
-            time.sleep(READ_LOCK_POLL_S)
-
-
 def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
     try:
         import fcntl
@@ -145,7 +138,7 @@ def _dir_lock(fd: int, *, exclusive: bool, strict: bool) -> bool:
             raise OSError("identity-gate retest requires advisory file locking") from exc
         return False
     op = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-    if not _flock_within(fd, op, DIR_LOCK_DEADLINE_S):
+    if not flock_within(fd, op, DIR_LOCK_DEADLINE_S):
         raise TimeoutError("timed out waiting for gate ledger directory lock")
     return True
 
@@ -414,6 +407,7 @@ def _open_nofollow_read(dir_fd: int, basename: str, path: str) -> IO[bytes]:
 def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool, int, os.stat_result]:
     """Open and lock ``path`` for append, returning ``(handle, locked, dir_fd, dir_stat)``."""
     directory, basename = os.path.dirname(path) or ".", os.path.basename(path)
+    stop = time.monotonic() + WRITE_DEADLINE_S
     for _attempt in range(_OPEN_TRIES):
         dir_fd = _open_dir_nofollow(directory, create=True, strict=strict)
         try:
@@ -421,7 +415,7 @@ def _open_locked(path: str, *, strict: bool) -> tuple[IO[bytes], bool, int, os.s
             handle = _open_nofollow_append(dir_fd, basename, path)
             try:
                 # One advisory lock covers each record; strict RETESTING fails without it.
-                locked = _lock(handle, True, strict=strict)
+                locked = _lock(handle, True, strict=strict, path=path, stop=stop)
                 if _still_named(path, handle, dir_stat, strict=strict):
                     return handle, locked, dir_fd, dir_stat
                 if locked:
@@ -477,7 +471,7 @@ def _shared_lock_within(handle: IO[bytes], deadline_s: float) -> bool:
     """Take the shared lock without blocking, polled until ``deadline_s``; True when held."""
     try:
         import fcntl
-        return _flock_within(handle.fileno(), fcntl.LOCK_SH, deadline_s)
+        return flock_within(handle.fileno(), fcntl.LOCK_SH, deadline_s)
     except (ImportError, OSError):
         return False
 

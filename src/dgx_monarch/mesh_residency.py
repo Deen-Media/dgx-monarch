@@ -46,7 +46,7 @@ def fleet_policy_is_risky(model_spec: dict, effective_worker_args: dict) -> bool
     lora_risk = bool(model_spec.get("loras")) and (
         effective_worker_args.get("lora_low_rss") is not False)
     # Omitted means worker-side auto on UMA and is therefore still risky.
-    slab_risk = effective_worker_args.get("slab_weights") is not False
+    slab_risk = residency_mode.slab_expected(effective_worker_args) is not False
     # comfy-managed is a third identity-gated residency, and unlike the other
     # two it cannot be turned off for one call (docs/TROUBLESHOOTING.md #62),
     # so it is risky whenever it is on and there is no safe downgrade.

@@ -16,16 +16,16 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Graphics",
 ]
-# requirements.txt repeats these strings exactly and in order: `dgxm update`
-# refuses a target whose two lists differ.
+# requirements.txt repeats these strings exactly and in order: the verified
+# update (`dgxm update --verify`, Studio) refuses a target whose two lists differ.
 dependencies = [
     # Pinned exactly: the 0.x torchmonarch API changes between releases. Follow
     # the bump procedure in skills/dgx-monarch-dev/SKILL.md to move it.
     "torchmonarch==0.8.0",
     # Stock xfuser 0.8.0, or the patched 0.7.0+dgxm.npuimport1 that 1.4.0
-    # installed. No specifier can name exactly those two (a local label never
-    # takes part in matching), so src/dgx_monarch/xfuser_build.py holds the
-    # exact list that doctor and Worker setup enforce.
+    # installed. No specifier can name exactly those two (only "==", "!="
+    # and "===" may carry a local label, and a range ignores it), so
+    # src/dgx_monarch/xfuser_build.py holds the exact list that doctor and Worker setup enforce.
     "xfuser>=0.7.0,<=0.8.0",
     "yunchang>=0.6.4",
 ]
@@ -37,8 +37,9 @@ dependencies = [
 # it, and the pytest summary names what it left out. pillow and soundfile also
 # support sweep frame/audio comparison (benchmark/sweep/compare.py). Without
 # soundfile, audio comparison scores CHECK at best. aiohttp keeps the studio
-# extra's bound.
-dev = ["ruff>=0.8", "pytest>=8", "mypy>=1.8", "hypothesis>=6.100", "pyyaml>=6",
+# extra's bound. pytest 9.1 is the first whose caplog also reads the loggers of
+# this package, which do not propagate.
+dev = ["ruff>=0.8", "pytest>=9.1", "mypy>=1.8", "hypothesis>=6.100", "pyyaml>=6",
        "aiohttp>=3.9,<4", "rich>=13", "pillow>=10", "soundfile>=0.12",
        "CairoSVG>=2.7", "fonttools>=4", "textual>=0.80", "av>=12"]
 tui = ["textual>=0.80", "nvidia-ml-py"]
@@ -79,7 +80,7 @@ ignore = [
     "S112",   # same, loop form
     "S603",   # subprocess with internal, non-user-controlled argv only
     "S607",   # rig tools resolved from PATH on purpose (nvidia-smi, ssh, ...)
-    "S310",   # urllib to the local driver/loopback telemetry routes only
+    "S310",   # urllib to the local driver's loopback routes, and tools/check_dependencies.py's one fixed https URL
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -96,7 +97,7 @@ testpaths = ["tests"]
 markers = [
     "beyond_ci: cases that need a ComfyUI and too much time for the canary job, which leaves them out by name",
 ]
-# Never add addopts = "-q": every documented invocation passes -q already,
+# Never add addopts = "-q": scripts/test_cpu.sh and the workflows pass -q already,
 # pytest reads the two as -qq, and at -qq it prints no "N passed" summary line.
 filterwarnings = [
     # sentencepiece imports register SWIG types deprecated by CPython 3.12.

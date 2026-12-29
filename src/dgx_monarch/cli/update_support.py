@@ -34,7 +34,7 @@ try:
         except Exception:
             errors.append(name + ": missing")
             continue
-        if req.specifier and installed not in req.specifier:
+        if not req.specifier.contains(installed, prereleases=True):
             errors.append(f"{name}: installed {installed}, requires {req.specifier}")
 except Exception:
     errors = ["dependency metadata could not be verified"]

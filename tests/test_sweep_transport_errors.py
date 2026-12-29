@@ -85,6 +85,37 @@ def test_the_converter_falls_back_to_the_repository_widgets_when_the_driver_cann
     assert "mode" in names("DGXMonarchInit")
 
 
+def test_every_call_of_the_sweep_goes_under_api(monkeypatch):
+    """ComfyUI logs a call to the same route without the prefix as deprecated."""
+    from benchmark.sweep import convert, run
+
+    asked: list[str] = []
+
+    def answer(request, _timeout):
+        url = getattr(request, "full_url", request)
+        asked.append(url.removeprefix("http://fake"))
+        return {"prompt_id": "p1", "p1": {"status": {"completed": True}}, "pending": [
+            {"kind": "any", "key": "k", "id": "i", "prompt_id": "p1", "class": "K", "artifact": "a.safetensors"}]}
+
+    monkeypatch.setattr(driver, "_answer", answer)
+    monkeypatch.setattr(driver.time, "sleep", lambda _seconds: None)
+    driver.clear_graph("http://fake", "auto")
+    driver.recycle("http://fake")
+    driver._consent_action("http://fake", {})
+    driver.grant_pending_consent("http://fake", {"waiver_guards": ()}, prompt_id="p1")
+    driver.dismiss_pending_consent("http://fake", {"unets": {}}, prompt_id="p1")
+    driver.queue_and_wait("http://fake", {}, "client", 30)
+    driver.drain("http://fake", "p1")
+    driver.free_cache("http://fake")
+    with pytest.raises(KeyError):
+        convert.driver_widget_names("http://fake")("DGXMonarchInit")
+    run.session_pin({"driver": "http://fake", "comfy_dir": "", "world": 2})
+    run.SessionWatch("http://fake", 0.0).mesh_block()
+    assert set(asked) == {f"/api/{route}" for route in (
+        "object_info/DGXMonarchInit", "dgxm/recycle", "dgxm/consent", "dgxm/consents", "dgxm/telemetry",
+        "prompt", "history/p1", "queue", "interrupt", "free", "system_stats")}
+
+
 def test_the_driver_is_asked_directly_whatever_proxy_the_shell_names(monkeypatch):
     # A shell set up for a proxy names it in http_proxy, and urlopen sends even
     # a loopback address there. The proxy's answer then read as the driver's.

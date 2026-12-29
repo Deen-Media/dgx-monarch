@@ -1,7 +1,7 @@
 """Qwen-Image-2.1 adapter.
 
 2.1 is separate from the older dual-stream Qwen Image adapter. Its one-stream
-block-causal transformer splices text and zero-to-ten reference images into a
+block-causal transformer splices text and any number of reference images into a
 prefix before the target image. That prefix is not an ordinary maskless
 sequence: text tokens are causal while each image segment attends to itself and
 all preceding tokens. The generic Ulysses hook cannot express that per-query
@@ -48,7 +48,6 @@ from .qwen_image21_prefix import (  # noqa: F401  (the prefix rules, reached her
     prefix_cache_is_exact,
     refuse_writable_prefix_cache,
     stock_forward_takes_prefix_cache,
-    validate_reference_count,
 )
 
 log = get_logger(__name__)
@@ -268,7 +267,7 @@ class QwenImage21Adapter(Adapter):
                     "prompt for each image, which Ulysses takes. At a CFG above 1, "
                     "topology 'cfg2' also takes several images in one latent.",
                 ))
-            refs = validate_reference_count(ref_latents)
+            refs = tuple(ref_latents or ())
             B, _C, H, W = x.shape
             image_slots = list(image_slots or [])
             states, pe, segments = self.build_sequence(x, context, list(refs), image_slots)
@@ -284,6 +283,10 @@ class QwenImage21Adapter(Adapter):
             t = ((timesteps * 1000).to(dtype) / 1000).to(dtype)
             temb = self.time_text_embed(torch.cat([t, t.new_zeros(1)]), dtype)
             scale1, gate1, scale2, gate2 = self.modulation(temb).chunk(4, dim=-1)
+            # ComfyUI from 0.49.0 on opens its allocation graph around this forward.
+            # What outlives the call, the prefix cache and the output, is made
+            # with the graph paused, as in stock.
+            import comfy.model_prefetch
             from comfy.ldm.qwen_image21.model import _split_rows
             mod = (_split_rows(scale1), _split_rows(gate1.tanh()), _split_rows(scale2),
                    _split_rows(gate2.tanh()), torch.zeros_like(scale1[:1, None]))
@@ -306,36 +309,36 @@ class QwenImage21Adapter(Adapter):
                     "qwen_image21 cache device or dtype is unsupported. "
                     "Use a device and dtype the Qwen Image 2.1 Cache (DGX Monarch) node lists.",
                 ))
-            hooks_present = bool(transformer_options.get("patches") or transformer_options.get("patches_replace"))
             if cache_device != "off" and prefix_cache_is_exact(
                 enabled=bool(getattr(self, "prefix_cache_enabled", False)),
-                hooks_present=hooks_present,
+                hooks_present=False,  # the refusal above took every hook
                 refs=refs,
                 image_slots=image_slots,
                 cache_owner="distributed",
             ):
                 from comfy.ldm.qwen_image21.model import prefix_cache_key
 
-                key = distributed_prefix_cache_key(
-                    prefix_cache_key(x, context, list(refs), image_slots),
-                    topology_sp=ctx.topology_sp,
-                    # Resolve at call time: setup installs xFuser's group after
-                    # this adapter module has imported, and CPU differentials
-                    # replace the same two accessors with a Gloo facade.
-                    world=base.sp_world(),
-                    rank=base.sp_rank(),
-                )
-                cache_bytes = (2 * len(self.transformer_blocks) * B * prefix_len
-                               * self.inner_dim * states.element_size())
-                try:
-                    cache, cached = self.select_prefix_cache(
-                        key, cache_bytes, x.device,
-                        {"device": cache_device, "dtype": cache_dtype},
+                with comfy.model_prefetch.pause_malloc_graph():
+                    key = distributed_prefix_cache_key(
+                        prefix_cache_key(x, context, list(refs), image_slots),
+                        topology_sp=ctx.topology_sp,
+                        # Resolve at call time: setup installs xFuser's group after
+                        # this adapter module has imported, and CPU differentials
+                        # replace the same two accessors with a Gloo facade.
+                        world=base.sp_world(),
+                        rank=base.sp_rank(),
                     )
-                except RuntimeError as exc:
-                    if not cache_agreement.is_stop(exc):
-                        raise
-                    cache, cached = None, True  # the other ranks hear it below
+                    cache_bytes = (2 * len(self.transformer_blocks) * B * prefix_len
+                                   * self.inner_dim * states.element_size())
+                    try:
+                        cache, cached = self.select_prefix_cache(
+                            key, cache_bytes, x.device,
+                            {"device": cache_device, "dtype": cache_dtype},
+                        )
+                    except RuntimeError as exc:
+                        if not cache_agreement.is_stop(exc):
+                            raise
+                        cache, cached = None, True  # the other ranks hear it below
             # Cache eligibility and selection are local (the native enable flag,
             # comfy's memory checks), but a requested cache needs one forward
             # structure across the SP group. An ineligible rank contributes ``None``.
@@ -373,14 +376,15 @@ class QwenImage21Adapter(Adapter):
                         assert prefix_states is not None
                         from comfy.ldm.qwen_image21.model import block_causal_attention
 
-                        prefix_attn = without_block_preference(
-                            block_causal_attention(
-                                segments[:-1], transformer_options, cache, index,
-                                prefix_states.shape[1]),
-                            _PREFIX_FILL_SITE)
-                        prefix_states = block(
-                            prefix_states, mod, prefix_pe, prefix_attn,
-                            prefix_states.shape[1], transformer_options)
+                        with comfy.model_prefetch.pause_malloc_graph():
+                            prefix_attn = without_block_preference(
+                                block_causal_attention(
+                                    segments[:-1], transformer_options, cache, index,
+                                    prefix_states.shape[1]),
+                                _PREFIX_FILL_SITE)
+                            prefix_states = block(
+                                prefix_states, mod, prefix_pe, prefix_attn,
+                                prefix_states.shape[1], transformer_options)
                     prefix_k, prefix_v = cache.take(index, x.device, dtype, B).unbind(1)
 
                     def attn(q, k, v, heads, *, _prefix_k=prefix_k,
@@ -418,8 +422,9 @@ class QwenImage21Adapter(Adapter):
                 with scale_rows.real_rows(_SCALE_ROLES, {"states": states_rows}):
                     states = block(states, mod, pe, attn, active_prefix_len, block_options)
             target = sp_gather(states[:, active_prefix_len:], target_len, dim=1)
-            target = self.proj_out(self.norm_out(target, temb[:-1]))
-            return target.transpose(1, 2).reshape(B, self.out_channels, H, W)
+            with comfy.model_prefetch.pause_malloc_graph():
+                target = self.proj_out(self.norm_out(target, temb[:-1]))
+                return target.transpose(1, 2).reshape(B, self.out_channels, H, W)
 
         self.bind(diffusion_model, "_forward", usp_forward)
         bind_blocks(diffusion_model.transformer_blocks, bind_qwen21_norm_parity, self.family)

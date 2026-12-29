@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from benchmark.sweep import matrix, report, run  # noqa: E402
+from benchmark.sweep import matrix, records, report, run  # noqa: E402
 
 SIBLING = "rigbox-north"
 LOCAL = "rigbox-south"
@@ -55,7 +55,7 @@ def _both(out: Path) -> str:
     return (out / "summary_cluster.md").read_text() + (out / "summary_cluster.json").read_text()
 
 
-def test_a_driver_off_loopback_leaves_neither_file(tmp_path):
+def test_a_driver_off_loopback_is_redacted_in_both_files(tmp_path):
     code, out = _report(tmp_path, f"http://{SIBLING}-driver:8191", "cold leg: crash")
     assert code == 0
     assert f"{SIBLING}-driver" not in _both(out)
@@ -95,7 +95,7 @@ def test_a_short_host_name_inside_another_word_neither_redacts_nor_refuses(tmp_p
 def test_a_value_left_only_in_the_json_stops_both_writes(tmp_path, monkeypatch):
     # The Markdown never prints the pin, so a driver address left in the JSON
     # alone is the case the check of the JSON exists for.
-    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities, loras=None: value)
     with pytest.raises(SystemExit):
         _report(tmp_path, f"http://{SIBLING}-driver:8191", "cold leg: crash")
     out = tmp_path / "out"
@@ -210,7 +210,7 @@ def test_a_loopback_driver_stays(tmp_path):
 
 
 def test_a_name_the_redaction_misses_stops_both_writes(tmp_path, monkeypatch):
-    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities, loras=None: value)
     with pytest.raises(SystemExit):
         _report(tmp_path, "http://127.0.0.1:8191", f"cold leg: {SIBLING} stopped")
     out = tmp_path / "out"
@@ -241,7 +241,7 @@ def test_a_single_character_sibling_is_redacted_alone_and_kept_inside_longer_wor
     config2 = tmp_path / "sweep2.toml"
     config2.write_text(f'out_dir = "{out2}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
                        'driver = "http://127.0.0.1:8191"\nsibling = "q"\nattach_pace_s = 1.0\n')
-    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities, loras=None: value)
     with pytest.raises(SystemExit):
         report.main(["--config", str(config2), "--session", "cluster"])
     assert not (out2 / "summary_cluster.md").exists()
@@ -280,7 +280,7 @@ def test_markdown_only_and_json_only_leaks_are_each_refused_independently(tmp_pa
     cfg_js.write_text(f'out_dir = "{out_js}"\ncomfy_dir = "{tmp_path / "comfy"}"\n'
                       f'sibling = "{SIBLING}"\nattach_pace_s = 1.0\n')
     monkeypatch.setattr(report, "render", lambda _payload: "# clean summary\n")
-    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities: value)
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities, loras=None: value)
     with pytest.raises(SystemExit):
         report.main(["--config", str(cfg_js), "--session", "cluster"])
     assert not (out_js / "summary_cluster.md").exists()
@@ -309,6 +309,61 @@ def test_the_counts_table_carries_no_rig_name(tmp_path, monkeypatch):
     assert matrix.main(["--config", str(config)]) == 0
     table = (out / "cells_counts.md").read_text()
     assert SIBLING not in table and ADDRESS not in table and "[host redacted]" in table
+
+
+@pytest.mark.parametrize("lora", ["style_of_a_client_v3.safetensors", "clients/ab.safetensors"])
+def test_no_shared_file_carries_a_lora_name(tmp_path, monkeypatch, lora):
+    """The counts table and both summary files are what an operator hands on.
+
+    The config names the LoRA, a record holds it by its path, and a refusal can
+    name the file alone or its stem.
+    """
+    leaf = lora.rpartition("/")[2]
+    stem = leaf.removesuffix(".safetensors")
+    out, config = tmp_path / "out", tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\nattach_pace_s = 1.0\n'
+                      f'driver = "http://127.0.0.1:8191"\n[loras]\nflux_dev = ["{lora}"]\n')
+    record = _record("http://127.0.0.1:8191", f"cold leg: {leaf} patches no layer; {stem} was skipped ({lora}); "
+                                              "only_in_the_record was skipped")
+    record["cell"]["loras"] = [{"name": lora, "node": "7", "strength": 0.8},
+                               {"name": "only_in_the_record.safetensors", "node": "8", "strength": 1.0}]
+    run.write_record(out, "abc123def456", record)
+    monkeypatch.setattr(matrix, "build_cells", lambda config: ([], [f"flux_dev: {lora} pins attention"], []))
+    assert matrix.main(["--config", str(config)]) == 0
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    table, text = (out / "cells_counts.md").read_text(), _both(out)
+    for shared in (table, text):
+        assert matrix.whole_name(stem).search(shared) is None and leaf not in shared
+        assert "only_in_the_record" not in shared
+    # One number for one file, in every file the sweep writes.
+    assert "flux_dev: lora_1 pins attention" in table
+    assert "cold leg: lora_1 patches no layer; lora_1 was skipped (lora_1); lora_2 was skipped" in text
+
+
+@pytest.mark.parametrize("word", [*report.COLUMNS, "session", "rows", "findings", "pin"])
+def test_a_lora_named_like_a_word_of_the_report_takes_only_its_own_name(tmp_path, monkeypatch, word):
+    out, config = tmp_path / "out", tmp_path / "sweep.toml"
+    config.write_text(f'out_dir = "{out}"\ncomfy_dir = "{tmp_path / "comfy"}"\nattach_pace_s = 1.0\n'
+                      f'driver = "http://127.0.0.1:8191"\n[loras]\nflux_dev = ["{word}.safetensors"]\n')
+    run.write_record(out, "abc123def456", _record("http://127.0.0.1:8191", f"crash on {word}.safetensors"))
+    assert report.main(["--config", str(config), "--session", "cluster"]) == 0
+    assert "| " + " | ".join(report.COLUMNS) + " |" in (out / "summary_cluster.md").read_text()
+    summary = json.loads((out / "summary_cluster.json").read_text())
+    assert summary["findings"][0].endswith("crash on lora_1") and set(report.COLUMNS) <= set(summary["rows"][0])
+    # The name left in a value still stops both writes.
+    (out / "summary_cluster.md").unlink()
+    monkeypatch.setattr(matrix, "redact_rig", lambda value, identities, loras=None: value)
+    with pytest.raises(SystemExit):
+        report.main(["--config", str(config), "--session", "cluster"])
+    assert not (out / "summary_cluster.md").exists()
+
+
+@pytest.mark.parametrize("names", [["lora_1.safetensors"], ["a.safetensors", "sub/LoRA_1.safetensors", "b.safetensors"]])
+def test_a_lora_file_that_is_named_like_a_stand_in_is_replaced_too(names):
+    stand_ins = records.lora_stand_ins(names)
+    text = records.names_replacer(stand_ins)("cell loads " + ", ".join(names))
+    assert records.surviving_names(text, stand_ins) == []
+    assert len({stand_ins[name] for name in names}) == len(names)
 
 
 @pytest.mark.parametrize("ends", ["returns", "refuses"])

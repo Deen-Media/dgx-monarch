@@ -61,12 +61,18 @@ class Rule:
 # under these placeholder account names pass; tests and examples use them.
 _PLACEHOLDER_ACCOUNT = rb"(?:alice|example|operator|runner|u|user|worker)"
 _ACCOUNT_BOUNDARY = rb"(?:[^A-Za-z0-9._-]|$)"
+# What a value may follow although it ends in a letter or a digit: an escape such
+# as the \n of a quoted log, a terminal colour code or a percent escape.
+_AFTER_AN_ESCAPE = rb"(?<=\\[nrt])|(?<=[\[0-9;]m)|(?<=%[0-9A-Fa-f]{2})"
+# A string in JSON or source code doubles each backslash, and one quoted inside
+# another doubles them again. Some systems keep the homes in /var, and WSL shows
+# a Windows drive under /mnt.
 _PRIVATE_HOME_PATH = re.compile(
-    rb"(?<![A-Za-z0-9._-])(?:"
+    rb"(?:(?<![A-Za-z0-9._-])|" + _AFTER_AN_ESCAPE + rb"|(?<=/var)|(?<=/mnt/[A-Za-z]))(?:"
     rb"/root(?=/)"
     rb"|/home/(?!" + _PLACEHOLDER_ACCOUNT + _ACCOUNT_BOUNDARY + rb")[A-Za-z0-9._-]+"
     rb"|/Users/(?!" + _PLACEHOLDER_ACCOUNT + _ACCOUNT_BOUNDARY + rb")[A-Za-z0-9._-]+"
-    rb"|(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9._-]+\\)Users[\\/](?!"
+    rb"|(?:[A-Za-z]:[\\/]{1,4}|\\{2,8}[A-Za-z0-9._-]+\\{1,4})Users[\\/]{1,4}(?!"
     + _PLACEHOLDER_ACCOUNT
     + _ACCOUNT_BOUNDARY
     + rb")[A-Za-z0-9._-]+"
@@ -74,13 +80,13 @@ _PRIVATE_HOME_PATH = re.compile(
     re.IGNORECASE,
 )
 _RIG_HOSTNAME = re.compile(
-    rb"(?<![A-Za-z0-9])(?:dgx|edge|spark)[A-Za-z0-9-]*?"
+    rb"(?:(?<![A-Za-z0-9])|" + _AFTER_AN_ESCAPE + rb")(?:dgx|edge|spark)[A-Za-z0-9-]*?"
     rb"(?=[0-9a-f]{4,}(?![A-Za-z0-9]))(?=[0-9a-f]*[0-9])[0-9a-f]{4,}"
     rb"(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _CUSTOM_PRIVATE_KEY_FILENAME = re.compile(
-    rb"(?<![A-Za-z0-9])id_(?:rsa|dsa|ecdsa|ed25519)"
+    rb"(?:(?<![A-Za-z0-9])|" + _AFTER_AN_ESCAPE + rb")id_(?:rsa|dsa|ecdsa|ed25519)"
     rb"(?:[_-][A-Za-z0-9.-]+)+(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
@@ -103,14 +109,13 @@ _IPV4 = _IPV4_OCTET + rb"(?:\." + _IPV4_OCTET + rb"){3}(?![0-9])"
 _HEXTET = rb"[0-9A-Fa-f]{1,4}"
 # Text shaped like an address. ``_is_private_address`` decides whether it is
 # one of a private network. An IPv6 candidate may end in a dotted IPv4 address
-# and may carry a zone. It starts a word, or follows the letter of an escape
-# such as the \n of a quoted log, a terminal colour code or a percent escape.
+# and may carry a zone. It starts a word or follows an escape.
 # An address written another way, such as the hexadecimal of /proc/net/tcp or
 # with its colons percent-encoded, is no candidate. The first line only saves
 # time: every address opens with at most four digits and a colon or a dot.
 _ADDRESS_CANDIDATE = re.compile(
     rb"(?=[0-9A-Fa-f]{0,4}[:.])"
-    rb"(?:(?:(?<![0-9A-Za-z_])|(?<=\\[nrt])|(?<=[\[0-9;]m)|(?<=%[0-9A-Fa-f]{2}))(?P<ipv6>"
+    rb"(?:(?:(?<![0-9A-Za-z_])|" + _AFTER_AN_ESCAPE + rb")(?P<ipv6>"
     rb"(?:" + _HEXTET + rb":){7}" + _HEXTET
     + rb"|(?:" + _HEXTET + rb":){6}" + _IPV4
     + rb"|(?:" + _HEXTET + rb"(?::" + _HEXTET + rb"){0,6})?::(?:(?:" + _HEXTET + rb":){0,5}" + _IPV4
@@ -216,9 +221,15 @@ RULES = (
         re.compile(
             rb"(?<![A-Za-z0-9._%+-])"
             rb"[A-Za-z0-9._%+-]+@"
-            rb"(?!" + _RESERVED_EMAIL_DOMAIN + rb"(?![A-Za-z0-9.-]))"
+            # A reserved domain ends where no longer domain goes on from it:
+            # "-style" is a word behind it, "-company.io" a part of the name.
+            # An address ends wherever its last label does. A full stop may
+            # follow both, and no domain is longer than 253 characters.
+            # An underscore and a letter after it make a Python name, such as
+            # a decorator's.
+            rb"(?!" + _RESERVED_EMAIL_DOMAIN + rb"(?![A-Za-z0-9]|[A-Za-z0-9.-]{0,253}\.[A-Za-z0-9]))"
             rb"[A-Za-z0-9.-]+\.[A-Za-z]{2,63}"
-            rb"(?![A-Za-z0-9._%+-])",
+            rb"(?!_?[A-Za-z0-9])",
             re.IGNORECASE,
         ),
         "email address outside the reserved example and test domains",
@@ -244,7 +255,7 @@ RULES = (
     Rule(
         "github-fine-grained-token",
         re.compile(
-            rb"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9]{22}_"
+            rb"(?:(?<![A-Za-z0-9_])|" + _AFTER_AN_ESCAPE + rb")github_pat_[A-Za-z0-9]{22}_"
             rb"[A-Za-z0-9]{59}"
             rb"(?![A-Za-z0-9_])"
         ),
@@ -253,14 +264,14 @@ RULES = (
     Rule(
         "huggingface-token",
         re.compile(
-            rb"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{34}(?![A-Za-z0-9_])"
+            rb"(?:(?<![A-Za-z0-9_])|" + _AFTER_AN_ESCAPE + rb")hf_[A-Za-z0-9]{34}(?![A-Za-z0-9_])"
         ),
         "Hugging Face credential token",
     ),
     Rule(
         "aws-access-key-id",
         re.compile(
-            rb"(?<![A-Za-z0-9_])AKIA[A-Z0-9]{16}(?![A-Za-z0-9_])"
+            rb"(?:(?<![A-Za-z0-9_])|" + _AFTER_AN_ESCAPE + rb")AKIA[A-Z0-9]{16}(?![A-Za-z0-9_])"
         ),
         "AWS access-key identifier",
     ),
@@ -289,6 +300,9 @@ RULES = (
 )
 _RULES_BY_NAME = {rule.name: rule for rule in RULES}
 _APPROVED_ALLOWLIST_VALUES = {
+    # The author's address in the copyright line of clsx, which its licence
+    # asks every copy to repeat.
+    "email-address": frozenset({"luke*gmail.com"}),
     "gpu-identifier": frozenset({"GPU-deadbeef*"}),
     "machine-hostname": frozenset({"examplebox-*"}),
 }

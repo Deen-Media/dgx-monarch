@@ -18,10 +18,17 @@ _RESIDENT = types.SimpleNamespace(family="krea2", slab=None)
 
 def _worker(lora_low_rss: bool, transitions: list[str]):
     calls = iter(transitions)
+    asked: list[list[tuple[str, float]]] = []
+
+    def ensure(_unet, _options, stack, **_kwargs):
+        asked.append([(entry["name"], entry["strength"]) for entry in stack])
+        return object(), next(calls)
+
     store = types.SimpleNamespace(
         lora_low_rss=lora_low_rss,
         current=_RESIDENT,
-        ensure=lambda *_args, **_kwargs: (object(), next(calls)),
+        ensure=ensure,
+        asked=asked,
     )
     return types.SimpleNamespace(
         _setup_key=("live",), _setup_generation=7, rank=0, world=1, store=store,
@@ -55,7 +62,11 @@ def test_run_returns_early_when_lora_low_rss_is_off():
 
 def test_run_is_lazy_when_nudge_and_back_both_hot_swap():
     worker = _worker(lora_low_rss=True, transitions=["load", "hot-swap", "hot-swap"])
-    result = gate_cycle.run(worker, "m", {}, lora_stack=[{"name": "l", "strength": 1.0}])
+    stack = [{"name": "l", "strength": 1.0}, {"name": "second", "strength": 0.4}]
+    result = gate_cycle.run(worker, "m", {}, lora_stack=stack)
+    # The user's stack, the first strength nudged by 0.05, and the user's stack again.
+    user, nudged = [("l", 1.0), ("second", 0.4)], [("l", 1.05), ("second", 0.4)]
+    assert worker.store.asked == [user, nudged, user]
     assert result["conclusive"] is True
     assert result["transitions"] == {"load": "load", "nudge": "hot-swap", "back": "hot-swap"}
     assert "reason" not in result

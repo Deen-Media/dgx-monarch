@@ -33,8 +33,8 @@ H3 = {
     "MiniMaxH3VideoVAE._adaptive_decode": "a0a515bb5e7c6652cfe6f385eb5e2e6cd14b658371414df1f2e13f30ab627de5",
     "MiniMaxH3VideoVAE._decode_pixels": "743255cb590f525f7bb4d94ff5a009725e542e0ded4eed68710b8cdf84fea689",
 }
-# These are only available to the separate tiled binding check. A
-# declaration alone does not authorize a new consumer in reviewed_use.
+# The tiled binding check (vae_decode_tiled.py) reads these. reviewed_use reads DECLARATIONS alone,
+# which takes the two methods of VAE from here; the loop itself stands only here.
 TILED = {
     "comfy.sd.VAE.decode_tiled": {
         "2f44247ca90c79532411817e37e8a4b780155ac704e067dc92b2e3e346c4226c",
@@ -60,6 +60,7 @@ DECLARATIONS = {
     "comfy.ops.CastBiasWeightContext.__exit__": {"c4388af705f99315976da4fcc0bcb47c9e4411f6ac5e9f6844128926fd9b1665"},
     "comfy.ops.cast_bias_weight": {
         "929cf1670c50684858cc6395f02bc6cb898c41b08785137d0abe1cdde2e1cf2f",
+        "0413a30e8ecb8cf8bf338fd647af0d75f147f711db0a73d267a46ac5e5a1c2f4",
         "c660a8b1717073fedd9af3f809a3f30db30ab22e1dfa1ed44024ce644d0d92b7",
     },
     "comfy.ops.cast_modules_with_vbar": {
@@ -145,11 +146,7 @@ DECLARATIONS = {
     "comfy.model_management.is_device_mps": {"50dfbb5c5737b5ce52865c3b5be3d07a62d1997d6cbf176a4a6cb50e1d3c1d58"},
     **{"comfy.ldm.wan.vae." + name: {value} for name, value in WAN.items()},
     **{"comfy.ldm.minimax.vae." + name: {value} for name, value in H3.items()},
-    "comfy.sd.VAE.decode_tiled": {
-        "2f44247ca90c79532411817e37e8a4b780155ac704e067dc92b2e3e346c4226c",
-        "4b82860cff23fa3a2ca44200da6981ed086f0da0787d3a1e742ed4d261c469b0",
-    },
-    "comfy.sd.VAE.decode_tiled_3d": {"2d1fac52902aa8caa957a7bbde834d32df57a4db2f7677e5725b5fe2f8c2d29f"},
+    **{name: hashes for name, hashes in TILED.items() if name.startswith("comfy.sd.")},
     "comfy.ldm.modules.diffusionmodules.model.torch_cat_if_needed": {
         "4b3fd58b5704f3e2f0b75ce3d2ace9343023c62c5a21759be88506f27f7a52a5",
     },

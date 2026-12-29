@@ -232,13 +232,15 @@ def _guard_block() -> str:
     return source[start:end]
 
 
-def _run(root: Path) -> str:
+def _run(root: Path, tests: dict[str, str] = TESTS, hooks: str = "") -> tuple[str, int]:
+    """The child run's output and exit status; ``hooks`` ends its conftest."""
     suite = root / "tests"
     suite.mkdir(parents=True)
     (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
                                          encoding="utf-8")
-    (suite / "conftest.py").write_text(PRELUDE + "\n" + _guard_block(), encoding="utf-8")
-    for name, body in TESTS.items():
+    (suite / "conftest.py").write_text(PRELUDE + "\n" + _guard_block() + textwrap.dedent(hooks),
+                                       encoding="utf-8")
+    for name, body in tests.items():
         (suite / name).write_text(textwrap.dedent(body), encoding="utf-8")
     env = {name: value for name, value in os.environ.items()
            if name not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH")}
@@ -247,11 +249,11 @@ def _run(root: Path) -> str:
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly"],
         cwd=root, env=env, text=True, capture_output=True, timeout=120, check=False,
     )
-    return completed.stdout + completed.stderr
+    return completed.stdout + completed.stderr, completed.returncode
 
 
 def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
-    out = _run(tmp_path / "project")
+    out, _status = _run(tmp_path / "project")
     assert "ERROR tests/test_a_leaks.py::test_raises_a_pack_level" in out
     assert ("dgx_monarch.probe: level NOTSET, disabled False, propagate True, handlers [none] "
             "-> level WARNING") in out
@@ -279,3 +281,19 @@ def test_each_leak_is_named_and_put_back_and_clean_tests_pass(tmp_path):
     assert "6 errors" in out and "18 passed" in out and "1 xfailed" in out
     assert "test_d_clean.py" not in out.split("short test summary info")[-1]
     assert "logging guard: the session ends" not in out
+
+
+def test_a_change_made_outside_every_test_fails_the_session(tmp_path):
+    """No test can be named for it, so the run itself ends as failed, with the change printed."""
+    passing = {"test_passes.py": "def test_passes():\n    pass\n"}
+    out, status = _run(tmp_path / "clean", passing)
+    assert status == 0 and "1 passed" in out, out
+    out, status = _run(tmp_path / "changed", passing, hooks='''
+
+        def pytest_runtest_logfinish(nodeid, location):
+            logging.getLogger("dgx_monarch.between_tests").setLevel(logging.ERROR)
+    ''')
+    assert "1 passed in" in out, out  # no test and no teardown is blamed
+    assert "logging guard: the session ends with process-wide logging changed outside every test" in out
+    assert "dgx_monarch.between_tests: " in out and "-> level ERROR" in out
+    assert status == 1, out

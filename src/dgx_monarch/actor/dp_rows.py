@@ -9,6 +9,9 @@ batch's answer:
   at once, so ranks that draw only their own rows all get the first rows' noise;
 * a conditioning tensor of another batch size, which stock cycles from row 0,
   or spreads over the batch when it is an image joined to the latent;
+* whether the latent is empty. Stock leaves an all-zero latent as it is and
+  brings any other into the model's space, with one answer for all rows, so a
+  rank whose own rows are zero beside an encoded one must still convert them;
 * a mask with no batch axis, which stock repeats over the rows;
 * the area of a conditioning mask set to its bounds, which spans every row.
 """
@@ -79,21 +82,36 @@ class _WholeBatchDraws:
         return SimpleNamespace(**{**vars(comfy), "utils": utils})
 
 
-def _advanced_sampler_modules() -> list[Any]:
-    """Each loaded copy of ComfyUI's ``comfy_extras/nodes_advanced_samplers.py``.
+class _WholeLatentCount(_WholeBatchDraws):
+    """The same for the modules that ask whether the latent is empty before they convert it.
+
+    That is the only question they put to ``count_nonzero`` while sampling
+    (``CFGGuider.inner_sample`` and ``Guider_DualModel.inner_sample``).
+    """
+
+    def __init__(self, dp_rank: int, dp_world: int, latent: torch.Tensor) -> None:
+        super().__init__(dp_rank, dp_world)
+        self._latent = latent
+
+    def count_nonzero(self, _rows: torch.Tensor) -> torch.Tensor:
+        return torch.count_nonzero(self._latent)
+
+
+def _extra_node_modules(file_name: str) -> list[Any]:
+    """Each loaded copy of one of ComfyUI's ``comfy_extras`` files.
 
     ComfyUI's loader names an extra node's module by its file path without the
     suffix, and an import by package name makes a second copy. A sampler object
     runs the copy it was built from. A Worker may have loaded neither.
     """
     return [module for name, module in list(sys.modules.items())
-            if name.replace("/", ".").endswith("comfy_extras.nodes_advanced_samplers")
+            if name.replace("/", ".").endswith(f"comfy_extras.{file_name}")
             and getattr(module, "torch", None) is torch]
 
 
 @contextmanager
-def whole_batch_noise(dp_rank: int, dp_world: int) -> Iterator[None]:
-    """Give this rank its rows of the noise one GPU draws for the full batch.
+def whole_batch_answers(dp_rank: int, dp_world: int, latent: torch.Tensor) -> Iterator[None]:
+    """Let stock sample this rank's rows as rows of the full batch, whose latent this is.
 
     A stock sampling call draws noise in four modules: ``comfy.k_diffusion.sampling``
     (``default_noise_sampler``, the s_churn samplers and the Brownian tree),
@@ -104,6 +122,9 @@ def whole_batch_noise(dp_rank: int, dp_world: int) -> Iterator[None]:
     from another package that calls ``default_noise_sampler`` or
     ``BrownianTreeNoiseSampler`` is covered too. One that draws its own noise is
     not (docs/MODELS.md, custom samplers).
+
+    ``comfy.samplers`` and ``comfy_extras.nodes_custom_sampler`` (the guider of
+    two models) also ask whether the latent is empty, which the full one answers.
     """
     if dp_world <= 1:
         yield
@@ -113,6 +134,7 @@ def whole_batch_noise(dp_rank: int, dp_world: int) -> Iterator[None]:
     import comfy.samplers
 
     draws = _WholeBatchDraws(dp_rank, dp_world)
+    counts = _WholeLatentCount(dp_rank, dp_world, latent)
     stock_tree: Any = k_sampling.BatchedBrownianTree
 
     class WholeBatchTree(stock_tree):
@@ -122,11 +144,12 @@ def whole_batch_noise(dp_rank: int, dp_world: int) -> Iterator[None]:
         def __call__(self, *args):
             return draws.noise(super().__call__(*args))
 
-    advanced = _advanced_sampler_modules()
+    advanced = _extra_node_modules("nodes_advanced_samplers")
     replaced: list[tuple[Any, str, Any]] = [
         (k_sampling, "BatchedBrownianTree", WholeBatchTree),
-        *((module, "torch", draws)
-          for module in (k_sampling, comfy.samplers, comfy.model_base, *advanced)),
+        *((module, "torch", draws) for module in (k_sampling, comfy.model_base, *advanced)),
+        *((module, "torch", counts)
+          for module in (comfy.samplers, *_extra_node_modules("nodes_custom_sampler"))),
         *((module, "comfy", draws.comfy_that_upscales_whole(module.comfy)) for module in advanced),
     ]
     stock = [(module, name, getattr(module, name)) for module, name, _ in replaced]

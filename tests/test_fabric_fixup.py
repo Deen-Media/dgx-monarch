@@ -105,6 +105,61 @@ def test_an_exclusion_holds_only_while_an_interface_it_allows_is_up(tmp_path):
     assert fixup_fabric_ifaces(env, root) == (env, "")
 
 
+def _probe(selector, root):
+    import os
+
+    from dgx_monarch import fabric_rails
+
+    scope = {"os": os}
+    exec(fabric_rails.probe_source(selector, root), scope)  # noqa: S102  the doctor runs this source remotely
+    return scope["iface"]
+
+
+@pytest.mark.parametrize("selector, state", [("tun0", "up"), ("^eth,rail,lo", "up"), ("lo", "not up"),
+                                             ("=lo,eth8", "not up"), ("bond", "absent")])
+def test_an_interface_that_reports_no_state_is_usable_and_loopback_is_not(tmp_path, selector, state):
+    """A tunnel reads "unknown" while it works. The repair and the doctor's probe agree on each case.
+
+    The bonding module's plain file stands among the interfaces here, as it does on a host that has it.
+    """
+    root = _selector_sysfs(tmp_path, down={"eth8"})
+    for name in ("tun0", "lo"):
+        (tmp_path / "class" / "net" / name).mkdir()
+        (tmp_path / "class" / "net" / name / "operstate").write_text("unknown\n")
+    (tmp_path / "class" / "net" / "bonding_masters").write_text("")
+    env = {"NCCL_SOCKET_IFNAME": selector, "NCCL_IB_HCA": "mlx5_9"}
+    healed, note = fixup_fabric_ifaces(env, root)
+    assert (healed == env and not note) is (state == "up")
+    assert state == "up" or f"{selector!r} is {state}" in note
+    assert _probe(selector, root) == {"not up": "down"}.get(state, state)
+    assert detect_roce_rails(root) == [("rail0", "roce0")]
+
+
+@pytest.mark.parametrize("selector, state", [
+    ("^docker0,lo", "up"), ("^=lo", "up"), ("eth7", "up"), ("bond", "up"), ("=bond0", "up"),
+    ("bonding", "absent"), ("^eth,rail,bond0", "absent"), ("", "unset"),
+])
+def test_the_doctors_probe_reads_a_host_that_has_the_bonding_module(tmp_path, selector, state):
+    """The module's plain file is no interface: neither the probe nor the repair counts it as one."""
+    root = _selector_sysfs(tmp_path)
+    net = tmp_path / "class" / "net"
+    (net / "bonding_masters").write_text("bond0\n")
+    (net / "bond0").mkdir()
+    (net / "bond0" / "operstate").write_text("up\n")
+    assert _probe(selector, root) == state
+    note = fixup_fabric_ifaces({"NCCL_SOCKET_IFNAME": selector}, root)[1]
+    assert (f"{selector!r} is absent" in note) if state == "absent" else note == ""
+
+
+@pytest.mark.parametrize("selector", ["eth", "eth7,eth8", "^rail"])
+def test_one_interface_that_is_up_behind_one_that_is_down_is_enough(tmp_path, selector):
+    """NCCL takes the one that works, so neither the repair nor the probe stops at the first name."""
+    root = _selector_sysfs(tmp_path, down={"eth7"})
+    env = {"NCCL_SOCKET_IFNAME": selector, "NCCL_IB_HCA": "mlx5_9"}
+    assert fixup_fabric_ifaces(env, root) == (env, "")
+    assert _probe(selector, root) == "up"
+
+
 def test_nccl_selected_follows_nccls_own_rules():
     names = ["eth0", "eth1", "eth10", "lo", "docker0"]
     assert nccl_selected("eth1", names) == ["eth1", "eth10"]

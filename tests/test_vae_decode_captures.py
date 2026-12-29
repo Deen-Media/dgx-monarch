@@ -11,6 +11,7 @@ from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch.actor import vae_decode as actor
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_split_comfy import comfy as comfy
 from vae_attention_helpers import own_digest
 from vae_decode_wire_helpers import destination, environment, evidence
@@ -151,7 +152,7 @@ def test_a_registered_operation_must_prove_its_captures(comfy, monkeypatch, path
     monkeypatch.setattr(actor, "_available_bytes", lambda: 1 << 40)
     monkeypatch.setattr(actor, "_host", lambda: "test")
     worker = SimpleNamespace(rank=1, world=2, _setup_key=("ready",))
-    request = {**base, **destination(), "unit": 0, "input": latent}
+    request = with_input({**base, **destination(), "unit": 0}, latent)
     if same and not opaque:
         worker_example(monkeypatch, worker, other, request)
     reply = actor.run(worker, request)

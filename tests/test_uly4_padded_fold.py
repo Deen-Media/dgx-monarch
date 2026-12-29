@@ -85,7 +85,7 @@ def test_the_ring_pad_refusal_names_what_runs_by_the_heads():
     assert "render on 2 machines with uly2" in eighteen and "topology 'single'" in eighteen
     grouped = heads_remedy(28, 7, 4)    # Boogu's 7 key-value heads
     assert "28 query and 7 key-value attention heads" in grouped and "uly2" not in grouped
-    assert "divide 4" in grouped
+    assert "multiples of 4" in grouped
 
     from dgx_monarch.adapters.pixeldit import _ideogram46_ring_pad_sizes
 
@@ -117,9 +117,9 @@ def test_the_ring_pad_remedy_names_only_presets_that_resolve(degree, heads):
         assert name in PRESETS, (name, remedy)
         topology_from_preset(name, int(name[3:]))  # resolves at its own world
     if f"uly{degree}" in named:
-        assert remedy.startswith(f"Use uly{degree}") and f"divide {degree}" in remedy
+        assert remedy.startswith(f"Use uly{degree}") and f"multiples of {degree}" in remedy
     else:
-        assert "topology 'single'" in remedy and f"divide {degree}" in remedy
+        assert "topology 'single'" in remedy and f"multiples of {degree}" in remedy
     if degree in (3, 5, 6) and heads[0] % degree == 0 == heads[1] % degree:
         assert remedy.startswith(f"No preset runs {degree} ranks on pure Ulysses"), remedy
 
@@ -210,7 +210,7 @@ def test_every_ring_pad_site_names_what_runs_by_the_heads(monkeypatch, site, wor
             "uly4, or pick a canvas"),
     # No Ulysses preset at all: it says so, and the two other ways are all it names.
     (7, 4, "This model's 7 attention heads do not split 4 ways, so no pure-Ulysses route "
-           "runs at this world: pick a canvas and prompt whose packed token total divides the "
+           "runs at this world: pick a canvas and prompt whose packed token total is a multiple of the "
            "sequence-parallel degree, or take a true single-GPU reference (mode=local, "
            "gpus_per_host=1)"),
 ])
@@ -456,9 +456,10 @@ def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, 
     handle = SimpleNamespace(world=4, n_hosts=4, gpus_per_host=1,
                              config=SimpleNamespace(worker_args={}, hosts=(), source=""),
                              effective_worker_args=lambda requested: dict(requested))
+    # A forced family loads on slab only where slab is asked for, and without slab there is no check.
     model = ModelSpec(
-        mesh=MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH",
-                      sync_ulysses=True, worker_args={family_select.WORKER_ARG_KEY: "flux"}),
+        mesh=MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH", sync_ulysses=True,
+                      worker_args={family_select.WORKER_ARG_KEY: "flux", "slab_weights": True}),
         unet_name="model.safetensors")
     artifacts = gate_ledger.artifact_set_signature(["model-sig"])
     monkeypatch.setattr(gate, "_combo_of", lambda _model: ("combo", artifacts))
@@ -914,6 +915,7 @@ def test_the_header_read_builds_every_readers_released_class(monkeypatch, tmp_pa
     read says so once per file."""
     import json
 
+    from comfy_version_helpers import fail_if_supported
     from dgx_monarch.adapters import stream_rows
     from real_comfy_helpers import real_comfy
 
@@ -922,7 +924,7 @@ def test_the_header_read_builds_every_readers_released_class(monkeypatch, tmp_pa
     with real_comfy(f"released-{family}", "comfy.supported_models") as (_ops, supported):
         model_class = getattr(supported, name, None)
         if model_class is None:
-            pytest.skip(f"this ComfyUI has no {name}")
+            fail_if_supported(supported, f"comfy.supported_models.{name}")
         metadata = ({"config": json.dumps({"transformer": {
             "pdd_steps": hi.PDD_STEPS, "pdd_sigmas": hi.GRID}})}
             if family == "minimax_h3_image" else None)
@@ -1012,6 +1014,7 @@ def test_the_bases_said_to_drop_a_text_mask_never_read_one():
     neither adds a row nor reaches the forward (real ComfyUI)."""
     import inspect
 
+    from comfy_version_helpers import fail_if_supported
     from dgx_monarch.adapters import stream_rows
     from real_comfy_helpers import real_comfy
 
@@ -1022,7 +1025,7 @@ def test_the_bases_said_to_drop_a_text_mask_never_read_one():
         for family, name in MASK_FREE_BASES.items():
             klass = getattr(model_base, name, None)
             if klass is None:
-                continue  # a ComfyUI that predates the family has nothing to read
+                fail_if_supported(model_base, f"comfy.model_base.{name}")
             for owner in klass.__mro__:
                 method = vars(owner).get("extra_conds")
                 if method is not None:

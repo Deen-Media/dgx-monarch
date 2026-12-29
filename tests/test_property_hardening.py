@@ -236,8 +236,8 @@ def test_dotless_segment_needles_reject_mid_name_supersets(needle, left, right):
         f"0.{left}{needle}{right}.1",
     ]
     assert not _has_segment(negatives, needle)
-    positives = [needle, f"{needle}.weight", f"root.{needle}", f"root.{needle}.weight"]
-    assert _has_segment(positives, needle)
+    for positive in (needle, f"{needle}.weight", f"root.{needle}", f"root.{needle}.weight"):
+        assert _has_segment([positive], needle), positive
 
 
 class _PaddingAdapter:

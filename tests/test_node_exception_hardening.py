@@ -114,17 +114,24 @@ def test_pipeline_cleanup_retries_preserve_exact_cancellation(
 def test_pipeline_cancel_and_drain_surfaces_cancellation_after_full_pass():
     cancellation = _Cancelled("pipeline drain cancelled")
     calls = []
-    item = SimpleNamespace(
-        _state="open",
-        cancel=lambda: calls.append("cancel"),
-        result=lambda: (_ for _ in ()).throw(cancellation),
-    )
+
+    def cancelled():
+        calls.append("first result")
+        raise cancellation
+
+    first = SimpleNamespace(
+        _state="open", cancel=lambda: calls.append("cancel first"), result=cancelled)
+    second = SimpleNamespace(
+        _state="open", cancel=lambda: calls.append("cancel second"),
+        result=lambda: calls.append("second result"))
+    inflight = deque([first, second])
 
     with pytest.raises(_Cancelled) as caught:
-        pipeline._cancel_and_drain_inflight(deque([item]))
+        pipeline._cancel_and_drain_inflight(inflight)
 
     assert caught.value is cancellation
-    assert calls == ["cancel"]
+    assert calls == ["cancel first", "cancel second", "first result", "second result"]
+    assert list(inflight) == [first], "the finished render has left the queue"
 
 
 @pytest.mark.parametrize(
@@ -989,32 +996,35 @@ def test_fleet_later_cancellation_wins_after_full_wave_drain(
 ):
     ordinary = RuntimeError("job zero failed")
     cancellation = termination_type("job one cancelled")
-    failures = iter((ordinary, cancellation))
+    failures = {"job-0": ordinary, "job-1": cancellation}
     collected: list[object] = []
 
     class Handle:
         def collect_one(self, future, *, timeout_s):
             del timeout_s
             collected.append(future)
-            if len(collected) <= 2:
-                raise next(failures)
-            return {"latent": "ok", "host": "test", "sample_s": 0.0}
+            if future in failures:
+                raise failures[future]
+            return {"latent": future, "host": "test", "sample_s": 0.0}
 
+    monkeypatch.setattr(fleet, "read_latent_result", lambda value: value)
     monkeypatch.setattr(fleet, "_retire_fleet_audit", lambda _rid: None)
     monkeypatch.setattr(
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(index, object(), object(), f"r{index}")
+        fleet._FleetPending(index, f"job-{index}", SimpleNamespace(), f"r{index}")
         for index in range(3)
     ]
+    results = [None] * 3
 
     with pytest.raises(termination_type) as caught:
         fleet._collect_fleet_wave(
-            Handle(), pending_jobs, [None] * 3, 1.0, 3)
+            Handle(), pending_jobs, results, 1.0, 3)
 
     assert caught.value is cancellation
-    assert len(collected) == 3
+    assert sorted(collected) == ["job-0", "job-1", "job-2"]
+    assert results == [None, None, "job-2"]
     assert pending_jobs == []
     assert cancellation.__cause__ is not cancellation
     assert cancellation.__context__ is not cancellation
@@ -1046,15 +1056,17 @@ def test_fleet_timeout_cancel_cancellation_wins_after_full_wave(
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(0, "slow", object(), "render-0"),
-        fleet._FleetPending(1, "ok", object(), "render-1"),
+        fleet._FleetPending(0, "slow", SimpleNamespace(), "render-0"),
+        fleet._FleetPending(1, "ok", SimpleNamespace(), "render-1"),
     ]
+    results = [None, None]
 
     with pytest.raises(termination_type) as caught:
         fleet._collect_fleet_wave(
-            Handle(), pending_jobs, [None, None], 1.0, 2)
+            Handle(), pending_jobs, results, 1.0, 2)
 
     assert caught.value is cancellation
+    assert results == [None, "ok"]
     assert sorted(
         value for operation, value in calls if operation == "collect"
     ) == ["ok", "slow"]
@@ -1095,15 +1107,17 @@ def test_fleet_first_cross_domain_cancellation_wins_after_drain(
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(0, "ok", object(), "render-0"),
-        fleet._FleetPending(1, "later", object(), "render-1"),
+        fleet._FleetPending(0, "ok", SimpleNamespace(), "render-0"),
+        fleet._FleetPending(1, "later", SimpleNamespace(), "render-1"),
     ]
+    results = [None, None]
 
     with pytest.raises(first_type) as caught:
         fleet._collect_fleet_wave(
-            Handle(), pending_jobs, [None, None], 1.0, 2)
+            Handle(), pending_jobs, results, 1.0, 2)
 
     assert caught.value is first
+    assert results == ["ok", None]
     assert set(collected) == {"ok", "later"}
     assert len(pending_jobs) == 1
     assert pending_jobs[0].future == "ok"
@@ -1145,15 +1159,17 @@ def test_fleet_wave_helper_boundary_preserves_first_and_drains(
         fleet, "_retire_fleet_future", lambda _future, *, consumed: None)
     monkeypatch.setattr(fleet, "_close_fleet_progress", lambda _progress: None)
     pending_jobs = [
-        fleet._FleetPending(0, "first", object(), "render-0"),
-        fleet._FleetPending(1, "second", object(), "render-1"),
+        fleet._FleetPending(0, "first", SimpleNamespace(), "render-0"),
+        fleet._FleetPending(1, "second", SimpleNamespace(), "render-1"),
     ]
+    results = [None, None]
 
     with pytest.raises(first_type) as caught:
         fleet._collect_fleet_wave(
-            Handle(), pending_jobs, [None, None], 1.0, 2)
+            Handle(), pending_jobs, results, 1.0, 2)
 
     assert caught.value is first
+    assert results == [None, "second"]
     assert set(collected) == {"first", "second"}
     assert audit_calls == ["render-0", "render-0", "render-1"]
     assert pending_jobs == []
@@ -1177,7 +1193,7 @@ def test_fleet_wave_flag_publication_boundary_retries_and_drains(
                 self.armed = False
                 raise cancellation
 
-    item = InterruptingPending(0, "future", object(), "render")
+    item = InterruptingPending(0, "future", SimpleNamespace(), "render")
     item.armed = True
     monkeypatch.setattr(
         fleet, "_retire_fleet_audit", lambda _rid: events.append("audit"))
@@ -1189,15 +1205,17 @@ def test_fleet_wave_flag_publication_boundary_retries_and_drains(
         fleet, "_close_fleet_progress", lambda _progress: events.append("progress"))
     monkeypatch.setattr(fleet, "read_latent_result", lambda value: value)
     pending_jobs = [item]
+    results = [None]
 
     with pytest.raises(termination_type) as caught:
         fleet._collect_fleet_wave(
             SimpleNamespace(collect_one=lambda *_args, **_kwargs: {
                 "latent": "ok", "host": "test", "sample_s": 0.0}),
-            pending_jobs, [None], 1.0, 1,
+            pending_jobs, results, 1.0, 1,
         )
 
     assert caught.value is cancellation
+    assert results == ["ok"]
     assert events == ["audit", "audit", "lease", "progress"]
     assert pending_jobs == []
     assert cancellation.__cause__ is not cancellation

@@ -329,6 +329,9 @@ def test_the_bake_is_chosen_against_what_an_earlier_slot_leaves_and_the_reading_
     short = price.priced(_fit(80.0), "p", STACK, None, in_place=True, bare_load=True, charged=int(40 * GIB))
     assert not short.fits and short.in_place_bytes == 0 and short.avail_bytes == read
     assert "and 40.0 GiB was left beside this request's other model" in short.in_place_note
+    # A first slot charged above the reading leaves nothing, not less than nothing.
+    over = price.priced(_fit(80.0), "p", STACK, None, in_place=True, bare_load=True, charged=int(90 * GIB))
+    assert "and 0.0 GiB was left beside this request's other model" in over.in_place_note
     # No earlier slot: the same choice as before, and the reading is named as read.
     assert price.priced(_fit(80.0), "p", STACK, None, in_place=True, bare_load=True, charged=0) == alone
     assert "GiB was read" in price.priced(_fit(40.0), "p", STACK, None, in_place=True, bare_load=True).in_place_note
@@ -1086,9 +1089,12 @@ def test_no_price_reads_the_routes_room_rule(worker_side, ltx, monkeypatch):
         assert held.bake_bytes == term, avail_gib  # the stack held: the file omitted
         assert price.priced(_fit(avail_gib), "p", STACK, None).bake_bytes == ltx
     for module in (price, capacity_fit, capacity_lora_bake, fallback, capacity_quote, worker_capacity, store_load):
-        imported = {alias.name for node in ast.walk(ast.parse(inspect.getsource(module)))
-                    if isinstance(node, ast.Import | ast.ImportFrom) for alias in node.names}
-        assert "lora_partial_load" not in imported, module.__name__
+        imports = [node for node in ast.walk(ast.parse(inspect.getsource(module)))
+                   if isinstance(node, ast.Import | ast.ImportFrom)]
+        # The name can stand as what is imported or as the module it comes from.
+        named = [alias.name for node in imports for alias in node.names]
+        named += [node.module or "" for node in imports if isinstance(node, ast.ImportFrom)]
+        assert not any("lora_partial_load" in name.split(".") for name in named), module.__name__
 
 
 def test_the_fleets_sentence_names_the_bake_and_the_in_place_bake_not_taken(ltx):

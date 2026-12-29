@@ -4,9 +4,10 @@ The sibling file ``test_actor_reaper.py`` covers the other half, the CLI sweep
 and its procfs identity rules. The client lease renewer, the reap ledger and
 the mesh publication boundary each have a file of their own beside this one.
 
-Everything here is CPU only. No process is ever signalled and no thread ever
-sleeps: the reaper's tick body is a pure function over an injected clock and
-ppid.
+Everything here is CPU only, and no process is signalled. The reaper's tick
+body is a pure function over an injected clock and ppid. The tests of the start
+command run it in real processes, and one test blocks a real marker thread:
+these wait on the wall clock, for seconds at most.
 """
 from __future__ import annotations
 
@@ -392,6 +393,8 @@ def test_the_driver_gives_every_actor_a_first_lease_bound_above_a_healthy_bring_
     env = monarch_launch.actor_environment(config, "")
     assert float(env[actor_lifetime.FIRST_LEASE_ENV]) == client_lease.first_lease_s(
         MonarchPolicy().startup_timeout_s)
+    monkeypatch.setenv(client_lease.GRACE_ENV, "900")  # an operator's longer grace holds from the start
+    assert monarch_launch.actor_environment(config, "")[actor_lifetime.FIRST_LEASE_ENV] == "900"
     monkeypatch.setenv(client_lease.DISABLE_ENV, "1")  # reaping off: no deadline either
     assert monarch_launch.actor_environment(config, "")[actor_lifetime.FIRST_LEASE_ENV] == "0"
 
@@ -439,7 +442,7 @@ def test_the_grace_ladder_keeps_the_armor_and_monarch_ahead_of_us():
     # last renewal can land a full interval before a teardown token is minted.
     effective = actor_lifetime.REAP_GRACE_S - client_lease.RENEW_INTERVAL_S
     assert effective > mesh_safety.TOKEN_AUTHORITY_S
-    assert effective > 135.0  # dead-peer self-clear (docs/VALIDATION.md)
+    assert effective > 135.0  # s, a dead peer's own clearing (docs/VALIDATION.md)
     # The same inequality must hold for the shortest lease a driver can put on
     # the wire, or DGXM_REAP_GRACE_S could make a rank exit while an in-flight
     # teardown still holds authority to resolve its stop.

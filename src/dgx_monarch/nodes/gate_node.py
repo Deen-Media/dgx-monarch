@@ -127,11 +127,9 @@ class DGXMonarchIdentityGate:
                 raise RuntimeError(
                     "DGX Monarch identity gate NOT RUN: " + skip)
             return latent_image, report
-        # A re-queue whose UNET Loader output ComfyUI kept is priced here, as at a sampler.
-        from . import expander_prompt, graph_load_price, requeue_price
+        from . import attention_waiver_preflight, expander_prompt, graph_load_price, requeue_price
 
         expander_prompt.refuse_dead_expander(prompt)
-        requeue_price.price_cached_loader(model, prompt, site=graph_load_price.SITE_GATE)
         # Tagged as the samplers tag it, so this proof binds the topology a
         # later render of the same sampler resolves.
         tagged = sampler_latent(latent_image, sampler_name, text_rows_differ(positive, negative),
@@ -139,16 +137,20 @@ class DGXMonarchIdentityGate:
                                 sequence_split_refused(model, positive, negative),
                                 calls={"positive": positive, "negative": negative},
                                 cfg_value=float(cfg))
-        # As before a sampler's gate: a padded MiniMax H3 ring, or a Wan SCAIL
-        # ring above two, refuses here on the driver, before any proof render.
-        h3_ring_pad.preflight_for_render(model, request, tagged, float(cfg))
-        # The proof renders this sampler: an adaptive one under dp with FSDP refuses first.
-        adaptive_steps.preflight_for_render(model, request, tagged, float(cfg))
         # Another combination's aborted ceremony proved nothing about this one,
-        # so this proof runs on the levers the graph asked for, as a sampler's does.
+        # so the checks and this proof read the levers the graph asked for, as a sampler's does.
         from .gate_quarantine_scope import restore_requested_levers
 
         restore_requested_levers(model)
+        # As before a sampler's gate, every refusal comes here on the driver. In the first proof
+        # render it would follow the unload and take the PASS this combination holds.
+        attention_waiver_preflight.preflight_before_gate(model, request, tagged, float(cfg))
+        # A padded MiniMax H3 ring, or a Wan SCAIL ring above two.
+        h3_ring_pad.preflight_for_render(model, request, tagged, float(cfg))
+        # The proof renders this sampler: an adaptive one under dp with FSDP refuses first.
+        adaptive_steps.preflight_for_render(model, request, tagged, float(cfg))
+        # A re-queue whose UNET Loader output ComfyUI kept is priced here, as at a sampler.
+        requeue_price.price_cached_loader(model, prompt, site=graph_load_price.SITE_GATE)
         result = runtime.run_identity_ceremony(
             model,
             request,

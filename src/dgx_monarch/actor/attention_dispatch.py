@@ -92,10 +92,12 @@ class _AttentionDispatch:
         dimension is unknown then and the first build takes the selected kernel
         as it stands. The family arrives at injection, which is why this is a
         second call rather than a configure argument, and why it shares the
-        binding site with the sol scope.
+        binding site with the sol scope. A rebuild that fails leaves the former
+        family bound, so the next load of this one builds again.
         """
         if (family, head_dim) == (self._family, self._head_dim):
             return
+        former = self._family, self._head_dim
         self._family, self._head_dim = family, head_dim
         if self._impl is None:
             return
@@ -104,11 +106,13 @@ class _AttentionDispatch:
         if effective_kernel(self._kernel, family, head_dim) == self._effective_kernel:
             return
         # configure memoizes on the selected kernel, which has not changed; the
-        # answer it computes from that kernel has. Clearing the memo is the one
-        # way to reach the build without duplicating it here.
-        selected, self._kernel = self._kernel, ""
-        self.configure(selected, self._sync, topology=self._topology,
-                       world=self._world, setup_generation=self._setup_generation)
+        # answer it computes from that kernel has.
+        try:
+            self.configure(self._kernel, self._sync, topology=self._topology,
+                           world=self._world, setup_generation=self._setup_generation, rebuild=True)
+        except BaseException:
+            self._family, self._head_dim = former
+            raise
 
     @property
     def sol_scope(self):
@@ -154,12 +158,14 @@ class _AttentionDispatch:
         topology=None,
         world=None,
         setup_generation=None,
+        rebuild: bool = False,
     ) -> None:
         topology_copy, world_value, authority_key = self._setup_authority(
             topology, world, setup_generation
         )
         if (
-            kernel == self._kernel
+            not rebuild
+            and kernel == self._kernel
             and sync_ulysses == self._sync
             and authority_key == self._authority_key
             and self._impl is not None
@@ -210,15 +216,19 @@ class _AttentionDispatch:
             if self._impl is None or authority_key != self._authority_key:
                 raise
             safe_call(log.warning, "attention kernel %s could not be built (%s); this render refuses",
-                      kernel, failure_summary(exc))
+                      effective, failure_summary(exc))
+            stands_for = f", which stands for {kernel} with this model," if effective != kernel else ""
+            # Only a kernel that does not end in the failed one for this family is a way out.
+            others = " or ".join(name for name in dict.fromkeys((self._kernel, "TORCH_FLASH"))
+                                 if effective_kernel(name, self._family, self._head_dim) != effective)
             raise UnsupportedModelError(refusal(
                 RefusalClass.PHYSICS,
-                f"the attention kernel {kernel} could not be built on this Worker "
+                f"the attention kernel {effective}{stands_for} could not be built on this Worker "
                 f"({failure_summary(exc)}), and the Worker never runs another kernel under "
-                f"its name. {self._kernel} stays built for the renders that ask for it. Use "
-                f"{self._kernel} or TORCH_FLASH with the Init node's attention input instead, or "
-                "fix the kernel's install on that host and click Reset attached mesh in the DGX Monarch panel.",
-                troubleshooting=98)) from exc
+                f"its name. {self._kernel} stays built for the renders that ask for it. "
+                + (f"Use {others} with the Init node's attention input instead, or fix" if others else "Fix")
+                + " the kernel's install on that host and click Reset attached mesh in the DGX Monarch panel.",
+                troubleshooting=89)) from exc
 
         authority_changed = authority_key != self._authority_key
         wan_implementation = None

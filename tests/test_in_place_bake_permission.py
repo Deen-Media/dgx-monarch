@@ -68,7 +68,7 @@ def gate(monkeypatch):
     monkeypatch.setattr(gate_mod, "gate_capability_context",
                         lambda _model, _handle, *, effective_worker_args, **_kw: _context(effective_worker_args))
     monkeypatch.setattr(ledger_mod, "comfy_commit", lambda: COMMIT)
-    monkeypatch.setattr(common, "_process_gate_verdict", lambda token: state.session.get(token[0]))
+    monkeypatch.setattr(common, "_process_gate_verdict", state.session.get)
     return state
 
 
@@ -108,14 +108,30 @@ def test_a_fail_under_any_of_the_three_contexts_withholds_it(gate):
     assert permission.proven(MODEL, HANDLE) is False
 
 
+def test_a_fail_under_the_renders_own_settings_withholds_it(gate):
+    """The Identity Gate node can measure one there, with lora_low_rss off; a PASS there grants nothing (above)."""
+    _record(gate, SINGLE, "PASS", ON)
+    assert permission.proven(MODEL, HANDLE) is True
+    _record(gate, SINGLE, "FAIL", OFF)
+    assert permission.proven(MODEL, HANDLE) is False
+
+
 def test_a_pass_from_another_comfyui_commit_is_stale_and_grants_nothing(gate):
     _record(gate, SINGLE, "PASS", ON, commit="commit-before")
     assert permission.proven(MODEL, HANDLE) is False
 
 
-def test_a_fail_measured_this_session_withholds_it_whatever_the_ledger_says(gate):
+def _fail_this_session(gate, worker_args):
+    from dgx_monarch.gate_ledger import gate_verdict_token
+
+    key, artifacts = SINGLE
+    gate.session[gate_verdict_token(key, artifacts.current, COMMIT, _context(worker_args))] = "FAIL"
+
+
+@pytest.mark.parametrize("measured_under", [ON, AUTO, UNSET, OFF])
+def test_a_fail_measured_this_session_withholds_it_whatever_the_ledger_says(gate, measured_under):
     _record(gate, SINGLE, "PASS", ON)
-    gate.session[SINGLE[0]] = "FAIL"
+    _fail_this_session(gate, measured_under)
     assert permission.proven(MODEL, HANDLE) is False
 
 
@@ -175,7 +191,7 @@ def test_stamp_sets_true_only_when_proven_and_removes_anything_a_request_arrived
     _record(gate, SINGLE, "PASS", ON)
     permission.stamp(request, MODEL, HANDLE)
     assert request[IN_PLACE_BAKE_PROVEN] is True
-    gate.session[SINGLE[0]] = "FAIL"
+    _fail_this_session(gate, ON)
     permission.stamp(request, MODEL, HANDLE)
     assert IN_PLACE_BAKE_PROVEN not in request  # and a stale True from an earlier stamp goes too
 
@@ -334,23 +350,21 @@ def test_the_real_submit_strips_an_incoming_field_and_stamps_its_own(monkeypatch
 
 
 def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monkeypatch):
-    """A default Init with the switch turned off and no lora-off PASS: authorization
-    falls back to stock and injects slab_weights=False, which hid the default
-    Init's PASS (recorded with slab_weights absent) from the permission. That
-    fallback is the very case the permission exists for, so it reads the policy
-    the graph asked for (after any FAIL quarantine), as DESIGN says."""
+    """The permission reads the policy the graph asked for (after any FAIL quarantine), as
+    DESIGN says, and not the one authorization returns: this default Init has no PASS,
+    so its render falls back to stock, with both switches off."""
     import dgx_monarch.nodes.common as common
     from dgx_monarch import mesh_setup
     from dgx_monarch.nodes.pending import PendingRenderHandoff
 
     graph, handle = _single_submit(monkeypatch, "first_use")
-    graph = dataclasses.replace(graph, mesh=dataclasses.replace(
-        graph.mesh, worker_args={"lora_low_rss": False}))  # slab_weights left at auto
-    seen = []
+    graph = dataclasses.replace(graph, mesh=dataclasses.replace(graph.mesh, worker_args={}))
+    seen, sent = [], []
     monkeypatch.setattr(permission, "proven",
                         lambda model, *_args, **_kwargs: seen.append(dict(model.mesh.worker_args)))
 
-    def setup(*_args, **_kwargs):
+    def setup(*args, **_kwargs):
+        sent.append(args[-1])
         raise _ReachedSetup()
 
     monkeypatch.setattr(mesh_setup, "ensure_request_setup", setup)
@@ -358,7 +372,8 @@ def test_the_permission_reads_the_graphs_own_policy_not_the_stock_fallback(monke
     with pytest.raises(_ReachedSetup):
         common.submit_render(spec, {}, {"samples": object()}, cfg_value=1.0, steps_hint=2,
                              handoff=PendingRenderHandoff())
-    assert seen == [{"lora_low_rss": False}]
+    assert seen == [{}]
+    assert sent == [{"slab_weights": False, "lora_low_rss": False}]
     _assert_header_questions(handle, spec)
 
 
@@ -398,11 +413,11 @@ def test_every_ensure_a_sample_dispatch_makes_hands_over_its_request():
     """The three loads of a sample pass the request; no other caller of the store does."""
     import inspect
 
-    from dgx_monarch.actor import gate_cycle, sample_protocol, worker
+    from dgx_monarch.actor import gate_cycle, gate_fsdp_cycle, sample_protocol, worker
 
     source = inspect.getsource(sample_protocol)
     assert source.count("store_fsdp.ensure(") == 3 == source.count("sample_request=request")
-    for module in (gate_cycle, worker):
+    for module in (gate_cycle, gate_fsdp_cycle, worker):
         assert "sample_request" not in inspect.getsource(module)
 
 
@@ -516,9 +531,11 @@ def dual_dispatch(monkeypatch, bare_ensure):
     session = {}
     monkeypatch.setattr(common, "_process_gate_verdict", session.get)
 
+    graph = {}
+
     def setup(handle, topology, attention, sync, args):
         assert handle is live
-        assert args == {"slab_weights": False, "lora_low_rss": False}
+        assert args == graph  # lora_low_rss is off, so no Worker takes slab and nothing is turned off
         return object()
 
     monkeypatch.setattr(mesh_setup, "ensure_request_setup", setup)
@@ -527,6 +544,7 @@ def dual_dispatch(monkeypatch, bare_ensure):
         asked = {"lora_low_rss": False}
         if slab is not None:
             asked["slab_weights"] = slab
+        graph.update(asked)
         mesh = dataclasses.replace(template.mesh, handle=object(), worker_args=dict(asked),
                                    auto_gate=auto_gate)
         cond = dataclasses.replace(template, mesh=mesh, options={"dtype": "fp16"})
@@ -639,7 +657,7 @@ def test_disabled_auto_gate_cannot_override_a_dual_bake_failure(dual_dispatch, s
 
 
 @pytest.mark.parametrize("slab", [None, "auto", True])
-def test_dual_stock_fallback_keeps_the_requested_slab_context(dual_dispatch, slab):
+def test_a_dual_pass_counts_under_the_graphs_own_slab_setting(dual_dispatch, slab):
     record, dispatch = dual_dispatch("both", slab)
     record("cond", "PASS", True)
     record("uncond", "PASS", None)
@@ -686,14 +704,18 @@ def test_a_dual_ceremony_or_missing_stack_cannot_use_a_stamp(dual_dispatch, monk
 
 
 @pytest.mark.parametrize("store", ["ledger", "session"])
-def test_dual_quarantine_precedes_the_permission_lookup(dual_dispatch, store, caplog):
-    record, dispatch = dual_dispatch("both", True)
+@pytest.mark.parametrize("slot", ["pair", "cond", "uncond"])
+@pytest.mark.parametrize("slab", [None, "auto", True, False])
+def test_a_dual_fail_under_the_graphs_own_settings_withholds_it_and_a_pass_there_grants_nothing(
+        dual_dispatch, slab, slot, store):
+    """No quarantine takes this FAIL up: with lora_low_rss off there is no slab to turn off."""
+    record, dispatch = dual_dispatch("both", slab)
+    record("pair", "PASS", False)
+    dispatch(False)
     record("pair", "PASS", True)
     dispatch(True)
-    record("uncond", "FAIL", False, store)
+    record(slot, "FAIL", False, store)
     dispatch(False)
-    assert any("identity gate" in row.getMessage() and "FAILED" in row.getMessage()
-               for row in caplog.records)
 
 
 def test_a_stamp_does_not_follow_a_pair_between_placements(dual_dispatch):

@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 from ..cli import gate_repair
-from ..cli.receipt_sanitize import sanitize_model_name, sanitize_note
+from ..cli.receipt_sanitize import names_secret, sanitize_model_name, sanitize_note
 from ..gate_audit import trust_rows
 from ..gate_contexts import context_label, latest_by_context
 from ..gate_ledger import GateLedger
@@ -33,7 +33,8 @@ def safe_report(value: Any, depth: int = 0) -> Any:
         return [safe_report(item, depth + 1) for item in value[:ROW_LIMIT]]
     if isinstance(value, dict):
         return {key if key in _OWN_FIELDS else sanitize_note(str(key)):
-                sanitize_model_name(item) if key == "model" and item and isinstance(item, str)
+                "[secret redacted]" if item and isinstance(item, str) and names_secret(str(key))
+                else sanitize_model_name(item) if key == "model" and item and isinstance(item, str)
                 else safe_report(item, depth + 1) for key, item in list(value.items())[:256]}
     return None
 

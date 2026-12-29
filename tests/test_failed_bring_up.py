@@ -197,10 +197,10 @@ def test_a_proof_another_check_stores_or_clears_mid_decision_neither_raises_nor_
     assert "cannot yet prove gone" in failed_bring_up.refusal(POISON)
 
 
-def test_a_check_whose_probe_outlives_another_checks_lift_returns_quietly(monkeypatch):
-    """The slower check finds the poison already lifted: no lift of its own, no exception."""
-    import time
-
+@pytest.mark.parametrize("newer", [None, "a newer bring-up's poison"], ids=["lifted", "lifted, then poisoned again"])
+def test_a_check_whose_probe_outlives_another_checks_lift_returns_quietly(monkeypatch, newer):
+    """The slower check proves the processes gone as well, but the poison it was asked about is
+    lifted already: no lift of its own, no exception, and a newer bring-up's poison stays."""
     from dgx_monarch.cli import lifecycle
 
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
@@ -209,11 +209,12 @@ def test_a_check_whose_probe_outlives_another_checks_lift_returns_quietly(monkey
     real_probe = mesh_liveness.probe_fleet
 
     def probe(handle, **_kwargs):
+        evidence = real_probe(handle, runner=Runner())
+        assert evidence.answer == mesh_liveness.GONE
         if not entered.is_set():
             entered.set()
             assert let_go.wait(10)
-            return mesh_liveness.LivenessEvidence(mesh_liveness.ALIVE, ((ADDRESS_B, "alive"),), time.monotonic())
-        return real_probe(handle, runner=Runner())
+        return evidence
 
     monkeypatch.setattr(mesh_liveness, "probe_fleet", probe)
     runtime = _runtime()
@@ -222,9 +223,11 @@ def test_a_check_whose_probe_outlives_another_checks_lift_returns_quietly(monkey
     assert entered.wait(10)
 
     assert failed_bring_up.release(runtime) is True
+    assert runtime["_TRANSPORT_POISON"] is None
+    runtime["_TRANSPORT_POISON"] = newer
     let_go.set()
     slow.join(10)
-    assert results == [False] and runtime["_TRANSPORT_POISON"] is None
+    assert results == [False] and runtime["_TRANSPORT_POISON"] is newer
     assert failed_bring_up.held_hosts() == ()
 
 

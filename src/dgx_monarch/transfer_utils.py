@@ -5,6 +5,7 @@ import concurrent.futures
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -260,23 +261,45 @@ def is_nested_tensor(value: Any) -> bool:
     return type(value).__name__ == "NestedTensor" and hasattr(value, "unbind")
 
 
-def tree_to_cpu(value: Any) -> Any:
+def _plain(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.detach().to("cpu", copy=False).contiguous()
+
+
+def _as_it_lies(tensor: torch.Tensor) -> torch.Tensor:
+    """The tensor on the CPU in the memory order it has, with a storage of its own.
+
+    torch picks a convolution's kernel by that order, and one GPU reads an upscaled or permuted
+    reference in its own. A pickle carries the strides, and the whole storage behind a slice, so a
+    slice is copied. ``Tensor.to`` keeps the order, as it does on the way to one GPU.
+    """
+    if type(tensor) not in (torch.Tensor, torch.nn.Parameter) or tensor.layout != torch.strided:
+        return _plain(tensor)
+    held = tensor.detach().to("cpu", copy=False)
+    return held if held.untyped_storage().nbytes() == held.nbytes else held.to(copy=True)
+
+
+def _tree(value: Any, leaf: Callable[[torch.Tensor], torch.Tensor]) -> Any:
     if isinstance(value, torch.Tensor):
-        return value.detach().to("cpu", copy=False).contiguous()
+        return leaf(value)
     if is_nested_tensor(value):
-        return type(value)(tuple(tree_to_cpu(t) for t in value.unbind()))
+        return type(value)(tuple(_tree(t, leaf) for t in value.unbind()))
     if isinstance(value, dict):
-        return {key: tree_to_cpu(item) for key, item in value.items()}
+        return {key: _tree(item, leaf) for key, item in value.items()}
     if isinstance(value, list):
-        return [tree_to_cpu(item) for item in value]
+        return [_tree(item, leaf) for item in value]
     if isinstance(value, tuple):
-        return tuple(tree_to_cpu(item) for item in value)
+        return tuple(_tree(item, leaf) for item in value)
     return value
 
 
+def tree_to_cpu(value: Any) -> Any:
+    """A result on its way to the driver, whose checks and RDMA read want plain memory order."""
+    return _tree(value, _plain)
+
+
 def pack_conditioning(conds: Any) -> Any:
-    return tree_to_cpu(conds)
+    return _tree(conds, _as_it_lies)
 
 
 def pack_latent(latent: dict) -> dict:
-    return tree_to_cpu(latent)
+    return _tree(latent, _as_it_lies)

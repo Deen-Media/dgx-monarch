@@ -457,7 +457,29 @@ def test_annex_cache_drain_settles_before_retire_and_trims_batch(ckpt, monkeypat
         ws.close()
 
 
-def test_annex_cache_drain_leaves_cpu_and_nonannex_paths_alone(monkeypatch):
+def test_a_weight_back_in_its_own_region_trims_no_cache(ckpt, monkeypatch):
+    """Only annex growth pays for a trim: a baked weight that goes home would pay it on every load."""
+    path, _tensors = ckpt
+    ws = WeightSlab(path)
+    sd = ws.state_dict()
+    module = nn.Module()
+    module.register_parameter("p0", nn.Parameter(sd["blocks.0.w"].clone() * 2.0, requires_grad=False))
+    ws.key_map["p0"] = ws.regions["blocks.0.w"]
+    settled, trims = [], []
+    monkeypatch.setattr(slab_module, "_ANNEX_CACHE_DRAIN_BYTES", 1)
+    monkeypatch.setattr(slab_module._AnnexCacheDrain, "settle_copy",
+                        staticmethod(lambda source: settled.append(source.numel()) or True))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: trims.append(1))
+    try:
+        assert ws.reabsorb(module)["reabsorbed"] == 1
+        assert ws.region_by_ptr(module.p0.data_ptr()) is ws.regions["blocks.0.w"]
+        assert settled == [] and trims == []
+    finally:
+        del sd, module
+        ws.close()
+
+
+def test_annex_cache_drain_leaves_a_cpu_copy_alone(monkeypatch):
     """A CPU replacement never triggers the CUDA-only batch drain."""
     events: list[str] = []
     drain = slab_module._AnnexCacheDrain()
@@ -559,6 +581,26 @@ class _FakeQuantOp(nn.Module):
         self.weight = nn.Parameter(wrapper, requires_grad=False)
 
 
+def _bytes_moved(ws, monkeypatch) -> list[int]:
+    """The bytes each quantized weight moves in a pass; the pass reports them in GiB to two places."""
+    settle, moved = ws._settle_quant, []
+
+    def record(*args):
+        moved.append(settle(*args))
+        return moved[-1]
+
+    monkeypatch.setattr(ws, "_settle_quant", record)
+    return moved
+
+
+def test_the_pass_reports_what_its_quantized_weights_moved_and_left_outside(slab_swap_rig, monkeypatch):
+    ws = slab_swap_rig.ws
+    monkeypatch.setattr(ws, "_settle_quant", lambda *_args: 1 << 29)     # half a GiB for each of three weights
+    monkeypatch.setattr(type(ws), "stray_bytes", 3 << 28)
+    stats = ws.reabsorb(slab_swap_rig.model.diffusion_model)
+    assert (stats["quant_reabsorbed_gib"], stats["quant_stray_gib"]) == (1.5, 0.75)
+
+
 def test_reabsorb_quant_stray_clones_wrapper_into_slab(tmp_path, monkeypatch):
     """A strayed QuantizedTensor is cloned with the same layout name and params
     object around a slab-relocated payload. Never rebuild it from file
@@ -582,7 +624,8 @@ def test_reabsorb_quant_stray_clones_wrapper_into_slab(tmp_path, monkeypatch):
     monkeypatch.setattr("dgx_monarch.actor.slab.live_tensor",
                         lambda m, k: wrapper if k == "blk.weight" else m.blk)
 
-    stats = ws.reabsorb(root)
+    moved = _bytes_moved(ws, monkeypatch)
+    ws.reabsorb(root)
     assert ws.stray_bytes == 0
     w = root.blk.weight
     assert isinstance(w, torch.nn.Parameter)
@@ -592,13 +635,13 @@ def test_reabsorb_quant_stray_clones_wrapper_into_slab(tmp_path, monkeypatch):
     region = ws.regions["blk.weight"]
     got = bytes(ws.arena.mm[region.offset:region.offset + region.nbytes])
     assert got == _to_bytes(baked)                    # the baked bytes, not the file's
-    assert stats["quant_reabsorbed_gib"] >= 0
+    assert moved == [baked.numel()]                   # one byte an element
 
     del w, root
     ws.close()
 
 
-def test_reabsorb_quant_without_wrapper_attrs_stays_stray(tmp_path):
+def test_reabsorb_quant_without_wrapper_attrs_stays_stray(tmp_path, monkeypatch):
     """A subclass stray without the wrapper contract is left alone, counted."""
     torch.manual_seed(4)
     qdata = torch.randint(-5, 5, (4, 4), dtype=torch.int8)
@@ -614,8 +657,9 @@ def test_reabsorb_quant_without_wrapper_attrs_stays_stray(tmp_path):
     op.register_parameter("weight", nn.Parameter(
         qdata.clone().as_subclass(_Bare), requires_grad=False))
     root.blk = op
-    stats = ws.reabsorb(root)
-    assert stats["quant_reabsorbed_gib"] == 0
+    moved = _bytes_moved(ws, monkeypatch)
+    ws.reabsorb(root)
+    assert moved == [0]
     assert ws.stray_bytes == qdata.numel() * qdata.element_size()
     del root, op
     ws.close()
@@ -932,7 +976,7 @@ def _slab_holds_one_copy(rig, strengths):
     assert rig.ws.stray_bytes == 0
 
 
-def test_a_lora_change_on_a_slab_resident_keeps_one_copy_of_every_weight(slab_swap_rig):
+def test_a_lora_change_on_a_slab_resident_keeps_one_copy_of_every_weight(slab_swap_rig, monkeypatch):
     """Strength changes and a key that leaves the stack: every weight stays in its slab region.
 
     The first stack is baked and reabsorbed as a fresh load does it. Each swap
@@ -951,8 +995,9 @@ def test_a_lora_change_on_a_slab_resident_keeps_one_copy_of_every_weight(slab_sw
     first = dict.fromkeys(keys, 1.0)
     for key in keys:
         _swap_bake(rig.model, key, first[key])
-    stats = rig.ws.reabsorb(rig.model.diffusion_model)
-    assert stats["quant_reabsorbed_gib"] == 0.0 and stats["quant_stray_gib"] == 0.0
+    moved = _bytes_moved(rig.ws, monkeypatch)
+    rig.ws.reabsorb(rig.model.diffusion_model)
+    assert [bool(count) for count in moved] == [True, True, False] and rig.ws.stray_bytes == 0
     _slab_holds_one_copy(rig, first)
 
     untouched = rig.model.diffusion_model.blk2.weight
@@ -1091,7 +1136,7 @@ def test_a_key_that_strayed_at_the_fresh_load_does_not_send_the_next_change_to_a
     assert store_bake.slab_misfits(stored, active) == []         # the next change stays lazy
 
 
-def test_the_fresh_load_pass_leaves_a_weight_already_in_the_slab_alone(slab_swap_rig):
+def test_the_fresh_load_pass_leaves_a_weight_already_in_the_slab_alone(slab_swap_rig, monkeypatch):
     """A quantized weight whose payload is in the slab is neither copied nor counted as moved.
 
     The fresh load's pass meets every quantized Parameter, most of them never
@@ -1100,8 +1145,9 @@ def test_the_fresh_load_pass_leaves_a_weight_already_in_the_slab_alone(slab_swap
     """
     rig = slab_swap_rig
     before = {name: getattr(rig.model.diffusion_model, name).weight for name in ("blk0", "blk1", "blk2")}
-    stats = rig.ws.reabsorb(rig.model.diffusion_model)
-    assert stats["quant_reabsorbed_gib"] == 0.0 and rig.ws.stray_bytes == 0
+    moved = _bytes_moved(rig.ws, monkeypatch)
+    rig.ws.reabsorb(rig.model.diffusion_model)
+    assert moved == [0, 0, 0] and rig.ws.stray_bytes == 0
     for name, weight in before.items():
         assert getattr(rig.model.diffusion_model, name).weight is weight
 
@@ -1461,20 +1507,20 @@ def test_slab_keeps_quant_json_on_cpu_when_cuda_is_available(tmp_path, monkeypat
         ws.close()
 
 
-def test_the_arena_is_the_file_within_one_page(ckpt):
-    """The slab price of one times the file holds only while the arena is the file within a page.
+def test_the_arena_is_the_file_within_half_a_kib_a_tensor(ckpt):
+    """The slab price of one times the file holds because the arena adds under half a KiB a tensor.
 
     ``slab_load_fit`` prices ``os.path.getsize`` rather than the header's
-    aligned total, so both prices read one measurement. This fails once ``_ALIGN``
-    pads the regions more than 4096 bytes past the file; it reads the regions, not the arena.
+    aligned total, so both prices read one measurement. Each region is rounded
+    up to ``_ALIGN`` and followed by one more, which a checkpoint of thousands of
+    tensors turns into a few MiB, nothing beside the floor the price leaves free.
     """
-    path, _tensors = ckpt
+    path, tensors = ckpt
     ws = WeightSlab(path)
     try:
-        aligned = sum((region.nbytes + _ALIGN - 1) // _ALIGN * _ALIGN + _ALIGN
-                      for region in ws.regions.values())
-        file_size = os.path.getsize(path)
-        assert abs(aligned - file_size) <= 4096
+        stored = sum(tensor.numel() * tensor.element_size() for tensor in tensors.values())
+        assert stored < ws.arena.capacity < stored + 512 * len(tensors)
+        assert stored < os.path.getsize(path)
     finally:
         ws.close()
 
@@ -1493,7 +1539,8 @@ def test_the_slab_price_skips_a_cast_and_names_the_annex(ckpt, monkeypatch):
     assert capacity_fit.slab_load_fit(path, {}).applies
 
 
-# The 2026-09-03 flux2 bf16 hold legs at ComfyUI's partial-load threshold (docs/VALIDATION.md).
+# The 2026-09-03 flux2 bf16 hold legs (docs/VALIDATION.md, Memory calibration, has them in the
+# partial-load margin row without these two readings).
 _M1_FILE_BYTES = 64_446_596_128            # flux2-dev bf16, 60.02 GiB
 _M1_HOLD66_AVAIL = int(65.4 * (1 << 30))   # what the worker read on the leg
 _M1_HOLD64_AVAIL = 68_170_149_888          # 63.5 GiB, mem_available_bytes in the leg's refusal
@@ -1575,17 +1622,18 @@ def test_the_stock_price_carries_the_same_absolute_floor(monkeypatch):
     assert not stock.fits
 
 
-def test_the_slab_card_names_the_partial_load_regime(monkeypatch):
-    """The card names the floor as ComfyUI's threshold for keeping a model
-    whole: a bare figure reads as a round number, and the fault the floor
-    prevents is a mid-render offload, not an OOM."""
+def test_the_slab_card_gives_the_floor_as_no_threshold_for_a_whole_model(monkeypatch):
+    """The card says what the floor is for and ends there. ComfyUI loads part of
+    a model well above it: a Worker at its default reserve of 8 GiB needs 8.8 GiB
+    or more left to keep a model whole (``capacity_floor``)."""
     from dgx_monarch import capacity_fit
     from dgx_monarch.actor import store_slab_admit
 
     fit = _price_against(monkeypatch, _M1_FILE_BYTES, _M1_HOLD64_AVAIL)
     text = store_slab_admit.card(fit, "flux2-dev.safetensors")
-    assert "a 60.0 GiB file plus a 5.0 GiB floor for the rest of the box" in text
-    assert "ComfyUI stops keeping a model whole and offloads part of the weights" in text
+    assert "(a 60.0 GiB file plus a 5.0 GiB floor for the rest of the box) and only" in text
+    for claim in ("model whole", "offload", "mid-render", "below which"):
+        assert claim not in text
     # The card's stock figure is the stock wall's own price, floor included;
     # a lower figure would understate the wall a stock retry meets.
     assert f"it needs {capacity_fit.gib(capacity_fit.stock_required_bytes(_M1_FILE_BYTES))} GiB" in text
@@ -1607,7 +1655,7 @@ def test_a_reserve_smaller_than_the_absolute_floor_is_named_as_outranked(monkeyp
     text = store_slab_admit.card(fit, "big.safetensors",
                                  reserve_bytes=4 * gib)
     assert "plus a 5.0 GiB floor for the rest of the box, above the 4.0 GiB" in text
-    assert "this host reserves (uma_reserve_gb), which it outranks" in text
+    assert "this host reserves (uma_reserve_gb), which it outranks) and only" in text
     # The other cause keeps its own words, so the card never blames the cap for
     # a reserve no cap touched.
     assert "arena cap" not in text
@@ -1630,7 +1678,7 @@ def test_a_reserve_the_absolute_floor_outranks_is_still_named(monkeypatch):
                                  reserve_bytes=10 * gib)
     # The floor is the smaller figure here, so the card never calls it "above" the reserve.
     assert ("plus a 5.0 GiB floor for the rest of the box, charged because the arena cap "
-            "clipped the 10.0 GiB this host reserves (uma_reserve_gb) under it") in text
+            "clipped the 10.0 GiB this host reserves (uma_reserve_gb) under it) and only") in text
     assert "above the 10.0 GiB" not in text
     # A host with no reserve set says nothing about one.
     plain = _price_against(monkeypatch, 4 * gib, 6 * gib)

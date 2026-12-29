@@ -4,10 +4,12 @@
   import type { StudioClient } from '../api';
   import { axisExample, seedBoxBlocker, seedBoxNote, validateBlocker } from '../gridState';
   import { numberField } from '../numberField';
+  import { stackedAxisBlocker, stackedAxisNote } from '../stackAxis';
   import StyleAxisCatalog from './StyleAxisCatalog.svelte';
   let {
     client,
     editable,
+    stacked = new Map(),
     axisA = $bindable(''),
     axisB = $bindable(''),
     valuesA = $bindable(''),
@@ -23,6 +25,8 @@
   }: {
     client: StudioClient;
     editable: Binding[];
+    /** The inputs the draft's LoRA stack writes over, by binding id, with the loader input. */
+    stacked?: Map<string, string>;
     axisA: string;
     axisB: string;
     valuesA: string;
@@ -44,6 +48,7 @@
   let seedLeft = $state<string | null>(null);
   const reason = $derived(
     seedBoxBlocker(seedBox, baseSeed) ||
+      stackedAxisBlocker({ axisA, axisB }, stacked) ||
       validateBlocker(hasWorkflow, {
         axisA,
         axisB,
@@ -82,6 +87,9 @@
         rows="3"
         placeholder={`Example: ${axisExample(axisA)}`}></textarea></label
     >
+    {#if stacked.has(axisA)}<p class="warning" role="status">
+        {stackedAxisNote(axisA, stacked)}
+      </p>{/if}
   </div>
   <div class="surface">
     <h3>Axis B (optional)</h3>
@@ -95,6 +103,9 @@
         rows="3"
         placeholder={`Example: ${axisExample(axisB)}`}></textarea></label
     >
+    {#if stacked.has(axisB)}<p class="warning" role="status">
+        {stackedAxisNote(axisB, stacked)}
+      </p>{/if}
   </div>
 </div>
 <StyleAxisCatalog

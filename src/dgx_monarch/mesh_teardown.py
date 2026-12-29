@@ -127,19 +127,16 @@ def released_predecessor_recently(now: float | None = None, addresses: Any = Non
     return 0.0 <= current - stamp <= _release_note_window_s()
 
 
-def publish_creation_block(handle: Any, blocked_text: str) -> str:
+def publish_creation_block(handle: Any, blocked_text: str, config: Any = None) -> str:
     """Poison a handle whose bring-up failed with owned processes left over.
 
     Return the text with the release note when a liveness release authorized
-    this bring-up, for the transport poison too: every later attach prints the
-    poison, with or without a handle to carry the block.
+    this bring-up, one on ``config``'s own hosts, for the transport poison too:
+    every later attach prints the poison, with or without a handle to carry it.
     """
-    global _RELEASED_PREDECESSOR
-    stamp = _RELEASED_PREDECESSOR
-    released = (getattr(handle, "_liveness_released_predecessor", False)
-                or (stamp is not None
-                    and time.monotonic() - stamp <= _release_note_window_s()))
-    _RELEASED_PREDECESSOR = None
+    hosts = [host.address for host in getattr(config, "hosts", None) or ()] if config is not None else None
+    released = getattr(handle, "_liveness_released_predecessor", False) or released_predecessor_recently(addresses=hosts)
+    clear_liveness_release(_RELEASED_ADDRESSES or () if hosts is None else hosts)
     text = f"{blocked_text}{_LIVENESS_RELEASE_NOTE}" if released else blocked_text
     if handle is None or getattr(handle, "teardown_complete", False):
         return text

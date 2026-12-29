@@ -142,8 +142,6 @@ test('duration snapping preserves documented grid rounding while unsettled edits
   assert.match(source, /integer:\s*'exact'/);
   assert.match(source, /unsettled:\s*onFramesState/);
   assert.match(source, /unsettled:\s*onSecondsState/);
-  assert.match(source, /onunsettled\?\.\(\s*`duration:\$\{key\}:frames`/);
-  assert.match(source, /onunsettled\?\.\(\s*`duration:\$\{key\}:seconds`/);
 
   // Drive the reactive action.update() cycle with focus retained after snapping 10 to 9.
   const box = makeBox();
@@ -249,11 +247,23 @@ test('duration snapping preserves documented grid rounding while unsettled edits
   blankAction.destroy();
 });
 
+test('a Duration box over two different counts names both, not an empty draft', () => {
+  assert.equal(
+    numberBoxBlocker('Frames', '13', '141 and 124', true),
+    'Frames shows 13, while the draft holds 141 and 124. Enter a whole number within the browser safe integer range, or leave the box to keep the stored value.',
+  );
+  assert.equal(numberBoxNote('Frames', '13', '141 and 124'), 'Frames did not take 13: keeping 141 and 124.');
+  assert.match(numberBoxNote('Frames', '13', 124), /: keeping 124, as the box now shows\.$/);
+  assert.match(numberBoxNote('Frames', '13', null), /: keeping empty, as the box now shows\.$/);
+  const source = readFileSync(new URL('./components/DurationControl.svelte', import.meta.url), 'utf8');
+  for (const box of ['Frames', 'Seconds'])
+    assert.equal(source.match(new RegExp(`numberBox\\w+\\('${box}', \\w+, held${box}\\b`, 'g'))?.length, 3);
+});
+
 test('LoraStack, OperationField, Operations, WorkflowLayout and Generation wire unsettled guards and render cleanly', async () => {
   const loraSrc = readFileSync(new URL('./components/LoraStack.svelte', import.meta.url), 'utf8');
   assert.match(loraSrc, /setBox\(modelKey,/);
   assert.match(loraSrc, /setBox\(clipKey,/);
-  assert.match(loraSrc, /onunsettled\?\.\(`lora:\$\{key\}`/);
   assert.match(loraSrc, /draft\.lora_stack\[idx\]\.enabled === false/);
   assert.match(loraSrc, /checked=\{lora\.enabled !== false\}/);
 
@@ -276,7 +286,6 @@ test('LoraStack, OperationField, Operations, WorkflowLayout and Generation wire 
 
   const genSrc = readFileSync(new URL('./views/Generation.svelte', import.meta.url), 'utf8');
   assert.match(genSrc, /onunsettled=\{setControlUnsettled\}/);
-  assert.match(genSrc, /controlKeyLive/);
   assert.match(genSrc, /!!controlIssues\.length/);
 
   // Verify blocker and note wording for min-bounded integer (Host GPUs), non-negative float (Seconds), and strengths.

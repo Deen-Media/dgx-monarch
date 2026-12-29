@@ -6,6 +6,7 @@ import json
 import math
 import re
 import time
+import unicodedata
 import uuid
 from typing import Any
 
@@ -26,15 +27,56 @@ TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "lost"})
 RECORD_KINDS = frozenset({"projects", "presets", "styles", "sessions", "workflows", "experiments"})
 
 
+def check_cursor(times: list[Any], identity: Any) -> None:
+    """Raise ValueError, TypeError or OverflowError for a cursor's keys that SQLite could not take as they are."""
+    if not isinstance(identity, str) or not all(math.isfinite(value) for value in times):
+        raise ValueError("not a stored key")
+    identity.encode()  # a lone surrogate has no UTF-8 form
+    if any(type(value) is int and not -2**63 <= value < 2**63 for value in times):
+        raise ValueError("past SQLite's largest integer")
+
+
+CUT = "... (cut)"
+# A check that fails by itself says nothing by its code, so ComfyUI's own reason goes with it. The
+# words of every other code stay with the driver: they repeat values and paths, and the code is enough.
+REASON_CODES = frozenset({"exception_during_inner_validation", "exception_during_validation"})
+REASON_CHARACTERS = 240
+
+
+def cut_text(text: str, limit: int) -> str:
+    """At most ``limit`` characters; a text that lost its end says so."""
+    return text if len(text) <= limit else text[:limit - len(CUT)] + CUT
+
+
+def clean_text(value: Any, limit: int) -> str | None:
+    """Bounded text with control and format characters removed."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = "".join(" " if unicodedata.category(char)[0] == "C" else char for char in str(value))
+    return " ".join(text.split())[:limit] or None
+
+
+def fault_reason(error: dict[str, Any]) -> dict[str, str | None]:
+    """ComfyUI's own reason for a check that failed by itself, or nothing for any other fault."""
+    code = error.get("type")
+    if not isinstance(code, str) or code not in REASON_CODES:
+        return {}
+    extra = error.get("extra_info")
+    said = (extra.get("exception_message") if isinstance(extra, dict) else None) or error.get("details")
+    return {"reason": cut_text(clean_text(said, len(said)) or "", REASON_CHARACTERS) or None} if isinstance(said, str) else {}
+
+
 class StudioError(ValueError):
     """A bounded, client-readable refusal with an HTTP status.
 
     A driver refusal also carries the driver's own HTTP status and a bounded,
-    cleaned detail; every other refusal leaves both as None.
+    cleaned detail; every other refusal leaves both as None. ``upstream_omitted``
+    counts the refused inputs that the detail's bound left out.
     """
 
     upstream_status: int | None = None
     upstream_detail: Any = None
+    upstream_omitted: int = 0
 
     def __init__(self, code: str, message: str, status: int = 400):
         super().__init__(message)

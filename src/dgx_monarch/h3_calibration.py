@@ -66,8 +66,8 @@ _H3_BF16_BYTES = 2
 #      reads 14.6) and the VAEs in: U = 87.2 [88.2], W as point 1.
 #   3. Config B, one rank, INT8 under an explicit preset: completed, must pass.
 #      U = 55.5 [56.5], W = 0. U charges the 31.70 GiB non-pruned file, but the
-#      completion ran the 19.53 GiB pruned one (docs/VALIDATION.md, H3
-#      promotion Leg 1); the larger charge only lowers this ceiling.
+#      completion ran the 19.53 GiB pruned one (docs/VALIDATION.md, "H3
+#      capacity", point 3); the larger charge only lowers this ceiling.
 #   4. The 2026-10-29 pair render, 1344x768x362 on uly2, 109,463 rows (107,856
 #      video, 1,206 audio, 401 text), 54,732 per rank, weights resident:
 #      completed, must pass at U = 51.5 (the second render) and at U = 56.3
@@ -106,14 +106,16 @@ _H3_BF16_BYTES = 2
 # lower bound at 7.49. tests/test_h3_activation_preflight.py replays every
 # row, recomputes the optimum and checks the rounding.
 #
-# THE MEASURED POINTS. Six reservations are on record (docs/VALIDATION.md,
+# THE MEASURED POINTS. Seven reservations are on record (docs/VALIDATION.md,
 # "Activation across clip lengths"): on the pair 7.3, 12.5 and 17.6 GiB at
 # 18,865, 36,895 and 54,732 rows per rank; one rank 11.6 and 17.0 GiB at
-# 73,790 and 109,463 rows, and 5.5 GiB for the BF16 head render at 38,111.
+# 73,790 and 109,463 rows, and on the head beside the driver 15.5 GiB at the
+# same 109,463 rows and 5.5 GiB for the BF16 render at 38,111.
 # The charge clears each one, by 1.43x at the pair's 362 frames and up to
 # 3.31x. They follow the whole packed total, not a rank's own rows: one rank
 # holding every row held no more than a pair rank holding half of them. A
-# least-squares line through the five INT8 ones puts about 165 KB on each row
+# least-squares line through the pair's three INT8 ones and the two of the
+# sibling alone puts about 165 KB on each row
 # of the total and about nothing on a rank's own rows, over a 1.7 GiB floor,
 # so a larger R would follow them more closely. No requirement forces that,
 # so R stays; the floor carries the rest, and at world 4 this fit still
@@ -132,8 +134,8 @@ _H3_BF16_BYTES = 2
 # it 11.2 GiB short and the 2026-08-05 slope 44.1. The 243-frame rung, 73,386
 # rows, fits at the same reading with 43.4 GiB to spare. Nothing was tuned for
 # the cell: held to the same footing as the requirements, it leaves the
-# optimum where it is. One rank on the sibling alone rendered it; on the head
-# beside the driver it has no run yet (docs/VALIDATION.md names the check).
+# optimum where it is. One rank rendered it on the sibling alone and on the
+# head beside the driver, 17.0 and 15.5 GiB held (docs/VALIDATION.md).
 #
 # KNIFE EDGE. The 2026-10-29 fit could admit that cell only by giving up margin
 # on the kill or on point 2. This fit admits it by 36.7 GiB at no cost, and no
@@ -142,7 +144,7 @@ _H3_BF16_BYTES = 2
 # up, so a measured small render on today's stack is the next point to take.
 #
 # VAEs 5.8 is the two files' size in decimal GB. They hold 5,813,063,304 B,
-# 5.41 GiB (docs/VALIDATION.md, staged artifact sizes), so point 2's pending U
+# 5.41 GiB (docs/VALIDATION.md, H3 capacity), so point 2's pending U
 # is 0.39 GiB low; with exact bytes it gains 0.39 GiB.
 #
 # Sanity bounds: an autograd-free block can concurrently hold x, h, two MLP
@@ -169,8 +171,7 @@ H3_SHARDED_ROW_BYTES = _H3_BLOCK_FACTOR * H3_HIDDEN_DIM * _H3_BF16_BYTES
 H3_REPLICATED_ROW_BYTES = 73_728
 
 # Guide encode, measured 2026-08-14 on one DGX Spark (121.6 GiB, 113 GiB idle).
-# The probe method is docs/VALIDATION.md, "The guide encode, and what it excludes
-# (2026-08-14, one DGX Spark)".
+# docs/VALIDATION.md, "H3 capacity", has the same table without the date.
 #
 # The values below are the drop during the encode, with the 4.85 GiB VAE
 # already resident, so they do not restate the VAE charge.

@@ -25,9 +25,8 @@ def test_rescue_card_states_the_priced_need_beside_the_file_size():
 def test_sweep_warns_when_audio_cells_cannot_be_compared(monkeypatch):
     """Without soundfile an audio cell that reaches a reference compare scores CHECK at best.
 
-    In the stable-source sweep, 11 AV cells scored CHECK that way (docs/VALIDATION.md). The runner's
-    session-start warning reads audio_compare_available, which must report False, and compare_audio
-    must return an error.
+    The runner's session-start warning reads audio_compare_available, which must report False, and
+    compare_audio must return an error.
     """
     import builtins
 

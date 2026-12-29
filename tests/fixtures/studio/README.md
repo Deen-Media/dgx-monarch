@@ -16,10 +16,10 @@ Its frontendVersion field is a fixture contract label, not a released version.
 
 Tests derive deleted-node, duplicate-label, nested-graph, legacy-path,
 unknown-widget, image/video-output, rebinding and cycle cases from these graphs.
-Nested graphs are inspected and retained; executing subgraph serialization and
-custom JavaScript widgets requires a separately validated adapter. They are
-refused here. A frontend-exported API prompt is the supported execution input
-for graphs whose UI-only transformations are not implemented by Studio.
+Studio compiles subgraphs, nested and shared ones included
+(`studio/subgraph_compile.py`, `tests/test_studio_subgraphs.py`). It runs no
+custom widget JavaScript: for a graph that needs a change only the frontend
+makes, the supported execution input is a frontend-exported API prompt.
 
 ## Recorded driver schema
 
@@ -48,6 +48,8 @@ the next recording replaces it. `DGXMonarchModelSamplingAuraFlow`, which the
 Chroma template uses, came in the same way. The same day `HunyuanRefinerLatent` came in
 from the recording and `InstructPixToPixConditioning` went out, when the
 CogVideoX image to video template changed nodes.
+On 2026-12-28 the p-h3-image template took the W4A8 prompt upsampler, and its
+file name took the place of the BF16 one in the CLIPLoader choices, by hand.
 `tests/test_studio_bundled_workflows.py`
 inspects and compiles every bundled workflow against it, so it covers the
 frontend's upload helper slots, V3 dynamic combos, union widgets and Autogrow
@@ -78,10 +80,19 @@ check at execution.
 The script also writes `stock_text_classes.json`: every stock class in the
 recording (its `python_module` is `nodes`, `comfy_extras.*` or
 `comfy_api_nodes.*`) with a text input and a text or conditioning output, with
-its text inputs and whether each box is multi-line. Studio's text-through rule
+its text inputs and whether each box is multi-line. On 2026-12-28 the 19 such
+classes that ComfyUI 0.50.0 (commit 908b255d8) adds came in from that checkout's
+own node schemas; none of the recording's classes changed there. Studio's text-through rule
 (`studio/src/textThrough.ts`) holds a row for each, read from the class's
 source, and `tests/test_studio_template_layouts.py` fails when a listed class
 has no row. A new recording that adds a stock text class needs its row.
+
+`stock_upscale_classes.json` lists the stock classes that speak of enlarging, in
+ComfyUI 0.45.0 and 0.50.0, read from the node sources of both versions, with a
+verdict for each. Studio's Upscale category (`studio/src/workflowTraits.ts`)
+holds every class that enlarges, and `studio/src/workflowTraits.test.ts` fails
+when one is missing. A new ComfyUI version that adds such a node needs its row
+in both.
 
 `compiled_template_graphs.json` holds each bundled template as the API prompt
 a job records, the form Reuse settings and Upscale load back into a draft: per
@@ -103,15 +114,15 @@ a new schema on a driver that has those nodes installed:
 1. Start ComfyUI with the dgx-monarch custom node and every node pack the
    bundled workflows use, then save its schema to a durable directory outside
    the repository, for example
-   `curl -sf http://127.0.0.1:8188/object_info -o ~/studio-evidence/object_info.json`.
+   `curl -sf http://127.0.0.1:8188/api/object_info -o ~/studio-evidence/object_info.json`.
 2. Run `python tests/fixtures/studio/build_object_info_bundled.py ~/studio-evidence/object_info.json`.
    If it stops on a missing name, install that model or input file on the
    driver and record again, or add the name to `NOT_IN_RECORDING` when it is
    an example file that public workflows ship.
 3. Update the recording date and the ComfyUI, frontend and dgx-monarch
    versions in the section above, then run
-   `pytest tests/test_studio_bundled_workflows.py` and check that nothing is
-   skipped. Run `pytest tests/test_studio_template_layouts.py` too: a stock
+   `pytest -q tests/test_studio_bundled_workflows.py` and check that nothing is
+   skipped. Run `pytest -q tests/test_studio_template_layouts.py` too: a stock
    class that the new `stock_text_classes.json` lists without a row in
    `studio/src/textThrough.ts` and the layout test's copy fails it. Then run
    `python tests/fixtures/studio/build_compiled_template_graphs.py`.

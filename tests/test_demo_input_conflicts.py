@@ -269,11 +269,19 @@ def test_a_failed_fallback_never_deletes_a_file_that_reused_its_inode(inputs, mo
     assert destination.stat().st_ino != ours[0]  # the held inode was not up for reuse
 
 
+@pytest.fixture
+def ctrl_c():
+    """Python's own handler: a suite in the background of a script starts with Ctrl+C ignored."""
+    found = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, found)
+
+
 @pytest.mark.parametrize(("moment", "links"), [
     ("temp_made", True), ("temp_made", False), ("fallback_made", False),
     ("temp_removal", True), ("temp_removal", False)])
 def test_ctrl_c_while_a_file_is_made_leaves_it_whole_or_absent_and_still_ends_the_start(
-    inputs, monkeypatch, moment, links,
+    inputs, monkeypatch, ctrl_c, moment, links,
 ):
     """Python runs the handler as soon as the call that made the file returns, before any cleanup is armed."""
     real_open, real_os_open, real_unlink = Path.open, os.open, Path.unlink

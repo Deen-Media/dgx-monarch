@@ -1,8 +1,10 @@
 """The render record's attention pin fields: every rank's rows folded, and one line.
 
-``attention_pins`` reads the pins and decides what runs; this module only
-folds what each rank reported into the record and words it for a result row
-or a log. ``attention_pins`` re-exports every name here. Standard library only.
+``attention_pins`` reads the pins and decides what runs; this module folds what
+each rank reported into the record and words it for a result row or a log. It
+also reads from ComfyUI's source whether its attention knows Spark's mode
+(``comfy_supports_spark``). ``attention_pins`` re-exports every name here.
+Standard library only.
 """
 from __future__ import annotations
 

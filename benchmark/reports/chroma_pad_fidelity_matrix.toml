@@ -28,14 +28,15 @@
 # 44-token positive; it has not been measured yet.
 # Read these as the reader's expectation, not as a claim about what the runtime
 # counted: the 2026-08-21 cfg2 run recorded 33 and 106 for a pair this reader
-# counts 28 and 101 (docs/VALIDATION.md, Chroma evidence), so the leg is
-# evidence about the pad path rather than a token count.
+# counts 28 and 101 (docs/VALIDATION.md, Chroma, says of an older test only
+# that its token counts were inconsistent), so the leg is evidence about the
+# pad path rather than a token count.
 #
 # Do not use 0.03 as an absolute threshold: the 2026-09 Chroma cfg2 diagnosis
-# measured roughly that bf16 sensitivity without adapter code
-# (CHANGELOG, 2026-09-03). Rank-major Ulysses token order
-# alone moved a divisible leg (docs/VALIDATION.md, 2026-09-12 chroma token
-# order record). Compare each padded case with a divisible control measured
+# measured roughly that bf16 sensitivity without adapter code, and
+# rank-major Ulysses token order alone moved a divisible leg; neither reading
+# has an entry in docs/VALIDATION.md. Ulysses restores stock token order since
+# (Chroma, there). Compare each padded case with a divisible control measured
 # the same day against the same reference kind. Require its NRMS to remain
 # within the control's band.
 # Record both numbers in the report. Case 7 is that companion (see the
@@ -113,8 +114,8 @@ prompt = "This is a nature documentary close-up photograph of the right side of 
 # Case 2: the same pair at fp8mixed. On the shipped 100/28 pair at cfg2,
 # fp8mixed read 0.167 on 2026-09-02 against 0.100 at bf16. The 2026-09-03
 # diagnosis traced most of that to a pad+mask kernel term, not a quantized one,
-# and the 2026-10-01 fix read 0.0 at both quants (docs/VALIDATION.md, 2026-10-01
-# chroma cfg2 pad+mask record).
+# and with the 2026-10-01 fix cfg2 matched one GPU exactly at both quants
+# (docs/VALIDATION.md, Chroma).
 [[case]]
 name = "gate-fp8mixed-odd"
 unet = "Chroma1-HD-fp8mixed.safetensors"
@@ -135,8 +136,8 @@ prompt = "This is a nature documentary close-up photograph of the right side of 
 
 # Case 6: pixel-space Radiance on the same odd positive. ChromaRadiance
 # overrides img_in, _forward and the nerf head only, never forward_orig, so it
-# takes this exclusion. Its row's other readings are all on divisible streams
-# (docs/VALIDATION.md, Radiance evidence).
+# takes this exclusion. docs/VALIDATION.md has its row's other readings on
+# streams that pad (under Radiance, and the odd 1040 square under Chroma).
 [[case]]
 name = "gate-radiance-odd"
 unet = "chroma-radiance-x0.safetensors"

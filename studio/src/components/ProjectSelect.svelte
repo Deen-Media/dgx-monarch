@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { StudioClient } from '../api';
   import type { Snapshot, StoredRecord } from '../contracts';
-  import { projectCatalog } from '../projectCatalog';
+  import { CATALOG_RETRY_MS, projectCatalog } from '../projectCatalog';
   import { catalogRevision } from '../recordCatalog';
   let {
     client,
@@ -22,7 +22,8 @@
   } = $props();
   let projects = $state<StoredRecord[]>([]),
     loading = $state(false),
-    error = $state('');
+    error = $state(''),
+    asked = $state(0);
   const revision = $derived(catalogRevision(snapshot, 'projects'));
   /** The option for a chosen project that the list does not hold, and why. */
   const unlisted = $derived.by(() => {
@@ -34,23 +35,32 @@
   $effect(() => {
     const api = client,
       version = revision;
-    let current = true;
-    loading = true;
+    void asked; // Read again starts over
+    let current = true,
+      failures = 0,
+      timer: ReturnType<typeof setTimeout> | undefined;
     error = '';
     projects = [];
-    void projectCatalog(api, version)
-      .then((rows) => {
-        if (current) projects = rows;
-      })
-      .catch((cause) => {
-        if (current)
+    const read = () => {
+      loading = true;
+      void projectCatalog(api, version)
+        .then((rows) => {
+          if (current) [projects, error] = [rows, ''];
+        })
+        .catch((cause) => {
+          if (!current) return;
           error = `Project catalog unavailable: ${cause instanceof Error ? cause.message : String(cause)}`;
-      })
-      .finally(() => {
-        if (current) loading = false;
-      });
+          const pause = CATALOG_RETRY_MS[failures++];
+          if (pause) timer = setTimeout(read, pause);
+        })
+        .finally(() => {
+          if (current) loading = false;
+        });
+    };
+    read();
     return () => {
       current = false;
+      clearTimeout(timer);
     };
   });
 </script>
@@ -69,4 +79,9 @@
       >{/each}
   </select>
 </label>
-{#if error}<small role="status" class:sr-only={compact}>{error}</small>{/if}
+{#if error}<small role="status" class:sr-only={compact}>{error}</small><button
+    type="button"
+    title={error}
+    disabled={loading}
+    onclick={() => asked++}>Read projects again</button
+  >{/if}

@@ -1,11 +1,12 @@
 """Shard helpers the flux-family forwards share with the adapters that reuse
-their control-span remap (hunyuan, lens, mage_flow, qwen_image), and the
-attention mask no sharded flux-family forward can apply: the scan of a whole
-request that the driver and every Worker rank make, and the one refusal."""
+their control-span remap (hunyuan, lens, mage_flow, qwen_image), and what no
+sharded forward of the flux family or of Qwen-Image can apply: an attention
+mask, and references that mark a span of tokens. Each has one refusal and a scan
+of the whole request, which the driver and every Worker rank make."""
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any, NoReturn
 
@@ -90,6 +91,10 @@ def _assert_ids_shard_with_tokens(*pairs: tuple[torch.Tensor, torch.Tensor]) -> 
 # The families whose forward ComfyUI hands a joint attention mask (comfy/model_base.py
 # Flux.extra_conds, which Flux2, LongCatImage, Chroma and ChromaRadiance inherit).
 MASKED_FAMILIES = frozenset({"chroma", "flux", "flux2", "longcat"})
+# The families whose forward turns references of this method into a span of the whole
+# image's tokens with a modulation of its own. Chroma's forward reads no references.
+TIMESTEP_ZERO = "index_timestep_zero"
+SPAN_REFERENCE_FAMILIES = frozenset({"flux", "flux2", "longcat", "qwen_image"})
 # An entry with one of these may never reach the model: a step window, as Conditioning Set
 # Timestep Range, a CLIP hook schedule and sampling itself key it, or a default conditioning.
 _MAY_NOT_RUN = frozenset({"start_percent", "end_percent", "clip_start_percent", "clip_end_percent",
@@ -125,7 +130,7 @@ def _cfg_is_one(value: Any) -> bool:
 
 
 def _takes_no_step(request: Mapping[str, Any], *, doubt: bool) -> bool:
-    """Whether ComfyUI returns this request's latent without a model call.
+    """Whether ComfyUI answers this request without a model call.
 
     It does for a Sampler Custom schedule of one sigma, for a denoise of 0, and
     for a KSampler Advanced stage that starts at or past its own end or the
@@ -148,27 +153,27 @@ def _takes_no_step(request: Mapping[str, Any], *, doubt: bool) -> bool:
     return start >= request["steps"] and (doubt or request.get("scheduler") in _NO_EXTRA_STEPS)
 
 
-def carries_effective_mask(topology: Any, request: Any) -> bool:
-    """Whether a sharded forward of this render meets an effective mask.
+def _counted_entries(topology: Any, request: Any) -> tuple[list[Mapping[str, Any]], bool]:
+    """The conditioning entries a sharded forward of this render meets, and whether the
+    topology splits cfg too.
 
-    A request that takes no step calls no model, so its masks never count.
-    Under a cfg split each group runs one prompt, so a mask on one of them would
-    refuse in that group's forward alone while the other waited at the cfg
-    gather. There every entry of both prompts counts, a doubtful one too.
-    Without a cfg split every rank runs the same entries and its own forward
-    refuses alike, so the scan leaves these doubts to that guard: the negative
-    at CFG 1.0 or of a two-model guider, an entry with a step window, a mask
-    that cannot be read, and a start past the steps asked for.
+    None for a topology that shards no sequence, and none for a request that
+    takes no step, which calls no model. Under a cfg split each group runs one
+    prompt, so what one of them carries would refuse in that group's forward
+    alone while the other waited at the cfg gather. There every entry of both
+    prompts counts, a doubtful one too. Without a cfg split every rank runs the
+    same entries and its own forward refuses alike, so the scan leaves these
+    doubts to that guard: the negative at CFG 1.0 or of a two-model guider, an
+    entry with a step window, and a start past the steps asked for.
 
     Reads the request's own pair or the guider's, which the driver and every
     Worker rank hold alike. ``topology`` is a ``Topology`` or a Worker's dict.
     """
     degree = topology.get if isinstance(topology, Mapping) else partial(getattr, topology)
-    if int(degree("ulysses", 1)) * int(degree("ring", 1)) <= 1 or not isinstance(request, Mapping):
-        return False
     cfg_split = int(degree("cfg", 1)) > 1
-    if _takes_no_step(request, doubt=not cfg_split):
-        return False
+    if (int(degree("ulysses", 1)) * int(degree("ring", 1)) <= 1 or not isinstance(request, Mapping)
+            or _takes_no_step(request, doubt=not cfg_split)):
+        return [], cfg_split
     guider = request.get("guider")
     source = guider if isinstance(guider, Mapping) else request
     prompts = [source.get("positive")]
@@ -176,8 +181,49 @@ def carries_effective_mask(topology: Any, request: Any) -> bool:
         prompts.append(source.get("negative"))
     entries = [entry[1] for prompt in prompts if isinstance(prompt, list | tuple) for entry in prompt
                if isinstance(entry, list | tuple) and len(entry) > 1 and isinstance(entry[1], Mapping)]
-    return any(published_mask_is_effective(extras, unreadable=cfg_split) for extras in entries
-               if cfg_split or not _MAY_NOT_RUN & extras.keys())
+    return [extras for extras in entries if cfg_split or not _MAY_NOT_RUN & extras.keys()], cfg_split
+
+
+def carries_effective_mask(topology: Any, request: Any) -> bool:
+    """Whether a sharded forward of this render meets an effective mask.
+
+    Without a cfg split a mask that cannot be read is left to the forward's guard,
+    like the other doubts (``_counted_entries``).
+    """
+    entries, cfg_split = _counted_entries(topology, request)
+    return any(published_mask_is_effective(extras, unreadable=cfg_split) for extras in entries)
+
+
+def carries_any_mask(topology: Any, request: Any) -> bool:
+    """Whether a sharded forward of this render meets a mask, a no-op one included.
+    ComfyUI hands Qwen-Image's forward every mask its conditioning holds."""
+    return any(extras.get("attention_mask") is not None for extras in _counted_entries(topology, request)[0])
+
+
+def carries_span_references(topology: Any, request: Any,
+                            default_method: Callable[[], str | None] = lambda: None) -> bool:
+    """Whether a sharded forward of this render meets references of the
+    ``index_timestep_zero`` method. ``default_method`` answers for references that name
+    none, and is asked only for those: a Qwen-Image-Edit 2511 file sets this method."""
+    methods = {extras.get("reference_latents_method")
+               for extras in _counted_entries(topology, request)[0]
+               if extras.get("reference_latents") is not None and len(extras["reference_latents"])}
+    return TIMESTEP_ZERO in methods or (None in methods and default_method() == TIMESTEP_ZERO)
+
+
+def may_be_unshardable(topology: Any, request: Any) -> bool:
+    """Whether the request carries anything ``refuse_unshardable_request`` refuses for some
+    family. The driver asks this first and reads a checkpoint's header for no other render."""
+    return (carries_any_mask(topology, request)
+            or carries_span_references(topology, request, lambda: TIMESTEP_ZERO))
+
+
+def loaded_reference_method(patcher: Any) -> str | None:
+    """The method a loaded model gives references that name none: an attribute of
+    Qwen-Image's diffusion model, a field of Flux's ``params``."""
+    diffusion_model = getattr(getattr(patcher, "model", None), "diffusion_model", None)
+    held = getattr(diffusion_model, "default_ref_method", None)
+    return held or getattr(getattr(diffusion_model, "params", None), "default_ref_method", None)
 
 
 def refuse_effective_mask(family: str) -> NoReturn:
@@ -193,13 +239,57 @@ def refuse_effective_mask(family: str) -> NoReturn:
     ))
 
 
+def refuse_qwen_mask() -> NoReturn:
+    """Raise the one refusal of any mask on Qwen-Image's sharded forward."""
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        "qwen_image: this render's conditioning carries an attention mask over its text, which "
+        "the sharded USP attention kernel has no way to apply. Run it on a cfg2 or single "
+        "topology (mode=local with gpus_per_host=1; docs/MODELS.md).",
+    ))
+
+
+def refuse_span_references(family: str) -> NoReturn:
+    """Raise the one refusal of references that mark a span of the whole image's tokens."""
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"{family}: reference latents use the 'index_timestep_zero' method, which modulates "
+        "a span of the whole image's tokens, and no rank of a sharded sequence holds that span. "
+        "A Qwen-Image-Edit 2511 file uses this method where none is set. Set 'offset' or "
+        "'index' on ComfyUI's Edit Model Reference Method node "
+        "(FluxKontextMultiReferenceLatentMethod), or run on a cfg2 or single topology "
+        "(mode=local with gpus_per_host=1).",
+    ))
+
+
+def refuse_unshardable_request(family: str | None, topology: Any, request: Any,
+                               default_method: Callable[[], str | None] = lambda: None) -> None:
+    """Refuse a render whose request carries what the family's sharded forward cannot apply:
+    a mask, or references of the ``index_timestep_zero`` method. ``default_method`` is
+    ``carries_span_references``'s."""
+    refuse_masked_request(family, topology, request)
+    if family == "qwen_image" and carries_any_mask(topology, request):
+        refuse_qwen_mask()
+    if family in SPAN_REFERENCE_FAMILIES and carries_span_references(topology, request, default_method):
+        refuse_span_references(str(family))
+
+
+def refuse_unshardable_render(worker: Any, family: str | None, request: Any, patcher: Any) -> None:
+    """``refuse_unshardable_request`` for a Worker rank, after the load (actor/sample_protocol.py).
+
+    It reads the loaded model's family and default method and issues no collective, so
+    every rank refuses alike before the sampler's first one.
+    """
+    refuse_unshardable_request(family, getattr(worker, "topology", {}) or {}, request,
+                               lambda: loaded_reference_method(patcher))
+
+
 def refuse_masked_request(family: str | None, topology: Any, request: Any) -> None:
     """Refuse a flux-family render whose request carries a mask its sharded forward cannot apply.
 
-    The driver calls it before dispatch with the family of the checkpoint header
-    (nodes/model_patch_preflight.py), and every Worker rank after the load with
-    the loaded model's family (actor/sample_protocol.py). It issues no
-    collective, so every rank refuses alike before the sampler's first one.
+    ``refuse_unshardable_request`` calls it on the driver before dispatch, with the
+    family of the checkpoint header, and ``refuse_unshardable_render`` on every
+    Worker rank after the load.
     """
     if family in MASKED_FAMILIES and carries_effective_mask(topology, request):
         refuse_effective_mask(str(family))

@@ -30,9 +30,10 @@ def safe_errors(value: Any) -> list[str]:
             result.append(error)
             continue
         name, separator, reason = error.partition(": ")
+        # A bound may use any operator, so it is shown in any signs but those of an address or a path.
         if (separator and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", name)
                 and (reason in _REASONS or re.fullmatch(
-                    r"installed [a-zA-Z0-9.+!_-]{1,64}, requires [a-zA-Z0-9.,!<>=+*_-]{1,128}", reason))):
+                    r"installed [a-zA-Z0-9.+!_-]{1,64}, requires [!-.0-9;-~]{1,128}", reason))):
             result.append(error)
         else:
             result.append("candidate dependency inspection failed")

@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
+from . import render_models
 from .log import get_logger
 
 log = get_logger(__name__)
@@ -232,12 +233,17 @@ def _configs_to_pins(configs: Mapping[str, Any], *, _spark_check: Any = None) ->
     return out
 
 
+def _file_pin_configs(path: str | None, *, lora: bool = False) -> dict[str, Any]:
+    """The pin configs of one file, as every reader here judges it: none in a file without a safetensors header."""
+    return read_safetensors_pin_configs(str(path), lora=lora) if _is_safetensors(path) else {}
+
+
 def file_has_approximate_pin(path: str, *, lora: bool = False) -> bool:
     """Whether ``path`` carries an approximate attention pin (unreadable headers fail closed as True)."""
     from . import attention_pins
 
     try:
-        configs = read_safetensors_pin_configs(path, lora=lora)
+        configs = _file_pin_configs(path, lora=lora)
     except Exception:
         return True
     if not configs:
@@ -261,18 +267,13 @@ def _slot_header_pins(
     from . import attention_pins, attention_pins_source
 
     check = attention_pins_source.spark_checker()
-    pins: dict[str, Any] = {}
-    if _is_safetensors(ckpt_path):
-        ckpt_configs = read_safetensors_pin_configs(str(ckpt_path))
-        pins.update(_configs_to_pins(ckpt_configs, _spark_check=check))
+    pins = _configs_to_pins(_file_pin_configs(ckpt_path), _spark_check=check)
     cleared_by_fsdp = fsdp and quant_kind in _FSDP_CLEARED_KINDS
     if cleared_by_fsdp:
         pins = {p: replace(pin, cleared=True, bound=False) for p, pin in pins.items()}
     checkpoint_only = True
     for lora_path in lora_paths:
-        if not _is_safetensors(lora_path):
-            continue
-        lora_configs = read_safetensors_pin_configs(lora_path, lora=True)
+        lora_configs = _file_pin_configs(lora_path, lora=True)
         if not lora_configs:
             continue
         checkpoint_only = False
@@ -344,6 +345,7 @@ def predict_request_pin_scopes(
 
     Each slot (cond and uncond) stays bound to its own checkpoint and LoRA stack so
     dual-model renders cannot share or bypass one slot's file identity with the other's.
+    A second model that the render does not run gets no entry.
     Unreadable or malformed pin headers raise ``SafetensorsPinReadError``.
     """
     sp = int(getattr(topo, "ulysses", 1) or 1) * int(getattr(topo, "ring", 1) or 1)
@@ -363,8 +365,8 @@ def predict_request_pin_scopes(
         uncond_name: str | None = None
         uncond_options: Mapping[str, Any] = {}
         uncond_loras_spec: tuple[Any, ...] = ()
-        uncond_spec = request.get("uncond_model") if isinstance(request, Mapping) else None
-        if isinstance(uncond_spec, Mapping) and uncond_spec.get("unet_name"):
+        if isinstance(request, Mapping) and render_models.second_model_runs(request):
+            uncond_spec = request["uncond_model"]
             uncond_name = str(uncond_spec["unet_name"])
             uncond_options = uncond_spec.get("options") or {}
             uncond_loras_spec = tuple(uncond_spec.get("loras") or ())
@@ -418,13 +420,8 @@ def predicted_request_sol_targets(
             scope = widget_sol_scope(str(attention))
         except ValueError:
             return []
-        return [(
-            "cond",
-            str(getattr(model, "unet_name", "") or ""),
-            getattr(model, "options", None) or {},
-            tuple(getattr(model, "loras", ()) or ()),
-            scope,
-        )]
+        return [(item.slot, item.unet_name, item.options, item.loras, scope)
+                for item in render_models.models_that_run(model, request)]
     if sp <= 1:
         alone = isinstance(world, int) and not isinstance(world, bool) and world < 2
         targets: list[tuple[str, str, Mapping[str, Any], tuple[Any, ...], str]] = []

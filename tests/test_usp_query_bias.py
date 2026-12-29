@@ -121,7 +121,7 @@ def test_a_per_token_pixel_mask_rides_the_same_split():
     assert torch.allclose(split, dense, rtol=0.0, atol=1e-12)
 
 
-def test_strength_one_is_the_unbiased_attention_bit_for_bit():
+def test_strength_one_is_the_unbiased_attention_within_float64_rounding():
     """A weight of 1.0 must leave attention unchanged within float64 rounding.
 
     comfy builds no bias when every weight is 1.0, but a strength-1.0 guide

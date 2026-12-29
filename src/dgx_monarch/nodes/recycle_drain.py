@@ -22,20 +22,21 @@ def _ranks_unloaded(fleet: Any = None) -> None:
 def _fleet_gone(fleet: Any = None) -> None:
     """Name the fleet whose processes went, then forget what they held."""
     _ranks_unloaded(fleet)
-    drop_residency_memos()
+    drop_residency_memos(fleet)
 
 
 residency_doors.register(residency_doors.UNLOADED, _ranks_unloaded)
 residency_doors.register(residency_doors.REPLACED, _fleet_gone)
 
 
-def drop_residency_memos() -> None:
+def drop_residency_memos(fleet: Any = None) -> None:
     """Forget every checkpoint the driver still credits to the fleet that stopped.
 
     Every door that stops the procs runs this, so it also answers every open
     Old model in the way card: the model it names went with the procs. The
-    fleet is the one its door named just before (``residency_doors``), and
-    another attached fleet keeps its credits.
+    caller names that fleet, since a render on another thread may have named
+    another one meanwhile, and another attached fleet keeps its credits.
+    Without a name it is the one named last.
     """
     from . import loader_preflight, old_model_clear, pending_load_relief, routes
 
@@ -43,7 +44,7 @@ def drop_residency_memos() -> None:
     # What the record names went with the procs: the next render's load is
     # still to come, under any preset (nodes/residency_record), and so is the
     # loader's, whose memo empties for the same fleet.
-    loader_preflight.reset_memos(pending_load_relief.note_unloaded())
+    loader_preflight.reset_memos(pending_load_relief.note_unloaded(fleet))
     routes.invalidate_telemetry_caches()
 
 
@@ -61,7 +62,7 @@ def recycle_and_drain(handle: Any) -> Any:
     """
     outcome = handle.recycle_detailed()
     if outcome.ok:
-        drop_residency_memos()
+        drop_residency_memos(handle)
     return outcome
 
 

@@ -99,7 +99,7 @@ def test_only_predict_stock_when_both_memo_states_agree(
         reads.clear()
         box.mem = need
         quote = capacity_quote.price(**inputs)
-        assert reads == ([family if warm else None] if compile_dit and slab and not forced else [])
+        assert reads == ([family if warm else None] if compile_dit and not forced else [])
         if slab and (not compile_dit or (family == "ltx" and not forced and warm)):
             assert quote.verdict == capacity_quote.VERDICT_REFUSE
             with pytest.raises(mesh_safety.StockLoadCapacityError):

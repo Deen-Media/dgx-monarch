@@ -14,7 +14,7 @@ from dgx_monarch.tui.braille import EVENT_GLYPHS, braille_rows
 from dgx_monarch.tui.data import RingStore
 from dgx_monarch.tui.view_helpers import _marker_lane, _series
 
-KIND = "swap"
+KIND = "load"
 
 
 def _ring(ticks):

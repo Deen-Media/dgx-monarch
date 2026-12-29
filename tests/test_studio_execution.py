@@ -158,13 +158,14 @@ def test_events_require_identity_are_durable_ordered_and_terminal_monotonic(stor
     jobs.consume_event({"type": "progress", "data": {"value": 1, "max": 10}})
     jobs.consume_event({"type": "progress", "data": {"prompt_id": "elsewhere", "value": 1, "max": 10}})
     assert store.get("jobs", "job")["state"] == "queued"
-    event = {"type": "progress", "data": {"prompt_id": "prompt", "value": 4, "max": 10, "timestamp": 20}}
+    # ComfyUI gives a time to the messages it keeps in the history, never to progress.
+    event = {"type": "execution_cached", "data": {"prompt_id": "prompt", "nodes": ["1"], "timestamp": 20}}
     jobs.consume_event(event)
     watermark = store.events()["latest_cursor"]
     jobs.consume_event(event)
-    assert store.events()["latest_cursor"] == watermark
-    jobs.consume_event({"type": "progress", "data": {"prompt_id": "prompt", "value": 1, "max": 10, "timestamp": 10}})
-    assert store.get("jobs", "job")["progress"]["value"] == 4
+    assert store.events()["latest_cursor"] == watermark, "the same message, read again from the history"
+    jobs.consume_event({"type": "execution_start", "data": {"prompt_id": "prompt", "timestamp": 10}})
+    assert store.get("jobs", "job")["phase"] == "execution_cached", "a late message changes nothing"
     jobs.consume_event({"type": "execution_success", "data": {"prompt_id": "prompt", "timestamp": 30}})
     jobs.consume_event({"type": "execution_start", "data": {"prompt_id": "prompt", "timestamp": 40}})
     restored = Store(store.directory)
@@ -175,6 +176,28 @@ def test_events_require_identity_are_durable_ordered_and_terminal_monotonic(stor
         assert restored.client_id == store.client_id
     finally:
         restored.close()
+
+
+def test_a_second_pass_with_equal_numbers_is_shown_like_the_first(store):
+    """ComfyUI samples once per latent of a list or tile, and starts a lazy node twice; none of it carries a time."""
+    saved_job(store)
+    jobs = Jobs(store, Driver())
+
+    def shown(kind, **data):
+        jobs.consume_event({"type": kind, "data": {"prompt_id": "prompt", **data}}, live=True)
+        job = store.get("jobs", "job")
+        return job["current_node"], (job["progress"] or {}).get("value"), (job.get("node_progress") or {}).get("3")
+
+    shown("executing", node="3", display_node="3")
+    for _pass in range(2):
+        for step in (1, 2, 3):
+            nodes = {"3": {"value": step, "max": 3, "state": "running", "node_id": "3", "prompt_id": "prompt"}}
+            shown("progress_state", nodes=nodes)
+            assert shown("progress", value=step, max=3, node="3") == ("3", step, nodes["3"])
+    shown("executing", node="7")
+    shown("executing", node="8")
+    shown("progress", value=3, max=3, node="8")
+    assert shown("executing", node="7")[:2] == ("7", None)
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -235,7 +258,7 @@ def test_history_beyond_recent_page_reconciles_outputs_and_cancellation_receipts
 def test_history_keyset_filtering_retains_all_pages_and_literal_search(store):
     for index in range(240):
         store.create("artifacts", {"id": str(index), "created_at": index, "kind": "image", "operation": "image",
-                                   "status": "succeeded", "project_id": "project", "search_text": "cat%_" if index % 2 else "dog",
+                                   "status": "succeeded", "project_id": "project", "search_text": "cat%_" if index % 2 else "catalogue",
                                    "model_ids": ["model-a"], "metadata": {"width": 512}})
     query = {"limit": 17, "q": "cat%_", "model": "model-a", "width": "512", "project_id": "project"}
     identities = []

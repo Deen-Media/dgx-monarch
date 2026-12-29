@@ -135,7 +135,7 @@
       "mage_qwen3vl_4b_bf16.safetensors",
       "ministral-3-3b.safetensors",
       "mistral_3_small_flux2_bf16.safetensors",
-      "p-h3-image_prompt_upsampler_bf16.safetensors",
+      "p-h3-image_prompt_upsampler_w4a8.safetensors",
       "p-h3-image_text_encoder_bf16.safetensors",
       "qwen3.5_9b_bf16.safetensors",
       "qwen3.5_9b_w4a8_gptq.safetensors",

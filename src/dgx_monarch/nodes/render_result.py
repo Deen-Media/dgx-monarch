@@ -100,7 +100,7 @@ def _finish_render(
             else:
                 value = read_latent_result(descriptor)
         except Exception:
-            if isinstance(descriptor, dict) and descriptor.get("kind") == "rdma":
+            if native_return_latch.failed_natively(descriptor):
                 native_failed.append(True)
             raise
         return_phases.log_read(log, descriptor, leaders, started)
@@ -111,8 +111,9 @@ def _finish_render(
             leaders, leader_dp_ranks, int(topo.dp), materialize
         )
     except Exception as failure:
-        # The read already settled ownership and latched native return off.
-        if native_failed and native_return_latch.latched():
+        # The read already settled ownership and latched native return off. The
+        # wrap stands out here because the assembly drops an error's cause.
+        if native_failed:
             raise native_return_latch.latched_error(failure) from failure
         raise
 

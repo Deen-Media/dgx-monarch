@@ -7,6 +7,7 @@ version with the driver's, and plain update refuses before it fetches.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,13 @@ from dgx_monarch.cli.doctor_worker_context import worker_context, worker_release
 from dgx_monarch.cli.lifecycle import _pybin_shell
 from dgx_monarch.cli.lifecycle_managed import managed_source_probe
 from dgx_monarch.cli.probe_certainty import FAIL, OK, WARN
+from dgx_monarch.cli.update_pin_diagnostic import (
+    PinDiagnostic,
+    driver_pin_command,
+    inspect_match,
+    pin_refusal_message,
+    prior_drift_message,
+)
 from dgx_monarch.config import ClusterConfig, HostConfig, load_cluster_config
 from test_doctor_listener_generation import _config, cluster_rig  # noqa: F401  (fixture re-exported)
 from test_doctor_worker_context import generated_prefix
@@ -182,6 +190,60 @@ def test_plain_update_refuses_a_release_slot_host_before_any_fetch(tmp_path, mon
     assert f"{host.name} runs its Worker from release slot {TOKEN} (release_slot_worker)" in err
     assert "plain `dgxm update` cannot refresh a release slot" in err
     assert "`dgxm update --verify --target <ref>`" in err and "TROUBLESHOOTING.md #118" in err
+
+
+@pytest.mark.parametrize("installed", [SKEWED, None], ids=["another version", "none"])
+def test_a_wrong_driver_torchmonarch_has_one_way_out_beside_release_slots(
+        tmp_path, monkeypatch, capsys, cluster_rig, installed):  # noqa: F811
+    """Doctor sent to plain update, which sent to the verified one, which named no repair at all."""
+    config, _host, _base, _site, _unit = layout(tmp_path / "home", monkeypatch)
+    _origin, local = _repos(tmp_path)
+    monkeypatch.setattr(lifecycle, "run_on_host", _local_runner())
+    cluster_rig.setattr(doctor, "run_on_host", lambda *_a, **_kw: subprocess.CompletedProcess([], 255, "", "no answer"))
+
+    def version(_name):
+        if installed is None:
+            raise legacy_update.importlib.metadata.PackageNotFoundError("torchmonarch")
+        return installed
+
+    monkeypatch.setattr(legacy_update.importlib.metadata, "version", version)
+    [row] = [row for row in doctor._doctor_rows(_config("tcp://192.0.2.1:26600")) if row["name"] == "torchmonarch"]
+    capsys.readouterr()
+    assert row["status"] == FAIL and _plain_update(local, config) == 2
+    _matched, diagnostic = inspect_match(lambda: False, pin=TORCHMONARCH_PIN)
+    texts = {
+        "dgxm doctor": row["detail"],
+        "dgxm update": capsys.readouterr().err,
+        "dgxm update --verify": pin_refusal_message(SimpleNamespace(last_diagnostic=diagnostic)),
+    }
+    sends = {name: re.findall(r"[Rr]un `([^`]+)`", text) for name, text in texts.items()}
+    repair = driver_pin_command(TORCHMONARCH_PIN)
+    assert all(repair in commands for commands in sends.values()), sends
+
+    def walk(name: str, seen: tuple[str, ...]) -> None:
+        assert name not in seen, f"{' -> '.join((*seen, name))} comes back to where it began"
+        for command in sends[name]:
+            known = [other for other in texts if command == other or command.startswith(f"{other} ")]
+            if known:
+                walk(max(known, key=len), (*seen, name))
+
+    for name in texts:
+        walk(name, ())
+
+
+def test_the_repair_of_the_driver_is_named_only_where_its_torchmonarch_is_wrong(tmp_path, monkeypatch, capsys):
+    config, _host, _base, _site, _unit = layout(tmp_path / "home", monkeypatch)
+    _origin, local = _repos(tmp_path)
+    monkeypatch.setattr(lifecycle, "run_on_host", _local_runner())
+    monkeypatch.setattr(legacy_update.importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
+    assert _plain_update(local, config) == 2
+    assert "pip install" not in capsys.readouterr().err
+    # With the driver right, the verified update refuses the Workers and names the steps for them.
+    prior_drift_message(SimpleNamespace(prior_refusals=[("spark-b", None)]))
+    assert release_slot.TROUBLESHOOTING in capsys.readouterr().err
+    # An ownership conflict is no wrong version: a reinstall would not clear it.
+    conflict = PinDiagnostic("pinned_payload_claim", "ultralytics", pin=TORCHMONARCH_PIN)
+    assert "pip install" not in pin_refusal_message(SimpleNamespace(last_diagnostic=conflict))
 
 
 def test_plain_update_passes_a_colocated_setup_link_that_reads_managed(tmp_path, monkeypatch, capsys):

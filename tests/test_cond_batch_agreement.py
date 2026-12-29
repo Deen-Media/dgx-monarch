@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir, require_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.actor import cond_batch_agreement as agreement
 from rank_exit_helpers import ENDING
 
@@ -378,7 +379,8 @@ def _is_comfy_module(name: str) -> bool:
 def _import_comfy(name: str, configured: bool):
     if configured:
         return importlib.import_module(name)
-    return pytest.importorskip(name, reason=_SKIP)
+    pytest.importorskip("comfy.options", reason=_SKIP)
+    return stock_module(name)
 
 
 @pytest.fixture(scope="module")

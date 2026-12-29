@@ -24,12 +24,9 @@ class HostBuffer:
 class Vbar:
     """The address range of one model, with one copy per layer that ``evict`` takes away."""
 
-    made: list[Vbar] = []
-
     def __init__(self, size, device, pageout_callback=None):
         assert pageout_callback is None
         self.offset, self.base_addr, self.copies, self.pinned = 0, 4096, {}, []
-        self.made.append(self)
 
     def alloc(self, size):
         address, self.offset = self.base_addr + self.offset, (self.offset + size + 511) & ~511

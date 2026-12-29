@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..cli.private_group import open_folder
 from .contracts import StudioError
 
 _MAX_SYMLINK_HOPS = 40
@@ -27,7 +29,7 @@ def _check_trusted_directory(
 ) -> None:
     """Verify one real directory without following symlinks."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        descriptor = open_folder(path)
     except OSError as exc:
         raise unavailable_error("Driver Python interpreter is unavailable.") from exc
     try:
@@ -211,7 +213,7 @@ def _verify_pyvenv_paths(
     except UnicodeDecodeError as exc:
         raise config_error("The Python environment configuration is unreadable.") from exc
     resolved_paths: list[dict[str, str]] = []
-    for line in text.splitlines():
+    for line in io.StringIO(text, newline=None):  # the lines that Python's own reader of the file sees
         key, sep, raw_value = line.partition("=")
         if not sep:
             continue

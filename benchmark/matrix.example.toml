@@ -41,6 +41,12 @@ negative = ""
 # never rides into a row as if it had rendered.
 # attention = "TORCH_FLASH"
 
+# The weight_dtype widget of the DGX Monarch UNET loader ("default" where a
+# case sets none), and a VAE's name, which the runner takes and never loads: it
+# compares latents and decodes nothing.
+# weight_dtype = "fp8_e4m3fn"
+# vae = "ae.safetensors"
+
 # A LoRA stack, applied through DGXMonarchLoraLoader in declaration order
 # after the diffusion model loads. An entry is a file name (strength 1.0) or a
 # table; the row's loras_applied lists each entry whose strength is not 0.

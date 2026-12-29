@@ -187,7 +187,7 @@ def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch,
 
     async def scenario():
         driver = web.Application()
-        driver.router.add_get("/view", view)
+        driver.router.add_get("/api/view", view)
         async with TestServer(driver) as upstream:
             store = Store(tmp_path / "state")
             store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
@@ -219,7 +219,7 @@ def test_a_browser_on_a_slow_link_receives_the_whole_file(tmp_path, monkeypatch,
 async def _companion_for(tmp_path, view, body):
     """Run ``body(browser, client)`` against a companion whose driver serves ``view`` at /view."""
     driver = web.Application()
-    driver.router.add_get("/view", view)
+    driver.router.add_get("/api/view", view)
     async with TestServer(driver) as upstream:
         store = Store(tmp_path / "state")
         store.create("artifacts", {"id": "clip", "job_id": "j", "filename": "clip.mp4", "subfolder": "",
@@ -288,7 +288,7 @@ def test_a_file_past_the_media_cap_answers_busy_at_once(tmp_path, monkeypatch):
 
     async def scenario():
         driver = web.Application()
-        driver.router.add_get("/view", view)
+        driver.router.add_get("/api/view", view)
         async with TestServer(driver) as upstream:
             store = Store(tmp_path / "state")
             for name in ("one", "two"):
@@ -320,12 +320,12 @@ def fixture_driver() -> web.Application:
         return handler
 
     app = web.Application()
-    app.router.add_get("/queue", fixed({"queue_running": [], "queue_pending": []}))
-    app.router.add_get("/history", fixed({}))
-    app.router.add_get("/dgxm/telemetry", fixed({"workers": []}))
-    app.router.add_get("/dgxm/execution-events", fixed({"schema_version": 1, "producer_id": "driver-test", "events": [],
+    app.router.add_get("/api/queue", fixed({"queue_running": [], "queue_pending": []}))
+    app.router.add_get("/api/history", fixed({}))
+    app.router.add_get("/api/dgxm/telemetry", fixed({"workers": []}))
+    app.router.add_get("/api/dgxm/execution-events", fixed({"schema_version": 1, "producer_id": "driver-test", "events": [],
                                                         "next_sequence": 0, "omitted_events": 0}))
-    app.router.add_get("/object_info", fixed({}))
+    app.router.add_get("/api/object_info", fixed({}))
     return app
 
 
@@ -384,11 +384,12 @@ def test_snapshot_reports_driver_not_running_then_connected(tmp_path, monkeypatc
     asyncio.run(scenario())
 
 
-def test_an_observer_cycle_publishes_the_driver_state_only_when_it_ends(tmp_path):
+def test_an_observer_cycle_publishes_the_driver_state_once_and_whole(tmp_path):
     """The snapshot route reads Jobs.driver at every await of an observer cycle.
 
-    A cycle whose queue read succeeds still reads history and telemetry, so it
-    must publish the state it reports only when it ends.
+    A cycle whose queue read succeeds still reads the history, so it must publish
+    the state it reports only when the jobs are settled. The telemetry read, which
+    can take 10 seconds, comes after that and changes nothing in it.
     """
     seen: list[tuple[str, dict]] = []
     listening = {"on": False}
@@ -410,8 +411,8 @@ def test_an_observer_cycle_publishes_the_driver_state_only_when_it_ends(tmp_path
         seen.clear()
         asyncio.run(jobs.reconcile())
         assert [path for path, _view in seen] == ["/queue", "/history", "/dgxm/telemetry"]
-        assert [view for _path, view in seen if view != down] == [], seen
-        assert jobs.driver["state"] == "connected" and "code" not in jobs.driver
+        assert [view for _path, view in seen] == [down, down, jobs.driver], seen
+        assert jobs.driver["state"] == "connected" and "code" not in jobs.driver and "history" in jobs.driver
     finally:
         store.close()
 

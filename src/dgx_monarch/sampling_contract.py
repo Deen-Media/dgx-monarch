@@ -7,12 +7,25 @@ from typing import Any
 import torch
 
 
+def schedule_is_empty(sigmas: Any) -> bool:
+    """Whether a custom schedule is a 1-D floating Tensor without one sigma.
+
+    ComfyUI's guider returns the latent it was given for it, before it prepares
+    a model (comfy/samplers.py ``CFGGuider.sample``). A denoise of 0 and a split
+    past the end make one, as a two-stage graph does with one stage turned off.
+    Sampler Custom answers it on the driver (nodes/empty_schedule.py), so it
+    never reaches ``custom_schedule_steps``.
+    """
+    return (isinstance(sigmas, torch.Tensor) and sigmas.ndim == 1
+            and sigmas.numel() == 0 and torch.is_floating_point(sigmas))
+
+
 def custom_schedule_steps(sigmas: Any) -> int:
     """Return the denoise-step count for one valid custom sigma schedule.
 
     A finite one-element vector is the only zero-step schedule. Empty, scalar,
     multidimensional, integral or non-finite values raise ValueError; they must
-    never pass as a zero-step render, which skips sampling.
+    never pass as a zero-step render, which calls no model.
     """
     if (
         not isinstance(sigmas, torch.Tensor)
@@ -31,8 +44,8 @@ def custom_schedule_steps(sigmas: Any) -> int:
 # nodes record the downscale ratio they divided by; every stock sampler hands
 # both to comfy.sample.fix_empty_latent_channels, which rescales an all-zero
 # latent built for another ratio onto the model's grid; the sampler then drops
-# both from the LATENT it returns (nodes.py common_ksampler; docs/VALIDATION.md
-# "Worker empty-latent size tags", 2026-10-05).
+# both from the LATENT it returns (nodes.py common_ksampler;
+# tests/test_worker_latent_size_tags.py).
 LATENT_SIZE_TAG_KEYS = ("downscale_ratio_spacial", "downscale_ratio_temporal")
 
 

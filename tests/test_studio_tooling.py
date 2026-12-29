@@ -308,6 +308,39 @@ def test_event_driver_sends_comfy_events_and_refuses_marked_prompts(event_driver
     assert [kind for kind, _data in entry["status"]["messages"]] == ["execution_start", "execution_error"]
 
 
+@pytest.mark.parametrize("client", [{"clientId": "other"}, {}], ids=["named", "unnamed"])
+def test_event_driver_broadcasts_only_the_progress_of_a_prompt_without_a_client(event_driver, client):
+    """ComfyUI sends the events of a run, all but its progress and an interruption, to the prompt's own client alone."""
+    import aiohttp
+
+    identity = str(uuid.uuid4())
+
+    async def collect() -> list[dict]:
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(event_driver.origin + "/ws", params=client) as socket:
+                assert (await socket.receive_json(timeout=10))["type"] == "status"
+                prompt = {"1": {"class_type": "StudioCPUFixture",
+                                "inputs": {"prompt": "plain", "seed": 1, "strength": 1.0}}}
+                async with session.post(event_driver.origin + "/prompt",
+                                        json={"prompt": prompt, "prompt_id": identity}) as response:
+                    assert response.status == 200
+                events: list[dict] = []
+                deadline = asyncio.get_running_loop().time() + 15
+                while asyncio.get_running_loop().time() < deadline:
+                    # asked before the wait: a pause of the machine can outlast the job and leave events unread
+                    done = identity in _get(event_driver.origin, f"/history/{identity}")
+                    try:
+                        events.append(await socket.receive_json(timeout=1))
+                    except TimeoutError:
+                        if done:
+                            break
+                return events
+
+    events = [event for event in asyncio.run(collect()) if event["data"].get("prompt_id") == identity]
+    assert {event["type"] for event in events} == {"progress"}
+    assert [event["data"]["value"] for event in events] == list(range(1, 21))
+
+
 def test_event_driver_refusals_are_the_builders_own(event_driver):
     from dgx_monarch import consent_descriptor
     from dgx_monarch.refusal import parse_refusal_tag

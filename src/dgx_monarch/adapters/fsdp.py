@@ -568,7 +568,7 @@ def fsdp_load_capacity_check(
         load_kind = "the checkpoint kind is unproven, so the conservative price keeps the full checkpoint live"
     raise StockLoadCapacityError(refusal(
         RefusalClass.CAPACITY,
-        f"the FSDP launch cannot load {unet_name}: {load_kind}, so it needs "
+        f"the FSDP launch cannot load {unet_name} here: {load_kind}, so it needs "
         f"near {factor:.2f}x the {size / 2**30:.1f} GiB checkpoint, or "
         f"{required / 2**30:.1f} GiB including the "
         f"{ABSOLUTE_HOST_FLOOR_BYTES / 2**30:.1f} GiB host floor, but only {avail / 2**30:.1f} GiB of "

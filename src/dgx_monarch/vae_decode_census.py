@@ -306,13 +306,18 @@ def census(vae: Any, *, ignore_h3_shadow: Any = None) -> dict[str, str]:
     """``{entry: digest}`` for the code ``vae`` decodes with, or ``NoCensus`` with the reason.
 
     Both sides compare entries: ``class <name>`` for each class's own
-    functions, ``held <where>.<name>`` for each function an object holds as
-    an attribute of its own, ``global <module>.<name>`` for the code a name
-    the decoder's code reads is bound to, ``data <module>.<name>`` for a
-    plain value read in a decoder or helper module in the package, and
-    ``tree`` for which class sits where. A name says where two sides differ;
-    no entry carries code. ``python`` is a label for a decline's reason and
-    is not compared.
+    functions, ``bases <name>`` for what a class inherits from and
+    ``settings <name>`` for its plain values, ``method <name>`` for a method
+    reached another way than through its class, ``held <where>.<name>`` for
+    each function an object holds as an attribute of its own,
+    ``global <module>.<name>`` for the code a name the decoder's code reads is
+    bound to, ``table <module>.<name>`` for a list, tuple, set or dict read
+    so, whatever it holds, ``data <module>.<name>`` for another value read in a
+    decoder or helper module in the package, ``ext <module>.<name>`` for a name
+    of that module bound to something outside it, ``nonpersistent buffers`` for the buffers a file
+    does not hold, and ``tree`` for which class sits where. A name says where
+    two sides differ; no entry carries code. ``python`` is a label for a
+    decline's reason and is not compared.
     """
     try:
         return _census(vae, ignore_h3_shadow=ignore_h3_shadow)

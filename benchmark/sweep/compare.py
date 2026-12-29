@@ -245,7 +245,7 @@ def compare_frames(candidate: list[Path], reference: list[Path], *,
             left_raw = None
             second, second_depth = _pixels(right, raw=right_raw)
             right_raw = None
-        except (ImportError, OSError, ValueError) as exc:
+        except Exception as exc:  # a damaged file raises what its decoder likes, SyntaxError included
             return {"error": f"frame not scored: {type(exc).__name__}: {exc}"}
         if first_depth != second_depth:
             return {"error": f"bit depth {first_depth} ({left.name}) != reference "

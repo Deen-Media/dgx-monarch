@@ -169,8 +169,11 @@ def test_use_and_revoke_rows_carry_their_extra_fields(tmp_path):
     {"loras": -1},
     {"loras": "two"},
     {"waiver_kind": "auto-rescue-standing", "target_guard": "stock_load_preflight"},
-    {"waiver_kind": "waive-known-wrong:ring-pad", "target_guard": "ring_pad:Not A Family"},
-    {"waiver_kind": "waive-known-wrong:ring-pad", "target_guard": "sp_unvalidated"},
+    # A stamp in both, so that the guard alone can refuse them.
+    {"waiver_kind": "waive-known-wrong:ring-pad", "target_guard": "ring_pad:Not A Family",
+     "stamp": "rendered-under-waiver"},
+    {"waiver_kind": "waive-known-wrong:ring-pad", "target_guard": "sp_unvalidated",
+     "stamp": "rendered-under-waiver"},
 ])
 def test_waiver_builder_refuses_malformed_input(overrides):
     with pytest.raises((ValueError, TypeError)):
@@ -596,12 +599,13 @@ def test_measured_numbers_survive_monarch_text_wrapping():
 
 
 def test_measured_attribute_beats_the_tag_and_a_malformed_one_falls_back():
-    tagged = SimpleNamespace(measured={"probe": "not a probe"})
-    tagged.__str__ = lambda self=None: ""  # type: ignore[assignment]
-    assert gate_audit.parse_measured(tagged) is None
+    malformed = {"probe": "not a probe"}
+    assert gate_audit.parse_measured(SimpleNamespace(measured=malformed)) is None
     carrier = RuntimeError("wrapped " + gate_audit.measured_tag(_measured()))
     carrier.measured = _measured(probe="worker_stock_load")  # type: ignore[attr-defined]
     assert gate_audit.parse_measured(carrier)["probe"] == "worker_stock_load"
+    carrier.measured = malformed  # type: ignore[attr-defined]
+    assert gate_audit.parse_measured(carrier) == _measured()
 
 
 def test_a_certified_load_that_later_fails_still_quarantines(tmp_path):

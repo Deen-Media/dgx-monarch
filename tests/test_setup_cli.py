@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch import TORCHMONARCH_PIN
-from dgx_monarch.cli import arguments, setup_cli, setup_command
+from dgx_monarch.cli import arguments, setup_cli, setup_command, setup_services_report
 from dgx_monarch.operator_profiles import ProfileRefusal
 
 
@@ -36,8 +36,10 @@ class FakeOutcome:
         status="planned",
         failure=None,
         receipt_written=False,
+        unanswered=(),
     ) -> None:
         self.plan = plan
+        self.unanswered = unanswered
         self.status = status
         self.failure = failure
         self.receipt_written = receipt_written
@@ -275,6 +277,33 @@ def test_namespace_values_are_strict(changes):
         setup_cli.request_from_args(_args(**changes))
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_receipt_that_could_not_be_written_ends_setup_before_a_host_is_read(monkeypatch, tmp_path, capsys, as_json):
+    """Found out only at the write, the hosts would be set up and the run would still end as partial."""
+    taken = tmp_path / "receipt.json"
+    taken.write_text("{}")
+    _plan, _outcome, calls = _wire(monkeypatch)
+    assert setup_cli.run(_args(apply=True, yes=True, json=as_json, receipt=str(taken))) == 2
+    assert calls == [] and taken.read_text() == "{}"
+    said = "".join(capsys.readouterr())
+    assert "setup changed nothing, because no receipt can be written at --receipt" in said
+    assert "(operator receipt destination already exists)" in said
+    assert str(tmp_path) not in said
+
+
+def test_a_receipt_refused_for_a_folder_above_it_names_that_rule(monkeypatch, tmp_path, capsys):
+    """The folder of the receipt meets the rule here, so advice on that folder alone could not be followed."""
+    work = tmp_path / "work"
+    (work / "receipts").mkdir(parents=True)
+    work.chmod(0o775)
+    _plan, _outcome, calls = _wire(monkeypatch)
+    assert setup_cli.run(_args(receipt=str(work / "receipts" / "r.json"))) == 2
+    said = "".join(capsys.readouterr())
+    assert calls == [] and "no folder above" in said
+    assert "(the folder 2 levels above the receipt file has mode 0775, so its group or others can write in it; " in said
+    assert str(tmp_path) not in said
+
+
 def test_terminal_builds_once_prints_exact_diff_then_applies_same_plan(monkeypatch, capsys):
     diff = "--- current/cluster.toml\n+++ planned/cluster.toml\n+host = secret-spark\n"
     plan = FakePlan(diff)
@@ -351,7 +380,9 @@ def test_blocked_plan_includes_bounded_actions_in_terminal_and_json(monkeypatch,
     assert all(set(item) == {"blocker", "action"} for item in actions)
 
 
-def test_each_plan_blocker_of_the_host_and_folder_checks_has_its_own_action(monkeypatch, capsys):
+def test_these_host_file_and_folder_blockers_say_what_to_do(monkeypatch, capsys):
+    """The blockers named here have an action that fits them; not every blocker has one,
+    and a blocker without one is left out of the list."""
     expected = {
         "artifact_2_unreadable": "could not read all of it",
         "config_folder_linked": "symbolic link",
@@ -359,6 +390,8 @@ def test_each_plan_blocker_of_the_host_and_folder_checks_has_its_own_action(monk
         "config_folder_writable_by_others": "chmod g-w,o-w",
         "fabric_profile_not_inferred": "each has an active RDMA port",
         "host_1_rdma_port_not_active": "RDMA port",
+        "host_1_location_unknown": "/etc/hosts",
+        "host_2_other_account": "run setup as that user",
         "host_2_probe_failed": "SSH session",
         "host_3_transport_unavailable": "SSH session",
         "profile_hardware_not_observed": "--profile balanced",
@@ -384,6 +417,26 @@ def test_a_fabric_profile_setup_cannot_use_is_named_before_planning(monkeypatch,
     assert calls == []
     one = setup_cli.request_from_args(_args(host=["spark-a,192.0.2.2"], fabric_profile="single-node"))
     assert one.fabric_profile == "single-node"
+
+
+def test_an_unverified_setup_names_the_probe_and_the_command_that_asks_again(monkeypatch, tmp_path, capsys):
+    plan = FakePlan()
+    plan.config_path = tmp_path / "own place" / "cluster.toml"
+    _wire(monkeypatch, plan=plan, outcome=FakeOutcome(
+        plan, status="partial", failure="verification_unknown", receipt_written=True, unanswered=("host 2 env",)))
+    assert setup_cli.run(_args(apply=True, yes=True)) == 1
+    said = capsys.readouterr().out
+    assert "not verified: the doctor got no answer to: host 2 env" in said and "nothing was undone" in said
+    assert f"run `dgxm --config '{plan.config_path}' doctor` to ask again" in said
+
+
+@pytest.mark.parametrize("field", ["setup_config_path", "receipt"])
+def test_a_path_below_an_unknown_home_folder_is_refused_before_planning(monkeypatch, capsys, field):
+    """The shell leaves ~name as typed when no account has that name."""
+    _plan, _outcome, calls = _wire(monkeypatch)
+    assert setup_cli.run(_args(**{field: "~no-such-account/file"})) == 2
+    assert "home folder of an account that this host does not have" in capsys.readouterr().err
+    assert calls == []
 
 
 def test_json_apply_without_yes_refuses_before_planning(monkeypatch, capsys):
@@ -478,6 +531,27 @@ def test_requested_receipt_failure_is_failed_in_json(monkeypatch, tmp_path, caps
     assert payload["failure"] == "receipt_write_failed"
 
 
+def test_the_json_answer_names_the_drop_ins_that_stopped_setup(monkeypatch, capsys):
+    """The person reads the sentence on the terminal; a program that reads the answer needs the names too."""
+    plan = FakePlan()
+    outcome = FakeOutcome(plan, status="failed")
+    _wire(monkeypatch, plan=plan, outcome=outcome)
+
+    def execute(request, *, plan):
+        setup_services_report.say_dropins("worker", 2, "drop-ins found", ["~/old.conf", "/etc/site.conf"], {"/etc/site.conf"})
+        return outcome
+
+    monkeypatch.setattr(setup_cli.setup_command, "run_setup", execute)
+    setup_cli.run(_args(json=True))
+    out, err = capsys.readouterr()
+    assert json.loads(out)["dropins"] == [{"ordinal": 2, "path": "~/old.conf", "owned": True},
+                                          {"ordinal": 2, "path": "/etc/site.conf", "owned": False}]
+    assert "worker: drop-ins found: ~/old.conf, /etc/site.conf; " in err
+    _wire(monkeypatch, plan=plan, outcome=outcome)
+    setup_cli.run(_args(json=True))
+    assert "dropins" not in json.loads(capsys.readouterr().out)
+
+
 def test_a_receipt_that_may_be_on_disk_is_named_with_its_path(monkeypatch, tmp_path, capsys):
     plan = FakePlan()
     receipt = tmp_path / "receipt.json"
@@ -545,6 +619,7 @@ def test_existing_config_blockers_name_their_table_in_the_remediation(monkeypatc
         "existing_config_invalid_toml": "TOML syntax",
         "existing_config_monarch_invalid": "[monarch]",
         "existing_config_studio_invalid": "[studio]",
+        "existing_config_unknown_table": "refused_tables",
         "existing_config_worker_args_invalid": "[worker_args]",
     }
     plan = FakePlan(blockers=sorted(expected))

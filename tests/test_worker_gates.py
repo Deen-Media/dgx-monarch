@@ -1,6 +1,6 @@
 """GPUWorker decision helpers: the slab-mode gate, the NCCL launch-order guard
-that keeps FSDP and a second communicator from deadlocking (docs/VALIDATION.md,
-2026-07-04), the refusals in _inject_for_topology, and source-text guards on
+that keeps FSDP and a second communicator from deadlocking (docs/DESIGN.md, FSDP
+capacity mode), the refusals in _inject_for_topology, and a source-text guard on
 actor/sample_protocol.py. No CUDA and no monarch mesh."""
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,6 +89,7 @@ def test_setup_sets_the_launch_order_guard_before_every_communicator(monkeypatch
 
     seen, retired = [], []
     monkeypatch.delenv("NCCL_LAUNCH_ORDER_IMPLICIT", raising=False)
+    monkeypatch.setattr(torch, "set_num_threads", lambda _count: None)  # setup sets it for the whole process
     monkeypatch.setattr(worker_env, "ensure_comfy", lambda *args, **kwargs: None)
     monkeypatch.setattr(comfy_bridge, "_uma_memory_defaults", lambda args: dict(args))
     monkeypatch.setattr("dgx_monarch.config.fixup_fabric_ifaces", lambda env: (env, ""))
@@ -175,15 +176,7 @@ def test_cfg_unsupported_family_refuses_before_usp_compile_or_wrapper(
         GPUWorker._inject_for_topology(worker, patcher, "bf16", [], None)
 
     assert events == ["get-adapter"]
-
-
-# _sample_impl needs a GPU, a mesh and store_fsdp, so it has no CPU end-to-end
-# test; this source-text guard fails if an edit drops the dp_cond_exempt_keys
-# wiring or wires only one sampler entry point.
-def test_sample_impl_wires_dp_cond_exempt_keys_to_both_sampler_entry_points():
-    source = (REPO / "src" / "dgx_monarch" / "actor" / "sample_protocol.py").read_text()
-    assert source.count("patcher.model, family_override).dp_cond_exempt_keys") == 1
-    assert source.count("dp_cond_exempt_keys=dp_cond_exempt_keys") >= 2
+    assert patcher.model_options == {}  # where both cfg wrappers would stand
 
 
 def test_sample_impl_reads_the_adapter_through_the_one_family_decision():

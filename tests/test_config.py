@@ -178,10 +178,10 @@ def test_local_config_refuses_a_selected_config_it_cannot_read(tmp_path: Path, m
     def unreadable(self, *_args, **_kwargs):
         raise PermissionError(13, "Permission denied", str(self))
 
-    monkeypatch.setattr(Path, "open", unreadable)
-    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
-        local_config(path)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", unreadable)
+        with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+            local_config(path)
     with pytest.raises(ClusterConfigError, match="cannot be read"):
         local_config(tmp_path)  # a directory where the file should be
     assert local_config(path).worker_args["lora_low_rss"] is False
@@ -208,10 +208,10 @@ def _permission_denied(self, *_args, **_kwargs):
 def test_cluster_config_refuses_a_file_it_cannot_read(tmp_path: Path, monkeypatch):
     path = tmp_path / "cluster.toml"
     path.write_text('[[hosts]]\nname = "192.0.2.11"\n')
-    monkeypatch.setattr(Path, "open", _permission_denied)
-    with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
-        load_cluster_config(path)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", _permission_denied)
+        with pytest.raises(ClusterConfigError, match=r"cluster\.toml: cannot be read \(Permission denied\)"):
+            load_cluster_config(path)
     assert load_cluster_config(path).hosts[0].name == "192.0.2.11"
 
 
@@ -630,6 +630,48 @@ def test_two_hosts_that_name_one_box_are_refused(tmp_path: Path, second: str, fr
             client_ip="192.0.2.11", fabric_profile="dgx-spark-pair", master_addr="192.0.2.11")
 
 
+@pytest.mark.parametrize("client, master, first, second, line", [
+    ("192.0.2.11", "192.0.2.11", "127.0.0.1", "192.0.2.12", "the address of host 'spark-a'"),
+    ("192.0.2.11", "192.0.2.11", "192.0.2.11", "127.0.0.2", "the address of host 'spark-b'"),
+    ("127.0.0.1", "192.0.2.11", "192.0.2.11", "192.0.2.12", "client_bind"),
+    ("192.0.2.11", "127.0.0.1", "192.0.2.11", "192.0.2.12", "nccl_master_addr"),
+    ("2001:db8::11", "::1", "2001:db8::11", "2001:db8::12", "nccl_master_addr"),
+    ("127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.2", None),  # two Workers on one box, as tests run them
+])
+def test_a_loopback_address_among_several_boxes_is_refused(tmp_path: Path, client, master, first, second, line):
+    """The other box would dial itself, and the attach or the rendezvous would only end at its timeout."""
+    def bind(ip, port):
+        return f"tcp://[{ip}]:{port}" if ":" in ip else f"tcp://{ip}:{port}"
+
+    path = tmp_path / "cluster.toml"
+    path.write_text(f'[cluster]\nfabric_profile = "dgx-spark-pair"\nclient_bind = "{bind(client, 0)}"\n'
+                    f'nccl_master_addr = "{master}"\n\n'
+                    f'[[hosts]]\nname = "spark-a"\naddress = "{bind(first, 26600)}"\n\n'
+                    f'[[hosts]]\nname = "spark-b"\naddress = "{bind(second, 26600)}"\n')
+
+    def rendered():
+        return render_cluster_toml(hosts=[("spark-a", first, 1), ("spark-b", second, 1)], client_ip=client,
+                                   fabric_profile="dgx-spark-pair", master_addr=master)
+
+    if line is None:
+        assert load_cluster_config(path).resolved_master_addr() == master
+        path.write_text(rendered())
+        assert len(load_cluster_config(path).hosts) == 2
+        return
+    for build in (lambda: load_cluster_config(path), rendered):
+        with pytest.raises(ClusterConfigError, match="loopback") as refused:
+            build()
+        assert f"{line} is the loopback address" in str(refused.value) and "fabric IP" in str(refused.value)
+
+
+@pytest.mark.parametrize("client, master", [("192.0.2.11", "127.0.0.1"), ("127.0.0.1", "192.0.2.11")])
+def test_one_box_may_name_its_own_loopback(tmp_path: Path, client, master):
+    path = tmp_path / "cluster.toml"
+    path.write_text(f'[cluster]\nclient_bind = "tcp://{client}:0"\nnccl_master_addr = "{master}"\n\n'
+                    '[[hosts]]\nname = "spark-a"\naddress = "tcp://192.0.2.11:26600"\ngpus = 2\n')
+    assert load_cluster_config(path).resolved_master_addr() == master
+
+
 def test_one_ipv6_address_spelled_two_ways_is_one_box(tmp_path: Path):
     """The loader compares addresses as the setup does, compressed, not as written."""
     path = tmp_path / "cluster.toml"
@@ -644,6 +686,8 @@ def test_one_ipv6_address_spelled_two_ways_is_one_box(tmp_path: Path):
     ("UCX_STATS_DEST", '"file:/var/tmp/x"', "may load code or write an arbitrary path"),
     ("UCX_MEMTRACK_DEST", '"file:/var/tmp/y"', "may load code or write an arbitrary path"),
     ("UCX_GDB_COMMAND", '"/bin/sh"', "may load code or write an arbitrary path"),
+    ("UCX_CONFIG_DIR", '"/var/tmp/z"', "may load code or write an arbitrary path"),
+    ("NCCL_IBVERBS_LIB", '"/var/tmp/v.so"', "may load code or write an arbitrary path"),
     ("NCCL_SOCKET_NTHREADS", "nan", "must be a finite number"),
     ("NCCL_BUFFSIZE", "inf", "must be a finite number"),
     ("NCCL_BUFFSIZE", "-inf", "must be a finite number"),
@@ -656,3 +700,13 @@ def test_a_fabric_override_that_writes_files_or_is_not_a_number_is_refused(
                     f'[fabric.generic-roce]\n{key} = {value}\n')
     with pytest.raises(ClusterConfigError, match=fragment):
         load_cluster_config(path)
+
+
+def test_the_one_fabric_count_with_dest_in_its_name_is_taken_and_no_other_name():
+    from dgx_monarch.config_schema import validate_fabric_env
+
+    count = "NCCL_GIN_GDAKI_MAX_DEST_RD_ATOMIC"
+    assert validate_fabric_env({count: 16}, "own") == {count: "16"}
+    for name in (f"{count}_FILE", "UCX_MAX_DEST_RD_ATOMIC", "NCCL_MAX_DEST"):
+        with pytest.raises(ClusterConfigError, match="not permitted"):
+            validate_fabric_env({name: 16}, "own")

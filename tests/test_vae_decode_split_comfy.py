@@ -39,10 +39,11 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import H3_IMAGE_RELEASE, H3_RELEASE, skip_or_fail
+from comfy_version_helpers import H3_ADDITIONS_RELEASE, H3_IMAGE_RELEASE, H3_RELEASE, skip_or_fail
 from dgx_monarch import vae_decode_env, vae_decode_piece, vae_decode_remote, vae_decode_route
 from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import H3_CHUNK, MULTIDIM, Family, classify
+from dgx_monarch.vae_decode_protocol import with_input
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from module_location_helpers import from_checkout
 from vae_decode_wire_helpers import evidence
@@ -154,14 +155,14 @@ class _Ranks:
         if isinstance(failure, BaseException):
             raise failure
         if failure == "decline":
-            return {"schema": 3, **base, "ok": False, "unit": unit, "host": "sibling",
+            return {"schema": 4, **base, "ok": False, "unit": unit, "host": "sibling",
                     "reason": "this host's vae/x.safetensors is not the driver's file"}
         output = self.compute(latent)
         if failure == "dtype":
             output = output.to(torch.float16)
         if failure == "size":
             output = output[..., :-1].contiguous()  # right batch, channels and dtype; one column short
-        return {"schema": 3, **base, "ok": True, "unit": unit, "host": "sibling", "output": output}
+        return {"schema": 4, **base, "ok": True, "unit": unit, "host": "sibling", "output": output}
 
     def waiter(self, handle):
         return lambda future, timeout_s: future.result(timeout=timeout_s)
@@ -788,8 +789,8 @@ def test_a_real_vae_file_splits_through_the_stock_decode_and_the_worker_body(com
     class _WorkerRanks(_Ranks):
         def sender(self, handle, token, base, inputs):
             def send(rank, index):
-                request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                           "unit": index, "input": inputs[index]}
+                request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                      "unit": index}, inputs[index])
 
                 def run():
                     with gpu:
@@ -845,9 +846,10 @@ def test_the_sol_h3_and_p_h3_image_vaes_stay_on_the_driver_with_one_info_line(co
     import inspect
 
     if "noncausal_decoder" not in inspect.signature(comfy.minimax.MiniMaxH3VideoVAE.__init__).parameters:
-        skip_or_fail(comfy.options, "MiniMaxH3VideoVAE(noncausal_decoder=...) (Sol-H3-VAE)", since=H3_RELEASE)
+        skip_or_fail(comfy.options, "MiniMaxH3VideoVAE(noncausal_decoder=...) (Sol-H3-VAE)",
+                     since=H3_ADDITIONS_RELEASE)
     if not hasattr(comfy.minimax, "PH3ImageVAE"):
-        skip_or_fail(comfy.options, "comfy.ldm.minimax.vae.PH3ImageVAE", since=H3_RELEASE)
+        skip_or_fail(comfy.options, "comfy.ldm.minimax.vae.PH3ImageVAE", since=H3_ADDITIONS_RELEASE)
     fsm = comfy.minimax.MiniMaxH3VideoVAE(encoder=False, decoder=False, noncausal_decoder=True)
     fsm.decoder = _Decoder()
     sol = SimpleNamespace(first_stage_model=fsm, handles_tiling=True, latent_dim=3, not_video=False)
@@ -860,9 +862,13 @@ def test_the_sol_h3_and_p_h3_image_vaes_stay_on_the_driver_with_one_info_line(co
     # PH3ImageVAE builds the full H3 encoder; the check reads only its class and flags.
     image = comfy.minimax.PH3ImageVAE.__new__(comfy.minimax.PH3ImageVAE)
     torch.nn.Module.__init__(image)
-    family, why = classify(SimpleNamespace(first_stage_model=image, handles_tiling=True, latent_dim=3,
-                                           not_video=True))
+    vae = SimpleNamespace(first_stage_model=image, handles_tiling=True, latent_dim=3, not_video=True)
+    family, why = classify(vae)
     assert family is None and "p-h3-image" in why
+    caplog.clear()
+    assert vae_decode_route._open(vae, torch.zeros(1, 24, 1, 6, 7), "decode") is None
+    lines = [record.getMessage() for record in caplog.records if "not split" in record.getMessage()]
+    assert len(lines) == 1 and "p-h3-image" in lines[0], lines
 
 
 def test_the_minimax_h3_image_vae_stays_on_the_driver(comfy, caplog):
@@ -920,11 +926,11 @@ def test_a_vae_compute_dtype_clone_stays_on_the_driver(comfy, tmp_path, monkeypa
         import comfy_extras.nodes_model_advanced as nodes_model_advanced
     except ModuleNotFoundError as exc:
         if exc.name in {"comfy_extras", "comfy_extras.nodes_model_advanced"}:
-            skip_or_fail(comfy.options, f"VAEComputeDtype ({exc.name})", since=H3_RELEASE)
+            skip_or_fail(comfy.options, f"VAEComputeDtype ({exc.name})", since=H3_ADDITIONS_RELEASE)
         raise
     VAEComputeDtype = getattr(nodes_model_advanced, "VAEComputeDtype", None)
     if VAEComputeDtype is None or not hasattr(comfy.sd.VAE, "clone"):
-        skip_or_fail(comfy.options, "VAEComputeDtype or comfy.sd.VAE.clone", since=H3_RELEASE)
+        skip_or_fail(comfy.options, "VAEComputeDtype or comfy.sd.VAE.clone", since=H3_ADDITIONS_RELEASE)
     import folder_paths
 
     folder, loaded = _tiny_vae_file(comfy, tmp_path)

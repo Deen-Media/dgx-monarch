@@ -17,7 +17,7 @@ from test_dual_registration_retirement import _PausedQueue, _sample, _wait
 
 def _adopt(s, request, event):
     with dual_bake_use.sample(s.worker, request, request["_dgxm_artifact_sets"],
-                              cancel_event=event, dispatch=True) as use:
+                              cancel_event=event) as use:
         for slot, key in (("cond", "model"), ("uncond", "uncond_model")):
             with use.slot_load(slot):
                 dual_bake_use.require_load(s.worker, request, slot=slot, **request[key])

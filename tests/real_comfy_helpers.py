@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from module_location_helpers import from_checkout
 
 # Optional test override (tests/test_real_comfy_restores_modules.py patches this).
@@ -141,7 +142,7 @@ def real_comfy(label: str, *module_names: str) -> Iterator[tuple]:
             options = importlib.import_module("comfy.options")
             options.enable_args_parsing()
             ops = importlib.import_module("comfy.ops") if configured else pytest.importorskip("comfy.ops")
-            modules = tuple(pytest.importorskip(name) for name in module_names)
+            modules = tuple(stock_module(name) for name in module_names)
         finally:
             sys.argv = argv_before
         yield (ops, *modules)

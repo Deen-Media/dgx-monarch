@@ -151,6 +151,38 @@ test('the load effect never subscribes to the media state it writes', async () =
   assert.equal(reads, null, 'only untrack() reads the media state there');
 });
 
+test('a refused fullscreen keeps the output on show and says why beside it', async () => {
+  const code = await componentFunctions('./components/Viewer.svelte', ['fullscreen']);
+  const run = async (viewport: unknown) =>
+    new Function(
+      'viewport',
+      `'use strict'; let media = { url: 'blob:one', error: '' }, refusedFullscreen = null;
+      const shown = media;
+      ${code}
+      return fullscreen().then(() => ({ media, refusedFullscreen }));`,
+    )(viewport);
+  const refused = [
+    { requestFullscreen: () => Promise.reject(new TypeError('Permissions check failed')) },
+    {
+      requestFullscreen: () => {
+        throw new TypeError('Permissions check failed');
+      },
+    },
+  ];
+  for (const viewport of refused) {
+    const after = await run(viewport);
+    assert.deepEqual(after.media, { url: 'blob:one', error: '' });
+    assert.deepEqual(after.refusedFullscreen, {
+      url: 'blob:one',
+      reason: 'Permissions check failed',
+    });
+  }
+  const granted = await run({ requestFullscreen: async () => {} });
+  assert.deepEqual(granted.refusedFullscreen, { url: '', reason: '' });
+  const source = await readFile(new URL('./components/Viewer.svelte', import.meta.url), 'utf8');
+  assert.match(source, /refusedFullscreen\.url === shown\.url\}<p role="alert"/);
+});
+
 test('the viewer picks each element from the loaded media and passes the URL that failed', async () => {
   const source = await readFile(new URL('./components/Viewer.svelte', import.meta.url), 'utf8');
   assert.match(source, /\{#if shown\.kind === 'video'\}<video/);

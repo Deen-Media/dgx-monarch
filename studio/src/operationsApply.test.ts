@@ -68,6 +68,37 @@ test('a restored pending request can be reconciled, and a field that holds a Big
   assert.equal(third.view.planShown(), true);
 });
 
+test('a request asked for while an outcome is pending opens once that is settled, and only then', async () => {
+  const asked = { id: 'later', action: 'reap.apply', parameters: { grace_s: 5 } };
+  for (const refusal of [null, new ApiError(409, 'Already used.', 'operation_consumed')]) {
+    const first = panel();
+    first.view.choose('driver.restart');
+    const reviewed = first.view.review();
+    first.calls[0].answer(plan('plan-restart', 'driver.restart'));
+    await reviewed;
+    const applied = first.view.apply();
+    first.calls[1].refuse(new Error('network'));
+    await applied;
+    // Operations opens anew with the later request: the retained operation comes first.
+    const { view, calls } = panel(first.saved, asked);
+    view.restoreReview();
+    view.takeRequest();
+    assert.equal(view.state().action, 'driver.restart');
+    const again = view.apply();
+    if (refusal) calls[0].refuse(refusal);
+    else calls[0].answer({ id: 'operation-1' });
+    await again;
+    view.takeRequest();
+    assert.equal(view.state().action, 'reap.apply');
+    assert.deepEqual(view.state().parameters, { grace_s: 5 });
+    if (refusal) assert.match(view.state().error, /^Already used\. The retry was refused/);
+    // It is opened once: what the user chooses after it stays.
+    view.choose('driver.restart');
+    view.takeRequest();
+    assert.equal(view.state().action, 'driver.restart');
+  }
+});
+
 test('Use its key and id does nothing while an apply is in flight or its outcome is pending', async () => {
   const { view, calls } = panel();
   view.choose('driver.restart');

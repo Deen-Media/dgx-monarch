@@ -94,10 +94,13 @@ def comfy():
 
     with real_comfy("fsdp-block-order", "comfy.ldm.lumina.model", "comfy.ldm.kandinsky5.model",
                     "comfy.ldm.omnigen.omnigen2", "comfy.ldm.boogu.model",
-                    "comfy.ldm.flux3.model", "comfy.ldm.pixeldit.model") as modules:
-        ops, lumina, k5, omnigen2, boogu, flux3, pixeldit = modules
+                    "comfy.ldm.flux3.model", "comfy.ldm.pixeldit.model", "comfy.ldm.flux.model",
+                    "comfy.ldm.chroma.model", "comfy.ldm.chroma_radiance.model",
+                    "comfy.ldm.hunyuan_video.model") as modules:
+        ops, lumina, k5, omnigen2, boogu, flux3, pixeldit, flux, chroma, radiance, hunyuan = modules
         yield {"ops": ops.disable_weight_init, "lumina": lumina, "k5": k5, "omnigen2": omnigen2,
-               "boogu": boogu, "flux3": flux3, "pixeldit": pixeldit}
+               "boogu": boogu, "flux3": flux3, "pixeldit": pixeldit, "flux": flux,
+               "chroma": chroma, "radiance": radiance, "hunyuan": hunyuan}
 
 
 def test_zimage_runs_its_refiners_then_its_layers(comfy):
@@ -181,4 +184,53 @@ def test_pixeldit_runs_its_patch_stage_then_its_pixel_stage(comfy):
     ran = _ran(model, lambda: type(model)._forward(model, x, torch.tensor([500.0]), context,
                                                    transformer_options={}))
     assert ran == ["patch_blocks", "pixel_blocks"]
+    _assert_wrap_order(model, ran)
+
+
+_FLUX_SHAPE = {"context_in_dim": 12, "hidden_size": 16, "mlp_ratio": 2.0, "num_heads": 2, "depth": 2,
+               "depth_single_blocks": 2, "axes_dim": [2, 2, 4], "theta": 10000, "qkv_bias": True}
+
+
+def test_flux_runs_its_double_blocks_then_its_single_blocks(comfy):
+    model = _fill(comfy["flux"].Flux(
+        **_FLUX_SHAPE, in_channels=4, out_channels=4, vec_in_dim=10, patch_size=2,
+        guidance_embed=False, txt_ids_dims=[], dtype=torch.float32, device="cpu",
+        operations=comfy["ops"]))
+    x, context, pooled = torch.randn(1, 4, 4, 6), torch.randn(1, 5, 12), torch.randn(1, 10)
+    ran = _ran(model, lambda: type(model)._forward(model, x, torch.tensor([0.5]), context, pooled,
+                                                   transformer_options={}))
+    assert ran == ["double_blocks", "single_blocks"]
+    _assert_wrap_order(model, ran)
+
+
+@pytest.mark.parametrize("pixel_space", [False, True], ids=["chroma", "radiance"])
+def test_chroma_runs_its_double_blocks_then_its_single_blocks(comfy, pixel_space):
+    shape = dict(_FLUX_SHAPE, patch_size=2, vec_in_dim=None, txt_ids_dims=[], in_dim=64,
+                 out_dim=16, hidden_dim=32, n_layers=1, dtype=torch.float32, device="cpu",
+                 operations=comfy["ops"])
+    if pixel_space:
+        model = comfy["radiance"].ChromaRadiance(
+            **shape, in_channels=3, out_channels=3, nerf_hidden_size=8, nerf_mlp_ratio=2,
+            nerf_depth=1, nerf_max_freqs=2, nerf_tile_size=0, nerf_final_head_type="conv",
+            nerf_embedder_dtype=None, use_x0=False, use_sequential_txt_ids=False)
+    else:
+        model = comfy["chroma"].Chroma(**shape, in_channels=16, out_channels=16)
+    _fill(model)
+    x, context = torch.randn(1, 3 if pixel_space else 4, 4, 6), torch.randn(1, 5, 12)
+    ran = _ran(model, lambda: type(model)._forward(model, x, torch.tensor([0.5]), context,
+                                                   torch.tensor([0.0]), transformer_options={}))
+    assert ran == ["double_blocks", "single_blocks"]
+    _assert_wrap_order(model, ran)
+
+
+def test_hunyuan_runs_its_double_blocks_then_its_single_blocks(comfy):
+    model = _fill(comfy["hunyuan"].HunyuanVideo(
+        **_FLUX_SHAPE, in_channels=4, out_channels=4, vec_in_dim=None, patch_size=[1, 2, 2],
+        guidance_embed=False, byt5=False, meanflow=False, use_cond_type_embedding=False,
+        vision_in_dim=None, meanflow_sum=False, dtype=torch.float32, device="cpu",
+        operations=comfy["ops"]))
+    x, context = torch.randn(1, 4, 2, 4, 6), torch.randn(1, 5, 12)
+    ran = _ran(model, lambda: type(model)._forward(model, x, torch.tensor([0.5]), context,
+                                                   transformer_options={}))
+    assert ran == ["double_blocks", "single_blocks"]
     _assert_wrap_order(model, ran)

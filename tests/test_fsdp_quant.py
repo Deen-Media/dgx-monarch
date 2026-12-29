@@ -141,6 +141,24 @@ def test_chunk_pad_copy_view_keep_bytes_and_row_scales():
         torch.chunk(s, 2, dim=1)
 
 
+@pytest.mark.parametrize("make", [_fp8, _int8_rowwise, _int8_convrot])
+def test_a_cast_notes_the_dtype_as_the_resident_tensor_does(make):
+    """ComfyUI casts a weight to its input's dtype before it computes; the bytes stay and only the note changes."""
+    resident = make()
+    wrapper = fsdp_quant.sharded_quant_class().from_quantized(resident)
+    held = resident._params.orig_dtype
+    for dtype in (torch.float32, held):
+        for copy in (False, True):
+            want, got = resident.to(dtype=dtype, copy=copy), wrapper.to(dtype=dtype, copy=copy)
+            assert type(got) is type(wrapper) and got.dtype == want.dtype == dtype
+            assert torch.equal(got._qdata.view(torch.uint8), resident._qdata.view(torch.uint8))  # the bytes: fp8 has no compare here
+            assert got._row_fields == wrapper._row_fields
+            assert got.dequantize().dtype == want.dequantize().dtype == dtype
+            assert torch.equal(got.dequantize(), want.dequantize())
+    assert wrapper.to(dtype=held) is wrapper, "the same dtype changes nothing"
+    assert wrapper._params.orig_dtype == held, "the weight FSDP holds keeps its own dtype"
+
+
 def test_a_view_the_wrapper_cannot_express_refuses_rather_than_return_other_bytes():
     """FSDP2 slices with step 1, flattens to the element count and restrides to the
     bytes' own strides at offset 0. Anything else would return a wrapper around other

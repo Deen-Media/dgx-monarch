@@ -6,10 +6,12 @@ in flight then fails, and without this flag the eviction, the reconcile and the
 fault hook would read that as a lost Worker: try a stop against the closing
 client, fail, and log that replacement is blocked and ComfyUI must restart.
 
-``install`` registers the flag's exit hook once, when the first mesh is built
-(mesh_factory). Monarch registers its own hook when its client starts, which a
-mesh build needs first, and exit hooks run last registered first, so this one
-sets the flag before Monarch stops anything. It stops nothing itself, and it
+``install`` registers the flag's exit hook once: on an attach as soon as
+``attach_to_workers`` returns (``mesh_runtime.attach_once``), so that an exit
+during the wait for the Workers stands down too, and otherwise when the first
+mesh is built (mesh_factory). Monarch registers its own hook when its client
+starts, which both need first, and exit hooks run last registered first, so this
+one sets the flag before Monarch stops anything. It stops nothing itself, and it
 logs the one INFO line for the whole exit from the main thread. From then on
 the functions wrapped with ``skipped_at_exit`` do nothing, and a reconcile that
 was already inside its stop when the exit began logs none of its own lines: the

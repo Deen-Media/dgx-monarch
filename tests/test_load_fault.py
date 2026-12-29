@@ -2,8 +2,7 @@
 
 Cross-rank agreement rejects missing or truncated files before any rank loads,
 so those faults cannot exercise the post-load readiness exchange. This knob
-provides a repeatable fault in that gap (docs/VALIDATION.md, debug-knob record,
-2026-09-06).
+provides a repeatable fault in that gap.
 
 It must be absent by default, require the acceptance marker, target exactly
 one rank, log its activation, and raise after agreement but before reading

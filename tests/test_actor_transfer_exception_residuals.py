@@ -424,24 +424,6 @@ def test_drop_outcome_error_composes_with_durable_native_failure(
     assert transfer._RDMA_POISONED_OWNERS[0].parts == (part,)
 
 
-def test_abort_handoff_promotes_drop_cancellation(monkeypatch):
-    from dgx_monarch import transfer
-    from dgx_monarch.transfer import LatentReturn
-
-    primary = RuntimeError("result publication failed")
-    cancellation = KeyboardInterrupt("handoff release cancelled")
-    failure = SimpleNamespace(error=cancellation, summary="release cancelled")
-    monkeypatch.setattr(transfer, "_fail_closed", lambda *_args: ([failure], None))
-    handoff = {"parts": [{}], "keepalive": object(), "state": "registered"}
-
-    with pytest.raises(KeyboardInterrupt) as caught:
-        LatentReturn("message").abort_handoff(handoff, primary)
-
-    assert caught.value is cancellation
-    assert cancellation.__cause__ is primary
-    assert handoff["state"] == "settled"
-
-
 def test_poison_retry_preserves_first_cancellation(monkeypatch):
     from dgx_monarch import transfer
 
@@ -598,7 +580,7 @@ def test_checkpoint_detection_fallback_survives_hostile_diagnostics(monkeypatch)
 
 
 def test_residency_never_raise_diagnostics_remain_total(monkeypatch):
-    from dgx_monarch.actor import store_residency
+    from dgx_monarch.actor import rescue_offer, store_residency
     from dgx_monarch.capacity_fit import StockFit
 
     class HostileTypeError(TypeError):
@@ -615,13 +597,11 @@ def test_residency_never_raise_diagnostics_remain_total(monkeypatch):
 
     assert store_residency._wire_tail(fit, None) == ""
 
-    monkeypatch.setattr(
-        store_residency, "memo_context",
-        lambda *_args: (_ for _ in ()).throw(HostileDiagnostic("memo failed")))
-    descriptor = store_residency._descriptor(
+    descriptor = rescue_offer.build_descriptor(
         unet_name="model.safetensors", path="/unused", fit=fit,
         model_options={}, file_identity=lambda _path: "identity",
         family_hint=None,
+        context=lambda *_args: (_ for _ in ()).throw(HostileDiagnostic("memo failed")),
     )
     assert descriptor.memo_context == {}
 
@@ -649,7 +629,7 @@ def test_public_pack_conditioning_preserves_conds_keyword():
 
 
 def test_slab_dtype_fallback_survives_hostile_diagnostics(monkeypatch):
-    from dgx_monarch import mesh_safety
+    from dgx_monarch import capacity_fit
     from dgx_monarch.actor import comfy_bridge
     from dgx_monarch.safetensors_header import UnsupportedSafetensorsDtypeError
 
@@ -663,8 +643,14 @@ def test_slab_dtype_fallback_survives_hostile_diagnostics(monkeypatch):
         yield
 
     sentinel = object()
+    priced = []
+
+    def fits(path, model_options):
+        priced.append(path)
+        return SimpleNamespace(applies=True, fits=True)
+
     monkeypatch.setattr(comfy_bridge, "slab_load", unsupported)
-    monkeypatch.setattr(mesh_safety, "stock_load_preflight", lambda *_args: None)
+    monkeypatch.setattr(capacity_fit, "stock_load_fit", fits)
     monkeypatch.setattr(
         comfy_bridge.log, "warning",
         lambda *_args: (_ for _ in ()).throw(DiagnosticAbort("logger failed")))
@@ -672,3 +658,4 @@ def test_slab_dtype_fallback_survives_hostile_diagnostics(monkeypatch):
     assert comfy_bridge.load_diffusion_model_slab(
         "/unused/model.safetensors", {}, lambda *_args, **_kwargs: sentinel,
     ) == (sentinel, None, True)
+    assert priced == ["/unused/model.safetensors"]

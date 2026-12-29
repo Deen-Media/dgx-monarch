@@ -15,7 +15,7 @@ from ..cfg_pair import text_rows_differ, text_rows_equal
 from ..constants import GUIDER_TYPE, MODEL_TYPE, NODE_CATEGORY
 from ..custom_guidance import check_dual_schedule, forces_negative
 from ..mesh import ensure_live
-from ..sampling_contract import custom_schedule_steps
+from ..sampling_contract import custom_schedule_steps, schedule_is_empty
 from ..topology import PRESETS, topology_from_preset
 from . import cfg_pair_notice, expander_prompt, requeue_price
 from .common import (
@@ -27,7 +27,8 @@ from .common import (
     run_render,
 )
 from .consent_waiver import validate_inherited_stamps
-from .latent_outputs import clone_latent_samples, is_direct_nested_tensor
+from .empty_schedule import empty_schedule_outputs
+from .latent_outputs import custom_sampler_outputs
 from .reference_preflight import sequence_split_refused
 from .refusal_lead import lead_with_refusal
 from .render_preflight import (
@@ -375,6 +376,13 @@ class DGXMonarchBasicScheduler:
 
     @lead_with_refusal
     def get_sigmas(self, model: ModelSpec, scheduler, steps, denoise):
+        from . import gate_quarantine_scope, recycle_drain, sigma_load
+
+        sigma_load.validate_inputs(scheduler, steps, denoise)
+        if not denoise:  # stock's answer, which reads no model
+            import torch
+
+            return (torch.empty(0),)
         mesh = model.mesh
         if mesh.topology_preset == "auto":
             raise RuntimeError(
@@ -384,11 +392,9 @@ class DGXMonarchBasicScheduler:
             )
         from .. import restart_reattach
         from ..delivery_faults import WorkerDeliveryError
-        from . import gate_quarantine_scope, recycle_drain, sigma_load
         from .abandoned_heal import heal_before_eager_setup
         from .render_session import active_render_session, mutation_render_session
 
-        sigma_load.validate_inputs(scheduler, steps, denoise)
         gate_quarantine_scope.restore_for_sigmas(model)
         inherited = active_render_session() is not None
         handle = heal_before_eager_setup(
@@ -400,7 +406,7 @@ class DGXMonarchBasicScheduler:
                 return (sigma_load.compute(handle, model, topo, scheduler, steps, denoise),)
 
         def respawn(old):  # what the old fleet held went with its processes
-            recycle_drain.drop_residency_memos()
+            recycle_drain.drop_residency_memos(old)
             return ensure_live(old)
 
         try:
@@ -416,8 +422,8 @@ class DGXMonarchBasicScheduler:
 class DGXMonarchSamplerCustom:
     """SamplerCustomAdvanced semantics: NOISE + GUIDER(spec) + stock SAMPLER +
     SIGMAS. NOISE/SAMPLER/SIGMAS objects go to the workers as they are, with
-    one exception: stock RandomNoise/DisableNoise is first rebuilt under its
-    canonical importable module, and third-party noise stays by reference.
+    two exceptions: stock RandomNoise/DisableNoise and the function of stock's
+    alternative Euler CFG++ sampler go under their canonical importable module.
     The worker wraps the stock SAMPLER and SIGMAS instead of reimplementing
     them (actor/sampling.py). NOISE runs worker-side after
     fix_empty_latent_channels, seed-deterministic on every rank.
@@ -447,6 +453,8 @@ class DGXMonarchSamplerCustom:
     @lead_with_refusal
     def sample(self, noise, guider, sampler, sigmas, latent_image, unique_id=None, prompt=None):
         model: ModelSpec = guider["model"]
+        if schedule_is_empty(sigmas):
+            return _sampler_result(*empty_schedule_outputs(model, latent_image))
         expander_prompt.refuse_dead_expander(prompt)
         request = {
             "kind": "custom",
@@ -481,20 +489,4 @@ class DGXMonarchSamplerCustom:
         })
         steps_hint = max(schedule_steps, 1)
         out = run_render(model, request, latent, cfg_value=guider.get("cfg"), steps_hint=steps_hint)
-
-        denoised = out.pop("_dgxm_denoised", None)
-        denoised_out = dict(out)
-        if denoised is None:
-            if is_direct_nested_tensor(
-                out["samples"], "custom sampler output"
-            ) and schedule_steps != 0:
-                raise RuntimeError(
-                    "packed custom sampler output is missing reconstructed denoised x0"
-                )
-            denoised = clone_latent_samples(
-                out["samples"], "custom sampler fallback output"
-            )
-        if denoised is out["samples"]:
-            raise RuntimeError("custom sampler denoised output aliases the primary samples")
-        denoised_out["samples"] = denoised
-        return _sampler_result(out, denoised_out)
+        return _sampler_result(*custom_sampler_outputs(out, schedule_steps))

@@ -9,10 +9,10 @@ fails at the card's limit and ComfyUI falls back to tiles. On a GPU that shares
 the host's memory nothing fails until the kernel does.
 
 Two records from 2026-11-12, both one-GPU video renders on a DGX Spark. A
-decode priced at 16.5 GiB with its reserve started with 6.7 GiB read as free,
-used 9.3, and took the box to 6.7 GiB available while the driver held 32 GiB
-of text encoders no later node needed. A decode priced at 5.6 GiB started with
-4.9 read as free and took the box from 12.5 to 7.8.
+decode priced at 16.1 GiB, 18.1 with its reserve, started with 6.7 GiB read as
+free, used 9.3, and took the box to 6.7 GiB available while the driver held 32
+GiB of text encoders no later node needed. A decode priced at 5.2 GiB, 7.2 with
+its reserve, started with 4.9 read as free and took the box from 12.5 to 7.8.
 
 So on such a GPU, with DynamicVRAM on, when ComfyUI is about to run a decode
 whose price and reserve exceed what it reads as free, this process first does
@@ -32,8 +32,10 @@ ControlNet, an adapter or a model patch is never touched, whoever calls and
 from whatever sampler.
 
 Nothing here computes anything that reaches the result. A decode of one item
-(every video, every single image) takes a batch of one before and after. A
-decode of several images takes ``free / price`` images a batch, as it always
+(every video, every single image) takes a batch of one before and after. But
+MiniMax H3's and SeedVR2's VAEs choose how they decode one item by the free
+memory they read, so for these two the relief can change that choice, towards
+the one a box with room takes (docs/DESIGN.md). A decode of several images takes ``free / price`` images a batch, as it always
 did, and that free figure already counted what DynamicVRAM could evict
 (``ModelPatcher.get_free_memory``), so the count barely moves. Freeing changes
 no weight: ComfyUI faults a page back, or loads a model again, with the same
@@ -259,7 +261,7 @@ def decode_price(vae: Any, samples: Any) -> int:
     the latent, and a 2-D VAE drops the frame axis of a 5-D one.
     """
     shape = tuple(int(size) for size in samples.shape)
-    if hasattr(vae, "seamless_pad"):  # ComfyUI 0.49.1 and later; a meta tensor holds no memory
+    if hasattr(vae, "seamless_pad"):  # ComfyUI 0.49.0 and later; a meta tensor holds no memory
         shape = tuple(vae.seamless_pad(samples.new_empty(shape, device="meta"), (-2, -1), 1).shape)
     if getattr(vae, "latent_dim", None) == 2 and len(shape) == 5:
         shape = shape[:2] + shape[3:]

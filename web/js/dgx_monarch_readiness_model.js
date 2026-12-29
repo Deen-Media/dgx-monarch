@@ -156,27 +156,26 @@ function legacyMesh(value) {
     const busyPhase = mesh.busy_phase ?? "";
     const poisoned = mesh.poisoned ?? false;
     const replacement = mesh.replacement_blocked ?? false;
-    const knownState = ["ok", "idle", "busy", "dirty", "poisoned", "unknown"].includes(state);
-    const knownVerdict = ["none", "completed", "live", "blocked",
-                          "unresolved", "unknown"].includes(verdict);
-    if (state === null || verdict === null || leases === null || abandoned === null
-            || abandonedLeases === null || typeof busyPhase !== "string"
-            || typeof poisoned !== "boolean"
-            || !(typeof replacement === "boolean" || typeof replacement === "string")
-            || !knownState || !knownVerdict) {
-        return ["unknown", "Attached mesh state is malformed."];
-    }
-    // Abandoned samples do not block a stopped fleet (the next attach replaces
-    // it) or one the driver reports busy (only its cleanup's stop, which
-    // settles them, is then running): mesh_evidence.mesh_block_dirty.
+    // The server's rule, mesh_evidence.mesh_block_dirty: what makes a mesh unusable
+    // decides first, also beside a field that is missing or malformed. Abandoned
+    // samples do not block a stopped fleet (the next attach replaces it) or one the
+    // driver reports busy (only its cleanup's stop, which settles them, is then running).
     const abandonedBlocks = verdict !== "completed" && state !== "busy"
         && (abandoned > 0 || abandonedLeases > 0);
     const blocked = ["dirty", "blocked", "poisoned"].includes(state)
         || ["blocked", "poisoned"].includes(verdict)
-        || (verdict === "unresolved" && !busyPhase.trim())
-        || abandonedBlocks || poisoned
+        || (verdict === "unresolved" && !(typeof busyPhase === "string" && busyPhase.trim()))
+        || abandonedBlocks || poisoned === true
         || replacement === true || (typeof replacement === "string" && replacement.trim());
     if (blocked) return ["blocked", "The attached mesh is not safe to reuse."];
+    const knownState = ["ok", "idle", "busy", "unknown"].includes(state);
+    const knownVerdict = ["none", "completed", "live", "unresolved", "unknown"].includes(verdict);
+    if (!knownState || !knownVerdict || leases === null || abandoned === null
+            || abandonedLeases === null || typeof busyPhase !== "string"
+            || typeof poisoned !== "boolean"
+            || !(typeof replacement === "boolean" || typeof replacement === "string")) {
+        return ["unknown", "Attached mesh state is malformed."];
+    }
     if (state === "unknown" || verdict === "unknown") {
         return ["unknown", "Attached mesh state is unavailable."];
     }
@@ -226,7 +225,9 @@ function compatibility(payload) {
     }));
     const telemetryError = payload.telemetry_error !== undefined
         && payload.telemetry_error !== null && payload.telemetry_error !== false;
-    const overall = telemetryError ? "unknown" : requiredOverall(rows);
+    const required = requiredOverall(rows);
+    // As in operator_readiness.py, a layer known to be blocked outranks what is not known.
+    const overall = telemetryError && required !== "blocked" ? "unknown" : required;
     const presentation = telemetryPresentation(overall, rows, true);
     presentation.health = null;
     return {
@@ -234,7 +235,9 @@ function compatibility(payload) {
         source: "compatibility",
         overall,
         presentation,
-        notice: "Compatibility view from older telemetry; restart ComfyUI so the server matches this panel.",
+        notice: telemetryError
+            ? "The driver could not read its telemetry this time; what it did not send is unknown."
+            : "Compatibility view from older telemetry; restart ComfyUI so the server matches this panel.",
         rows,
     };
 }

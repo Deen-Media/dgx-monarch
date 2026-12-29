@@ -344,6 +344,71 @@ def test_the_newest_event_is_on_the_ticker_however_long_the_others_are(tmp_path,
     assert all("..." in row for row in rows)  # each cut says so
 
 
+async def _panels(app, _pilot) -> dict[str, str]:
+    from textual.geometry import Region
+
+    found = {}
+    for name in ("header", "ticker"):
+        panel = app.query_one(f"#{name}")
+        found[name] = " ".join(" ".join(strip.text for strip in panel.render_lines(
+            Region(0, 0, panel.region.width, panel.region.height))).split())
+    return found
+
+
+def test_a_replay_shows_an_hour_saved_at_the_shortest_interval_whole(tmp_path, monkeypatch):
+    live = RingStore(interval=data.MIN_POLL_INTERVAL_S)
+    kept = live.ticks.maxlen
+    assert kept == 36_000
+    for index in range(kept):
+        live.push({"t": float(index), "events": [], "hosts": {}, "loops": [], "driver_up": True})
+    path = tmp_path / "hour.jsonl"
+    live.save(str(path))
+    whole = RingStore.load(str(path))
+    assert (len(whole.ticks), whole.ticks[0]["t"], whole.left_out) == (kept, 0.0, 0)
+    assert "left out" not in _run_replay(monkeypatch, str(path), (120, 42), _panels)["header"]
+
+    # A longer recording, as --record can write, says what the replay leaves out.
+    with path.open("a", encoding="utf-8") as recording:
+        recording.write('{"t": 36000.0}\n' * 1200)
+    longer = RingStore.load(str(path))
+    assert (len(longer.ticks), longer.ticks[0]["t"], longer.left_out) == (kept, 1200.0, 1200)
+    header = _run_replay(monkeypatch, str(path), (120, 42), _panels)["header"]
+    assert "[36000/36000] 1,200 earlier samples left out" in header
+
+
+def test_the_ticker_keeps_the_newest_events_however_long_ago_they_came(tmp_path, monkeypatch):
+    path = _recording(tmp_path)
+    quiet = {"events": [], "hosts": {}, "loops": [], "driver_up": True}
+
+    def shown(events, silent: int) -> str:
+        store = RingStore.for_replay()
+        for index, event in enumerate(events):
+            store.push({**quiet, "t": 100.0 + index, "events": [{"t": 100.0 + index, "kind": "swap", "model": event}]})
+        for index in range(silent):
+            store.push({**quiet, "t": 200.0 + index})
+        store.save(path)
+        return _run_replay(monkeypatch, path, (120, 42), _panels)["ticker"]
+
+    rows = shown(("one", "two", "three", "four", "five"), 300)
+    assert [name for name in ("one", "two", "three", "four", "five") if f"model={name}" in rows] == [
+        "two", "three", "four", "five"]
+    assert rows.index("two") < rows.index("five")
+    assert "no events yet" in shown((), 3)
+    # A full history may have dropped older events, so it cannot say that none came.
+    full = shown((), 36_000)
+    assert "no events in the samples kept" in full and "no events yet" not in full
+
+
+def test_a_stopped_decode_says_so_where_a_narrow_panel_cuts_the_row():
+    from dgx_monarch.tui.view_helpers import event_row
+
+    event = {"kind": "vae_decode", "t": 1100.0, "seq": 3, "family": "wan21", "entry": "decode", "split": True,
+             "ranks": 2, "units": 12, "local": 4, "fallback": 0, "seconds": 3.1, "reason": "", "budget_waits": 0}
+    stopped = event_row({**event, "stopped": "InterruptProcessingException"}, 76, "cyan").plain
+    assert "vae_decode stopped=InterruptProcessingException " in stopped
+    assert "stopped" not in event_row(event, 76, "cyan").plain, "a recording without the field reads as before"
+
+
 def test_an_event_row_leaves_out_the_time_only_the_run_summary_reads():
     from dgx_monarch.tui.view_helpers import event_row
 

@@ -183,7 +183,7 @@ class ActorLifetime:
     def renew(self, lease_s: float, *, now: float | None = None) -> None:
         """Extend (or, at ``lease_s <= 0``, cancel) this process's lease.
 
-        Invalid or non-positive values disable both triggers until a positive
+        Invalid or non-positive values disable every trigger until a positive
         lease arrives. Positive values are clamped to the safe range. After a
         tick has returned a verdict, a renewal is ignored (module docstring).
         """

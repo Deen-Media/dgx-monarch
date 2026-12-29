@@ -62,69 +62,6 @@ def test_uniform_seq_lengths_passes_and_ragged_rejects():
         _assert_uniform_seq_lengths([12, 15])
 
 
-def test_stage3_joint_rope_is_two_local_shards_not_a_full_chunk(sp):
-    # The double block attends [instruct_local ; img_local], so its joint rope is
-    # the instruct rope shard then the img rope shard (docs/ADAPTERS.md, "RoPE
-    # alignment under sharding"). A chunk of the embedded full rope gives a rank
-    # the wrong stream boundaries even when both streams divide the SP degree.
-    l_instruct, img_len = 4, 4
-    full = _ids(0, l_instruct + img_len)
-    instruct_rope, img_rope = _split_joint_rope(full, l_instruct)
-    for rank in (0, 1):
-        sp(2, rank)
-        instr_local, _ = base.shard_seq(instruct_rope, dim=1)
-        img_local, _ = base.shard_seq(img_rope, dim=1)
-        joint_local = torch.cat([instr_local, img_local], dim=1)
-        full_chunk, _ = base.shard_seq(full, dim=1)
-        # The joint rope is the two independent shards concatenated ...
-        assert torch.equal(joint_local, torch.cat([instr_local, img_local], dim=1))
-        # ... and differs from a chunk of the embedded full rope.
-        assert not torch.equal(joint_local, full_chunk)
-
-
-def test_stage3_img_rope_shard_matches_img_token_shard(sp):
-    # The block's img self-attention uses the img-only rope; it must shard
-    # identically to the img (ref+noise) token stream so RoPE stays aligned.
-    combined_img = _ids(100, 6)         # ref+noise tokens
-    img_rope = _ids(500, 6)
-    for rank in (0, 1):
-        sp(2, rank)
-        img_tok_local, tok_orig = base.shard_seq(combined_img, dim=1)
-        img_rope_local, rope_orig = base.shard_seq(img_rope, dim=1)
-        assert tok_orig == rope_orig == 6
-        assert img_tok_local.shape[1] == img_rope_local.shape[1]
-
-
-def test_double_to_single_reshard_round_trips(sp):
-    # Stage 3 keeps instruct and img as separate shards; the re-shard gathers
-    # both, concatenates [text, combined_img], and re-shards the joined stream
-    # for stage 4. Every step must round-trip to the full joined sequence.
-    instruct = _ids(0, 4)
-    combined_img = _ids(50, 6)          # ref+noise
-    joined_expected = torch.cat([instruct, combined_img], dim=1)
-
-    instr_shards, img_shards, orig_i, orig_j = [], [], 0, 0
-    for rank in (0, 1):
-        sp(2, rank)
-        il, orig_i = base.shard_seq(instruct, dim=1)
-        jl, orig_j = base.shard_seq(combined_img, dim=1)
-        instr_shards.append(il)
-        img_shards.append(jl)
-    instruct_full = torch.cat(instr_shards, dim=1).narrow(1, 0, orig_i)
-    img_full = torch.cat(img_shards, dim=1).narrow(1, 0, orig_j)
-    joined = torch.cat([instruct_full, img_full], dim=1)
-    assert torch.equal(joined, joined_expected)
-
-    # Re-shard the joined stream (stage 4) and gather it back.
-    reshards, orig = [], 0
-    for rank in (0, 1):
-        sp(2, rank)
-        local, orig = base.shard_seq(joined, dim=1)
-        reshards.append(local)
-    regathered = torch.cat(reshards, dim=1).narrow(1, 0, orig)
-    assert torch.equal(regathered, joined_expected)
-
-
 def test_boogu_28_7_gqa_expands_kv_before_uly2(monkeypatch):
     calls = []
 
@@ -350,6 +287,92 @@ def test_four_stage_wiring_and_negation(comfy_stubs, with_ref):
     assert torch.equal(out, -expected)
 
 
+# The rows each rank of two holds, counted along [caption(3) ; ref(2) ; noise(4)],
+# or without the reference rows; None is the pad row of an odd stream.
+_STAGE3_ROWS = {  # (with_ref, rank): (caption shard, image shard)
+    (False, 0): ([0, 1], [3, 4]), (False, 1): ([2, None], [5, 6]),
+    (True, 0): ([0, 1], [3, 4, 5]), (True, 1): ([2, None], [6, 7, 8]),
+}
+_STAGE4_ROWS = {
+    (False, 0): [0, 1, 2, 3], (False, 1): [4, 5, 6, None],
+    (True, 0): [0, 1, 2, 3, 4], (True, 1): [5, 6, 7, 8, None],
+}
+
+
+def _pick(rows, full):
+    """The named rows of a full stream, zeros for a pad row."""
+    return torch.stack([torch.zeros_like(full[:, 0]) if row is None else full[:, row] for row in rows], dim=1)
+
+
+@pytest.fixture(params=sorted(_STAGE3_ROWS), ids=lambda case: f"ref{case[0]:d}-rank{case[1]}")
+def one_rank(request, comfy_stubs, monkeypatch, sp):
+    """One rank of two through the forward and the real shard_seq.
+
+    The recording blocks return their input, so a gather answers with the
+    stream its shard was cut from. Returns the case, each stage's arguments,
+    the full token stream [caption ; ref ; noise], its rope, and the output."""
+    with_ref, rank = request.param
+    cut = []
+
+    def shard(t, dim=1):
+        local, orig = base.shard_seq(t, dim=dim)
+        cut.append((local, t))
+        return local, orig
+
+    def gather(local, orig, dim=1):
+        full = next(full for part, full in cut if part is local)
+        assert full.shape[dim] == orig
+        return full
+
+    sp(2, rank)
+    monkeypatch.setattr(bg, "shard_seq", shard)
+    monkeypatch.setattr(bg, "sp_gather", gather)
+    sink = []
+    model = _FakeBoogu(sink, with_ref)
+    BooguAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=object()))
+    caption = 100.0 + torch.arange(3 * 4).view(1, 3, 4)
+    noise, ref = model.flat_and_pad_to_seq(None, None)[:2]
+    out = model.forward(torch.zeros(1, 1, 4, 4), torch.zeros(1), caption, 3,
+                        ref_latents=[torch.zeros(1, 16, 1, 8, 8)] if with_ref else None, transformer_options={})
+    tokens = torch.cat([part for part in (caption, ref, noise) if part is not None], dim=1)
+    return request.param, {kind: args for kind, args, _kw in sink}, tokens, _ids(0, tokens.shape[1]), out
+
+
+def test_stage3_joint_rope_is_two_local_shards_not_a_full_chunk(one_rank):
+    # The double block attends [instruct_local ; img_local], so its joint rope is
+    # the instruct rope shard then the img rope shard (docs/ADAPTERS.md, "RoPE
+    # alignment under sharding"). A chunk of the embedded full rope gives a rank
+    # the wrong stream boundaries.
+    case, stages, _tokens, rope, _out = one_rank
+    caption_rows, image_rows = _STAGE3_ROWS[case]
+    joint_rope = stages["double"][2]
+    assert torch.equal(joint_rope, _pick(caption_rows + image_rows, rope))
+    assert not torch.equal(joint_rope, base.shard_seq(rope, dim=1)[0])
+
+
+def test_stage3_img_rope_shard_matches_img_token_shard(one_rank):
+    # The block's img self-attention uses the img-only rope; it must shard
+    # identically to the img (ref+noise) token stream so RoPE stays aligned.
+    case, stages, tokens, rope, _out = one_rank
+    caption_rows, image_rows = _STAGE3_ROWS[case]
+    img_in, instruct_in, _joint_rope, img_rope = stages["double"][:4]
+    assert torch.equal(img_in, _pick(image_rows, tokens))
+    assert torch.equal(img_rope, _pick(image_rows, rope))
+    assert torch.equal(instruct_in, _pick(caption_rows, tokens))
+
+
+def test_double_to_single_reshard_joins_the_whole_streams_first(one_rank):
+    # Stage 3 keeps instruct and img as separate shards; the re-shard gathers
+    # both without their pad rows, joins [text, combined_img], and cuts tokens
+    # and rope of the joined stream alike for stage 4.
+    case, stages, tokens, rope, out = one_rank
+    assert torch.equal(stages["single"][0], _pick(_STAGE4_ROWS[case], tokens))
+    assert torch.equal(stages["single"][2], _pick(_STAGE4_ROWS[case], rope))
+    # Every rank then hands back the whole negated noise tail.
+    noise = tokens[0, -4:].view(2, 2, 2, 2)  # (h, w, p1, p2), one output channel
+    assert torch.equal(out, -noise.permute(0, 2, 1, 3).reshape(1, 1, 4, 4))
+
+
 def test_ref_index_embedding_added_pre_shard(comfy_stubs):
     # The in-place image_index_embedding add runs before the shard, on the full
     # ref stream: a non-zero marker must reach the ref refiner.
@@ -556,6 +579,7 @@ class _RopeRefBoogu:
         self.patch_size = 2
         self.img_h, self.img_w = img_h, img_w
         self.img_len = img_h * img_w
+        self.output = None
         self.seen = []
         self.context_refiner = [_RecBlock("context", self.seen)]
         self.double_stream_layers = [_RecBlock("double", self.seen)]
@@ -566,7 +590,7 @@ class _RopeRefBoogu:
 
     def flat_and_pad_to_seq(self, hidden_states, ref):
         batch = hidden_states.shape[0]
-        noise = torch.zeros(batch, self.img_len, 4)
+        noise = 1.0 + torch.arange(batch * self.img_len * 4).view(batch, self.img_len, 4)
         return (noise, None, None, None, [[0]] * batch, [self.img_len] * batch,
                 [None] * batch, [(self.img_h * 2, self.img_w * 2)] * batch)
 
@@ -602,8 +626,8 @@ def _ragged_cfg_call(comfy_stubs_applied, cap_lens, width):
     for row, cap_len in enumerate(cap_lens):
         context[row, :cap_len] = 1.0
         mask[row, :cap_len] = 1.0
-    model.forward(torch.zeros(batch, 1, 4, 4), torch.zeros(batch), context, width,
-                  attention_mask=mask, transformer_options={})
+    model.output = model.forward(torch.zeros(batch, 1, 4, 4), torch.zeros(batch), context, width,
+                                 attention_mask=mask, transformer_options={})
     return model
 
 
@@ -655,6 +679,8 @@ def test_ragged_batch_still_negates_and_keeps_the_image_tail(comfy_stubs):
     # The single stage sees [text(5) ; image], and the head slices the image tail.
     single = _first_call(model.seen, "single")[0]
     assert single[0].shape[1] == 5 + model.img_len
+    patches = (1.0 + torch.arange(2 * 4 * 4)).view(2, 2, 2, 2, 2)  # (row, h, w, p1, p2)
+    assert torch.equal(model.output, -patches.permute(0, 1, 3, 2, 4).reshape(2, 1, 4, 4))
 
 
 @pytest.fixture

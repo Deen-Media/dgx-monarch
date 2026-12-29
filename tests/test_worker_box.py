@@ -2,9 +2,9 @@
 
 A Worker cannot know the plain name of its own box (no rank speaks of a peer),
 so its sentences say "here" (actor/store_residency.py, actor/store_slab_admit.py,
-actor/comfy_bridge.py, actor/sampling_validation.py). In a fleet of more than
-one rank it marks its rank on the error (actor/failure.mark_rank), because
-Monarch's wrapper carries none. The driver knows each rank's plain name
+actor/model_paths.py, actor/rescue_offer.py, actor/sampling_validation.py). In a
+fleet of more than one rank it marks its rank on the error (actor/failure.mark_rank),
+because Monarch's wrapper carries none. The driver knows each rank's plain name
 (box_names.py), so where it receives the error (worker_box.py) it puts
 "On the sibling, " ahead of the sentence and takes the mark off: no user reads a
 host name, an address or a rank number. No test here resolves a name: each
@@ -57,7 +57,6 @@ WALL = f"stock residency cannot load {NAME} here: the load needs"
 def _named_host(monkeypatch) -> None:
     """The Worker's own host name, which must never reach a sentence."""
     monkeypatch.setattr(socket, "gethostname", lambda: HOST)
-    monkeypatch.setattr(store_residency, "_host", lambda: HOST)
 
 
 def _no_host(text: str) -> None:
@@ -213,7 +212,8 @@ def test_an_unregistered_sampler_or_scheduler_says_here(monkeypatch, sampler, sc
 def test_no_worker_wall_interpolates_a_host():
     banned = re.compile(r"gethostname|_host\(\)|host_name\(\)|\{host\}")
     for name in ("actor/store_residency.py", "actor/store_slab_admit.py", "actor/store_load.py",
-                 "actor/comfy_bridge.py", "actor/sampling_validation.py"):
+                 "actor/comfy_bridge.py", "actor/model_paths.py", "actor/rescue_offer.py",
+                 "actor/sampling_validation.py"):
         for node in ast.walk(ast.parse((SRC / name).read_text())):
             if isinstance(node, ast.JoinedStr):
                 assert not banned.search(ast.unparse(node)), (name, ast.unparse(node))
@@ -364,6 +364,25 @@ def test_a_file_missing_on_the_sibling_names_it_on_the_wrapper_too(monkeypatch):
         "On the sibling, model 'x.safetensors' (kind 'diffusion_models') was not found here.")
 
 
+@pytest.mark.parametrize("error", [FileNotFoundError(2, "No such file or directory", "/models/x"), OSError(28, "No space left"),
+                                   KeyError("steps"), ValueError("two", "parts")], ids=lambda error: type(error).__name__)
+@pytest.mark.parametrize("known", ["marked by the Worker", "known to the driver"])
+def test_an_error_of_other_arguments_names_the_box_on_the_wrapper_and_stays_itself(monkeypatch, error, known):
+    """A missing file or a full disk is on one of two machines, and the user has to know which."""
+    error = type(error)(*error.args, *([error.filename] if getattr(error, "filename", None) else []))
+    before = (error.args, str(error))
+    if known == "marked by the Worker":
+        failure.mark_rank(_worker(1, 2), error)
+    wrapper = _remote(error, "setup")
+    worker_box.name(wrapper, _pair(monkeypatch), None if known == "marked by the Worker" else 1)
+    assert str(wrapper).startswith("On the sibling, actor call dgxm_worker.setup failed.")
+    assert type(wrapper.exception) is type(error) and (wrapper.exception.args, str(wrapper.exception)) == before
+    # A Fleet actor or a fleet of one rank marks nothing, and with no mark nobody guesses.
+    bare = _remote(type(error)(*error.args), "setup")
+    worker_box.name(bare, _pair(monkeypatch))
+    assert str(bare).startswith("Actor call dgxm_worker.setup failed.")
+
+
 def test_a_crash_keeps_its_acronym_and_a_driver_error_is_left_alone(monkeypatch):
     crash = RuntimeError("CUDA error: an illegal memory access was encountered")
     failure.mark_rank(_worker(0, 2), crash)
@@ -373,6 +392,16 @@ def test_a_crash_keeps_its_acronym_and_a_driver_error_is_left_alone(monkeypatch)
     driver = RuntimeError("Actor mesh is not set up")
     worker_box.name(driver, _pair(monkeypatch, world=1))
     assert str(driver) == "Actor mesh is not set up"
+
+
+@pytest.mark.parametrize(("text", "shown"), [
+    ("ComfyUI not found at '/comfy' on this host.", "ComfyUI not found at '/comfy' on this host."),
+    ("ComfyUI's loader changed", "ComfyUI's loader changed"), ("Wan-Animate-2 needs one", "Wan-Animate-2 needs one"),
+    ("Monarch version does not match", "Monarch version does not match"), ("LoRA key", "LoRA key"),
+    ("Scheduler 'x' is unknown", "scheduler 'x' is unknown"), ("The load", "the load")])
+def test_a_name_keeps_its_spelling_behind_the_box(text, shown):
+    """A name is spelled as its makers do; only an ordinary word gives up the capital of its sentence."""
+    assert worker_box.lead(text, "On the sibling, ") == "On the sibling, " + shown
 
 
 def test_naming_twice_names_once(monkeypatch):

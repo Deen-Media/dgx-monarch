@@ -51,7 +51,7 @@ class ProgressReceiver:
 
     Each result leader (one per data-parallel group, actor/sampling.py
     is_result_leader) sends {"step": int, "total": int} per denoise step, then
-    {"done": True}. A leader given a one-element custom sigma schedule returns
+    {"done": True}. A leader given the one custom sigma 0.0 returns
     before sampling and sends neither. One leader's done says nothing about
     the other groups, which run on without a barrier, so the pump drains until
     the owner closes the receiver and every message keeps the stall guard's
@@ -263,8 +263,8 @@ class ProgressReceiver:
 
     def __exit__(self, exc_type, exc, tb):
         # Only the owner's close ends a pump that counts no leaders, and a
-        # leader that dies, hangs, fails or returns before sampling (a zero-step
-        # custom schedule) never sends its done. The driver holds the port too,
+        # leader that dies, hangs, fails or returns before sampling (the one
+        # custom sigma 0.0) never sends its done. The driver holds the port too,
         # so send the close here. Without it a closed receiver's thread stays
         # until its 3600 s receive times out. Never block teardown.
         self.close(primary=exc)

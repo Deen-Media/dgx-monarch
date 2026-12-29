@@ -42,7 +42,7 @@ def _probe(address: str) -> dict[str, str]:
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         exec(compile(listener_generation.probe_source(address),  # noqa: S102
-                     "<listener-generation-probe>", "exec"), {})
+                     "<listener-generation-probe>", "exec", dont_inherit=True), {})
     return listener_generation.parse(buffer.getvalue().strip())
 
 

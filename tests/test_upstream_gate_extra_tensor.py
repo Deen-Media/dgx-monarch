@@ -383,8 +383,8 @@ def test_a_family_file_beside_two_top_level_backbones_follows_comfys_prefix_rule
     """SenseNova's two top-level keys beside a family file stored under a prefix, plus
     the extra tensor that moves the detector's reading. A ComfyUI that strips the
     prefix, as master does, builds the refused model, and the gate refuses it; one
-    that keeps the file whole, as the newest release does, builds no refused model
-    (the release builds SenseNova from the two keys)."""
+    that keeps the file whole, as every release through 0.45.5 does, builds no refused
+    model (it builds SenseNova from the two keys)."""
     first, second = upstream_gate._SENSENOVA_KEYS
     backbones = {first: [1024, 3, 16, 16], second: [4096, 8]}  # the widths ComfyUI's detection reads
     refused = []

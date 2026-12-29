@@ -19,7 +19,7 @@ from typing import Any
 import torch
 
 from ..log import get_logger
-from .load_renames import load_time_renames, with_renamed
+from .load_renames import detected_namespace, load_time_renames, renamed_file_key, with_renamed
 from .unbake_file import (
     _ST_TO_TORCH as _ST_TO_TORCH,
 )
@@ -150,7 +150,9 @@ def capture_unbake_record(model: Any, keys, base_path: str) -> UnbakeRecord:
                     "checkpoint changed after its header was validated"
                 )
 
-            renames = load_time_renames(model, header)  # a key ComfyUI renames at load: the file's name
+            # A key ComfyUI renames at load, or reads under a prefix the candidates lack: the file's name.
+            renames = load_time_renames(model, header)
+            namespace = detected_namespace(list(header)) if renames else None
             layer_map = QuantLayerMap(metadata)  # the embedded quantization map: one parse per capture
 
             def _map_plain(key: str, tensor: torch.Tensor) -> bool:
@@ -181,7 +183,11 @@ def capture_unbake_record(model: Any, keys, base_path: str) -> UnbakeRecord:
                 module_key, _, param_name = key.rpartition(".")
                 module = live_tensor(model, module_key) if module_key else model
                 bindings = []
-                for candidate, model_prefix in _candidate_file_bindings(key):
+                # A key in the map was loaded from that tensor and no other. Its layer's
+                # quantization marks lie under the prefix ComfyUI stripped from the file.
+                renamed = renamed_file_key(renames, key)
+                for candidate, model_prefix in (
+                        _candidate_file_bindings(key) if renamed is None else [(renamed, namespace)]):
                     if not candidate.endswith(".weight") or candidate not in header:
                         continue
                     file_layer = candidate[:-len(".weight")]
@@ -602,11 +608,12 @@ def restore_pristine(model: Any, record: UnbakeRecord, after_key=None) -> dict:
             try:
                 kind, key, meta, payload = q.get(timeout=0.5)
             except queue.Empty:
-                if not reader.is_alive():
-                    raise UnbakeError(
-                        "checkpoint reader exited without a terminal result"
-                    ) from None
-                continue
+                if reader.is_alive():
+                    continue
+                try:  # it may have delivered its last items between the wait and that look
+                    kind, key, meta, payload = q.get_nowait()
+                except queue.Empty:
+                    raise UnbakeError("checkpoint reader exited without a terminal result") from None
             if kind == "done":
                 break
             if kind == "error":

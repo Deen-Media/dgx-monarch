@@ -11,6 +11,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 import torch
 
+from dgx_monarch import loader_options
 from dgx_monarch.actor.store_detect import (
     BF16_CORE_FP32_AUXILIARY_PROFILE,
     _combine_checkpoint_and_live_kinds,
@@ -134,8 +135,19 @@ def _stock_wan_comfy_modules(monkeypatch):
 
 @pytest.mark.parametrize("options,expected", _TABLE,
                          ids=[str(o) for o, _ in _TABLE])
-def test_to_comfy_model_options_maps_every_weight_dtype(options, expected):
+def test_to_comfy_model_options_maps_each_weight_dtype(options, expected):
     assert _to_comfy_model_options(options) == expected
+
+
+def test_no_supported_weight_dtype_is_missing_from_the_table_or_falls_through(monkeypatch):
+    """A value the loader accepts and the mapping has no branch for is refused: {} would load the
+    file at ComfyUI's own choice of dtype without a word."""
+    assert {options["weight_dtype"] for options, _ in _TABLE if options} == set(
+        loader_options.SUPPORTED_WEIGHT_DTYPES)
+    monkeypatch.setattr(loader_options, "SUPPORTED_WEIGHT_DTYPES",
+                        (*loader_options.SUPPORTED_WEIGHT_DTYPES, "fp8_new"))
+    with pytest.raises(ValueError, match="fp8_new"):
+        _to_comfy_model_options({"weight_dtype": "fp8_new"})
 
 
 def test_qwen_cache_is_not_passed_as_a_comfy_load_option():
@@ -606,9 +618,69 @@ def test_unclassifiable_safetensors_header_is_unknown_not_bf16(tmp_path):
 
 def test_non_safetensors_and_explicit_fp8_keep_compatibility(tmp_path):
     assert _detect_checkpoint_kind(str(tmp_path / "legacy.ckpt"), "bf16") is None
-    # An explicit loader cast is authoritative and does not require the file
-    # to exist for header classification.
+    # A header that says nothing leaves the loader's cast as the one answer.
     assert _detect_checkpoint_kind(str(tmp_path / "missing.safetensors"), "fp8") == "fp8"
+    assert _detect_checkpoint_kind(str(tmp_path / "legacy.ckpt"), "fp8") == "fp8"
+
+
+# ComfyUI's formats for a quantized layer, with the dtype the file stores and the kind the pack names.
+_LAYER_FORMATS = {
+    "float8_e4m3fn": (torch.float8_e4m3fn, "fp8"), "float8_e5m2": (torch.float8_e5m2, "fp8"),
+    "mxfp8": (torch.float8_e4m3fn, "mxfp8"), "nvfp4": (torch.uint8, "nvfp4"),
+    "int8_tensorwise": (torch.int8, "int8"), "convrot_w4a4": (torch.int8, "w4a4"),
+    "asym_w4a8_int8": (torch.int8, "w4a8"), "w3a8_int8": (torch.int8, "w4a8"),
+    "w5a8_int8": (torch.int8, "w4a8"), "w6a8_int8": (torch.int8, "w4a8"),
+}
+
+
+def _resident_kind(path, layers, weight_dtype):
+    """The kind a fresh load gives its resident (``store_load.fresh_load``)."""
+    model = torch.nn.ModuleList(layers)
+    patcher = SimpleNamespace(model=SimpleNamespace(
+        diffusion_model=model, model_config=SimpleNamespace(quant_config=None, custom_operations=None)))
+    option_kind = _quant_kind_from_options({"weight_dtype": weight_dtype})
+    live = _detect_live_precision(patcher, option_kind)
+    return _combine_checkpoint_and_live_kinds(
+        _detect_checkpoint_kind(str(path), option_kind), live.quant_kind,
+        live_profile=live.live_dtype_profile), live.quantized_shards
+
+
+@pytest.mark.parametrize("weight_dtype", loader_options.SUPPORTED_WEIGHT_DTYPES)
+@pytest.mark.parametrize("fmt", sorted(_LAYER_FORMATS))
+def test_a_quantized_files_kind_does_not_depend_on_the_loaders_dtype(tmp_path, fmt, weight_dtype):
+    """ComfyUI keeps the layers of a quantized file quantized under every weight_dtype,
+    so the resident's kind, and the rules that read it, follow the file."""
+    from safetensors.torch import save_file
+
+    from dgx_monarch import lora_quant_guard
+
+    stored, kind = _LAYER_FORMATS[fmt]
+    state = {"blocks.0.weight": torch.zeros(2, 2, dtype=stored), "blocks.0.weight_scale": torch.ones(2, 1),
+             "blocks.1.weight": torch.zeros(2, 2, dtype=torch.bfloat16)}
+    if kind == "w4a8":
+        state["blocks.0.weight_s_rel"] = torch.ones(2, 1)
+    path = tmp_path / f"{fmt}.safetensors"
+    save_file(state, str(path))
+    quantized = torch.nn.Linear(2, 2, bias=False, dtype=torch.bfloat16)
+    quantized.quant_format = fmt
+    plain = torch.nn.Linear(2, 2, bias=False, dtype=torch.bfloat16)
+    assert _resident_kind(path, (plain, quantized), weight_dtype) == (kind, True)
+    # The refusal of a LoRA on a quantized MOSS-Image file reads this kind (TROUBLESHOOTING #129).
+    assert lora_quant_guard.lora_refused("moss_image", kind, [{"name": "x"}]) is (
+        kind in lora_quant_guard.LORA_REFUSED_QUANTS["moss_image"])
+
+
+@pytest.mark.parametrize("weight_dtype", loader_options.SUPPORTED_WEIGHT_DTYPES)
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_the_loaders_fp8_cast_names_a_file_with_plain_layers(tmp_path, dtype, weight_dtype):
+    from safetensors.torch import save_file
+
+    path = tmp_path / "plain.safetensors"
+    save_file({"blocks.0.weight": torch.zeros(2, 2, dtype=dtype)}, str(path))
+    layer = torch.nn.Linear(2, 2, bias=False, dtype=dtype)
+    own = "bf16" if dtype is torch.bfloat16 else "fp16"
+    assert _resident_kind(path, (layer,), weight_dtype) == (
+        "fp8" if weight_dtype.startswith("fp8") else own, False)
 
 
 def test_ordinary_store_keeps_generic_header_classification(monkeypatch, tmp_path):
@@ -837,7 +909,7 @@ def test_partial_pin_close_failure_preserves_primary_and_retains_cleanup(
     identity = SafetensorsFileIdentity.from_stat(os.stat(checkpoint))
     proof = FsdpLaunchQuantProof("bf16", identity)
     pin_dir = tmp_path / "pin"
-    alias = pin_dir / "checkpoint.safetensors"
+    alias = pin_dir / checkpoint.name
     primary = PinAbort("pin construction cancelled")
     opened = []
     healthy_open = open
@@ -965,7 +1037,7 @@ def test_partial_pin_unlink_failure_retains_fd_until_explicit_cleanup(
     identity = SafetensorsFileIdentity.from_stat(os.stat(checkpoint))
     proof = FsdpLaunchQuantProof("bf16", identity)
     pin_dir = tmp_path / "pin"
-    alias = pin_dir / "checkpoint.safetensors"
+    alias = pin_dir / checkpoint.name
     primary = PinAbort("pin construction cancelled")
     healthy_stat = fsdp_checkpoint_pin.os.stat
     healthy_unlink = fsdp_checkpoint_pin.os.unlink

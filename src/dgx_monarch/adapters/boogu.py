@@ -28,6 +28,7 @@ from .base import (
     UnsupportedModelError,
     shard_seq,
     sp_gather,
+    step_refusal,
 )
 from .boogu_ulysses import double_block_options, instruct_projections, stream_options
 from .chroma_text import full_row_text_projections
@@ -55,10 +56,6 @@ _SCALE_ROLES = scale_rows.by_pattern([
      r"\.(\w+_)?norm\d\.linear", None),
 ])
 
-# USP expands 7 K/V heads to 28 before Ulysses partitions the head axis.
-_Q_HEADS = 28
-_KV_HEADS = 7
-
 
 def _split_joint_rope(rotary_emb: torch.Tensor, l_instruct: int):
     """Split ``[caption, reference, image]`` RoPE at the caption boundary."""
@@ -73,13 +70,14 @@ def _assert_uniform_seq_lengths(seq_lengths) -> None:
     """
     lengths = [int(s) for s in seq_lengths]
     if lengths and min(lengths) != max(lengths):
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(step_refusal(
+            RefusalClass.PHYSICS,
             f"boogu USP: this batch has non-uniform per-entry sequence lengths {lengths} "
             "(ragged ref-image or prompt sizes). The maskless sharded loops cannot key-pad "
             "the shorter rows, and one `num_tokens` cannot carry differing caption lengths. "
-            "Render such batches on topology 'single' (for a batch of one, single needs mode=local "
-            "with gpus_per_host=1), or split them into uniform-size batches (docs/MODELS.md)."
-        )
+            "Use topology 'single' for such batches (for a batch of one, single needs mode=local "
+            "with gpus_per_host=1), or split them into uniform-size batches (docs/MODELS.md).",
+        ))
 
 
 def _keep_mask_caption_lengths(attention_mask, width: int) -> list[int]:
@@ -295,13 +293,14 @@ class BooguAdapter(Adapter):
             L_instruct = text_hidden_states.shape[1]
             # num_tokens and the caption boundary must select the same RoPE split.
             if int(num_tokens) != L_instruct:
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     f"boogu USP: num_tokens ({int(num_tokens)}) != caption length ({L_instruct}). "
                     "Boogu places image tokens right after `num_tokens` caption positions in the "
                     "joint rope; a padded or masked caption where these differ mis-slices the image "
                     "rope under sharding. Run this workflow on a cfg2 or single topology "
-                    "(mode=local with gpus_per_host=1; docs/MODELS.md)."
-                )
+                    "(mode=local with gpus_per_host=1; docs/MODELS.md).",
+                ))
             # Maskless sharded loops require a uniform batch length.
             _assert_uniform_seq_lengths(seq_lengths)
 

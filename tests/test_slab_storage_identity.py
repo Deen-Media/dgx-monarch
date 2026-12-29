@@ -167,13 +167,16 @@ def test_payload_cannot_be_released_while_another_scale_keeps_it(layouts, settle
 
 
 def test_view_must_still_have_a_readable_backing_when_the_stack_changes(layouts):
+    """The same view over the same storage, which can no longer be read; readable again, it is trusted again."""
     slab = _Slab(9)
-    scale = _View(_Storage(4096, 1), 1)
-    dm = SimpleNamespace(layer=_layer(_View(_Storage(128, 16), 16), scale))
+    storage = _Storage(128, 16)
+    dm = SimpleNamespace(layer=_layer(_View(storage, 16), _View(_Storage(4096, 1), 1)))
     slab.reabsorb_key(dm, _NAME)
     assert _misfits(slab, dm) == []
-    dm.layer.weight._qdata = _View(_Storage(128, 16, readable=False), 16)
+    object.__setattr__(storage, "readable", False)  # the stand-in is frozen; its identity must not change
     assert _misfits(slab, dm) == [_KEY]
+    object.__setattr__(storage, "readable", True)
+    assert _misfits(slab, dm) == []
 
 
 def test_exact_region_needs_no_outside_replacement_even_with_a_shared_peer(layouts):

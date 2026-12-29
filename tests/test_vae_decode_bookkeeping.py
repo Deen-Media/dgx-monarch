@@ -88,7 +88,8 @@ def test_only_the_installed_definition_gets_the_stock_exception(comfy, owner, na
     assert not code._bookkeeping(other, owner, field, value)
 
 
-@pytest.mark.parametrize("change", ["source", "origin", "constants", "names", "handlers", "defaults", "field"])
+@pytest.mark.parametrize("change", ["nothing", "source", "origin", "constants", "names", "handlers", "defaults",
+                                    "field"])
 def test_the_module_binding_alone_cannot_justify_an_omission(comfy, monkeypatch, tmp_path, change):
     owner = "comfy.model_management"
     name = "reset_cast_buffers"
@@ -122,4 +123,4 @@ def test_the_module_binding_alone_cannot_justify_an_omission(comfy, monkeypatch,
     monkeypatch.setitem(sys.modules, "comfy", package)
     monkeypatch.setitem(sys.modules, owner, module)
     value = [] if change == "field" else namespace[field]
-    assert not code._bookkeeping(installed, owner, field, value)
+    assert code._bookkeeping(installed, owner, field, value) is (change == "nothing")

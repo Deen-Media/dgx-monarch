@@ -1,10 +1,12 @@
 """Master-shaped stock widgets on an older ComfyUI (dgx_monarch/stock_widget_drift.py).
 
-The templates follow ComfyUI master, whose Create Video gained
-chroma_subsampling between color_space and codec in ComfyUI 0.44.0. ComfyUI
-0.43 and older lack it. Each reader that maps widgets_values by a running
-ComfyUI's own order must read the later values in their own slots there, and
-leave a graph saved on the older ComfyUI as it was:
+The templates follow ComfyUI master. A widget that ComfyUI puts between two others
+shifts every value after it on a release without it. Each reader that maps
+widgets_values by a running ComfyUI's own order must read the later values in their
+own slots there, and leave a graph saved on the older ComfyUI as it was. No row of
+the table has such a widget at the moment, so the example is Create Video's
+chroma_subsampling, which ComfyUI 0.44.0 put between color_space and codec: every
+supported ComfyUI has it, and ``middle_row`` puts its row back for these tests.
 
 * the sweep converter (benchmark/sweep/convert.py),
 * Studio's widget layout (studio/widget_values.py), checked against the
@@ -13,10 +15,7 @@ leave a graph saved on the older ComfyUI as it was:
   driver schema of 2026-11-15 (ComfyUI 0.45.0), which declares it,
 * the frontend heal (web/js/dgx_monarch_widgets.js), driven under node.
 
-The real-ComfyUI half is the comfy canary (tests/canary/template_widget_canary.py,
-video_export_canary.py). CI runs it against master and the newest release,
-which both declare the widget, so the older side rests on these tests and on
-a canary run against a 0.43 checkout.
+The real-ComfyUI half is the comfy canary (tests/canary/template_widget_canary.py).
 """
 from __future__ import annotations
 
@@ -62,6 +61,11 @@ OLDER = ["fps", "bit_depth", "color_space", "codec"]
 MASTER = ["fps", "bit_depth", "color_space", "chroma_subsampling", "codec"]
 
 
+@pytest.fixture
+def middle_row(monkeypatch):
+    monkeypatch.setitem(stock_widget_drift.NEWER, "CreateVideo", (("chroma_subsampling", "color_space", "auto"),))
+
+
 def _master_info() -> dict:
     """The recorded schema with master's widget added where master declares it."""
     info = copy.deepcopy(OLDER_INFO)
@@ -81,7 +85,7 @@ def _names(order: list[str]):
     return lambda node_class: order if node_class == "CreateVideo" else repo_widget_names()(node_class)
 
 
-def test_the_table_puts_a_missing_widget_back_after_its_anchor():
+def test_the_table_puts_a_missing_widget_back_after_its_anchor(middle_row):
     assert object_info_widget_names(OLDER_INFO["input"]) == OLDER
     assert object_info_widget_names(_master_info()["input"]) == MASTER
     # The recorded driver schema (ComfyUI 0.45.0) declares the widget where master does.
@@ -95,7 +99,7 @@ def test_the_table_puts_a_missing_widget_back_after_its_anchor():
     assert stock_widget_drift.with_newer("SaveVideo", OLDER) == OLDER
 
 
-def test_every_shipped_create_video_holds_the_default_in_the_newer_slot():
+def test_every_shipped_create_video_holds_the_default_in_each_slot():
     generated = repo_widget_names()("CreateVideo")
     assert generated == MASTER
     seen = 0
@@ -107,11 +111,11 @@ def test_every_shipped_create_video_holds_the_default_in_the_newer_slot():
             seen += 1
             values = dict(zip(generated, node["widgets_values"], strict=True))
             assert values["chroma_subsampling"] == "auto", path.name
-            assert node["dgxm_widgets"] == values, path.name
+            assert "dgxm_widgets" not in node, "every supported ComfyUI has these widgets in this order"
     assert seen >= 8
 
 
-def test_the_sweep_converter_reads_codec_in_its_own_slot_on_both_lines():
+def test_the_sweep_converter_reads_codec_in_its_own_slot_on_both_lines(middle_row):
     ui = json.loads(TEMPLATE.read_text())
     on_older = _create_video_inputs(convert(ui, _names(OLDER)))
     on_master = _create_video_inputs(convert(ui, _names(MASTER)))
@@ -132,7 +136,7 @@ def _create_video_inputs(graph: dict) -> dict:
     return {name: value for name, value in node["inputs"].items() if name not in ("images", "audio")}
 
 
-def test_studio_lays_out_master_shaped_values_against_the_recorded_older_schema():
+def test_studio_lays_out_master_shaped_values_against_the_recorded_older_schema(middle_row):
     node = _create_video(json.loads(TEMPLATE.read_text()))
     assert layout_values(node, OLDER_INFO) == {"fps": 24.0, "bit_depth": 8, "color_space": "sRGB",
                                                  "codec": "none"}
@@ -263,24 +267,26 @@ def test_a_qwen_image21_graph_saved_without_targets_keeps_its_values_everywhere(
     assert held == {"widgets": {**saved, "targets": 1}, "resaved": {**saved, "targets": 1}, "toasts": 0}
 
 
-def test_the_frontend_heal_lists_the_table_and_restores_create_video_by_name(tmp_path):
+def test_the_frontend_heal_lists_the_table_and_restores_a_shifted_node_by_name(tmp_path):
     source = (REPO / "web/js/dgx_monarch_widgets.js").read_text()
     listed = re.search(r"const NAMED_STOCK = \[([^\]]*)\];", source)
     assert listed, "NAMED_STOCK literal not found in dgx_monarch_widgets.js"
     assert sorted(json.loads(f"[{listed.group(1)}]")) == sorted(stock_widget_drift.NEWER)
     saved = _create_video(json.loads(TEMPLATE.read_text()))
+    saved["dgxm_widgets"] = dict(zip(MASTER, saved["widgets_values"], strict=True))
     (tmp_path / "saved.json").write_text(json.dumps(saved))
     (tmp_path / "older.json").write_text(json.dumps({"name": "CreateVideo", "category": "video", **OLDER_INFO}))
     (tmp_path / "master.json").write_text(json.dumps({"name": "CreateVideo", "category": "video", **_master_info()}))
-    assert _run_extension(tmp_path, _DRIVER) == "heal green"
+    source = source.replace(listed.group(0), 'const NAMED_STOCK = ["CreateVideo"];')
+    assert _run_extension(tmp_path, _DRIVER, source) == "heal green"
 
 
-def _run_extension(tmp_path: Path, driver: str) -> str:
+def _run_extension(tmp_path: Path, driver: str, source: str | None = None) -> str:
     """Run ``driver`` under node beside the shipped extension, its app import replaced by a mock."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is required for the frontend heal check")
-    source = (REPO / "web/js/dgx_monarch_widgets.js").read_text()
+    source = source or (REPO / "web/js/dgx_monarch_widgets.js").read_text()
     (tmp_path / "package.json").write_text('{"type":"module"}')
     (tmp_path / "widgets.js").write_text(source.replace('"../../scripts/app.js"', '"./mocks.js"'))
     (tmp_path / "mocks.js").write_text(

@@ -102,7 +102,7 @@ async def cancel_job(owner: Jobs, job_id: str, request: dict[str, Any]) -> dict[
     existing = owner.store.request("job_cancellations", key, binding)
     if existing is not None:
         return owner.store.get("jobs", job_id)
-    await owner.reconcile()
+    await owner.reconcile(telemetry=False)
     scoped_cancel = getattr(owner.client, "cancel_prompt", None)
     missing = getattr(owner, "scoped_cancel_missing_since", None)
     if missing is not None and _clock() - missing < SCOPED_ROUTE_RECHECK_S:

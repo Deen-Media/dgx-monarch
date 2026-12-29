@@ -26,7 +26,6 @@ def _assert_abandoned(board):
     assert board.closed and board.reserved_bytes == 0 and not board.stats.remote
 
 
-# Proposed validation callback. No new symbol needed for collection.
 def test_close_during_validation_cannot_commit_or_fall_back(turns):
     board = _candidate(turns)
     seen = []
@@ -96,7 +95,6 @@ def test_close_from_interrupt_check_is_seen_before_commit(turns):
     _assert_abandoned(board)
 
 
-# Existing interface. No tensor validation, Worker, transport or loader.
 @pytest.mark.parametrize("stop", ["send", "accept", "unwrap", "retire"])
 def test_callbacks_stop_at_close_or_retirement(turns, stop):
     board = _board(turns, 3)
@@ -163,7 +161,7 @@ def test_only_verified_plain_declines_preserve_a_delivered_sibling(turns, kind):
     assert board.claim(7) == 2
     board.deliver(2, 7, "earlier")
     address = {"rank": 7, "world": 8, "context": "a" * 32}
-    reply = dict(schema=3, **address, unit=1, host="peer", ok=False, reason="no room")
+    reply = dict(schema=4, **address, unit=1, host="peer", ok=False, reason="no room")
     if kind == "matching":
         reply["census"] = "expected"
     elif kind == "wrong census":

@@ -18,6 +18,7 @@ from typing import Any
 
 # Absolute on purpose: tests/test_consent_store.py loads this file by path,
 # without the actor package, to pin consent_store.file_identity to it.
+from dgx_monarch import file_lock
 from dgx_monarch.log import get_logger
 from dgx_monarch.safetensors_header import MAX_HEADER_BYTES
 from dgx_monarch.transfer_utils import failure_summary, safe_call
@@ -27,6 +28,8 @@ log = get_logger(__name__)
 # The side index lives in its own file so the memo keeps one key shape for the
 # prune, the eviction and every reader.
 _DIGEST_INDEX_SUFFIX = ".digests.json"
+# The memo only saves a later load some work, so a load gives its lock little time.
+_MEMO_LOCK_DEADLINE_S = 5.0
 
 
 def _digest_index_path(memo_path: str) -> str:
@@ -389,7 +392,11 @@ def memoize_family(
 
                     lock_fd = os.open(
                         f"{memo_path}.lock", os.O_CREAT | os.O_RDWR, 0o644)
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                    if not file_lock.flock_within(
+                            lock_fd, fcntl.LOCK_EX, _MEMO_LOCK_DEADLINE_S, path=f"{memo_path}.lock"):
+                        safe_call(logger.warning, "family memo not written, and the load goes on: %s",
+                                  file_lock.missed(f"{memo_path}.lock", _MEMO_LOCK_DEADLINE_S))
+                        return
                 except (ImportError, OSError):
                     pass  # cross-process serialization is best-effort
                 memo = _read_memo(memo_path, logger)

@@ -326,6 +326,11 @@ def test_resolution_order_memo_then_toggle_then_environment(tmp_path, monkeypatc
     grant = consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT)
     assert grant is not None and grant.consent_source == "auto_rescue"
 
+    key = _granted(tmp_path, os.path.basename(path))
+    grant = consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT)
+    assert grant is not None and (grant.consent_source, grant.key) == ("panel", key)
+    consent_store.revoke(key)
+
     consent_store.set_auto_rescue(False)
     monkeypatch.delenv("DGXM_ALLOW_SLAB_RESCUE")
     assert consent_pending.resolve(kind="rescue-slab", path=path, context=CONTEXT) is None
@@ -1111,14 +1116,15 @@ def _unreadable_memo(patched):
     patched.setattr("builtins.open", unreadable)
 
 
-def _granted(tmp_path, name, waiver_class="C"):
-    path = _checkpoint(tmp_path, name)
-    descriptor = _descriptor(path)
-    key = consent_store.memo_key(descriptor.kind, path, dict(descriptor.memo_context))
+def _granted(tmp_path, name, kind="rescue-slab", weight_dtype="default"):
+    # Writing the file again would give it a new identity, which drops its earlier grants.
+    path = str(tmp_path / name) if (tmp_path / name).exists() else _checkpoint(tmp_path, name)
+    context = {**CONTEXT, "weight_dtype": weight_dtype}
+    key, spec = consent_store.memo_key(kind, path, context), consent_pending.KIND_SPECS[kind]
     consent_store.grant(consent_store.ConsentRecord(
-        id=f"{len(consent_store.read()['consents']):032x}", kind="rescue-slab",
-        target_guard="stock_load_preflight", waiver_class=waiver_class, artifact=name, path=path,
-        file_identity=consent_store.file_identity(path), memo_context=dict(CONTEXT),
+        id=f"{len(consent_store.read()['consents']):032x}", kind=kind,
+        target_guard=spec.default_guard, waiver_class=spec.refusal_class, artifact=name, path=path,
+        file_identity=consent_store.file_identity(path), memo_context=context,
         granted_at="2026-12-01 00:00:00", granted_epoch=1.0e9 + 1.0e8, consent_source="panel",
         reason="needs slab", ledger_key="waiver:rescue-slab:" + COMBO, combo_key=COMBO,
         artifacts=ARTIFACTS, artifacts_legacy=LEGACY_ARTIFACTS, artifacts_legacy_complete=True,
@@ -1131,11 +1137,13 @@ def test_a_gate_fail_revokes_every_class_c_consent_for_the_checkpoint_and_audits
     recorded: list = []
     monkeypatch.setattr(consent_routes, "record_waiver", _fake_recorder(recorded))
     first = _granted(tmp_path, "failed.safetensors")
+    _granted(tmp_path, "failed.safetensors", weight_dtype="fp8_e4m3fn")
+    waiver = _granted(tmp_path, "failed.safetensors", kind="waive-known-wrong:ring-pad")
     other = _granted(tmp_path, "other.safetensors")
 
-    assert consent_routes.revoke_for_gate_fail("failed.safetensors") == 1
-    assert list(consent_store.read()["consents"]) == [other]
-    assert [(row["action"], row["revoked_by"]) for row in recorded] == [("revoke", "gate_fail")]
+    assert consent_routes.revoke_for_gate_fail("failed.safetensors") == 2
+    assert set(consent_store.read()["consents"]) == {waiver, other}
+    assert [(row["action"], row["revoked_by"]) for row in recorded] == [("revoke", "gate_fail")] * 2
     assert consent_routes.revoke_memo_key(first) is False
 
 
@@ -2102,10 +2110,15 @@ def test_chunked_consent_body_reads_through_eof_and_enforces_cap_and_nesting(
         st_over, _ = await invoke([over[:100], over[100:]], content_length=None)
         assert st_over == 413
 
-        # Deeply nested JSON inside cap returns 400 cleanly instead of RecursionError.
-        deep = (b"[" * 1500) + (b"]" * 1500)
-        st_deep, _ = await invoke([deep], content_length=len(deep))
-        assert st_deep == 400
+        # Nesting too deep for the parser returns 400. How deep that is depends on the
+        # Python version (3.12 reads all the cap allows), so the parser is made to give up.
+        def too_deep(_raw):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consent_routes.json, "loads", too_deep)
+            st_deep, body_deep = await invoke([b"[]"], content_length=2)
+        assert st_deep == 400 and body_deep["detail"] == "consent request body is not JSON"
 
     asyncio.run(exercise())
 

@@ -35,10 +35,10 @@ def test_a_write_that_dies_part_way_leaves_the_settled_record(tmp_path, monkeypa
     def dies(_descriptor):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(run.os, "fsync", dies)
-    with pytest.raises(KeyboardInterrupt):
-        run.write_record(tmp_path, "abc", {"verdict": "FINDING", "findings": ["x" * 50]})
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(run.os, "fsync", dies)
+        with pytest.raises(KeyboardInterrupt):
+            run.write_record(tmp_path, "abc", {"verdict": "FINDING", "findings": ["x" * 50]})
     assert path.read_text() == good
     # The half-written sibling is no record: no reader's glob takes it.
     assert sorted(p.name for p in (tmp_path / "cells").glob("*.json")) == ["abc.json"]

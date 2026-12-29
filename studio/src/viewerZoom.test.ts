@@ -124,7 +124,7 @@ const wheelCode = await componentFunctions('./components/Viewer.svelte', ['wheel
  * The viewer's own wheel handler, run against the layout above: Fit shows the image at the
  * smaller of its two ratios, centered, and the viewport keeps its scroll within the content.
  */
-function viewer(start: { mode: string; zoom: number }) {
+function viewer(start: { mode: string; zoom: number }, comparison: 'wipe' | null = null) {
   const image = new FakeImage();
   let left = 0,
     top = 0,
@@ -152,6 +152,9 @@ function viewer(start: { mode: string; zoom: number }) {
     'state',
     'viewport',
     'HTMLImageElement',
+    'shown',
+    'comparison',
+    'image',
     'flushSync',
     'anchorAt',
     'scrollToAnchor',
@@ -163,6 +166,9 @@ function viewer(start: { mode: string; zoom: number }) {
     start,
     viewport,
     FakeImage,
+    { compareUrl: comparison && 'blob:second' },
+    comparison,
+    image,
     (change: () => void) => change(),
     anchorAt,
     scrollToAnchor,
@@ -207,6 +213,17 @@ test('the handler zooms over an image from Fit at its shown scale and scrolls to
     near(after.x, anchor.x, `x after ${deltaY}`);
     near(after.y, anchor.y, `y after ${deltaY}`);
   }
+});
+
+test('the wheel over the second picture of a wipe zooms from the scale of the first, whose box it fills', () => {
+  const view = viewer({ mode: 'fit', zoom: 1 }, 'wipe');
+  const shown = shownScale({ width: 300, height: 200 }, view.image.natural);
+  const second = new FakeImage();
+  second.naturalWidth *= 2;
+  second.naturalHeight *= 2;
+  second.rect = view.image.rect;
+  assert.ok(view.spin(second, { x: 150, y: 100 }, -10));
+  assert.equal(view.state().zoom, wheelZoom(shown, 0, -10, 0));
 });
 
 test('the handler leaves the wheel alone off the image, over a video and sideways', () => {

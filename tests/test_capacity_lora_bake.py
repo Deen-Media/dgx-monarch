@@ -3,9 +3,8 @@
 ``KREA2_MAPPED_KEYS`` is the exact (key, dtype, shape) list
 ``krea2_turbo_lora_rank_64_bf16.safetensors`` maps onto
 ``krea2_raw_bf16.safetensors`` (271 of 271 targets, read off both real files'
-headers on the head box, 2026-09-28; see docs/VALIDATION.md "The LoRA bake's
-unpriced slab stray"). The real files are not in CI, so this module writes
-sparse synthetic files: a safetensors header the real parser accepts,
+headers on the head box, 2026-09-28). The real files are not in CI, so this
+module writes sparse synthetic files: a safetensors header the real parser accepts,
 truncated to the declared size, with no tensor bytes written or read.
 """
 import json
@@ -399,6 +398,15 @@ def test_a_lora_of_attention_configs_alone_adds_nothing(tmp_path):
     assert capacity_lora_bake.lora_bake_bytes(
         str(ckpt_path), tensors, stack, _resolver({"pins.safetensors": str(pins_only)})) == 0
     assert capacity_lora_bake.patched_base_keys(tensors, [str(pins_only)]) == set()
+    # A container priced whole does not say what it patches, alone or beside one that does.
+    plain, lokr = tmp_path / "plain.safetensors", tmp_path / "lokr.safetensors"
+    _write_safetensors(plain, {f"diffusion_model.blocks.0.self_attn.q.lora_{side}.weight": ("BF16", [4, 64])
+                               for side in ("down", "up")})
+    _write_safetensors(lokr, {f"diffusion_model.blocks.1.self_attn.q.lokr_{side}": ("BF16", [8, 8])
+                              for side in ("w1", "w2")})
+    assert capacity_lora_bake.patched_base_keys(tensors, [str(plain)]) == {"blocks.0.self_attn.q.weight"}
+    for unknown in ([lokr], [plain, lokr], [tmp_path / "absent.safetensors"]):
+        assert capacity_lora_bake.patched_base_keys(tensors, [str(path) for path in unknown]) is None
 
     mixed = tmp_path / "mixed.safetensors"
     _write_safetensors(mixed, {
@@ -743,7 +751,7 @@ def test_a_bare_weight_beside_an_adapter_key_of_its_stem_still_prices_whole(tmp_
 
 # A swap over a stock resident of the same checkpoint: under slab auto the store
 # adopts it, so the bake term gets one file of credit (docs/VALIDATION.md,
-# 2026-09-29 comfy-bump validation).
+# "Memory calibration").
 _KEY = repr(("krea2_raw_bf16.safetensors", (), (("krea2_turbo_lora_rank_64_bf16.safetensors", 0.8),), "bf16"))
 _HELD_STOCK = {"residency": "stock", "request_key": repr(("krea2_raw_bf16.safetensors", (), (), "bf16"))}
 _SWAP = {"would_load": "swap"}

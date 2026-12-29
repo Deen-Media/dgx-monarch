@@ -55,6 +55,19 @@ class _Handler(urllib.request.HTTPHandler):
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Handler)
 
 
+def api_path(route: str) -> str:
+    """The path that ComfyUI wants a route called by: it serves each one, this pack's too, under ``/api`` as well.
+
+    ComfyUI 0.50.0 logs a call without the prefix as deprecated, all but ``/`` and ``/ws``.
+    """
+    return "/api" + route
+
+
+def api_url(host: str, route: str) -> str:
+    """The address of ``route`` on the ComfyUI at ``host``, a HOST:PORT."""
+    return f"http://{host}{api_path(route)}"
+
+
 def urlopen(url: str | urllib.request.Request, *, timeout: float) -> Any:
     """``urllib.request.urlopen`` without the environment's proxy: same response, same errors."""
     return _DIRECT.open(url, timeout=timeout)

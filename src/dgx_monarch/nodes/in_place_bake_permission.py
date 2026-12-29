@@ -4,15 +4,16 @@ With ``lora_low_rss`` off a Worker bakes a LoRA stack ComfyUI's classic way.
 Where that bake's price does not fit and baking in place on the loaded model
 would, the store may bake in place (``actor/in_place_fallback.py``). That is
 another bake path, and a memory rule must not move a combination onto a path
-the identity gate has not passed. A graph that turns the switch off still runs
-a ceremony when it leaves slab_weights at auto (``nodes/auto_gate.py``: an
-omitted slab_weights is risky), but that ceremony renders without this
-permission, so where the classic bake does not fit its proof cannot finish and
-no lora-off PASS is written; "the pack did not force the switch off" proves
-nothing either way. Authorization then falls back to stock and forces
-slab_weights off, so ``render_submit`` stamps from the policy the graph asked
-for (after any FAIL quarantine), never from that fallback, which is the very
-case this permission exists for.
+the identity gate has not passed. A graph that turns the switch off runs no
+first-use ceremony: a Worker then loads no slab and swaps no stack lazily
+(``residency_mode.slab_expected``). The Identity Gate node still runs one, and
+that ceremony renders without this permission, so where the classic bake does
+not fit its proof cannot finish and no lora-off PASS is written; "the pack did
+not force the switch off" proves nothing either way. ``render_submit`` stamps
+from the policy the graph asked for (after any FAIL quarantine), never from the
+stock policy that authorization can fall back to: that one turns the switch and
+``slab_weights`` off for any graph, so it shows neither what the graph asked for
+nor the settings under which its PASS stands.
 
 ``stamp`` therefore sends a permission and never a prohibition. It sets the
 request's ``capacity_classic_bake.IN_PLACE_BAKE_PROVEN`` to ``True`` only
@@ -23,7 +24,8 @@ render, either slot's own key. The capability context it reads is this
 render's own with ``lora_low_rss`` on (or auto, or unset: the three ways a
 graph asks for the in-place bake), which is where a default render of the
 same combination records its PASS and is the context the in-place bake runs
-under. A FAIL under any of the three withholds it. Anything else leaves the
+under. A FAIL under any of the three withholds it, and so does a FAIL under
+this render's own settings, where a PASS grants nothing. Anything else leaves the
 field out: a combination never rendered with
 the switch on, a FAIL, a ledger that cannot be read, a render with no stack
 or with the switch already on, a gate ceremony in progress. An absent field is
@@ -80,7 +82,8 @@ def _decision(model: Any, handle: Any, resolved_topology: Any, resolved_attentio
         rest = {name: value for name, value in effective.items() if name != "lora_low_rss"}
         passed = False
         # The three ways a graph says "bake in place": the switch on, auto, or not set at all.
-        for worker_args in ({**rest, "lora_low_rss": True}, {**rest, "lora_low_rss": "auto"}, rest):
+        # The render's own settings come last: a FAIL there counts and a PASS does not.
+        for worker_args in ({**rest, "lora_low_rss": True}, {**rest, "lora_low_rss": "auto"}, rest, effective):
             context = gate_capability_context(
                 model, handle, effective_worker_args=worker_args,
                 resolved_topology=resolved_topology, resolved_attention=resolved_attention)
@@ -89,7 +92,7 @@ def _decision(model: Any, handle: Any, resolved_topology: Any, resolved_attentio
             state = ledger.lookup(key, artifacts, commit, context)
             if state == "fail":
                 return False
-            if state == "pass":
+            if state == "pass" and worker_args is not effective:
                 passed = True
         return passed
     except Exception as exc:

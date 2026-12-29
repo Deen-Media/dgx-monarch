@@ -136,8 +136,9 @@ def test_a_resource_that_grows_while_it_is_read_is_refused_at_once(package, monk
 def test_packaged_check_reads_no_resource_past_its_cap(package, monkeypatch):
     import dgx_monarch.studio_resource_validation as validation
 
-    monkeypatch.setattr(validation, "_RESOURCE_BYTES", 16)
-    with pytest.raises(RuntimeError, match="larger than 16 bytes"):
+    cap = (package / "studio/resource_hashes.py").stat().st_size   # the manifest itself still passes
+    monkeypatch.setattr(validation, "_RESOURCE_BYTES", cap)
+    with pytest.raises(RuntimeError, match=rf"^studio/(?:data|static)/\S+ is larger than {cap} bytes$"):
         check_packaged_studio_resources(package)
 
 

@@ -82,6 +82,10 @@ _SAFE_EXACT = frozenset({
     # Keeps ComfyUI's weight backup after a whole classic LoRA bake however little room is
     # left (actor/lora_partial_load.py). It can only leave a render as it was before.
     "DGXM_DISABLE_BACKUP_FREE",
+    # Prints one line per wrapped layer for the first step (adapters/shared_scale_switch.py). It adds no
+    # collective and changes no number, so it may be set on one box alone. Its neighbour
+    # DGXM_SHARED_ACT_SCALE decides whether a rank joins a collective and stays filtered.
+    "DGXM_LOG_ACT_SCALE",
 })
 
 # Locale is the only inherited namespace. Fabric settings come from validated

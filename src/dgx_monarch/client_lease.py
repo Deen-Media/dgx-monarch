@@ -45,6 +45,8 @@ _THREAD: Any | None = None
 _THREAD_STARTING = False
 _START_LOCK = threading.Lock()
 _FAILURES: dict[int, int] = {}
+# Values of GRACE_ENV this process has already warned about, kept for its life.
+_REFUSED_GRACE: set[str] = set()
 # Handles whose dead-fleet stand-down has been announced, by identity.
 _STOOD_DOWN: set[int] = set()
 
@@ -63,13 +65,14 @@ def lease_seconds(environ: Mapping[str, str] | None = None) -> float:
     try:
         value = float(raw)
     except (TypeError, ValueError):
-        log.debug("%s is not a number (%r); using %.0fs", GRACE_ENV, raw, DEFAULT_LEASE_S)
-        return DEFAULT_LEASE_S
-    if not math.isfinite(value) or value < MIN_LEASE_S or value > MAX_LEASE_S:
-        log.warning(
-            "%s=%r is outside [%.0f, %.0f] and was not applied; the lease stays %.0fs. "
-            "The floor exists so a rank cannot exit while its stop can still resolve.",
-            GRACE_ENV, raw, MIN_LEASE_S, MAX_LEASE_S, DEFAULT_LEASE_S)
+        value = math.nan
+    if not MIN_LEASE_S <= value <= MAX_LEASE_S:  # false for nan as well
+        if str(raw) not in _REFUSED_GRACE:
+            _REFUSED_GRACE.add(str(raw))
+            log.warning(
+                "%s=%r is no number of seconds in [%.0f, %.0f] and was not applied; the lease stays %.0fs. "
+                "The floor exists so a rank cannot exit while its stop can still resolve.",
+                GRACE_ENV, raw, MIN_LEASE_S, MAX_LEASE_S, DEFAULT_LEASE_S)
         return DEFAULT_LEASE_S
     return value
 
@@ -84,9 +87,10 @@ def first_lease_s(startup_timeout_s: float, environ: Mapping[str, str] | None = 
     """What an actor's start environment says about its first renewal (actor_lifetime.FIRST_LEASE_ENV).
 
     0.0 when reaping is disabled, so no deadline is set; otherwise never less
-    than the lease grace itself.
+    than the default grace or the grace in force (GRACE_ENV).
     """
-    if lease_seconds(environ) <= 0.0:
+    grace = lease_seconds(environ)
+    if grace <= 0.0:
         return 0.0
     try:
         startup = max(0.0, float(startup_timeout_s))
@@ -94,7 +98,7 @@ def first_lease_s(startup_timeout_s: float, environ: Mapping[str, str] | None = 
         startup = 0.0
     if not math.isfinite(startup):
         return 0.0
-    return max(DEFAULT_LEASE_S, startup + 2 * RENEW_INTERVAL_S + FIRST_LEASE_MARGIN_S)
+    return max(DEFAULT_LEASE_S, grace, startup + 2 * RENEW_INTERVAL_S + FIRST_LEASE_MARGIN_S)
 
 
 def plant_driver_marker(environ: MutableMapping[str, str] | None = None) -> str:

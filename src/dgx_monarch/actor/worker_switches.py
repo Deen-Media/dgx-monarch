@@ -10,10 +10,11 @@ short of rewriting the unit's start line by hand.
 This module is that way. Each actor reads ``~/.config/dgx-monarch/worker.env``
 when it starts (``GPUWorker.__init__``), so a recycle, which starts new
 actors, applies a change with no service restart and no unit touched. It
-takes ``NAME=value`` lines for the six names in ``NAMES`` and nothing else:
-each can only turn one of the Worker's own steps off, or, for the two fault
-names and only with ``DGXM_ACCEPTANCE``, make one rank refuse. No path, no
-credential and no loader variable can come in this way.
+takes ``NAME=value`` lines for the six names in ``NAMES``, the list of custom
+node packs this box's Workers leave out, and nothing else: each can only turn
+one of the Worker's own steps off, or, for the two fault names and only with
+``DGXM_ACCEPTANCE``, make one rank refuse. No path, no credential and no loader
+variable can come in this way.
 
 - The file must be a regular file owned by the Worker's user and not writable
   by group or others; a link is not followed. Anything else is ignored and
@@ -21,9 +22,12 @@ credential and no loader variable can come in this way.
 - A name already set in the actor's environment wins: where a drop-in or the
   shell does reach the loop, it keeps its say.
 - It is never silent. Every start logs one WARNING naming each diagnostic
-  switch set in this actor and where it came from, the setup reply and the
-  status carry the same names, and the driver repeats them at every setup. A
-  forgotten off switch turns a safety rule off.
+  switch that is on in this actor and where it came from, the setup reply and
+  the status carry the same names, and the driver repeats them at every setup.
+  A forgotten off switch turns a safety rule off. Whether a switch is on is
+  its own reader's rule (``_is_on``); one that is set and changes nothing,
+  such as ``=0``, is named at INFO. So are the packs left out, which is a
+  choice for this box and no diagnosis.
 
 ``apply`` never raises: a file that cannot be read sets nothing.
 """
@@ -33,12 +37,14 @@ import errno
 import os
 import re
 import stat
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..log import get_logger
+from ..mesh_safety import env_enabled
 from . import backup_agreement, context_room, load_fault, lora_partial_load, resident_ledger
+from .comfy_custom_nodes import SKIP_ENV
 
 log = get_logger(__name__)
 
@@ -57,6 +63,7 @@ DOCS = "docs/CLUSTER.md, Setting a Worker-side variable"
 MAX_BYTES = 16 * 1024
 _NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _VALUE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_PACKS = re.compile(r"[^\x00-\x1f\x7f/\\]{1,1024}")  # folder names, compared with those ComfyUI lists
 
 
 @dataclass
@@ -74,6 +81,16 @@ def file_path() -> Path:
 def _shown(value: str) -> str:
     """A value fit for a log line: these switches take small plain values, anything else is not echoed."""
     return value if _VALUE.fullmatch(value) else "<set>"
+
+
+def _is_on(name: str, environ: Mapping[str, str]) -> bool:
+    """Whether the switch's own reader takes its value as on. A fault needs a rank, 0 included, and the
+    acceptance switch, which ``load_fault.arm`` reads as ``1`` alone."""
+    if name == load_fault.RANK_ENV:
+        return environ[name].strip().isdecimal() and environ.get(load_fault.ACCEPTANCE_ENV) == "1"
+    if name == backup_agreement.FAULT_RANK_ENV:
+        return environ[name].strip().isdecimal() and env_enabled(load_fault.ACCEPTANCE_ENV, environ)
+    return env_enabled(name, environ)
 
 
 def read(path: Path) -> Reading:
@@ -112,6 +129,12 @@ def read(path: Path) -> Reading:
             value = value[1:-1]
         if not equals or not _NAME.fullmatch(name):
             unknown.append(f"line {number}")
+        elif name == SKIP_ENV:
+            if _PACKS.fullmatch(value):
+                found.values[name] = value
+            else:
+                found.notes.append(f"{path}: {name} takes the packs' folder names with commas between them, "
+                                   "no path, so it was not set")
         elif name not in NAMES:
             unknown.append(name)  # the name only: a value here may be something private
         elif not _VALUE.fullmatch(value):
@@ -121,12 +144,12 @@ def read(path: Path) -> Reading:
             found.values[name] = value
     if unknown:
         found.notes.append(f"{path}: ignored {', '.join(dict.fromkeys(unknown))}; only the Worker's "
-                           f"diagnostic switches are read from this file ({', '.join(NAMES)})")
+                           f"diagnostic switches and {SKIP_ENV} are read from this file ({', '.join(NAMES)})")
     return found
 
 
 def apply(environ: MutableMapping[str, str] | None = None, path: Path | None = None) -> tuple[str, ...]:
-    """Take the file's switches into this actor's environment; return every diagnostic switch now set.
+    """Take the file's switches into this actor's environment; return every diagnostic switch now on.
 
     Each entry reads ``NAME=value (worker.env)`` or ``NAME=value (environment)``.
     Called once as each actor starts, before anything reads a switch.
@@ -147,8 +170,15 @@ def apply(environ: MutableMapping[str, str] | None = None, path: Path | None = N
             taken.add(name)
     except Exception as exc:
         log.warning("worker.env could not be read (%s); no switch was taken from it", type(exc).__name__)
-    active = tuple(f"{name}={_shown(target[name])} ({'worker.env' if name in taken else 'environment'})"
-                   for name in NAMES if target.get(name))
+    if target.get(SKIP_ENV):
+        log.info("this Worker leaves out the custom node packs %s names (%s): %s", SKIP_ENV,
+                 "worker.env" if SKIP_ENV in taken else "environment", target[SKIP_ENV])
+    said = {name: f"{name}={_shown(target[name])} ({'worker.env' if name in taken else 'environment'})"
+            for name in NAMES if target.get(name)}
+    active = tuple(text for name, text in said.items() if _is_on(name, target))
+    if len(active) < len(said):
+        log.info("Worker switches set on this box that change nothing by their own rule: %s",
+                 ", ".join(text for text in said.values() if text not in active))
     if active:
         log.warning("Worker switches set on this box: %s. Each turns one of the Worker's own steps off or "
                     "arms a debug fault; remove it when the diagnosis is done (%s)", ", ".join(active), DOCS)

@@ -1,6 +1,6 @@
 # Runtime dependencies mirrored from pyproject.toml.
 #
-# Keep strings identical and in the same order: dgxm update refuses mismatches.
+# Keep strings identical and in the same order: dgxm update --verify refuses mismatches.
 # The editable install reads pyproject.toml.
 #
 # ComfyUI owns the CUDA torch build, so torch is not a direct dependency.

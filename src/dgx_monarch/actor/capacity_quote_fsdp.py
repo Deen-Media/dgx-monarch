@@ -1,8 +1,8 @@
 """Price the FSDP residency rung without loading model state.
 
-Like ``capacity_quote``, this module imports no torch or ComfyUI and mutates
-nothing. ``capacity_quote._fsdp_rung`` imports it locally to avoid a cycle:
-this module imports the row type and rung vocabulary from ``capacity_quote``.
+Like ``capacity_quote``, this module imports no ComfyUI and mutates nothing.
+``capacity_quote._fsdp_rung`` imports it locally to avoid a cycle: this module
+imports the row type and rung vocabulary from ``capacity_quote``.
 """
 from __future__ import annotations
 
@@ -27,9 +27,8 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
               size: int, charged: int, context: dict[str, Any], change: int | None = None) -> RankPrice:
     """The one rung whose check raises instead of returning.
 
-    The adapter module has no top-level torch import and the check reads only
-    /proc/meminfo, ``getsize`` and ``gpu_is_integrated``, so the purity rule
-    holds. An import that fails anyway is ``no_claim``: a rank that cannot
+    That check reads only /proc/meminfo, ``getsize`` and ``gpu_is_integrated``,
+    so it changes nothing. An import that fails anyway is ``no_claim``: a rank that cannot
     answer must not veto one that can. The adapter prices one checkpoint against
     the whole box, so the bytes an earlier slot took are subtracted here rather
     than passed into a guard both walls share. ``change`` is what a LoRA change
@@ -91,7 +90,7 @@ def fsdp_rung(path: str, unet_name: str, model_options: dict, world: int | None,
         return RankPrice(
             VERDICT_REFUSE, priced=True, **common,
             measured=preflight_wall_measured(size, avail, required, False),
-            reason="FSDP launch: the shard build does not fit" + _shortfall(required, avail))
+            reason="FSDP launch: the shard build does not fit" + _shortfall(required, avail, charged))
     return RankPrice(
         VERDICT_FITS, priced=True, **common,
         measured=preflight_wall_measured(size, avail, required, True),

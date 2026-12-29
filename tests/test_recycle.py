@@ -1,5 +1,7 @@
 """Attached-mesh reset: shutdown + eviction semantics, no monarch needed."""
 
+import re
+
 import pytest
 
 from topology_transition_helpers import _named_lease
@@ -126,9 +128,8 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     interrupted = _named_lease(handle, 7, "render-1")
     monkeypatch.setattr(mesh_mod, "_MESHES", {("k",): handle})
     mesh_rpc.cancel_sample(handle, "render-1", 10.0, False, mesh_rpc.log)  # the user's interrupt
-    threading.Timer(0.4, interrupted.release).start()
-
     started = time.monotonic()
+    threading.Timer(0.4, interrupted.release).start()
     outcome = handle._recycle_detailed_impl()
 
     assert time.monotonic() - started >= 0.3
@@ -140,7 +141,7 @@ def test_a_reset_sent_while_an_interrupt_lands_waits_for_it(monkeypatch):
     stuck.cancel_sample("render-2", wait=False)
     outcome = stuck._recycle_detailed_impl()
     assert outcome.status is mesh_mod.RecycleStatus.ACTIVE_WORK
-    assert "the interrupt this driver sent 0 s ago has not landed yet" in outcome.detail
+    assert re.search(r"the interrupt this driver sent \d+ s ago has not landed yet", outcome.detail)
     # With no interrupt sent, the refusal keeps its words.
     quiet = _idle_handle(mesh_mod, stop=lambda reason: _Stop())
     quiet.sample_leases = {9: 1}
@@ -392,7 +393,7 @@ def test_clear_vram_recycle_forwards_exact_latent_after_resolved_handle_cleanup(
     drained = []
     samples = {"samples": object(), "batch_index": [0]}
     monkeypatch.setattr(ops, "ensure_live", lambda handle: replacement if handle is stale else None)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: drained.append(True))
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: drained.append(True))
 
     response = ops.DGXMonarchClearVRAM().clear(
         types.SimpleNamespace(handle=stale), "recycle", include_driver=False,
@@ -449,7 +450,7 @@ def test_clear_vram_recycle_starts_no_fleet_only_to_stop_it(monkeypatch, attache
         mesh_mod._TRANSPORT_POISON = "actor spawn failed: x"
     resolved: list = []
     monkeypatch.setattr(ops, "ensure_live", lambda handle: resolved.append(handle) or fresh)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     samples = {"samples": object()}
     response = ops.DGXMonarchClearVRAM().clear(
         types.SimpleNamespace(handle=stopped), "recycle", include_driver=False, samples=samples)
@@ -493,7 +494,7 @@ def test_clear_vram_recycle_refuses_latent_forward_before_driver_cleanup(monkeyp
     )
     monkeypatch.setattr(
         recycle_drain, "drop_residency_memos",
-        lambda: (_ for _ in ()).throw(
+        lambda *_fleet: (_ for _ in ()).throw(
             AssertionError("failed recycle must not drain residency memos")),
     )
 

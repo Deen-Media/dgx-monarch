@@ -706,7 +706,7 @@ def test_an_index_naming_another_family_keeps_every_older_row(tmp_path):
     assert json.loads(open(memo_path).read()) == {_key(size, ctime=1): "flux2",
                                                   _key(size, ctime=2): "flux2"}
     assert _resolves(lines) == []
-    assert [line for line in lines if "names krea2 where this load detected flux2"]
+    assert [line for line in lines if "names krea2 where this load detected flux2" in line]
 
 
 def test_a_memo_older_than_the_index_heals_on_the_load_after_it(tmp_path):

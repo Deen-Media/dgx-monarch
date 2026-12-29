@@ -8,8 +8,8 @@ weights from every rank of the world: ``adapters/fsdp.py`` calls
 ``fully_shard`` with no mesh, torch then builds one over the default group,
 and each sharded module's pre-forward hook all-gathers its parameters before
 it runs. A group with more calls then waits in that gather, and in the cond
-batch agreement before it, for ranks that have finished, until the sample
-deadline. No group of fewer ranks can carry those gathers, so nothing makes
+batch agreement before it, for ranks that have finished, until the stall
+guard ends the render. No group of fewer ranks can carry those gathers, so nothing makes
 the calls line up, and the driver refuses the combination, class P. Pure
 data parallelism and the sharded layouts without FSDP keep rendering: their
 groups share no collective (``actor/cond_batch_agreement.py``). Only the
@@ -179,7 +179,7 @@ def _refuse(label: str, topo: Any) -> None:
         f"call's weights from {every_rank}, so every rank must make the same number of "
         "model calls. dpm_adaptive picks its step sizes from the error of its own slice of "
         "the batch, so one group can make more calls than another and would wait for ranks "
-        f"that have finished until the sample deadline. Use {', or '.join(remedies)}."
+        f"that have finished until the stall guard ended the render. Use {', or '.join(remedies)}."
         f"{needs_sampler}",
         troubleshooting=TROUBLESHOOTING,
     ))

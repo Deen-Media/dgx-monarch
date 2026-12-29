@@ -119,7 +119,7 @@ def _enforce_persisted_quarantine(
             return None
         stacked = bool(model.loras or (uncond or {}).get("loras"))
         lora_risk = stacked and effective.get("lora_low_rss") is not False
-        slab_risk = effective.get("slab_weights") is not False or residency_mode.requested(effective)
+        slab_risk = residency_mode.slab_expected(effective) is not False or residency_mode.requested(effective)
         if not lora_risk and not slab_risk:
             return None
         if uncond is not None:

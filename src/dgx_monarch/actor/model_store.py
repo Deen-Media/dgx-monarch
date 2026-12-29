@@ -119,6 +119,10 @@ class ModelStore:
         # changed, so the slot keeps its resident and its slab and refuses loads.
         # Same lifetime and keys; a successful unload retry clears it.
         self._drop_failed: set[str] = set()
+        # A policy change writes its settings before it drops the residents built under the old
+        # ones, so one that failed in between leaves the unload owed. Instance lifetime; set by
+        # worker_env.apply_worker_args_impl, settled by a complete unload_all.
+        self.unload_owed: bool = False
         self.lora_low_rss: bool = False
         # World size of the mesh this store loads for; the FSDP shard-build
         # price is per rank (actor/store_residency.resolve).
@@ -232,10 +236,7 @@ class ModelStore:
         with coordinator_scope(fsdp_launch) as fsdp_plan:
             if slab_lifetime.cleanup_pending():
                 raise RuntimeError(
-                    "a previous model load could not be cleaned up; "
-                    + (slab_lifetime.system_refusal()
-                       or "explicitly unload or reset the Attached mesh before loading or reusing a model")
-                )
+                    f"a previous model load could not be cleaned up; {slab_lifetime.what_clears_it()}")
             if slot in self._drop_failed:
                 raise RuntimeError(
                     f"model store [{slot}]: a previous unload failed; retry the unload "
@@ -432,9 +433,20 @@ class ModelStore:
 
     def unload_all(self) -> None:
         resident_ledger.pin_store_for_unload(self.current, self.uncond)
-        self._drop("uncond", True)  # store-wide: ComfyUI's global unload, nothing left loaded
-        self._drop("cond", True)
+        first_error: BaseException | None = None
+        first_cause: BaseException | None = None
+        for slot in ("uncond", "cond"):  # one slot that fails leaves the other no reason to stay
+            try:
+                self._drop(slot, True)  # store-wide: ComfyUI's global unload, nothing left loaded
+            except Exception as exc:
+                first_error, first_cause = (exc, None) if first_error is None else reconcile_error(
+                    first_error, exc, "the other slot's discard also failed")
+        if first_error is not None:
+            if first_cause is None:
+                raise first_error
+            raise_with_distinct_cause(first_error, first_cause)
         self.release_retained_cleanup()
+        self.unload_owed = False
 
     def release_retained_cleanup(self) -> None:
         """Retry cleanup a failed load could not finish, keeping residents."""

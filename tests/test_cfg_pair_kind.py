@@ -12,6 +12,7 @@ hold the observed dtypes, not real shapes.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import struct
@@ -168,10 +169,12 @@ def test_the_notice_claims_a_bytes_equal_layout_only_for_fp8_storage():
             in cfg_pair_notice.text("chroma", "int8"))
     assert "1152 to 1280" not in cfg_pair_notice.text("chroma", "fp8")
     assert "1152 to 1280" not in cfg_pair_notice.text("chroma", "int8")
-    for family in ("qwen_image", "krea2", "boogu"):
-        for kind in (BLOCK_SCALED_FP8, CAST_FP8):
-            message = cfg_pair_notice.text(family, kind)
-            assert "bytes equal to one GPU (read" not in message and "No layout is recorded bytes equal" in message
+    for family, kind in itertools.product(("qwen_image", "krea2", "boogu"), (BLOCK_SCALED_FP8, CAST_FP8)):
+        message = cfg_pair_notice.text(family, kind)
+        if (family, kind) == ("krea2", BLOCK_SCALED_FP8):  # a reading of such a file itself
+            assert "Krea2 RAW NVFP4 checkpoint at 1536 square bytes equal" in message
+        else:
+            assert "bytes equal to one GPU (read" not in message and "knows no layout that read bytes" in message
 
 
 @pytest.mark.parametrize(("layout", "weight_dtype", "kind"), [

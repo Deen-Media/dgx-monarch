@@ -51,8 +51,10 @@ The gallery mounts
 only visible rows, requests bounded 320-pixel thumbnails, and caps each thumbnail
 response at 512 KiB. A thumbnail downloads only once it comes within 200 pixels
 of the visible area, so a long Queue page or outputs strip does not start every
-preview at once. Full media loads only for selection or explicit download and
-has a 64 MiB byte limit. A media reply keeps its type only when it is a named
+preview at once. A full image loads only for selection or explicit download. A
+video has no server thumbnail: its tile downloads the whole video, two at a time,
+to draw the first frame. The page keeps the 64 frames used last, and a tile whose
+frame it does not hold downloads again. Both have a 64 MiB byte limit. A media reply keeps its type only when it is a named
 raster image type (PNG, JPEG, WebP, GIF, AVIF, BMP, TIFF, APNG) or in the video
 or audio family; any other type, SVG and HTML included, reaches the page as
 plain bytes, which an image or video element still shows when the bytes are a
@@ -64,9 +66,10 @@ spellings such as `1.0` and `1e+20`. Plans and receipts use browser number
 formatting for floats. For example, `1e+20` becomes digits, `1e+21` stays in
 exponent form and negative zero becomes 0. A chosen library, draft or workflow
 file with an overflowing float such as `1e400` is refused by name. Polling pauses in hidden
-tabs and backs off to 30 seconds after failures. Metric history retains 240 points
-per series and at most 256 series, preserving source timestamps and missing-value
-gaps. These are implementation limits, not measured long-session acceptance.
+tabs and backs off to 30 seconds after failures, a background grid's status to 60.
+Metric history retains 240 points
+per series, none older than one hour, and at most 256 series, preserving source
+timestamps and missing-value gaps. These are implementation limits, not measured long-session acceptance.
 
 The Assets tab uploads PNG, JPEG or WebP inputs and painted PNG masks through the
 companion's 2 MiB upload contract. Binding selection is explicit; the returned

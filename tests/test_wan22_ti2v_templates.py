@@ -100,13 +100,22 @@ def test_the_manifest_lists_the_three_files_the_template_loads():
         f"diffusion_models/{UNET}", "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", f"vae/{VAE}"]
 
 
-def test_the_canvas_halves_at_world_2_and_4_with_no_pad():
-    latent_t, lat_h, lat_w = (121 - 1) // 4 + 1, 704 // 16, 1280 // 16
-    tokens = latent_t * (lat_h // 2) * (lat_w // 2)
-    heads = 3072 // 128
-    assert (latent_t, tokens, heads) == (31, 27280, 24)
+def test_the_shipped_canvas_shards_at_world_2_and_4_with_no_pad(monkeypatch):
+    """The template's own size through the adapter's shard, and the count its note gives."""
+    from dgx_monarch.adapters import base
+
+    _, latent = _one(_graph(), "Wan22ImageToVideoLatent")
+    # Wan 2.2's VAE makes one latent frame of 4 frames after the first and one cell of 16 pixels; a token is 2x2 cells.
+    frames, rows, columns = (latent["length"] - 1) // 4 + 1, latent["height"] // 32, latent["width"] // 32
+    tokens = frames * rows * columns
+    ui = json.loads((ROOT / "example_workflows" / f"{NAME}.json").read_text())
+    note = next(node["widgets_values"][0] for node in ui["nodes"] if node["type"] == "Note")
+    assert f"{frames} latent frames of {rows}x{columns} tokens, {tokens} tokens" in " ".join(note.split())
     for degree in (2, 4):
-        assert tokens % degree == 0 and heads % degree == 0
+        monkeypatch.setattr(base, "sp_world", lambda degree=degree: degree)
+        monkeypatch.setattr(base, "sp_rank", lambda: 0)
+        part, whole = base.shard_seq(torch.zeros(1, tokens, 1))
+        assert whole == tokens and part.shape[1] * degree == tokens, f"{degree} ranks need a pad"
 
 
 def test_auto_runs_the_5b_model_on_uly2_by_the_wan_row():

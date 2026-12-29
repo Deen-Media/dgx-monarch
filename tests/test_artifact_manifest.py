@@ -228,7 +228,12 @@ def _ordinary(url: str = '""', size: str = "0", sha256: str = '""') -> str:
     # the committed file, so a value it cannot write back is a bad row, not a
     # traceback. An operator fills urls by hand, which is where one arrives.
     (_LAST_PLACEHOLDER, _ordinary(url='"https://example.test/a\\"b"'),
-     "quote or a backslash"),
+     "a quote, a backslash"),
+    # A line break written raw would leave a manifest that nothing can read.
+    ('note = "the second slot of the same example stack"', 'note = "the second slot\\nof the same example stack"',
+     "a line break or other control character"),
+    ('note = "the second slot of the same example stack"',
+     'note = """the second slot\nof the same example stack"""', "a line break or other control character"),
     # A placeholder row filled in every field, with a size that is not a
     # number, reads its size like any other row: it reports rather than
     # stopping the run.

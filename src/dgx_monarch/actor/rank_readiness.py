@@ -32,7 +32,7 @@ from typing import Any, NoReturn
 from .. import rank_failure
 from ..log import get_logger
 from ..refusal import RefusalClass, mark_rank, refusal
-from . import partial_load_guard
+from . import effective_sampling, partial_load_guard
 
 log = get_logger(__name__)
 
@@ -43,7 +43,7 @@ _NOTED = threading.local()
 
 
 class SharedScaleDisagreementError(RuntimeError):
-    """Typed cross-rank refusal: the ranks wrap different counts of NVFP4 Linears."""
+    """Typed cross-rank refusal: the ranks' plans of wrapped NVFP4 Linears differ."""
 
 
 def note_shared_scale(wrapped: Any) -> None:
@@ -81,16 +81,19 @@ def exchange_ready(local_ready: bool) -> bool:
     One primitive for every topology's exchange, so the two shapes cannot drift
     into two different collectives. When every rank is ready, every rank then
     crosses its shared-scale plan identity (``note_shared_scale``) in one more
-    small exchange and refuses on disagreement; a rank that was not ready issues
-    neither, and neither does any peer, since all read the same flag.
+    small exchange and refuses on disagreement, and on cfg2 with two models the
+    sampling settings of its own (``effective_sampling``). A rank that was not
+    ready issues none of these, and neither does any peer, since all read the same flag.
     Off-group (world 1, no process group) it answers the local flag and issues
     nothing.
     """
     plan = getattr(_NOTED, "wrapped", 0)
     _NOTED.wrapped = 0
+    sampling = effective_sampling.take()
     ready = partial_load_guard.all_ranks_true(local_ready)
     if ready:
         _agree_on_shared_scale(plan)
+        effective_sampling.agree(sampling)
     return ready
 
 

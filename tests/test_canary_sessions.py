@@ -13,10 +13,12 @@ is not signalled again by anyone, since an unrelated process may take its id.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import os
 import signal
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -167,9 +169,61 @@ def test_a_group_the_script_stopped_is_never_signalled_again(tmp_path, monkeypat
             loop.wait(10)
 
 
-def test_the_runner_gives_each_script_a_deadline_before_its_limit(runner):
+def test_the_runner_gives_each_script_a_deadline_before_its_limit(runner, tmp_path, monkeypatch):
+    """The deadline handed on leaves the margin for the script's own cleanup, at every limit in use."""
     assert runner.DEADLINE_MARGIN_S == 30.0
-    assert 240 - runner.DEADLINE_MARGIN_S > 0 and 300 - runner.DEADLINE_MARGIN_S > 0
+    script = tmp_path / "says_its_deadline.py"
+    script.write_text("import os, pathlib, sys\n"
+                      f"pathlib.Path(sys.argv[1]).write_text(os.environ[{runner.canary_sessions.DEADLINE_ENV!r}])\n")
+    assert runner._run_smoke(script, tmp_path / "out", dict(os.environ), timeout_s=95.0) == (0, [])
+    assert float((tmp_path / "out").read_text()) == 65.0
+
+    limits = {}
+
+    def run_smoke(script, output, _env, timeout_s, deadline_s=None):
+        assert deadline_s is None  # so the margin above holds for it
+        limits[script.name] = timeout_s
+        output.write_text("{}")
+        return 0, []
+
+    monkeypatch.setattr(runner, "_run_smoke", run_smoke)
+    assert runner._cpu_smoke(argparse.Namespace(output=str(tmp_path / "report.json"))) == 0
+    assert set(limits) == {"monarch_cpu_smoke.py", "monarch_lost_rank_smoke.py"}
+    assert min(limits.values()) > 2 * runner.DEADLINE_MARGIN_S  # most of each limit is the script's own
+
+
+def test_a_hung_cpu_smoke_ends_by_its_own_deadline_and_cleanup(runner, tmp_path):
+    """The real script over a stand-in Monarch whose first call never returns."""
+    actor = tmp_path / "monarch" / "actor"
+    mesh = tmp_path / "monarch" / "_src" / "actor"
+    actor.mkdir(parents=True)
+    mesh.mkdir(parents=True)
+    (mesh / "proc_mesh.py").write_text("def get_active_proc_meshes():\n    return []\n")
+    for package in (tmp_path / "monarch", mesh.parent, mesh):
+        (package / "__init__.py").write_text("")
+    (actor / "__init__.py").write_text(textwrap.dedent("""
+        import os, threading
+
+        class Actor: pass
+        class Future: pass
+
+        def endpoint(step): return step
+        concurrent_endpoint = endpoint
+
+        def returns_future(step): threading.Event().wait()
+        def this_host(): threading.Event().wait()
+
+        class shutdown_context:
+            def __init__(self, host_timeout): self.host_timeout = host_timeout
+            def get(self, timeout):
+                with open(os.environ["CLEANED"], "w") as record: record.write("cleaned")
+    """))
+    cleaned = tmp_path / "cleaned"
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "CLEANED": str(cleaned)}
+    ended = runner._run_smoke(CANARY / "monarch_cpu_smoke.py", tmp_path / "out", env,
+                              timeout_s=60.0, deadline_s=1.0)
+    assert ended == (runner.canary_sessions.DEADLINE_EXIT, [])
+    assert cleaned.read_text() == "cleaned"
 
 
 def test_nothing_recorded_means_nothing_to_stop(tmp_path):

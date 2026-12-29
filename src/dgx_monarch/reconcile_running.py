@@ -3,9 +3,9 @@
 After a supervision failure (a lost Worker), a stall eviction, or a deliberate
 eviction resumed at lease retirement, the driver's reconcile stops the old
 fleet on a thread of its own (mesh_helpers._launch_reconcile_thread), holding
-the handle's lock across its proc stop. A render queued or a Reset pressed in
-that window is refused, and a Reset or a ComfyUI restart cannot help before the
-stop ends. mesh_teardown's refusals and the Reset's use these words then; the
+the handle's lock across its proc stop. A render queued in that window waits for
+the stop, up to its limit (``cleanup_wait``), and a Reset is refused: neither it
+nor a ComfyUI restart can help before the stop ends. mesh_teardown's refusals and the Reset's use these words then; the
 verdicts and the locks are the stop code's own. A render whose capacity quote
 was refused never waits for that stop; the rules for it live here too, the
 hand-off of its cleanup to the stop's thread among them, and the record of a
@@ -220,7 +220,8 @@ def note_started(handle: Any) -> None:
 
 ABORTS = "_pipeline_aborts"  # the handle's PipelineAbort records, from before each prompt thread lets go
 _ABORTS_LOCK = threading.Lock()  # a leaf: held only to replace that tuple
-# Per render a pipeline's cleanup abandons: its progress receivers' two 2 s joins (progress.py) and a margin.
+# A limit for each render a pipeline's cleanup abandons, not a measurement: its leases and its session go back,
+# and the progress receivers of all renders together are joined within one 2 s deadline (nodes/pipeline.py).
 ABORT_STEP_S = 5.0
 
 

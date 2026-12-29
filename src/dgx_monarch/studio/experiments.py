@@ -8,6 +8,7 @@ from .contracts import StudioError, canonical, digest, identifier, object_value,
 from .drafts import DraftError, expand_grid
 from .grid_views import GRID_BYTES, VIEW_BYTES, live_view, read, summary
 from .jobs import SNAPSHOT_OMITTED, Jobs
+from .lora_graph import stack_inputs
 from .preview_storage import stored_bytes
 from .submission_guard import stored_upload_names
 from .workflows import inspect_workflow
@@ -84,6 +85,12 @@ class GridExperiments:
                                    base_seed=request.get("base_seed", 0) if policy != "fixed" else 0, excluded=excluded)
         except DraftError as exc:
             raise StudioError("grid_axes", str(exc)) from exc
+        held = stack_inputs(draft["workflow"], inspection["bindings"]) if draft.get("lora_stack") else {}
+        for axis in axes:
+            if axis["name"] in held:
+                raise StudioError("grid_axes", f"An axis cannot set {held[axis['name']]}: this draft has a LoRA stack, which "
+                                  "writes its own file and strengths into that loader in every cell. Set them in the stack "
+                                  "on the LoRAs tab, or take every LoRA off the stack to use this axis.")
         cells, previews, budget = [], [], _Budget()
         style_cache: dict[str, dict[str, Any]] = {}
         axis_names = {axis["name"] for axis in axes}
@@ -117,9 +124,12 @@ class GridExperiments:
                                 style_cache[identity] = {"id": identity, "revision": record["revision"],
                                                          "data": deepcopy(record["data"]), "digest": digest(record["data"])}
                             records.append(deepcopy(style_cache[identity]))
-                        cell_draft.update(style_records=records, styles=[{**row["data"], "id": row["id"]} for row in records])
+                        # The axis names each style, so it is on whatever its record holds.
+                        cell_draft.update(style_records=records, styles=[
+                            {**row["data"], "id": row["id"], "enabled": True} for row in records])
                         row["style_records"] = records
                     preview = self.jobs.build_preview(cell_draft, schema=schema, runtime=runtime, persist=False, view=view)
+                    self._sends_its_heading(row["coordinates"], bindings, preview)
                     row.update(preview_id=preview["id"], submission_digest=preview["digest"])
                     child = {**self._fields(parent, row["index"]),
                              "submission": {key: value for key, value in preview.items() if key not in SNAPSHOT_OMITTED}}
@@ -143,6 +153,27 @@ class GridExperiments:
                 self.store._put("previews", preview, 1)
             self.store._put("grid_previews", value, 1)
         return value
+
+    @staticmethod
+    def _sends_its_heading(coordinates: dict[str, Any], bindings: dict[str, Any], preview: dict[str, Any]) -> None:
+        """Refuse a cell whose prompt lacks an axis value. A style keeps the text it is wrapped around."""
+        effective = preview["effective"]
+        styled = effective.get("style_bindings")  # Checked only in a draft that has styles.
+        texts = list(styled.values()) if isinstance(styled, dict) else []
+        for name, value in coordinates.items():
+            if name == "styles" or name in texts:
+                continue
+            row, field = bindings[name], bindings[name]["input_name"]
+            # A primitive node is not in the prompt; its value is in what it feeds.
+            node = preview["prompt"].get(row["execution_node_id"])
+            if name not in effective["values"]:
+                why = "the choice it makes has no such input. Exclude this cell."
+            elif node is not None and node["inputs"].get(field) != value:
+                why = "another setting of the draft writes over it."
+            else:
+                continue
+            raise StudioError("grid_axes", f"This cell would not send {field} of node {'/'.join((*row['instance_path'], row['node_id']))} "
+                              f"as its heading says: {why}")
 
     def submit(self, request: dict[str, Any]) -> dict[str, Any]:
         existing = self.store.request("grid_runs", request.get("idempotency_key"), request)

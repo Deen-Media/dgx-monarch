@@ -26,6 +26,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import fail_if_supported, stock_module
 from dgx_monarch.actor import lora_shape_guard, model_store
 from dgx_monarch.actor.model_store import ModelStore
 from dgx_monarch.adapters.base import UnsupportedModelError
@@ -59,8 +60,8 @@ def comfy():
                 pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options as options
             options.enable_args_parsing()
-            lora = pytest.importorskip("comfy.lora")
-            model_patcher = pytest.importorskip("comfy.model_patcher")
+            lora = stock_module("comfy.lora")
+            model_patcher = stock_module("comfy.model_patcher")
             import comfy.sd
             import comfy.utils
         finally:
@@ -106,8 +107,8 @@ def _skip_unless_set_patches_change_shape(comfy) -> None:
     patcher.add_patches({key: ("set", (torch.zeros(DIM, WIDE),))}, 1.0)
     weight = comfy.utils.get_attr(patcher.model, key)
     if tuple(comfy.lora.calculate_shape(patcher.patches[key], weight, key)) == tuple(weight.shape):
-        pytest.skip("this ComfyUI's calculate_shape counts no set patch (before e3bee7ffc), "
-                    "so its own merge fails on a widening set patch instead")
+        # Such a ComfyUI fails on a widening set patch in its own merge instead.
+        fail_if_supported(comfy.lora, "a calculate_shape that counts a set patch")
 
 
 def test_no_patches_is_a_no_op_that_imports_nothing():

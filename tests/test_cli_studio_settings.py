@@ -12,9 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.config import find_config_path
 from dgx_monarch.config_schema import ClusterConfigError
-from dgx_monarch.studio import driver_service, launch
+from dgx_monarch.studio import launch
 
 LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that carries a zone
 CLUSTER = '[cluster]\nclient_bind = "tcp://192.0.2.11:0"\n[[hosts]]\nname = "192.0.2.11"\n'
@@ -179,13 +180,7 @@ def test_read_studio_config_refuses_a_world_writable_file(places):
 
 
 def _group(monkeypatch, *, others: bool) -> None:
-    gid = os.getgid()
-    members = ["alice"] if others else []
-    monkeypatch.setattr(driver_service, "grp", SimpleNamespace(
-        getgrgid=lambda _gid: SimpleNamespace(gr_mem=members)))
-    monkeypatch.setattr(driver_service, "pwd", SimpleNamespace(
-        getpwuid=lambda _uid: SimpleNamespace(pw_name="user"),
-        getpwall=lambda: [SimpleNamespace(pw_name="user", pw_gid=gid)]))
+    only_group(monkeypatch, os.getgid(), *(["alice"] if others else []))
 
 
 def test_read_studio_config_refuses_a_group_writable_file_whose_group_holds_another_account(places, monkeypatch):
@@ -336,8 +331,8 @@ def test_default_state_dir_keeps_the_companion_rule(places, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", "relative")
     with pytest.raises(SystemExit) as raised:
         launch.default_state_dir()
-    assert str(raised.value) == ("XDG_STATE_HOME must be an absolute path; unset it or pass an absolute "
-                                 "--state-dir.")
+    assert str(raised.value) == ("XDG_STATE_HOME must be an absolute path; unset it or pass --state-dir "
+                                 "with an absolute path.")
     with pytest.raises(SystemExit):
         launch.resolve_settings(_args(), None, None, launch.read_studio_config(None))
 
@@ -385,16 +380,16 @@ def test_launch_constants_hold_the_design_text():
         "Stop it there with Ctrl+C, or use dgxm studio up for an always-on Studio.")
     assert launch.NO_DRIVER_ORIGIN == (
         'No driver origin is set. Add driver to the [studio] table of cluster.toml, for example driver = '
-        '"http://127.0.0.1:8188", or pass --driver. Studio keeps its records for the first driver address '
-        "it uses.")
+        '"http://127.0.0.1:8188", or pass --driver with the address. Studio keeps its records for the '
+        "first driver address it uses.")
     assert launch.CONFIG_NOT_PRIVATE == (
         "Studio reads cluster.toml only when it is a regular file you own that no other account can write; "
-        "fix its owner or mode, for example chmod 600.")
+        "fix its owner, or run chmod 600 on it.")
     assert launch.NO_HOSTS_NOTE == (
         "Note: this cluster.toml has no [[hosts]], so cluster actions stay unavailable in Studio.")
     assert launch.WORKDIR_CONFIG == (
-        "dgxm studio up does not write a cluster.toml found in the working directory into a service; pass "
-        "--config with its path, or keep it at ~/.config/dgx-monarch/cluster.toml.")
+        "dgxm studio up does not write a cluster.toml found in the working directory into a service; keep "
+        "it at ~/.config/dgx-monarch/cluster.toml, or pass --config with its path.")
     assert launch.MOVE_STATE == (
         "To use the new driver with fresh records, move the old ones aside, then start Studio again: "
         "mv {state} {state}-{suffix}")

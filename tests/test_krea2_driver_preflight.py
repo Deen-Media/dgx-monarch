@@ -1,8 +1,7 @@
 """Driver-side preflight for krea2's reference-latents refusal (2026-07-28).
 
 The mid-forward guard in adapters/krea2.py is checked only inside the rebound
-forward, mid-sample on a worker, after mesh_setup.submit_sample has
-dispatched. One rank raising there strands the mesh until a Recycle
+forward, mid-sample on a worker, after the setup, the load and the dispatch
 (docs/TROUBLESHOOTING.md #43). This preflight makes the same decision at the
 driver, before any worker RPC, through krea2_ref_latents_would_reject, the
 predicate the mid-forward guard also calls, so the two cannot disagree.

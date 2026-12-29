@@ -206,8 +206,8 @@ def test_a_deferred_load_needs_room_for_its_driver_models_beside_the_old_model(m
     assert _relieve(monkeypatch, eager, _held(FLUX1, 60.0), new=LTX23)[1].fits
 
 
-# An explicit preset. Its load is eager unless an identity ceremony or the dm-cfg2 split
-# defers it to the first render (nodes/loaders.py), and that is decided after the price, on
+# An explicit preset. Its load is eager unless one of the loader's reasons defers it to the
+# first render (nodes/loaders.py), and that is decided after the price, on
 # the live fleet. A deferred load drops the old model only at that render, after the driver
 # has built the graph's text encoder and VAEs. So a credited price must hold both ways.
 
@@ -232,7 +232,8 @@ def test_a_load_that_may_wait_needs_its_driver_models_beside_the_old_model_with_
     assert relief.sentence(LTX23) == (
         " The Worker on this box drops flux1-dev before this load, which frees at least 60.0 GiB, "
         f"and that would make room for {old_model.display_name(LTX23)}. But this load may wait "
-        "for the first render (an identity ceremony or a one-model-a-rank cfg2 split defers it), "
+        "for the first render (an identity ceremony, a second diffusion model, an attention kernel's "
+        "waiver check or a Qwen Image 2.1 Cache node can defer it), "
         "and this graph's driver models then load first, beside flux1-dev, and they are 15.0 GiB "
         "short.")
     # With room for the driver models beside the old one, the same swap is admitted.
@@ -295,6 +296,13 @@ def test_no_slot_no_fleet_and_a_fault_mean_no_relief(monkeypatch):
     shape = _shape("ltx", avail=67.51, file=21.86)
     unasked = _relieve(monkeypatch, shape, _held(FLUX1, 22.17), new=LTX23, slot="")[1]
     assert not unasked.fits and not unasked.credit and unasked.asked is loader_relief.UNASKED
+
+    asked = _answers(monkeypatch, _held(FLUX1, 22.17))
+    for handle in (None, _LiveHandle(defunct=True)):
+        mesh = types.SimpleNamespace(handle=handle, topology_preset="auto", worker_args={})
+        gone = loader_relief.relieve(shape, _stock_windows, mesh=mesh, unet_name=LTX23,
+                                     options={}, slot="cond")
+        assert not gone.fits and not gone.credit and gone.asked is None and asked == []
 
     def broken(*_a, **_k):
         raise RuntimeError("quote endpoint gone")
@@ -727,11 +735,10 @@ def test_a_load_that_fits_asks_no_worker(monkeypatch, tmp_path):
     mesh = _loader_rig(monkeypatch, tmp_path, held_gib=12.0)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 60 * _GIB)
 
-    def asked(*_a, **_k):
-        raise AssertionError("a price that fits must not ask the Workers")
-
-    monkeypatch.setattr(capacity_agreement, "collect", asked)
+    asked = []  # kept, not refused: the loader takes any error of the question for no answer
+    monkeypatch.setattr(capacity_agreement, "collect", lambda *args, **_k: asked.append(args) or [])
     assert loader_preflight.preflight_loader_footprint(mesh, NEW, {}, None, slot="cond") is None
+    assert asked == []
 
 
 def test_both_loader_nodes_and_the_requeue_price_name_their_slot():

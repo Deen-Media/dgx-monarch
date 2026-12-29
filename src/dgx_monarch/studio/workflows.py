@@ -49,6 +49,8 @@ def graph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         gid = str(graph.get("id", fallback))
         if gid in graphs:
             raise WorkflowError(f"Duplicate graph identity: {gid}")
+        if any(not isinstance(graph.get(end, {}), dict) for end in ("inputNode", "outputNode")):
+            raise WorkflowError("Subgraph input and output nodes must be objects")
         nodes = graph.get("nodes", [])
         if not isinstance(nodes, list):
             raise WorkflowError("Graph nodes must be an array")
@@ -58,6 +60,14 @@ def graph_index(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                 raise WorkflowError("Each graph node needs an identity")
             if not isinstance(node.get("type"), str):
                 raise WorkflowError("Graph node type must be a string")
+            if not isinstance(node.get("mode"), (int, float, type(None))):
+                raise WorkflowError("Graph node mode must be a number")
+            for side in ("inputs", "outputs"):
+                sockets = node.get(side) or []
+                if not isinstance(sockets, list) or any(not isinstance(socket, dict) for socket in sockets):
+                    raise WorkflowError(f"Graph node {side} must be objects in an array")
+                if any(isinstance(socket.get("name"), (list, dict)) for socket in sockets):
+                    raise WorkflowError(f"Graph node {side} must have a string as the name")
             nid = str(node["id"])
             if nid in by_id:
                 raise WorkflowError(f"Duplicate node identity: {gid}:{nid}")
@@ -115,7 +125,7 @@ def node_fields(node: Mapping[str, Any], info: Mapping[str, Any], values: Mappin
     live = dict(values)
     if not api:
         # A linked DynamicCombo selects no option here, as in ComfyUI.
-        live.update({str(socket.get("name")): LINKED for socket in node.get("inputs", [])
+        live.update({str(socket.get("name")): LINKED for socket in node.get("inputs") or []
                      if isinstance(socket, dict) and socket.get("link") is not None})
     return [(name, field_schema(name, spec), required)
             for name, spec, required in resolve_inputs(info, live, edit or (lambda _name: MISSING),
@@ -146,8 +156,8 @@ def _resolve(identity: Any, name: str | None, graphs: Mapping[str, Any]) -> tupl
                 raise WorkflowError("Legacy graph path references a missing node")
             if position == len(segments) - 1:
                 return gid, nid, name
-            child = node.get("subgraph", {})
-            child_id = str(child.get("id", f"{gid}/node/{nid}")) if child else str(node.get("type"))
+            child = node.get("subgraph")
+            child_id = str(child.get("id", f"{gid}/node/{nid}")) if child and isinstance(child, dict) else str(node.get("type"))
             if child_id not in graphs:
                 raise WorkflowError("Legacy graph path has no resolvable subgraph")
             gid = child_id
@@ -159,15 +169,15 @@ def _resolve(identity: Any, name: str | None, graphs: Mapping[str, Any]) -> tupl
     raise WorkflowError("Ambiguous legacy node identity" if matches else "Referenced node was deleted or is missing")
 
 
-def _primitive_definition(nid: str, graph: Mapping[str, Any], info: Mapping[str, Any]) -> dict[str, Any]:
-    """Infer a core PrimitiveNode widget only from its typed destination sockets."""
+def primitive_targets(nid: str, graph: Mapping[str, Any]) -> list[tuple[str, Any]]:
+    """The (node, input) pairs a PrimitiveNode's value ends on, through Reroutes; none when a wire is malformed."""
     from .workflow_compile import _link_rows
     links = _link_rows(graph["graph"])
-    pending, seen, schemas = [nid], set(), []
+    pending, seen, targets = [nid], set(), []
     while pending:
         source = pending.pop()
         if source in seen:
-            return {}
+            return []
         seen.add(source)
         for origin, _, target, target_slot in links.values():
             if origin != source:
@@ -176,15 +186,22 @@ def _primitive_definition(nid: str, graph: Mapping[str, Any], info: Mapping[str,
             if node.get("type") == "Reroute":
                 pending.append(target)
                 continue
-            sockets = node.get("inputs", [])
+            sockets = node.get("inputs") or []
             if not 0 <= target_slot < len(sockets):
-                return {}
-            name = sockets[target_slot].get("name")
-            definition = info.get(node.get("type"), {})
-            matches = [schema for field, schema, _ in node_inputs(definition) if field == name]
-            if len(matches) != 1 or matches[0]["type"] not in SCALAR_TYPES:
-                return {}
-            schemas.append(matches[0])
+                return []
+            targets.append((target, sockets[target_slot].get("name")))
+    return targets
+
+
+def _primitive_definition(nid: str, graph: Mapping[str, Any], info: Mapping[str, Any]) -> dict[str, Any]:
+    """Infer a core PrimitiveNode widget only from its typed destination sockets."""
+    schemas = []
+    for target, name in primitive_targets(nid, graph):
+        definition = info.get(graph["nodes"].get(target, {}).get("type"), {})
+        matches = [schema for field, schema, _ in node_inputs(definition) if field == name]
+        if len(matches) != 1 or matches[0]["type"] not in SCALAR_TYPES:
+            return {}
+        schemas.append(matches[0])
     if not schemas or any(schema["type"] != schemas[0]["type"] for schema in schemas):
         return {}
     combined = copy.deepcopy(schemas[0])
@@ -192,7 +209,7 @@ def _primitive_definition(nid: str, graph: Mapping[str, Any], info: Mapping[str,
         for key, combine in (("min", max), ("max", min)):
             if key in schema:
                 combined[key] = combine(combined.get(key, schema[key]), schema[key])
-        if combined["type"] == "COMBO":
+        if combined["type"] == "COMBO" and combined["choices"] != schema["choices"]:
             combined["choices"] = [value for value in combined["choices"] if value in schema["choices"]]
     kind = combined.pop("type")
     combined.pop("forceInput", None)

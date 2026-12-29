@@ -128,7 +128,7 @@ def _render(monkeypatch, handle, error, before=None) -> SimpleNamespace:
             future.get(timeout) if isinstance(future, _LostRankFuture) else real(future, timeout)))
 
     monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     result = SimpleNamespace(error=None, thread=None)
 
     def run() -> None:

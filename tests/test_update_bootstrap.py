@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from dgx_monarch.cli import update_bootstrap as bootstrap
+from dgx_monarch.cli.update_cancellation import end_said
 
 
 def source_tree(tmp_path):
@@ -115,6 +116,43 @@ def test_snapshot_refuses_source_symlink(tmp_path):
         bootstrap._snapshot(source, tmp_path / "private", {})
 
 
+@pytest.mark.parametrize("terminal", ["open", "gone"])
+def test_an_interrupted_controller_has_the_last_word_and_is_waited_for(tmp_path, monkeypatch, capsys, terminal):
+    process = Mock(pid=123)
+    waited = []
+
+    def wait(timeout=None):
+        waited.append(timeout)
+        if timeout is None:
+            raise KeyboardInterrupt
+        print("receipt: /its/path", file=sys.__stderr__ if terminal == "gone" else sys.stderr)
+        return 1
+
+    process.wait.side_effect = wait
+    if terminal == "gone":
+        monkeypatch.setattr(sys, "stderr", Mock(write=Mock(side_effect=BrokenPipeError)))
+    with pytest.raises(KeyboardInterrupt):
+        bootstrap._wait_child(process, tmp_path, timeout=1)
+    process.send_signal.assert_called_once_with(signal.SIGINT)
+    assert waited == [None, 1]
+    if terminal == "open":
+        assert capsys.readouterr().err == f"update controller retained for recovery: {tmp_path}\nreceipt: /its/path\n"
+
+
+@pytest.mark.parametrize(("controller", "said"), [
+    ("said its end", True), ("ended without a word", False), ("is still settling", False)])
+def test_only_a_controller_that_said_its_end_marks_the_interrupt(tmp_path, controller, said):
+    interrupt = KeyboardInterrupt()
+    if controller != "ended without a word":
+        (tmp_path / "settled.json").write_text("{}")
+    process = Mock(pid=123)
+    process.wait.side_effect = [interrupt, subprocess.TimeoutExpired("controller", 1)
+                                if controller == "is still settling" else -signal.SIGINT]
+    with pytest.raises(KeyboardInterrupt) as raised:
+        bootstrap._wait_child(process, tmp_path, timeout=1)
+    assert raised.value is interrupt and end_said(interrupt) is said
+
+
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(19)])
 def test_cancellation_forwards_once_and_retains_recovery(tmp_path, error):
     source = source_tree(tmp_path)
@@ -130,15 +168,23 @@ def test_cancellation_forwards_once_and_retains_recovery(tmp_path, error):
     process.kill.assert_not_called()
 
 
-def test_invalid_receipt_refused_before_source_or_subprocess(tmp_path, monkeypatch):
-    spawn = Mock()
-    monkeypatch.setattr(bootstrap.subprocess, "Popen", spawn)
+def test_invalid_receipt_refused_before_source_or_subprocess(tmp_path, monkeypatch, capsys):
     from dgx_monarch.config import ClusterConfig
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("")
+    config = ClusterConfig(source=str(config_path))
+    monkeypatch.setattr(bootstrap, "load_cluster_config", lambda path: config)
+    digest, snapshot, spawn = Mock(return_value="a" * 64), Mock(return_value=(tmp_path, "b" * 64)), Mock()
+    monkeypatch.setattr(bootstrap, "dgx_source_manifest_sha256", digest)
+    monkeypatch.setattr(bootstrap, "_snapshot", snapshot)
+    monkeypatch.setattr(bootstrap.subprocess, "Popen", spawn)
     assert bootstrap.launch_verified_update(
-        ClusterConfig(), repo=tmp_path, target_ref="origin/master", assume_yes=True,
+        config, repo=tmp_path, target_ref="origin/master", assume_yes=True,
         driver_host=None, receipt_path="relative.json",
     ) == 2
-    spawn.assert_not_called()
+    assert "receipt path must be absolute" in capsys.readouterr().err
+    for later_step in (digest, snapshot, spawn):
+        later_step.assert_not_called()
 
 
 def test_snapshot_rejects_mid_copy_source_change(tmp_path, monkeypatch):
@@ -172,6 +218,7 @@ def test_child_locks_original_repo_and_publishes_settlement(tmp_path, monkeypatc
     monkeypatch.setattr(update_command, "SystemUpdateOps", create_ops)
     monkeypatch.setattr(update_entrypoint, "run_serialized_update", serialized)
     monkeypatch.setattr(bootstrap.signal, "signal", Mock())
+    monkeypatch.setattr(bootstrap, "make_output_optional", Mock())  # it replaces this process's streams for good
     repo = tmp_path / "original-repo"
     repo.mkdir()
     snapshot = tmp_path / "controller"
@@ -197,6 +244,80 @@ def test_child_locks_original_repo_and_publishes_settlement(tmp_path, monkeypatc
     assert serialized.call_args.kwargs["receipt_path"] == str(tmp_path / "receipt.json")
     assert create_ops.call_args.args == (repo, config)
     assert json.loads((snapshot / "settled.json").read_text()) == {"exit_code": 0}
+
+
+def test_an_end_record_that_cannot_be_written_keeps_the_updates_result(tmp_path, monkeypatch, capsys):
+    """The update succeeded on every host and has its receipt: a full disk after that does not make it a failure."""
+    from dgx_monarch.cli import update_command, update_entrypoint
+    from dgx_monarch.config import ClusterConfig
+
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("")
+    monkeypatch.setattr(bootstrap, "load_cluster_config", lambda path: ClusterConfig(source=str(path)))
+    monkeypatch.setattr(bootstrap, "dgx_source_manifest_sha256", lambda path: "a" * 64)
+    monkeypatch.setattr(update_command, "SystemUpdateOps", Mock())
+    monkeypatch.setattr(update_entrypoint, "run_serialized_update", lambda **_kwargs: 0)
+    monkeypatch.setattr(bootstrap.signal, "signal", lambda *_args: None)
+
+    def full_disk(path, _payload):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(bootstrap, "_write_private", full_disk)
+    manifest = {"source_manifest": "a" * 64, "request": {
+        "config": str(config_path), "config_sha256": hashlib.sha256(b"").hexdigest(),
+        "repo": str(tmp_path), "repo_identity": [tmp_path.stat().st_dev, tmp_path.stat().st_ino],
+        "target_ref": "origin/main", "assume_yes": True, "driver_host": None, "receipt_path": None}}
+    assert bootstrap._child(tmp_path, manifest) == 0
+    said = capsys.readouterr().err
+    assert "the update has ended" in said and "No space left on device" in said
+    assert bootstrap._settle_controller(tmp_path, 0) == 0  # and the parent keeps the folder, which it names
+    assert tmp_path.is_dir() and str(tmp_path) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("when", ["the config is read", "the lock is taken", "the update runs"])
+def test_an_interrupted_controller_prints_no_stack_below_its_end_and_ends_by_the_signal(tmp_path, when):
+    """The end sentence and the receipt's path stand last, and the parent still sees an interrupt, not an exit code.
+
+    Only a controller that printed its end leaves the record by which the parent adds no line of its own.
+    """
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("")
+    manifest = {"source_manifest": "a" * 64, "request": {
+        "config": str(config_path), "config_sha256": hashlib.sha256(b"").hexdigest(),
+        "repo": str(tmp_path), "repo_identity": [tmp_path.stat().st_dev, tmp_path.stat().st_ino],
+        "target_ref": "origin/main", "assume_yes": True, "driver_host": None, "receipt_path": None}}
+    script = """
+import json, os, pathlib, signal, sys
+from dgx_monarch.cli import update_bootstrap, update_command, update_entrypoint
+from dgx_monarch.cli.update_receipt import attach_interrupted_result
+from dgx_monarch.cli.update_types import UpdateResult
+from dgx_monarch.config import ClusterConfig
+def interrupted():
+    os.kill(os.getpid(), signal.SIGTERM)
+    signal.pause()
+def load(path):
+    if sys.argv[3] == "the config is read":
+        interrupted()
+    return ClusterConfig(source=str(path))
+def update(**_kwargs):
+    try:
+        interrupted()
+    except KeyboardInterrupt as error:
+        if sys.argv[3] == "the update runs":
+            attach_interrupted_result(error, UpdateResult(1, "operation_interrupted", "interrupted", {}))
+            print("receipt: /its/path", file=sys.stderr)
+        raise
+update_bootstrap.load_cluster_config = load
+update_bootstrap.dgx_source_manifest_sha256 = lambda path: "a" * 64
+update_command.SystemUpdateOps = lambda *_args, **_kwargs: None
+update_entrypoint.run_serialized_update = update
+raise SystemExit(update_bootstrap._child(pathlib.Path(sys.argv[1]), json.loads(sys.argv[2])))
+"""
+    ended = subprocess.run([sys.executable, "-c", script, str(tmp_path), json.dumps(manifest), when],
+                           capture_output=True, text=True, timeout=60)
+    assert (ended.returncode, ended.stdout) == (-signal.SIGINT, "")
+    assert ended.stderr == ("receipt: /its/path\n" if when == "the update runs" else "")
+    assert (tmp_path / "settled.json").exists() is (when == "the update runs")
 
 
 def test_an_occupied_receipt_is_refused_before_source_or_subprocess(tmp_path, monkeypatch):
@@ -262,8 +383,10 @@ def test_a_process_record_that_cannot_be_written_keeps_the_childs_result(
     assert "refused" not in err and "process record" in err
 
 
-@pytest.mark.parametrize("result", [0, 1, 130])
-def test_launcher_cleans_only_confirmed_success(tmp_path, monkeypatch, result):
+@pytest.mark.parametrize("result,settled", [
+    (0, '{"exit_code": 0}'), (0, None), (0, '{"exit_code": 1}'), (0, "{"), (1, None), (1, '{"exit_code": 0}'),
+    (130, None)])
+def test_launcher_cleans_only_confirmed_success(tmp_path, monkeypatch, result, settled):
     from dgx_monarch.config import ClusterConfig
     config_path = tmp_path / "cluster.toml"
     config_path.write_text("")
@@ -280,8 +403,8 @@ def test_launcher_cleans_only_confirmed_success(tmp_path, monkeypatch, result):
 
     process = Mock(pid=42)
     process.wait.return_value = result
-    if result == 0:
-        (snapshot / "settled.json").write_text('{"exit_code": 0}')
+    if settled is not None:
+        (snapshot / "settled.json").write_text(settled)
     spawn = Mock(return_value=process)
     monkeypatch.setattr(bootstrap, "_snapshot", snapshot_source)
     monkeypatch.setattr(bootstrap.subprocess, "Popen", spawn)
@@ -292,4 +415,4 @@ def test_launcher_cleans_only_confirmed_success(tmp_path, monkeypatch, result):
     assert captured["repo"] == str(tmp_path.resolve())
     assert spawn.call_args.args[0][:3] == [sys.executable, "-I", "-B"]
     assert spawn.call_args.kwargs["start_new_session"] is True
-    assert snapshot.exists() == (result != 0)
+    assert snapshot.exists() == ((result, settled) != (0, '{"exit_code": 0}'))

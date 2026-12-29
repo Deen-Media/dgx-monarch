@@ -12,10 +12,13 @@ queue shows that prompt running and no other: where a ComfyUI runs several
 prompts at once, the one started last need not be the one that raised the
 card. A card raised while nothing runs, or while more than one prompt does
 and the context names none, names no prompt.
+
+The same queue item says which output nodes ComfyUI runs (``asked_outputs``).
 """
 from __future__ import annotations
 
 import sys
+from collections.abc import Collection
 
 
 def _sole_running_prompt(instance: object) -> str | None:
@@ -29,6 +32,34 @@ def _sole_running_prompt(instance: object) -> str | None:
     except Exception:
         return None
     return ids[0] if len(ids) == 1 and isinstance(ids[0], str) else None
+
+
+def asked_outputs(node_ids: Collection[str]) -> list[frozenset[str]]:
+    """The output nodes ComfyUI was asked to run for the prompt now executing, one set a queue item.
+
+    A queue item is (number, prompt id, prompt, extra data, outputs to execute, ...).
+    The last one named leaves out an output that failed validation and, where the
+    page asked for some output nodes only, every other. ``node_ids`` are the nodes
+    of the graph the caller holds: an item over another graph does not count. Two
+    items of one id run at once where a client chose the id twice. Empty where the
+    queue cannot be read.
+    """
+    prompt_id = raising_prompt_id()
+    instance = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
+    if prompt_id is None or instance is None:
+        return []
+    found = []
+    try:
+        running, _queued = instance.prompt_queue.get_current_queue_volatile()
+        for item in running:
+            if len(item) > 4 and item[1] == prompt_id and {str(key) for key in item[2]} == set(node_ids):
+                outputs = frozenset(str(key) for key in item[4])
+                if not outputs or not outputs <= set(node_ids):
+                    return []
+                found.append(outputs)
+    except Exception:
+        return []
+    return found
 
 
 def raising_prompt_id() -> str | None:

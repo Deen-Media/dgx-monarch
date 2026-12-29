@@ -42,10 +42,11 @@ def _evaluate(pair: dual_gate_read.Pair, requested: dict, request: dict | None) 
         return None
     generation = dual_gate_read.ProcessGeneration()
     view = GateLedgerView.from_ledger(GateLedger(gate._ledger_dir()))
-    rest = dict(requested["worker_args"])
-    del rest["lora_low_rss"]
+    own = requested["worker_args"]
+    rest = {name: value for name, value in own.items() if name != "lora_low_rss"}
     winner = None
-    for args in ({**rest, "lora_low_rss": True}, {**rest, "lora_low_rss": "auto"}, rest):
+    # The render's own settings come last: a FAIL there counts and a PASS does not.
+    for args in ({**rest, "lora_low_rss": True}, {**rest, "lora_low_rss": "auto"}, rest, own):
         context = {**requested, "worker_args": args}
         for index, (combo, artifacts) in enumerate(keys):
             result = view.lookup_with_integrity(combo, artifacts, commit, context)
@@ -54,7 +55,7 @@ def _evaluate(pair: dual_gate_read.Pair, requested: dict, request: dict | None) 
             token = gate_verdict_token(combo, artifacts.current, commit, context, view=view)
             if _process_gate_verdict(token) == "FAIL":
                 return None
-            if index == 0 and result.state == "pass" and winner is None:
+            if index == 0 and result.state == "pass" and winner is None and args is not own:
                 winner = token
     if winner is None:
         return None

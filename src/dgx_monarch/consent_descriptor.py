@@ -43,9 +43,11 @@ ENV_SLAB_RESCUE = "DGXM_ALLOW_SLAB_RESCUE"
 # Driver-side headless "Always clear and retry" (consent_kinds, old_model).
 ENV_CLEAR_RETRY = "DGXM_ALLOW_CLEAR_RETRY"
 
-# The card's evidence sentence is fixed by the certificate contract.
+# The refusal's evidence sentence. It says what the certificate's default mode
+# does (actor/slab_certificate.py): samples of each tensor, not every byte.
 EVIDENCE_BYTE_VERIFIED = (
-    "weights will be byte-verified against the checkpoint during load"
+    "a sample of every tensor will be compared with the checkpoint during the load "
+    "(DGXM_SLAB_CERTIFY=full on the Workers compares every byte)"
 )
 
 _REQUIRED_STR_FIELDS = (

@@ -367,6 +367,31 @@ def test_a_comfyui_that_answers_is_classified_whatever_the_folder_rule_says(monk
         "127.0.0.1:8195: unobserved: /system_stats answered with a `system` field")
 
 
+@pytest.mark.parametrize("pid", [None, 4321])
+def test_a_relative_main_py_is_never_looked_up_in_doctors_own_folder(monkeypatch, tmp_path, pid):
+    """No process seen, or one whose cwd may not be read: the frontend it serves is unknown."""
+    import psutil
+
+    from dgx_monarch.cli import doctor
+
+    (tmp_path / "web_custom_versions/Comfy-Org_ComfyUI_frontend/9.9.9").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    def denied(asked):
+        assert asked == pid
+        raise psutil.AccessDenied(asked)
+
+    monkeypatch.setattr(psutil, "Process", denied)
+    monkeypatch.setattr(doctor, "_find_comfy_ports", lambda: {"127.0.0.1:8188": pid})
+    monkeypatch.setattr(doctor, "_starting_comfy_processes", list)
+    _answers(monkeypatch, {8188: {"system": _system(
+        argv=["main.py", "--front-end-version", "Comfy-Org/ComfyUI_frontend@latest"])}})
+
+    row = doctor._frontend_skew_row()
+    assert row["status"] == _WARN and "could not determine served" in row["detail"]
+    assert "9.9.9" not in row["detail"]
+
+
 def test_a_comfyui_tree_is_read_from_the_process(monkeypatch, tmp_path):
     from dgx_monarch.cli import comfy_processes
 

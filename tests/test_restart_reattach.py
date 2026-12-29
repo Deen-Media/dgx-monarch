@@ -14,6 +14,8 @@ attach and the render's retry are the real code.
 """
 from __future__ import annotations
 
+import dataclasses
+import re
 import threading
 import time
 import types
@@ -180,8 +182,8 @@ class _Future:
 class _Fleet:
     """A two-host fleet whose futures answer, or block for the step they are given.
 
-    A rank whose answer is a number answers after that many seconds. Its
-    evicting wait records each call and reads the future as the real one does.
+    A rank whose answer is a number answers after that many seconds. The price
+    takes no evicting wait; one that came back would show in ``evicting``.
     """
 
     def __init__(self, answers: dict[int, bool | float], *, addresses=(A, B),
@@ -195,7 +197,6 @@ class _Fleet:
         self.sent: list[int] = []
         self.steps: list[float] = []
         self.evicting: list[tuple[int, float]] = []
-        self.join_s = 0.0
         self.started = time.monotonic()
         self.workers = types.SimpleNamespace(
             extent=types.SimpleNamespace(labels=["hosts", "gpus"]), slice=self._slice,
@@ -207,17 +208,8 @@ class _Fleet:
             call_one=lambda _request: self.sent.append(rank) or _Future(self, rank)))
 
     def _await_or_evict(self, future, timeout_s):
-        from dgx_monarch import reconcile_running
-
         self.evicting.append((future.rank, timeout_s))
-        try:
-            return future.get(timeout_s)
-        except TimeoutError:
-            raise
-        except Exception:
-            if reconcile_running.caller_waits():
-                time.sleep(self.join_s)  # the post-death stop the real eviction joins
-            raise
+        return future.get(timeout_s)
 
 
 def _head_named(monkeypatch, name: str) -> None:
@@ -249,7 +241,8 @@ def test_a_failure_recorded_during_the_wait_ends_it_within_one_poll(monkeypatch)
     assert "Worker actor on the sibling undeliverable" in text
     assert "192.0.2." not in text and "h1" not in text
     assert "KSampler (DGX Monarch)" in text and "TROUBLESHOOTING.md #2" in text
-    assert "run `dgxm restart`" not in text  # restarting the loops again clears nothing
+    # Once every loop restarted, restarting them again clears nothing.
+    assert "run `dgxm restart`" not in text.split("If every loop restarted, ")[1]
     tag = parse_leading_refusal_tag(text)
     assert (tag.refusal_class.value, tag.guard) == ("C", capacity_agreement.GUARD)
     # A liveness fault, never a capacity verdict, and never a supervision death.
@@ -273,12 +266,30 @@ def test_without_a_failure_the_wait_keeps_its_deadline_and_asks_each_rank_once(m
     assert fleet.sent == [0, 1]
 
 
-def test_a_failure_from_another_address_or_before_the_wait_does_not_end_it():
+def _record_during_the_wait(fleet, *faults: str) -> threading.Thread:
+    """Record ``faults`` once the wait reads rank 1's answer, so after it has started."""
+    def straggler() -> None:
+        while len(fleet.steps) < 2:
+            time.sleep(0.01)
+        for fault in faults:
+            assert delivery_faults.record(fault)
+
+    thread = threading.Thread(target=straggler, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_failure_from_another_address_or_before_the_wait_does_not_end_it(monkeypatch):
+    monkeypatch.setattr(delivery_faults, "POLL_S", 0.1)
     delivery_faults.record(_fault(B), now=time.monotonic() - 5.0)
-    delivery_faults.record(_fault("tcp://192.0.2.9:26600"))
     fleet = _Fleet({0: True, 1: False})
+    recorded = _record_during_the_wait(fleet, _fault("tcp://192.0.2.9:26600"))
+    started = time.monotonic()
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
+    assert time.monotonic() - started >= 0.9 and not recorded.is_alive()
     assert answers[1].silent == "did not answer in time"
+    # The record holds it: a wait that watched that address would have ended.
+    assert delivery_faults.failed_since(started, ["tcp://192.0.2.9:26600"], LIVE)
 
 
 def test_a_late_failure_from_a_retired_mesh_does_not_end_a_healthy_wait():
@@ -298,15 +309,15 @@ def test_a_late_failure_from_a_retired_mesh_does_not_end_a_healthy_wait():
 
 
 def test_a_mesh_whose_name_cannot_be_read_keeps_the_whole_deadline(monkeypatch):
-    monkeypatch.setattr(delivery_faults, "POLL_S", 0.2)
-    delivery_faults.record(_fault(B))
+    monkeypatch.setattr(delivery_faults, "POLL_S", 0.1)
     fleet = _Fleet({0: True, 1: False}, name=None)
+    recorded = _record_during_the_wait(fleet, _fault(B))
     started = time.monotonic()
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
-    assert time.monotonic() - started >= 0.9
+    assert time.monotonic() - started >= 0.9 and not recorded.is_alive()
     assert answers[1].silent == "did not answer in time"
-    # One wait for the whole deadline, as before #47: no polls, no second request.
-    assert fleet.sent == [0, 1] and len(fleet.steps) == 2
+    assert delivery_faults.failed_since(started, [B], LIVE)   # under the name it could not read
+    assert fleet.sent == [0, 1]   # and no second request
 
 
 def test_a_failure_that_beats_the_last_send_still_counts(monkeypatch):
@@ -345,7 +356,7 @@ def _reads(monkeypatch, moves) -> list[tuple[object, float | None]]:
     """Stand in for the loops' id reading; record each call and its bound."""
     reads: list[tuple[object, float | None]] = []
 
-    def read(config, *, timeout=None, cutoff=None):
+    def read(config, *, timeout=None, cutoff=None, handle=None):
         reads.append((config, timeout))
         return moves
 
@@ -365,13 +376,13 @@ def test_a_supervision_error_after_a_restart_heals_before_any_eviction(monkeypat
     moves = restart_reattach.Moves(moved=(A, B))
     reads = _reads(monkeypatch, moves)
     fleet = _Fleet({0: _supervision_error(), 1: _supervision_error()})
-    fleet.join_s = 5.0
     started = time.monotonic()
     with pytest.raises(WorkerDeliveryError) as raised:
         capacity_agreement.agree_or_refuse(fleet, {}, deadline_s=20.0)
     assert time.monotonic() - started < 1.0
     assert reads == [(fleet.config, restart_reattach.PRECHECK_PROBE_S)]
-    assert fleet.evicting == []  # no eviction and no join: the heal's own stops follow
+    # No eviction and no join: the heal's own stops follow.
+    assert fleet.evicting == [] and fleet.defunct is False
     assert raised.value.moves is moves
     text = str(raised.value)
     assert "failed (SupervisionError)" in text and "every Worker loop serves a new proc id" in text
@@ -390,7 +401,6 @@ def test_the_heal_is_reached_when_the_deadline_is_nearly_spent(monkeypatch):
     moves = restart_reattach.Moves(moved=(A, B))
     reads = _reads(monkeypatch, moves)
     fleet = _Fleet({0: (0.9, _supervision_error()), 1: _supervision_error()})
-    fleet.join_s = 1.5
     with pytest.raises(WorkerDeliveryError) as raised:
         capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
     assert raised.value.moves is moves and len(reads) == 1 and fleet.evicting == []
@@ -399,9 +409,9 @@ def test_the_heal_is_reached_when_the_deadline_is_nearly_spent(monkeypatch):
 @pytest.mark.parametrize("verdict", ["partial", "none", "unknown"])
 def test_a_supervision_error_without_a_full_restart_evicts_and_refuses_as_before(
         monkeypatch, verdict):
-    """One reading for the whole price; then each failure goes through the
-    handle's own evicting wait, read again at once, and the price refuses as a
-    fleet that did not answer."""
+    """One reading for the whole price; then each failure is published as it was
+    read, with no second wait on its future, and the price refuses as a fleet
+    that did not answer."""
     from dgx_monarch import mesh_helpers
 
     moves = {"partial": restart_reattach.Moves(moved=(A,), kept=(B,)),
@@ -425,19 +435,24 @@ def test_a_frozen_ranks_supervision_failure_refuses_within_the_deadline(monkeypa
     price's eviction then joined the fleet's post-death stop: the refusal that
     says "(deadline 30 s)" came at 93.8 s on the pair. The eviction still runs and
     starts the cleanup; the price does not wait for that stop."""
-    from dgx_monarch import mesh_helpers
+    from dgx_monarch import mesh_helpers, reconcile_running
 
     reads = _reads(monkeypatch, restart_reattach.Moves(kept=(A, B)))
     fleet = _Fleet({0: True, 1: (0.2, _supervision_error())})
-    fleet.join_s = 5.0
     marked: list[Exception] = []
-    monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary",
-                        lambda handle, exc: marked.append(exc))
+    joins: list[bool] = []   # whether the stop the real mark sets off would be waited for
+
+    def mark(_handle, exc: Exception) -> None:
+        marked.append(exc)
+        joins.append(reconcile_running.caller_waits())
+
+    monkeypatch.setattr(mesh_helpers, "mark_defunct_preserving_primary", mark)
     started = time.monotonic()
     answers = capacity_agreement.collect(fleet, {}, 2, deadline_s=1.0)
     assert time.monotonic() - started < 1.5
     assert [answer.silent for answer in answers] == ["", "failed to answer (SupervisionError)"]
     assert len(reads) == 1 and len(marked) == 1 and fleet.evicting == []
+    assert joins == [False]
     with pytest.raises(FleetQuoteUnavailableError, match=r"\(deadline 1 s\)"):
         decide(answers, 2, deadline_s=1.0)
 
@@ -658,6 +673,24 @@ def test_every_loop_moved_retires_the_stale_mesh_and_attaches_by_the_new_ids(dri
     assert driver.events[-1]["outcome"] == "attached"
     # The replacement is the cached mesh the render's retry finds.
     assert mesh_mod.ensure_live(handle) is outcome.handle
+
+
+def test_two_fleets_on_the_same_loops_both_attach_again_after_a_restart(driver, monkeypatch):
+    """Two cluster files can name the same loops. The first fleet's new dial does not say
+    that the second fleet's loops kept the ids it dialed: its actors are gone too."""
+    monkeypatch.setattr(mesh_mod, "load_cluster_config",
+                        lambda path, data=None: dataclasses.replace(_config(), source=path))
+    first, second = (mesh_mod.get_mesh(mode="cluster", config_path=path)
+                     for path in (SOURCE, "/second/cluster.toml"))
+    assert first is not second and first.dialed_ids == second.dialed_ids == OLD
+    driver.ids = dict(NEW)
+    for stale in (first, second):
+        assert restart_reattach.read_moves(stale.config, handle=stale).verdict == restart_reattach.ALL
+        outcome = restart_reattach.heal(stale, _refused())
+        assert outcome.handle is not stale and outcome.moved == (A, B)
+        assert restart_reattach.read_moves(
+            outcome.handle.config, handle=outcome.handle).verdict == restart_reattach.NONE
+    assert len(driver.dials) == 4
 
 
 def test_the_detour_reuses_the_reading_the_supervision_check_took(driver, monkeypatch):
@@ -1166,7 +1199,7 @@ def _owned_submit(monkeypatch, handle, error, during=None, *, raises=True):
         raise error
 
     monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     if not raises:
         return render_submit.submit_render(None, {}, {}, None, 1), dispatches
     with pytest.raises(WorkerDeliveryError) as raised:
@@ -1344,8 +1377,8 @@ def test_a_real_handle_whose_reconcile_is_running_heals_after_that_stop_ends(dri
     handle = _reconcile_running(driver, release)
     refused = _restarted(driver)
     timer = threading.Timer(0.5, release.set)
-    timer.start()
     started = time.monotonic()
+    timer.start()
     try:
         outcome = restart_reattach.heal(handle, refused)
     finally:
@@ -1514,7 +1547,7 @@ def _render_rig(monkeypatch, *, heal=None, inherited=False):
     monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
     monkeypatch.setattr(restart_reattach, "heal", heal or fake_heal)
     monkeypatch.setattr(recycle_drain, "drop_residency_memos",
-                        lambda: setattr(state, "drops", state.drops + 1))
+                        lambda *_fleet: setattr(state, "drops", state.drops + 1))
     monkeypatch.setattr(render_submit, "active_render_session",
                         lambda: object() if inherited else None)
     state.refused_handle = refused_handle
@@ -1543,7 +1576,7 @@ def test_a_pipelined_or_gate_render_keeps_the_fast_refusal(monkeypatch):
 
 def _restart_check_error(monkeypatch, moves) -> WorkerDeliveryError:
     """The error the price's restart check raises, built as production builds it."""
-    monkeypatch.setattr(restart_reattach, "read_moves", lambda config, timeout=None: moves)
+    monkeypatch.setattr(restart_reattach, "read_moves", lambda config, timeout=None, handle=None: moves)
     handle = SimpleNamespace(config=_config())
     try:
         try:
@@ -1640,7 +1673,7 @@ def test_the_submit_guard_leaves_only_a_full_restart_to_the_heal_unevicted(
     monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
     monkeypatch.setattr(restart_reattach, "heal", heal)
     monkeypatch.setattr(restart_reattach, "refuse_pinned", pinned)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     monkeypatch.setattr(render_submit.render_preflight,
                         "activation_footprint_preflight_for_request", lambda *a: None)
     monkeypatch.setattr(render_submit, "active_render_session",
@@ -1681,6 +1714,20 @@ def _delivery_error(driver, ids=None) -> WorkerDeliveryError:
     raise AssertionError("no delivery refusal")
 
 
+def test_the_delivery_refusal_names_the_way_out_of_each_case():
+    """It is raised before anyone read the loops' ids, and with only some of them restarted a KSampler
+    render refuses too (_refuse_moves)."""
+    with pytest.raises(WorkerDeliveryError) as raised:
+        restart_reattach.refuse_undelivered(SimpleNamespace(config=_config()), [A], 0.5, 30.0)
+    _why, some, every = re.split("To recover, if only some loops restarted, |If every loop restarted, ",
+                                 str(raised.value))
+    assert some.startswith("finish or stop every other render on these Workers, then run `dgxm restart` "
+                           "so every Worker loop restarts together, then queue again.")
+    assert "KSampler" not in some
+    assert every.startswith("run one render through KSampler (DGX Monarch), not KSampler Pipeline, ")
+    assert "dgxm restart" not in every
+
+
 def _lease(handle):
     """A sample lease an earlier pipelined render still holds on ``handle``."""
     from dgx_monarch.mesh_lease import SetupBoundFuture
@@ -1718,7 +1765,7 @@ def _pinned_rig(monkeypatch, handle, error, during=None):
     monkeypatch.setattr(render_submit, "_submit_render_guarded", guarded)
     monkeypatch.setattr(restart_reattach, "heal",
                         lambda *_a, **_k: pytest.fail("a pinned session must not heal"))
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     return render_submit, events
 
 
@@ -2028,15 +2075,13 @@ def test_a_detour_that_cannot_heal_raises_its_refusal_without_a_retry(monkeypatc
     assert state.calls == 1 and state.drops == 0
 
 
-# A minimax_h3 checkpoint the size of the vendor's bf16 DiT, byte exact
-# (docs/VALIDATION.md), and the driver host's MemAvailable once the old
+# A minimax_h3 checkpoint the size of the vendor's bf16 DiT, byte exact as the
+# file on disk, and the driver host's MemAvailable once the old
 # fleet's processes are gone with its weights (the auto posture in
 # test_h3_activation_preflight.py).
 H3_UNET = "minimax_h3_ref2va_bf16.safetensors"
 H3_DIT_BF16 = 66_280_487_368
 H3_MEM = int(92.2 * 2 ** 30)
-# 1344x768 at 37 latent frames, whose activations price at about 39 GiB on one
-# rank, and 512x320 at 2, about 0.4 GiB.
 # The 15 second clip, 362 frames: at the 2026-10-31 activation price the
 # 124-frame shape fits beside the bf16 weights in this posture, and this one
 # does not, while its weights and its activations each fit alone.
@@ -2195,7 +2240,7 @@ def loader_rig(monkeypatch):
     monkeypatch.setattr(render_session, "mutation_render_session",
                         lambda _live: contextlib.nullcontext())
     monkeypatch.setattr(recycle_drain, "drop_residency_memos",
-                        lambda: events.append(("drop_memos",)))
+                        lambda *_fleet: events.append(("drop_memos",)))
 
     def record(load, replies, world, *, slot, handle):
         assert load is None and handle is rig.fresh
@@ -2254,7 +2299,7 @@ def scheduler_rig(driver, monkeypatch):
         yield
     monkeypatch.setattr(render_session, "mutation_render_session", session)
     monkeypatch.setattr(sigma_load, "validate_inputs", lambda *_args: None)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: rig.drained.append(True))
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: rig.drained.append(True))
 
     def compute(handle, *_args):
         rig.priced.append(handle)
@@ -2349,7 +2394,7 @@ def test_clear_vram_withholds_the_latent_while_a_newer_fleets_stop_is_unconfirme
     from dgx_monarch.nodes import ops, recycle_drain
 
     monkeypatch.setattr(mesh_mod, "_MESH_PENDING", {})
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     first = mesh_mod.get_mesh(mode="cluster", config_path=SOURCE)
     driver.procs[0].stop = lambda *_args, **_kwargs: SimpleNamespace(get=lambda timeout=None: None)
     latent = {"samples": object()}
@@ -2425,7 +2470,7 @@ def test_clear_vram_at_recycle_asks_only_the_nodes_own_fleet(driver, monkeypatch
     from dgx_monarch.nodes import ops, recycle_drain
 
     monkeypatch.setattr(mesh_mod, "_MESH_PENDING", {})
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     monkeypatch.setattr(mesh_mod, "load_cluster_config",
                         lambda path, data=None: dataclasses.replace(_config(), source=path))
     driver.liveness = mesh_liveness.ALIVE  # a stop that timed out stays unconfirmed

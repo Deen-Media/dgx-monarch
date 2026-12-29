@@ -1081,7 +1081,9 @@ def test_cross_mode_reference_model_carries_stock_policy_without_mutating_graph(
     assert model.mesh.worker_args["slab_weights"] is True
 
 
-def test_low_rss_off_does_not_suppress_slab_gate(monkeypatch, tmp_path):
+def test_the_slab_gate_follows_the_slab_a_worker_would_load(monkeypatch, tmp_path):
+    """slab_weights asks for the check with or without a LoRA stack, and lora_low_rss off
+    ends it: a Worker then loads no slab, whatever slab_weights says."""
     import dgx_monarch.gate_ledger as ledger_mod
 
     handle = SimpleNamespace(
@@ -1092,7 +1094,7 @@ def test_low_rss_off_does_not_suppress_slab_gate(monkeypatch, tmp_path):
         unet_name="model.safetensors", options={}, loras=({"name": "lora"},),
         mesh=SimpleNamespace(
             handle=handle, auto_gate="first_use",
-            worker_args={"lora_low_rss": False}, topology_preset="uly2",
+            worker_args={}, topology_preset="uly2",
             attention="TORCH_FLASH", sync_ulysses=True,
         ),
     )
@@ -1123,6 +1125,10 @@ def test_low_rss_off_does_not_suppress_slab_gate(monkeypatch, tmp_path):
         ledger_mod, "GATE_PROTOCOL_VERSION", ledger_mod.GATE_PROTOCOL_VERSION + 1)
     changed = common._auto_gate_context(model, "ksampler_advanced")
     assert changed is not None and changed[1] != first_token
+
+    model.mesh.worker_args["lora_low_rss"] = False
+    assert common._auto_gate_context(model, "ksampler_advanced") is None
+    del model.mesh.worker_args["lora_low_rss"]
 
     model.loras = ()
     assert common._auto_gate_context(model, "ksampler") is not None
@@ -1531,8 +1537,8 @@ def _install_nested_tensor(monkeypatch):
             self.is_nested = True
 
         @property
-        def shape(self):
-            raise AssertionError("the gate must compare every packed modality")
+        def shape(self):  # ComfyUI's own answers for the first modality alone, so it cannot compare two
+            return self.tensors[0].shape
 
         def unbind(self):
             return self.tensors
@@ -3334,7 +3340,7 @@ def test_explicit_slab_without_all_rank_residency_never_passes_or_crosses(
 
 
 def test_no_lora_slab_cross_mode_pass_is_conclusive(monkeypatch, tmp_path):
-    wa = {"lora_low_rss": False, "slab_weights": True}
+    wa = {"lora_low_rss": True, "slab_weights": True}
     handle, _ledger, model = _cross_mode_rig(
         monkeypatch, tmp_path,
         [torch.zeros(1), torch.zeros(1), torch.zeros(1)], wa)
@@ -3354,7 +3360,7 @@ def test_no_lora_slab_cross_mode_pass_is_conclusive(monkeypatch, tmp_path):
     result = _run(model)
     assert result["verdict"] == "PASS"
     assert result["cross_mode"]["verdict"] == "PASS"
-    assert wa == {"lora_low_rss": False, "slab_weights": True}
+    assert wa == {"lora_low_rss": True, "slab_weights": True}
 
 
 def test_temporary_worker_args_restore_never_masks_body_exception(monkeypatch):
@@ -3501,7 +3507,7 @@ def test_damaged_real_ledger_cached_pass_requires_exact_reproof(
         mesh=SimpleNamespace(
             handle=handle,
             auto_gate="first_use",
-            worker_args={"slab_weights": True, "lora_low_rss": False},
+            worker_args={"slab_weights": True},
             topology_preset="single",
             attention="TORCH_FLASH",
             sync_ulysses=False,
@@ -3555,7 +3561,7 @@ def test_damaged_real_ledger_cached_pass_requires_exact_reproof(
 def test_no_lora_cross_pass_cannot_override_explicit_slab_repeat_divergence(
     monkeypatch, tmp_path,
 ):
-    worker_args = {"lora_low_rss": False, "slab_weights": True}
+    worker_args = {"lora_low_rss": True, "slab_weights": True}
     _handle, ledger, model = _cross_mode_rig(
         monkeypatch,
         tmp_path,

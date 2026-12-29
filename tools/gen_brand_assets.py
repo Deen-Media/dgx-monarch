@@ -1,7 +1,8 @@
 """Export logo variants from web/js/brand/monarch.svg.
 
 The master SVG is editable artwork. Browser, README, desktop and card assets
-share its paths; only colors, stroke widths and the wordmark layout vary.
+share its paths; only colors, stroke widths, the wordmark layout and, in the
+small variants, the size of the circuit's rings vary.
 """
 from __future__ import annotations
 
@@ -29,6 +30,11 @@ def logo(*, dark: bool = False, mono: bool = False, small: bool = False) -> ET.E
     """Derive colors and small-size strokes without changing the wing geometry."""
     root = ET.fromstring(MASTER.read_text())  # noqa: S314 - repository-owned SVG
     foreground = PALE if dark else INK
+    if mono:
+        # In one color the upper two connections lie on the wings and cannot be told from them.
+        for described in root.findall(f"{{{NS}}}desc"):
+            described.text = (f"A butterfly with angular wings in one {'light' if dark else 'dark'} color. Four circuit "
+                              "connections show beside the wings; the upper two merge with them.")
     for element in root.iter():
         for attr in ("fill", "stroke"):
             value = element.get(attr)

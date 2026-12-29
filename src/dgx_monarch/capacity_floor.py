@@ -8,28 +8,36 @@ from __future__ import annotations
 # The room this host must still hold after the load. Every load price (stock,
 # slab, FSDP shard build, comfy-managed, and the driver footprint's default
 # reserve) charges at least this much as an absolute term, not a share of the
-# file, because what it pays for is ComfyUI's own decision to keep a model
-# whole, and that decision does not scale with the checkpoint. Derived in four
-# steps; the legs are in docs/VALIDATION.md, the 2026-09-03 partial-load
-# threshold record:
+# file, because the room ComfyUI asks for beside a model's weights does not
+# scale with the checkpoint. Step 3 sets the figure; steps 1 and 2 say what it
+# does not promise. docs/VALIDATION.md has the legs under Memory calibration,
+# in the partial-load margin row:
 #
 # 1. ComfyUI's rule. ``load_models_gpu`` in comfy/model_management.py keeps the
 #    weights whole only while the free memory left after the load stays at or
 #    above ``minimum_memory_required``, which is
 #    max(minimum_inference_memory(), memory_required + extra_reserved_memory()),
-#    that is max(0.8 GiB + R, A + R) for R the launcher's reserve-vram figure
-#    and A the sampler's activation estimate for this latent. Below it,
-#    ``lowvram_model_memory`` comes out under the model size and comfy loads the
-#    weights partially. This rig launches its drivers at reserve-vram 2, so the
-#    static half of that term is 2.8 GiB and the rest of it is A.
+#    that is max(0.8 GiB + R, A + R) for R the reserve of the process that
+#    loads the model and A the sampler's activation estimate for this latent.
+#    Below it, ``lowvram_model_memory`` comes out under the model size and comfy
+#    loads the weights partially. The Workers load the model, and on unified
+#    memory their R is 8 GiB unless ``reserve_vram_gb`` sets another
+#    (``_uma_memory_defaults`` in actor/comfy_bridge.py); the driver's own
+#    reserve-vram is not in this sum. So a Worker at its default keeps a model
+#    whole only with 8.8 GiB or more left, and this floor, which is lower, does
+#    not promise a whole model.
 #
-# 2. What A is worth here. Boundary of 2026-09-03, flux2 bf16 60.02 GiB: the
-#    batch-1 512 px legs stayed whole and rendered with 12.5 to 13.2 GiB
-#    available after the load (the holds at 66, 70 and 90 GiB and one
-#    unconstrained leg), and the dp2 batch-2 leg went partial at 11.0 GiB and
-#    refused class C at partial_load_divergence. So A is worth about 2 GiB at
-#    batch 1 and roughly doubles with the batch, and the earlier 4 GiB floor
-#    covered the 2.8 GiB static half and almost none of A.
+# 2. What the legs of 2026-09-03 show. flux2 bf16 60.02 GiB, slab residency,
+#    512 px, no reserve set in the graph: the batch-1 legs on one Spark (the
+#    holds at 66, 70 and 90 GiB and one unconstrained leg) rendered and ended
+#    with 12.5 to 13.2 GiB available; the dp2 batch-2 leg ended at 11.0 GiB and
+#    refused class C at partial_load_divergence. They give no value for A and do
+#    not bracket the rule: the Worker's log of the batch-1 legs has R at 8 GiB
+#    and each model loaded partially too, with 55 to 56 GiB counted as
+#    offloaded. ComfyUI did not count the slab's bytes as loaded on any of these
+#    legs (``actor/resident_ledger`` declares them to it, and these legs ran
+#    without that), so it asked for the room of the whole model a second time.
+#    A single rank renders like that; at two ranks the guard refuses it.
 #
 # 3. The upper bound: nothing that provably ran may be refused. The hold-66
 #    leg was priced at 64.0 GiB against 65.4 GiB available and rendered.
@@ -55,14 +63,13 @@ from __future__ import annotations
 #
 # This floor does not refuse the load that found the fault. Rank 0 of that dp2
 # leg was admitted with 11.5 GiB of headroom over its price, so refusing it
-# needs a floor above 15.5 GiB, which would refuse the holds at 66 and 70 GiB
-# and the unconstrained leg, all of which rendered. A depends on the latent,
+# needs a floor above 15.5 GiB, which would refuse the holds at 66 and 70 GiB,
+# and both of them rendered. A depends on the latent,
 # and this price runs at the loader, before any latent exists, so the term
 # meant to close the remaining gap is the driver-stack projection at the loader
 # site (``nodes/loader_graph``), not a larger constant here. What the floor does
-# buy is the marginal band: an admission that would leave the box between 4 and
-# 5 GiB has room for neither comfy's static reserve nor a batch-1 activation
-# set, and it is refused before the load rather than after.
+# buy is the marginal band: an admission priced to leave less than 5 GiB, where
+# no leg on this record rendered, is refused before the load rather than after.
 #
 # Raising this number needs a leg that refuses nothing on the 2026-09-03 hold
 # record; lowering it needs a leg that renders below the band.

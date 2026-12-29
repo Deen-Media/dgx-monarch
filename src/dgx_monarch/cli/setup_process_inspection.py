@@ -152,6 +152,29 @@ def proc_identity_reader_source() -> str:
     return inspect.getsource(_proc_identity_bytes)
 
 
+def table_reader_source() -> str:
+    """Return ``table_rows``, the reader of a TCP table that setup's host scripts share."""
+    return """def table_rows(path):
+ # A kernel without IPv6 has no tcp6 table, and nothing listens there. The IPv4
+ # table beside it shows that the folder itself can be read.
+ table=pathlib.Path(path)
+ try: return table.read_text().splitlines()[1:]
+ except FileNotFoundError:
+  if table.name=='tcp6' and table.with_name('tcp').exists(): return []
+  raise"""
+
+
+def enablement_reader_source() -> str:
+    """Return ``unit_not_enabled``, which reads ``systemctl is-enabled`` in setup's host scripts."""
+    return """def unit_not_enabled(answer):
+ # For a unit that does not exist systemd 253 and later exit 4 and print not-found. An older one exits 1 and
+ # says so only on stderr, by the unit's name; one that cannot reach its manager names no unit there.
+ said=answer.stdout.strip()
+ if answer.returncode==1:
+  return said in ('disabled','not-found') or (not said and answer.stderr.startswith('Failed to get unit file state for '))
+ return answer.returncode==4 and said=='not-found'"""
+
+
 def privileged_process_source(enabled: bool) -> str:
     """Return the client source and helper digest, or an empty string when off; never start or elevate the helper."""
     if type(enabled) is not bool:

@@ -87,10 +87,10 @@ class DGXMonarchClearVRAM:
                 "mesh": (MESH_TYPE,),
                 "level": (["soft", "hard", "recycle"], {"default": "soft",
                           "tooltip": "soft frees allocator caches. hard also unloads every "
-                          "resident model. recycle resets the Attached mesh: the worker processes "
-                          "stop, which frees their models and returns the retained allocator pool "
-                          "(the orange 'pool' gauge segment, about one model's size per worker) to "
-                          "the OS for a co-resident LLM; no other level returns it. An active "
+                          "resident model, which gives its memory back to the OS. recycle resets the "
+                          "Attached mesh: the worker processes stop, so what they still hold after a "
+                          "hard clear (the orange 'pool' gauge segment included) goes back too, for a "
+                          "co-resident LLM. An active "
                           "render or result lease blocks recycle and leaves the workers running; "
                           "retry when it ends. The next render pays a fresh bring-up (about 45-60 s)."}),
             },
@@ -135,7 +135,7 @@ class DGXMonarchClearVRAM:
                 # The same drain the /dgxm/recycle route runs: this node stops
                 # the procs through the same call, so without it the driver's
                 # residency memos would credit weights the next fleet lacks.
-                recycle_drain.drop_residency_memos()
+                recycle_drain.drop_residency_memos(handle)
                 results["recycled"] = outcome.detail
             else:
                 results["recycled"] = (

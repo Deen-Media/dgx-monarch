@@ -12,7 +12,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from ..config_schema import DEFAULT_STUDIO_DRIVER, DEFAULT_STUDIO_PORT, canonical_driver_origin
+from ..config_schema import (
+    DEFAULT_STUDIO_DRIVER,
+    DEFAULT_STUDIO_PORT,
+    ClusterConfigError,
+    canonical_driver_origin,
+    home_path,
+)
 from . import driver_hint, launch, sign_in, token_record
 from .contracts import StudioError
 
@@ -36,7 +42,7 @@ LOCK_RETRIES, LOCK_PAUSE = 10, 0.05
 def _absolute(parser: argparse.ArgumentParser, value: Path | None, flag: str) -> Path | None:
     if value is None:
         return None
-    path = value.expanduser()
+    path = Path(os.path.expanduser(value))
     if not os.path.isabs(path):
         parser.error(f"{flag} must be an absolute path")
     return path
@@ -197,12 +203,17 @@ def main(argv: list[str] | None = None) -> int:
         address = ipaddress.ip_address(args.host)
     except ValueError:
         parser.error("--host must be a loopback IP literal")
-    if not address.is_loopback or not 1 <= args.port <= 65535:
+    # One spelling, the one a browser sends in Host and the sign-in link pattern takes: 0:0::1 and ::1%lo are ::1.
+    args.host = address.compressed.partition("%")[0]
+    if not (args.host == "::1" or (address.version == 4 and address.is_loopback)) or not 1 <= args.port <= 65535:
         parser.error("Studio binds only to a loopback IP and a port between 1 and 65535")
-    # One spelling, the one a browser sends in Host and the sign-in link pattern takes: 0:0::1 is ::1.
-    args.host = address.compressed
     state_dir = _absolute(parser, args.state_dir, "--state-dir") or default_state_dir()
     token_file = _absolute(parser, args.token_file, "--token-file")
+    if args.config is not None:
+        try:
+            args.config = home_path(args.config, "--config")
+        except ClusterConfigError as exc:
+            parser.error(str(exc))
     if refusal := launch.config_refusal(args.config):
         raise SystemExit(refusal)
     try:
@@ -241,7 +252,9 @@ def main(argv: list[str] | None = None) -> int:
             sock = sign_in.bind_listener(args.host, args.port)
             cleanup.callback(sock.close)
             try:
-                app = create_app(store, client, token, allowed_hosts={f"{host}:{args.port}"}, operations=ops)
+                # A browser leaves HTTP's own port out of Host.
+                allowed = {f"{host}:{args.port}"} | ({host} if args.port == 80 else set())
+                app = create_app(store, client, token, allowed_hosts=allowed, operations=ops)
             except StudioError as exc:
                 if exc.code != "driver_identity_mismatch":
                     raise

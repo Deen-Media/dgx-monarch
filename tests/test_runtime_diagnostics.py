@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from dgx_monarch import runtime_diagnostics as diagnostics
+from dgx_monarch.actor.sampling import RenderCancelledError
 
 
 @pytest.fixture
@@ -84,6 +85,7 @@ def test_concurrent_records_remain_coherent(measurements):
     (TimeoutError("private timeout"), "timeout"),
     (asyncio.CancelledError("private cancellation"), "cancelled"),
     (KeyboardInterrupt(), "cancelled"),
+    (RenderCancelledError("private render"), "cancelled"),
 ])
 def test_phase_preserves_original_exception_and_hides_payload(measurements, error, outcome):
     with pytest.raises(type(error)) as raised:
@@ -111,11 +113,13 @@ def test_measurement_failure_does_not_replace_operation(monkeypatch, measurement
 
 
 def test_duration_uses_monotonic_clock(monkeypatch, measurements):
-    ticks = iter((100.0, 102.5))
+    ticks = iter((100.0, 102.5, 102.75))  # the start, the end, and the stamp of the record
     monkeypatch.setattr(diagnostics.time, "monotonic", lambda: next(ticks))
     with diagnostics.phase("attach"):
         pass
-    assert diagnostics.snapshot()["phases"][0]["sum_s"] == 2.5
+    result = diagnostics.snapshot()
+    assert result["phases"][0]["sum_s"] == 2.5
+    assert [(row["duration_s"], row["finished_monotonic_s"]) for row in result["recent"]] == [(2.5, 102.75)]
 
 
 def test_broken_optional_observer_does_not_discard_local_record(monkeypatch, measurements):

@@ -393,10 +393,10 @@ def test_render_submit_runs_the_patch_preflight_once_right_after_the_h3_topology
 
 
 def test_fleet_runs_the_shift_check_before_it_encodes_or_dispatches():
-    """Fleet KSampler bypasses run_render, so it calls the shift check itself, first."""
+    """Fleet KSampler bypasses run_render, so it calls the checks that take no topology itself, first."""
     calls = _call_order(REPO / "src/dgx_monarch/nodes/fleet.py", "fleet")
-    assert calls.count("model_patch_preflight.preflight_shift_node") == 1
-    first = calls.index("model_patch_preflight.preflight_shift_node")
+    assert calls.count("model_patch_preflight.preflight_without_topology") == 1
+    first = calls.index("model_patch_preflight.preflight_without_topology")
     assert first < calls.index("build_jobs") < calls.index("session.bind")
 
 

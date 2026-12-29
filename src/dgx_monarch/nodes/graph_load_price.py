@@ -246,9 +246,7 @@ def render_cast_bytes(model: Any, family: str, path: str) -> int | None:
 
 def rescue_clause(estimate: driver_footprint.DriverFootprintEstimate) -> str:
     """The rescue evidence and projected footprint; ``refusal()`` adds the panel words."""
-    spec = consent_pending.KIND_SPECS.get(RESCUE_KIND)
-    evidence = getattr(spec, "evidence", None) or (
-        "Slab residency maps the weights from the file instead of copying them.")
+    evidence = consent_pending.KIND_SPECS[RESCUE_KIND].evidence
     return f"{evidence} It fits this graph at {_gib(estimate.projected)} GiB."
 
 
@@ -309,7 +307,7 @@ def loader_refusal(
         f"{_budget_note(window, terms, load_models, site)}). Refuses {unet_name} at the {window} "
         f"window. Charged: DiT weights "
         f"{_gib(estimate.weight_bytes)} GiB ({notes.get('weights', 'not charged')}); "
-        f"stock host copy {_gib(estimate.arena_bytes)} GiB "
+        f"{notes.get('arena_term', 'stock host copy')} {_gib(estimate.arena_bytes)} GiB "
         f"({notes.get('arena', 'not charged')}); text encoder "
         f"{_gib(terms.te_bytes)} GiB ({', '.join(terms.te_artifacts) or 'none named'}, "
         f"at the 1.15 resident ratio, rounded up from the 1.144 measured on 2026-08-05)"
@@ -378,8 +376,9 @@ def plain_lead(estimate: driver_footprint.DriverFootprintEstimate, *, window: st
         why = (f"It loads at the first render, beside {_join(named)}, which this graph "
                "loads on the driver first.")
     elif window == WINDOW_TRANSIENT:
-        why = ("That is the peak of its load, the weights beside the host copy they are "
-               "placed from." if estimate.arena_bytes else "That is the peak of its load.")
+        beside = (f", the weights beside {estimate.notes.get('arena_term', 'the host copy they are placed from')}"
+                  if estimate.arena_bytes else "")
+        why = f"That is the peak of its load{beside}."
     else:
         why = "That is the DiT in memory beside what this graph still needs on the driver."
     reason = _render_site_reason()

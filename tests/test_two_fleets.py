@@ -181,6 +181,28 @@ def test_a_failed_render_of_a_fleet_already_marked_drains_that_fleet(fleets):
     assert pending_load_relief.credit(_model(first, ONE)) == (False, "")
 
 
+@pytest.mark.parametrize("door", ["reset", "drain"])
+def test_a_fleet_named_between_the_stop_and_the_drain_keeps_its_models(monkeypatch, fleets, door):
+    """Another thread's render names the other fleet right after the stop, and the drain took that one's."""
+    first, second = fleets.first, fleets.second
+    fleets.load(first, ONE)
+    if door == "reset":
+        stop = first.recycle_detailed
+
+        def stopped_then_rendered():
+            outcome = stop()
+            fleets.load(second, TWO)
+            return outcome
+
+        monkeypatch.setattr(first, "recycle_detailed", stopped_then_rendered, raising=False)
+        assert recycle_drain.recycle_and_drain(first).ok
+    else:
+        fleets.load(second, TWO)
+        recycle_drain.drop_residency_memos(first)
+    assert pending_load_relief.credit(_model(second, TWO)) == (True, "")
+    assert pending_load_relief.credit(_model(first, ONE)) == (False, "")
+
+
 def test_attaching_a_second_fleet_keeps_what_the_first_one_holds(monkeypatch, isolated_environ, fleets):
     """``get_mesh`` announces that the new fleet holds nothing, not that every fleet does."""
     from dgx_monarch import monarch_launch
@@ -207,8 +229,7 @@ def _calls(tree: ast.AST, owner: str, names: set[str]):
 
 
 def test_every_production_call_to_the_record_and_every_door_names_its_fleet():
-    """A call without one means the fleet named last, which can be the other one. Only the
-    drain after a stopped fleet leaves it out: it means the one its door named just before."""
+    """A call without one means the fleet named last, which can be the other one."""
     unnamed, seen, unloads = [], 0, 0
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -222,11 +243,11 @@ def test_every_production_call_to_the_record_and_every_door_names_its_fleet():
                 unnamed.append(f"{path.relative_to(SRC)}: {ast.unparse(node)}")
         for node in ast.walk(tree):   # through either module, or by its bare name inside one
             if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in (
-                    "note_unloaded", "unload_unanswered", "all_ranks_unload"):
+                    "note_unloaded", "unload_unanswered", "all_ranks_unload", "drop_residency_memos"):
                 unloads += 1
                 if not node.args:
                     unnamed.append(f"{path.relative_to(SRC)}: {ast.unparse(node)}")
-    assert unnamed == ["nodes/recycle_drain.py: pending_load_relief.note_unloaded()"]
+    assert unnamed == []
     assert seen > 10 and unloads > 10, "the scan reads the record's calls"
 
 

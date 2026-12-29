@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import absorb_fire as _absorb
@@ -44,9 +44,8 @@ _TEARDOWN_GRACE_S = 30.0
 # procs.stop().get() returns but before outcome publication can strand a token.
 # The 240 s bound holds the longest `MeshHandle.shutdown`: its group teardown
 # (at most 60 s), the 5 s actor stop, the proc stop at its bound
-# (mesh_stop.PROC_STOP_DEFAULT_S, 100 s, never more) and 30 s, 195 s. The 180 s
-# recycle deadline in `mesh_recycle.recycle_detailed` holds its 10 s lock wait,
-# 60 s group teardown, the actor stop and that proc stop, 175 s.
+# (mesh_stop.PROC_STOP_DEFAULT_S, 100 s, never more) and 30 s, 195 s. It also caps
+# a reset's deadline (`mesh_recycle.deadline_s`), the sum of all its waits.
 # tests/test_stop_bounds.py checks every sum. An outcome-less token never
 # authorizes reuse or another stop at any age.
 TOKEN_AUTHORITY_S = 240.0
@@ -349,13 +348,13 @@ ACTIVATION_PREFLIGHT_DISABLE_ENV = "DGXM_DISABLE_ACTIVATION_PREFLIGHT"
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
 
 
-def env_enabled(name: str) -> bool:
+def env_enabled(name: str, environ: Mapping[str, str] | None = None) -> bool:
     """Whether an env override is set to an explicit on value.
 
     Only ``1``, ``true``, ``yes`` and ``on`` count, in any case: a refusal that
     tells an operator to set ``=1`` must not also honor ``=0``.
     """
-    return os.environ.get(name, "").strip().lower() in _TRUTHY_ENV
+    return (os.environ if environ is None else environ).get(name, "").strip().lower() in _TRUTHY_ENV
 
 
 def _token_count_5d(shape: Iterable[int]) -> int:

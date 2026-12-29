@@ -117,6 +117,32 @@ def test_launcher_accepts_repository_symlink_beneath_custom_nodes(tmp_path: Path
     assert not record.exists()
 
 
+@pytest.mark.parametrize(("options", "exported", "accepted"), [
+    (("--python",), ("VENV",), True), (("--venv",), ("PYTHON_BIN",), True), (("--venv",), ("VENV", "PYTHON_BIN"), True),
+    ((), ("VENV",), True), ((), ("PYTHON_BIN",), True),
+    (("--venv", "--python"), (), False), ((), ("VENV", "PYTHON_BIN"), False),
+])
+def test_an_option_stands_against_both_exported_interpreter_variables(
+    tmp_path: Path, options: tuple[str, ...], exported: tuple[str, ...], accepted: bool,
+) -> None:
+    comfy = _checkout(tmp_path / "ComfyUI")
+    values = {}
+    for kind in ("option", "variable"):
+        python = _fake_python(tmp_path / kind / "bin/python")
+        values[kind] = {"--venv": str(python.parents[1]), "--python": str(python),
+                        "VENV": str(python.parents[1]), "PYTHON_BIN": str(python)}
+    env = {key: value for key, value in os.environ.items() if key not in {"VENV", "PYTHON_BIN"}}
+    result = subprocess.run(
+        [str(LAUNCHER), "--comfy-dir", str(comfy), "--check",
+         *(word for option in options for word in (option, values["option"][option]))],
+        env={**env, **{name: values["variable"][name] for name in exported}}, text=True, capture_output=True, check=False)
+    if accepted:
+        assert result.returncode == 0, result.stderr
+        assert str(tmp_path / ("option" if options else "variable") / "bin/python") in result.stdout
+    else:
+        assert result.returncode == 2 and "either --venv or --python" in result.stderr
+
+
 def test_launcher_accepts_direct_repository_beneath_custom_nodes(tmp_path: Path) -> None:
     comfy = _checkout(tmp_path / "ComfyUI", link_repository=False)
     repository = comfy / "custom_nodes/dgx-monarch"
@@ -279,6 +305,7 @@ class _Response(io.BytesIO):
 
 class _Opener:
     def open(self, url, **_kwargs):
+        assert url.endswith("/api/object_info/DGXMonarchInit")  # ComfyUI logs the bare route as deprecated
         return _Response(os.environ["DGXM_TEST_SCHEMA"].encode(), url)
 
 
@@ -329,25 +356,32 @@ def test_live_probe_requires_the_exact_dgx_monarch_init_schema(tmp_path: Path) -
     assert result.returncode == 0
     assert "not starting a duplicate" in result.stdout
 
-    refused_env = _probe_environment(tmp_path / "second", {"SomeOtherNode": valid["DGXMonarchInit"]})
-    refused = subprocess.run(
-        [
-            str(LAUNCHER),
-            "--comfy-dir",
-            str(comfy),
-            "--python",
-            sys.executable,
-            "--port",
-            "49120",
-            "--no-browser",
-        ],
-        env=refused_env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert refused.returncode == 2
-    assert "not a confirmed DGX Monarch driver" in refused.stderr
+    node = valid["DGXMonarchInit"]
+    others = {
+        "key": {"SomeOtherNode": node},
+        "name": {"DGXMonarchInit": {**node, "name": "SomeOtherNode"}},
+        "category": {"DGXMonarchInit": {**node, "category": "loaders"}},
+        "output": {"DGXMonarchInit": {**node, "output": ["MODEL"]}},
+    }
+    for wrong, payload in others.items():
+        refused = subprocess.run(
+            [
+                str(LAUNCHER),
+                "--comfy-dir",
+                str(comfy),
+                "--python",
+                sys.executable,
+                "--port",
+                "49120",
+                "--no-browser",
+            ],
+            env=_probe_environment(tmp_path / wrong, payload),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert refused.returncode == 2, wrong
+        assert "not a confirmed DGX Monarch driver" in refused.stderr, wrong
 
 
 def test_live_probe_rejects_a_response_from_another_endpoint(tmp_path: Path) -> None:
@@ -772,18 +806,21 @@ def _capture_driver_shutdown(tmp_path: Path, name: str) -> tuple[Path, str]:
     log = tmp_path / "driver.log"
     env = {**os.environ, "DGXM_RECORD": str(tmp_path / "calls"), "DGXM_FAKE_PROBE_STATUS": "10",
            "DGXM_FAKE_MAIN_WAIT": name}
+    number = getattr(signal, f"SIG{name}")
     # A session of its own stands in for the terminal's foreground group and keeps
-    # the signal away from pytest.
+    # the signal away from pytest. A suite started under nohup or in the background
+    # hands its ignored signals on, and bash cannot take one back.
     process = subprocess.Popen(
         [str(LAUNCHER), "--comfy-dir", str(comfy), "--python", str(python), "--no-browser",
          "--log", str(log)],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        preexec_fn=lambda: signal.signal(number, signal.SIG_DFL))
     try:
         deadline = time.monotonic() + 20
         while "serving" not in (log.read_text() if log.exists() else ""):
             assert time.monotonic() < deadline and process.poll() is None, "the fake driver never served"
             time.sleep(0.05)
-        os.killpg(process.pid, getattr(signal, f"SIG{name}"))
+        os.killpg(process.pid, number)
         screen, _ = process.communicate(timeout=20)
         return log, screen
     finally:

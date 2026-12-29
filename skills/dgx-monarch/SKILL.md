@@ -116,13 +116,18 @@ provider login may still need the user in their own terminal.
 Separate these cases:
 
 - **New Monarch installation on existing ComfyUI:** preserve its working CUDA
-  Torch build and other custom nodes. Choose a recovery method for the actual
+  Torch build and other custom nodes. The one exception is Torch 2.16, on which
+  this release does not run: put the move to Torch 2.15.0, with the line in
+  [INSTALL](../../docs/INSTALL.md#torch-2-16), into the plan for approval, and
+  check that the other custom nodes accept it. Choose a recovery method for the actual
   changes; this does not require archiving every environment or restoring the
   whole pair afterward. Install only after checking the dependency
   plan and confirming the affected environment is idle.
 - **ComfyUI missing:** include this prerequisite phase using
   the [official manual-install guide](https://docs.comfy.org/installation/manual_install),
-  with an isolated environment and a compatible version. Include this phase
+  with an isolated environment and a compatible version. The guide's own Torch
+  command takes the newest Torch, 2.16.0 on 2026-12-29: use the line in
+  [INSTALL](../../docs/INSTALL.md#torch-2-16) instead. Include this phase
   in the initial approval if discovery already showed it was needed. Monarch's
   setup does not install ComfyUI, the GPU driver or the OS.
 - **Already installed:** inspect first. If source, dependencies, configuration,

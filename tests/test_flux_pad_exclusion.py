@@ -16,8 +16,8 @@ touches the token axis, which is what these runs check rather than assume.
 
 The gathered coordinates themselves are pinned in the chroma file, because both
 forwards build their two drop sets from the same `padded_row_indices` call on
-the same two layouts. The hardware legs are in docs/VALIDATION.md (Flux-family
-pad-row exclusion, 2026-09-09).
+the same two layouts. The hardware legs of 2026-09-09 are in the header of
+benchmark/reports/flux_family_pad_fidelity_matrix.toml.
 """
 from __future__ import annotations
 

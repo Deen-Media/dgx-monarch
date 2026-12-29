@@ -37,18 +37,20 @@ class _Procs:
     """A ProcMesh whose stop's Future finishes when ``finish`` is set, or times out."""
 
     def __init__(self, name: str | None = NAME, finish_after: float | None = None):
-        self.finish = threading.Event()
+        self.finish, self.waited_on = threading.Event(), threading.Event()
+        self.finish_after = finish_after
         self.timeouts: list = []
         if name:
             proc_stops.remember(self, name)
-        if finish_after is not None:
-            threading.Timer(finish_after, self.finish.set).start()
 
     def stop(self, reason):
         return SimpleNamespace(get=self._get)
 
     def _get(self, timeout=None):
         self.timeouts.append(timeout)
+        self.waited_on.set()
+        if self.finish_after is not None:
+            threading.Timer(self.finish_after, self.finish.set).start()
         if not self.finish.wait(timeout):
             raise TimeoutError("returns_future operation did not finish in time")
         return "stopped"
@@ -61,17 +63,23 @@ def _clean():
     proc_stops.reset()
 
 
-def _hook_soon(text: str, delay: float = 0.2) -> list:
-    """The fault hook's call, from Monarch's thread, while the stop waits; collects its label."""
+def _hook_soon(procs: _Procs, text: str) -> list:
+    """The fault hook's call, from Monarch's thread, 0.2 s after the stop began to wait; collects its label."""
     labels: list = []
-    threading.Timer(delay, lambda: labels.append(retired_meshes.notice(text))).start()
+
+    def call():
+        if procs.waited_on.wait(10.0):
+            time.sleep(0.2)
+            labels.append(retired_meshes.notice(text))
+
+    threading.Thread(target=call, daemon=True).start()
     return labels
 
 
 def test_a_report_on_this_stop_ends_its_wait_at_once_as_the_unknown_outcome():
     """No grace after the report: the stop's Future cannot complete once its controller reported."""
     procs = _Procs()
-    labels = _hook_soon(OWN_REPORT, delay=0.2)
+    labels = _hook_soon(procs, OWN_REPORT)
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="without confirming every proc, so its outcome is unknown") as ended:
         mesh_stop.stop_procs(procs, "dgx-monarch client detach", 30.0)
@@ -103,7 +111,7 @@ def test_a_finished_future_keeps_its_outcome_when_a_report_is_also_present(monke
 def test_a_report_without_a_timed_out_rank_is_still_the_unknown_outcome():
     """Upstream sends the same report while a rank is still stopping: never a definite failure."""
     procs = _Procs()
-    _hook_soon(OWN_REPORT.replace("Timeout(30.495408301s)=0..1;Stopped=1..2", "Stopping=0..1;Stopped=1..2"))
+    _hook_soon(procs, OWN_REPORT.replace("Timeout(30.495408301s)=0..1;Stopped=1..2", "Stopping=0..1;Stopped=1..2"))
     with pytest.raises(TimeoutError, match="outcome is unknown"):
         mesh_stop.stop_procs(procs, "dgx-monarch recycle", 30.0)
     procs.finish.set()
@@ -111,7 +119,7 @@ def test_a_report_without_a_timed_out_rank_is_still_the_unknown_outcome():
 
 def test_a_report_naming_another_controller_changes_no_wait():
     procs = _Procs(finish_after=1.0)
-    labels = _hook_soon(FOREIGN_REPORT)
+    labels = _hook_soon(procs, FOREIGN_REPORT)
     assert mesh_stop.stop_procs(procs, "dgx-monarch recycle", 30.0) == "stopped"
     assert labels == [None]  # not the pack's: it stays an ERROR with a toast
 
@@ -130,7 +138,7 @@ def test_a_stop_whose_waiter_gave_up_still_owns_its_late_report_and_no_other_wai
         mesh_stop.stop_procs(heal, "dgx-monarch restart heal", 0.2)
     recycle = _Procs(finish_after=1.0)
     late = OWN_REPORT.replace(NAME, "dgxm-procs-healmesh")
-    labels = _hook_soon(late)
+    labels = _hook_soon(recycle, late)
     assert mesh_stop.stop_procs(recycle, "dgx-monarch recycle", 30.0) == "stopped"
     assert labels == [retired_meshes.STOP_NOTICE]  # the heal's, kept quiet
     heal.finish.set()
@@ -155,7 +163,7 @@ def test_a_retried_stop_after_a_stop_that_failed_with_an_answer_ends_at_its_own_
     procs = FailsThenHangs()
     with pytest.raises(RuntimeError, match="positive stop failure"):
         mesh_stop.stop_procs(procs, "dgx-monarch recycle", 30.0)
-    labels = _hook_soon(OWN_REPORT)
+    labels = _hook_soon(procs, OWN_REPORT)
     started = time.monotonic()
 
     with pytest.raises(TimeoutError, match="without confirming every proc"):
@@ -363,7 +371,7 @@ def test_a_confirmed_stop_is_forgotten_at_once_and_a_running_one_never_expires()
 
 def test_a_proc_mesh_with_no_recorded_name_takes_no_report():
     procs = _Procs(name=None, finish_after=0.5)
-    labels = _hook_soon(OWN_REPORT)
+    labels = _hook_soon(procs, OWN_REPORT)
     assert mesh_stop.stop_procs(procs, "dgx-monarch recycle", 30.0) == "stopped"
     assert labels == [None]
 
@@ -439,7 +447,8 @@ def test_a_real_recycle_with_another_meshs_report_arriving_still_recycles(tmp_pa
 
 
 def _stop_calls_in_source() -> list[tuple[str, str, str]]:
-    """Every ``<anything>.stop(...)`` call in src: file, innermost function, call text."""
+    """Every ``<anything>.stop(...)`` call in src, and every ``getattr(<anything>, "stop")``
+    that fetches one to call later: file, innermost function, call text."""
     import ast
     from pathlib import Path
 
@@ -458,7 +467,9 @@ def _stop_calls_in_source() -> list[tuple[str, str, str]]:
         visit_AsyncFunctionDef = visit_FunctionDef
 
         def visit_Call(self, node):
-            if getattr(node.func, "attr", None) == "stop":
+            fetched = getattr(node.func, "id", None) == "getattr" and any(
+                getattr(arg, "value", None) == "stop" for arg in node.args[1:2])
+            if fetched or getattr(node.func, "attr", None) == "stop":
                 found.append((self.relative, self.function, ast.unparse(node)))
             self.generic_visit(node)
 
@@ -468,15 +479,17 @@ def _stop_calls_in_source() -> list[tuple[str, str, str]]:
 
 
 def test_every_proc_stop_the_pack_issues_is_registered():
-    """Every .stop() call in src, whatever its receiver is called, is listed here.
+    """Every .stop() call in src, whatever its receiver is called, is listed here,
+    and every getattr that fetches a stop.
 
     The one that stops a ProcMesh is mesh_stop.stop_procs' own, which registers
-    first; the others stop a thread or a watcher and take no reason, or, in
-    qwen_image21.py, raise the refusal that ends a render. A new .stop()
-    anywhere, a ProcMesh stop under any name included, fails this.
+    first. The fetched one stops the actors on that mesh before it. The others stop
+    a thread or a watcher and take no reason, or, in qwen_image21.py, raise the
+    refusal that ends a render. A new one of either form fails this.
     """
     assert sorted(_stop_calls_in_source()) == sorted([
         ("adapters/qwen_image21.py", "agree_prefix_cache", "cache_agreement.stop()"),
+        ("mesh_stop.py", "stop_with_reason", "getattr(workers, 'stop', None)"),
         ("mesh_stop.py", "stop_procs", "procs.stop(reason)"),
         ("monarch_diagnostics.py", "configure", "_EXPORTER.stop()"),
         ("monarch_diagnostics.py", "configure", "_EXPORTER.stop()"),

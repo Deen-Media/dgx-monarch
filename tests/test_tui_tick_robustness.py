@@ -21,23 +21,28 @@ def _poller_with_telemetry(monkeypatch, telemetry: dict) -> Poller:
     return poller
 
 
+def _kept(poller: Poller) -> dict:
+    """A tick that dropped one field. The UNKNOWN tick would show the running driver as down."""
+    tick = poller.tick()
+    assert tick["driver_up"] is True and "telemetry_error" not in tick
+    return tick
+
+
 def test_tick_survives_non_dict_driver_host(monkeypatch):
     poller = _poller_with_telemetry(monkeypatch, {"driver_host": "not-a-dict"})
-    tick = poller.tick()
-    assert isinstance(tick, dict)
+    tick = _kept(poller)
     assert tick["hosts"] == {}
 
 
 def test_tick_survives_non_list_events(monkeypatch):
     poller = _poller_with_telemetry(monkeypatch, {"events": "not-a-list"})
-    tick = poller.tick()
+    tick = _kept(poller)
     assert tick["events"] == []
 
 
 def test_tick_survives_non_list_workers(monkeypatch):
     poller = _poller_with_telemetry(monkeypatch, {"workers": True})
-    tick = poller.tick()
-    assert isinstance(tick, dict)
+    tick = _kept(poller)
     assert tick["hosts"] == {}
     assert tick["workers"] == {}
 
@@ -57,14 +62,14 @@ def test_tick_survives_non_list_events_inside_a_worker(monkeypatch):
     poller = _poller_with_telemetry(monkeypatch, {
         "workers": [{"host": {"host": "spark-b"}, "events": "not-a-list"}],
     })
-    tick = poller.tick()
+    tick = _kept(poller)
     assert tick["events"] == []
     assert "spark-b" in tick["hosts"]
 
 
 def test_tick_rejects_wrong_type_render(monkeypatch):
     poller = _poller_with_telemetry(monkeypatch, {"render": [1, 2, 3]})
-    tick = poller.tick()
+    tick = _kept(poller)
     assert tick["render"] == {"active": False}
 
 
@@ -76,8 +81,7 @@ def test_tick_survives_every_malformed_field_at_once(monkeypatch):
         "ledger": 5,
         "workers": "also-not-a-list",
     })
-    tick = poller.tick()
-    assert isinstance(tick, dict)
+    tick = _kept(poller)
     assert tick["hosts"] == {}
     assert tick["events"] == []
     assert tick["workers"] == {}
@@ -95,7 +99,7 @@ def test_tick_filters_malformed_event_rows_and_rail_counters(monkeypatch):
             },
         },
     })
-    tick = poller.tick()
+    tick = _kept(poller)
     assert tick["events"] == [{"t": 2, "kind": "ok"}]
     assert tick["hosts"]["driver"]["rails"] == {
         "good": {"rx_gbs": None, "tx_gbs": None},

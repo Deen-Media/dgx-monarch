@@ -1,9 +1,10 @@
-"""The render, the Basic Scheduler and a recorded FAIL tell a refusal what the user asked for.
+"""The render and the Basic Scheduler tell a refusal what the user asked for.
 
 A Worker that refuses sees ``slab_weights`` and ``lora_low_rss`` arrive off and asks for them on.
-``refusal_lead`` answers that only where the driver turned them off, so each caller gives it
-cluster.toml's settings, the attention kernel and the LoRA stacks of the dispatch. The driver's
-own authorization and submit run here; the Workers' texts are the ones they raise.
+``refusal_lead`` answers that only where the driver turned them off, so each of the two gives it
+cluster.toml's settings and the attention kernel, and the render the LoRA stacks of the dispatch
+too. The driver's own authorization and submit run here; the Workers' texts are the ones they
+raise. The third caller, a recorded FAIL, is held by ``test_quarantine_scope``.
 
 CPU only: no Worker process and no ComfyUI.
 """

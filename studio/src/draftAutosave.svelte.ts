@@ -6,6 +6,8 @@ import { readExactJSON, writeBody, writeExactJSON } from './exactJson';
 export const DRAFT_KEY = 'dgxm.studio.draft.v1';
 export const STORAGE_UNAVAILABLE =
   'Browser storage is full or blocked, so this draft is not being saved in this browser. Export it to keep your changes; Studio tries again on your next edit.';
+const KEEP_WAITS =
+  'This draft was exported but not stored: saves are paused for the saved draft that could not be restored. Allow saving over that one, then keep this tab again.';
 
 function sortKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortKeys);
@@ -37,7 +39,7 @@ export class DraftAutosave {
   retained = $state(false);
   /** The last write failed; '' after a write succeeds. */
   storageError = $state('');
-  /** The last draft export refused to write rounded numbers; '' after a clean export or dismiss. */
+  /** Why the last export or keep did not do all it says; '' after a clean one or a dismiss. */
   exportError = $state('');
   private saved = '';
   private payload = '';
@@ -66,7 +68,10 @@ export class DraftAutosave {
   save(draft: Draft, dirty: boolean) {
     if (!dirty || this.conflict || this.retained) return;
     const payload = draftPayload(draft);
-    if (payload === this.payload) return;
+    if (payload === this.payload) {
+      this.storageError = ''; // the stored draft is the one on screen
+      return;
+    }
     const value = writeBody({
       schema_version: '1.0',
       draft,
@@ -125,7 +130,7 @@ export class DraftAutosave {
     return draft;
   }
 
-  /** Export this tab's draft exactly, then make it the stored draft. */
+  /** Export this tab's draft exactly, then make it the stored draft; false, with a notice, when it is not stored. */
   keep(draft: Draft): boolean {
     let text: string;
     try {
@@ -135,11 +140,15 @@ export class DraftAutosave {
       return false;
     }
     this.download(text, 'monarch-this-tab.json');
+    if (this.retained) {
+      this.exportError = KEEP_WAITS;
+      return false;
+    }
     this.exportError = '';
     this.conflict = false;
     this.payload = '';
     this.save(draft, true);
-    return true;
+    return this.storageError === '';
   }
 
   /** Download the retained text exactly as found, even when it does not parse. */

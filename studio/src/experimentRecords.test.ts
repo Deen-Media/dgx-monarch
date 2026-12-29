@@ -18,7 +18,9 @@ test('restoring an experiment uses its frozen definition and never its job outco
         { name: 'styles', values: [[], ['paint']] },
         { name: 'root:1:seed', values: [7, 8] },
       ],
-      seed_policy: 'fixed',
+      seed_policy: 'increment',
+      seed_binding: 'root:1:noise_seed',
+      base_seed: 41,
       excluded: [1, 3],
     },
   };
@@ -27,7 +29,11 @@ test('restoring an experiment uses its frozen definition and never its job outco
   assert.equal(restored.axisA, 'styles');
   assert.equal(restored.valuesA, '[[],["paint"]]');
   assert.equal(restored.axisB, 'root:1:seed');
+  assert.equal(restored.valuesB, '[7,8]');
   assert.equal(restored.excluded, '2,4');
+  assert.equal(restored.seedPolicy, 'increment');
+  assert.equal(restored.seedBinding, 'root:1:noise_seed');
+  assert.equal(restored.baseSeed, 41);
   assert.equal(restored.draft.seed_policy, 'fixed');
   assert.equal('job_id' in restored.draft, false);
   assert.equal(JSON.stringify(data), before);

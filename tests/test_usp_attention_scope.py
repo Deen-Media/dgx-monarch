@@ -5,10 +5,13 @@ key, so an override the pack did not install would be dropped unread: by
 ``usp_options``, which replaces it, or by a forward that calls its kernel
 directly. And where a family's stock forward runs an attention hook on the
 token rows a rank holds (Wan and its variants ``attn1_patch`` and ``attn2_patch``,
-Qwen-Image ``attn1_patch``, Anima ``attn1_patch`` and ``attn2_patch`` through
-Cosmos's attention), a hook not marked ``sequence_shard_local`` would read local rows as
-the whole sequence. Each forward refuses both, class P, as its first act, on
-every rank alike since every rank holds the same options.
+Qwen-Image and Mage-Flow ``attn1_patch``, Anima ``attn1_patch``, ``attn2_patch`` and ``mlp_patch``
+through Cosmos's block, and Qwen-Image, Lens and Mage-Flow ``double_block`` after each
+block), a hook not marked ``sequence_shard_local`` would read local rows as the whole
+sequence. A patch that stock runs on the whole stream and the sharded forward leaves out
+(Wan's and its variants' ``double_block``, Anima's ``post_input``) would have no effect.
+Each forward refuses all three, class P, as its first act, on every rank alike since
+every rank holds the same options.
 """
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ from dgx_monarch.adapters.base import (
 )
 from dgx_monarch.adapters.ernie import ErnieAdapter
 from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
+from dgx_monarch.adapters.lens import LensAdapter
+from dgx_monarch.adapters.mage_flow import MageFlowAdapter
 from dgx_monarch.adapters.pixeldit_comfy import PixelDiTAdapter
 from dgx_monarch.adapters.qwen_image import QwenImageAdapter
 from dgx_monarch.adapters.wan_family import WanAdapter
@@ -86,10 +91,16 @@ FORWARDS = {
                    lambda f, o: f(None, None, None, transformer_options=o),
                    ("attn1_patch", "attn2_patch")),
     "qwen_image": (QwenImageAdapter, "_forward", {"transformer_blocks": 0},
-                   lambda f, o: f(None, None, None, transformer_options=o), ("attn1_patch",)),
+                   lambda f, o: f(None, None, None, transformer_options=o),
+                   ("attn1_patch", "double_block")),
+    "lens": (LensAdapter, "_forward", {"transformer_blocks": 0},
+             lambda f, o: f(None, None, None, transformer_options=o), ("double_block",)),
+    "mage_flow": (MageFlowAdapter, "_forward", {"transformer_blocks": 0},
+                  lambda f, o: f(None, None, None, transformer_options=o),
+                  ("attn1_patch", "double_block")),
     "anima": (AnimaAdapter, "_forward", {"blocks": 0},
               lambda f, o: f(None, None, None, transformer_options=o),
-              ("attn1_patch", "attn2_patch")),
+              ("attn1_patch", "attn2_patch", "mlp_patch")),
     "kandinsky5": (Kandinsky5Adapter, "forward_orig", {"visual_transformer_blocks": 0},
                    lambda f, o: f(None, None, None, None, None, None, transformer_options=o), ()),
     "ernie": (ErnieAdapter, "forward", {"layers": 0},
@@ -159,6 +170,17 @@ def test_an_unmarked_hook_stock_runs_on_local_rows_refuses_first(monkeypatch, na
         # A hook marked shard-local is not refused.
         _past_the_checks(monkeypatch, run, {"patches": {hook: [
             _marked(attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY)]}}, hooks)
+
+
+@pytest.mark.parametrize(("name", "hook"), [
+    ("wan", "double_block"), ("wan_scail", "double_block"), ("wan_dancer", "double_block"),
+    ("anima", "post_input")])
+def test_a_patch_the_sharded_forward_leaves_out_refuses_whatever_it_declares(name, hook):
+    run, _hooks = _bound(name)
+    for capability in (None, attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY):
+        with pytest.raises(UnsupportedModelError, match=f"a '{hook}' patch works on the whole") as caught:
+            run({"patches": {hook: [_marked(capability)]}})
+        assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 @pytest.mark.parametrize("name", sorted(name for name, spec in FORWARDS.items() if not spec[4]))

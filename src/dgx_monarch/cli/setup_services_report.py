@@ -6,19 +6,45 @@ still shows them.
 
 from __future__ import annotations
 
+import os
+import pwd
 import shlex
 import subprocess
 import sys
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+from ..config import HostConfig
+from .lifecycle_systemd import dropin_removal
+
+# Set only inside dropins_named(), for the one run that prints a JSON answer.
+_DROPINS: ContextVar[list[dict[str, object]] | None] = ContextVar("setup_dropins", default=None)
 
 _UNIT = "~/.config/systemd/user/dgxm-worker.service"
 _SOURCE = "~/.local/share/dgx-monarch/src"
 
+# A host for which this machine cannot run a Worker command: the plan's blocker after ``host_N_``, and what to do.
+PLACEMENT_ACTIONS = {
+    "location_unknown": (
+        "This machine cannot tell whether this host is itself or another one: the name in --host does not resolve "
+        "here (an alias that only ~/.ssh/config knows does not), or `ip -o addr`, which lists this machine's own "
+        "addresses, fails here. Pass the host's IP address or a name that resolves here, or add the name to "
+        "/etc/hosts, and see that `ip -o addr` works, then rerun setup."
+    ),
+    "other_account": (
+        "This host is this machine, but its --host entry names another SSH user. The Worker here runs as the account "
+        "that runs setup, and dgx-monarch supports one account per Worker host. Leave the user out of that --host "
+        "entry, or run setup as that user."
+    ),
+}
+
 # The word the activation script prints, and what it means with the next step.
 _REFUSALS = {
     "folder": (
-        "{path} is a link, not a folder, not this account's, or writable for others. Make it a plain folder of "
-        "this account and take the write right from the others (chmod go-w), then rerun setup"
+        "{path} (mode {mode}) is a link, not a folder, not this account's, or writable for others. Make it a plain "
+        "folder of this account, run chmod go-w {quoted} on that host, then rerun setup"
     ),
     "records": "setup's own records of this run changed on the host. Rerun setup; it starts with new ones",
     "step": "an earlier step of this setup run is still at work there. Wait until it ends, then rerun setup",
@@ -65,20 +91,71 @@ _AFTER_START = {
 }
 
 
+def placement_blocker(host: HostConfig, local: bool | None) -> str | None:
+    """Why this machine cannot run the host's Worker commands, as a key of ``PLACEMENT_ACTIONS``; None when it can."""
+    if type(local) is not bool:
+        return "location_unknown"
+    if local and host.ssh_user:
+        try:
+            current = pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            current = ""
+        if host.ssh_user != current:
+            return "other_account"
+    return None
+
+
+def say_stopped(cause: BaseException, what: str = "setup stopped") -> None:
+    """Say why setup stopped, which its receipt and its status leave out. An interrupted run needs no reason."""
+    if isinstance(cause, Exception):
+        try:
+            _say(f"  this machine: {what}: {str(cause) or type(cause).__name__}")
+        except (OSError, ValueError):
+            pass  # a lost line changes no outcome
+
+
 def refusal_source() -> str:
     """The helper by which the activation script leaves with its reason, before it publishes unit or links."""
     return "def refuse(code,why,path=''): print('REFUSED',why,path); raise SystemExit(code)"
 
 
+def say_refused(host_name: str, answer: subprocess.CompletedProcess[str] | None) -> bool:
+    """Say why a script left before it changed anything on the host; True when it did."""
+    for line in (answer.stdout if answer else "").splitlines():
+        word, _, rest = line.partition(" ")
+        why, _, detail = rest.partition(" ")
+        if word == "REFUSED" and why in _REFUSALS:
+            mode, _, path = "".join(char if char.isprintable() else "?" for char in detail)[:300].partition(" ")
+            reason = _REFUSALS[why].format(mode=mode, path=path, quoted=shlex.quote(path))
+            _say(f"  {host_name}: setup installed no Worker service: {reason}.")
+            return True
+    return False
+
+
+def say_dropins(host_name: str, ordinal: int, found: str, paths: Sequence[str], not_owned: Collection[str]) -> None:
+    """Name the drop-ins that stopped setup and who can remove each; setup's JSON answer lists them too."""
+    _say(f"  {host_name}: {found}: {', '.join(paths)}; " + dropin_removal(paths, not_owned))
+    rows = _DROPINS.get()
+    if rows is not None:
+        rows.extend(row for path in paths
+                    if (row := {"ordinal": ordinal, "path": path, "owned": path not in not_owned}) not in rows)
+
+
+@contextmanager
+def dropins_named() -> Iterator[list[dict[str, object]]]:
+    """Collect the drop-ins that ``say_dropins`` names within this block."""
+    rows: list[dict[str, object]] = []
+    token = _DROPINS.set(rows)
+    try:
+        yield rows
+    finally:
+        _DROPINS.reset(token)
+
+
 def say_why_not_active(host_name: str, activated: subprocess.CompletedProcess[str] | None) -> bool:
     """Say why the host has no new Worker; True when the activation left before it published anything there."""
-    for line in (activated.stdout if activated else "").splitlines():
-        word, _, rest = line.partition(" ")
-        why, _, path = rest.partition(" ")
-        if word == "REFUSED" and why in _REFUSALS:
-            shown = "".join(char if char.isprintable() else "?" for char in path)[:300]
-            _say(f"  {host_name}: setup installed no Worker service: {_REFUSALS[why].replace('{path}', shown)}.")
-            return True
+    if say_refused(host_name, activated):
+        return True
     if activated is not None and activated.returncode in _AFTER_START:
         _say(f"  {host_name}: {_AFTER_START[activated.returncode]}. {_LOG}")
     return False

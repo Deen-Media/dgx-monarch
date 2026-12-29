@@ -21,7 +21,7 @@ import torch
 
 import test_driver_unload as rig
 from dgx_monarch import mesh_safety
-from dgx_monarch.nodes import common, guiders, render_preflight, render_rows, samplers
+from dgx_monarch.nodes import guiders, render_preflight, render_rows, samplers
 from dgx_monarch.nodes.common import ModelSpec
 from test_driver_unload import _h3_rig
 
@@ -36,13 +36,11 @@ READING = 7 * _GIB
 
 
 class _Checked(Exception):
-    """Raised where run_render leaves the render-site checks behind it."""
+    """Raised in run_render's place, once a node has handed it its request."""
 
 
 @pytest.fixture(autouse=True)
-def _stop_after_the_checks(monkeypatch):
-    monkeypatch.setattr(common, "_claim_adoption_context",
-                        lambda: (_ for _ in ()).throw(_Checked()))
+def _a_box_that_fits_one_entry(monkeypatch):
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: READING)
 

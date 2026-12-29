@@ -10,6 +10,8 @@ from importlib import machinery
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
+from .runtime_provenance import ENVIRONMENT_DIRS
+
 _ORIGIN_DOMAIN = b"DGXM_RUNTIME_MODULE_ORIGINS_V1\0"
 _COMFY_PREFIXES = frozenset({
     "api_server",
@@ -64,6 +66,20 @@ def _path_scope(path: Path, dgx_root: Path, comfy_root: Path) -> str | None:
     return None
 
 
+def _in_running_environment(path: Path, comfy_root: Path) -> bool:
+    """Whether ``path`` is an installed file of this interpreter's environment inside the ComfyUI checkout.
+
+    The source inventory leaves such a folder out, so its packages are no part
+    of ComfyUI's tree. A link in it that leads back into the checkout is.
+    """
+    environment = _lexical_absolute(sys.prefix)
+    if (environment.name not in ENVIRONMENT_DIRS or not environment.is_relative_to(comfy_root)
+            or not path.is_relative_to(environment)):
+        return False
+    real = path.resolve()
+    return real.is_relative_to(environment.resolve()) or not real.is_relative_to(comfy_root)
+
+
 def _unnamed_scope(module: ModuleType, dgx_root: Path, comfy_root: Path) -> str | None:
     """The tree a module outside both name lists came from, or None.
 
@@ -81,7 +97,9 @@ def _unnamed_scope(module: ModuleType, dgx_root: Path, comfy_root: Path) -> str 
     if not isinstance(origin, str):
         return None
     try:
-        return _path_scope(_lexical_absolute(origin), dgx_root, comfy_root)
+        path = _lexical_absolute(origin)
+        scope = _path_scope(path, dgx_root, comfy_root)
+        return None if scope == "comfyui" and _in_running_environment(path, comfy_root) else scope
     except RuntimeError:
         return None
 

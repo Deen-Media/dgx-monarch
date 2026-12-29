@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recordContent } from './recordContent.ts';
+import { readFile } from 'node:fs/promises';
+import { missingContent, recordContent, savedWorkflow } from './recordContent.ts';
+import { componentFunctions } from './renderHarness.js';
 import { emptyDraft } from './model.ts';
 import type { RecordData, RecordKind } from './contracts.ts';
 
@@ -76,4 +78,50 @@ test('editing metadata on saved records preserves BigInt seeds above 2**53 - 1',
     (expUpdated.grid_request as { axes: Array<{ values: unknown[] }> }).axes[0].values[0],
     bigSeed,
   );
+});
+
+test('a workflows record needs a workflow, and an older one without it says so when loaded', async () => {
+  const empty = { ...otherWorkspace, draft: emptyDraft() };
+  assert.match(missingContent('workflows', empty.draft), /^Load a workflow in Create first\./);
+  assert.equal(missingContent('workflows', otherWorkspace.draft), '');
+  // A preset or a session keeps the draft's other fields, so neither needs one.
+  for (const kind of ['presets', 'sessions', 'styles', 'projects'] as RecordKind[])
+    assert.equal(missingContent(kind, empty.draft), '');
+  assert.equal(savedWorkflow({ workflow: originalDraft.workflow }), originalDraft.workflow);
+  assert.throws(
+    () => savedWorkflow({ name: 'Plan' }),
+    /^Error: The record Plan was saved without a workflow, so there is nothing to load\./,
+  );
+  // The shipped loader takes that path: it reports the reason and inspects nothing.
+  const code = await componentFunctions('./App.svelte', ['applyRecord']);
+  const inspected: unknown[] = [],
+    failed: unknown[] = [];
+  const applyRecord = new Function(
+    'savedWorkflow',
+    'inspect',
+    'fail',
+    `'use strict'; ${code} return applyRecord;`,
+  )(
+    savedWorkflow,
+    async (workflow: unknown) => inspected.push(workflow),
+    (cause: Error) => failed.push(cause.message),
+  );
+  await applyRecord({ id: 'r', data: { name: 'Plan' } }, 'workflows');
+  assert.deepEqual(inspected, []);
+  assert.match(String(failed[0]), /saved without a workflow/);
+  await applyRecord({ id: 'r', data: { workflow: originalDraft.workflow } }, 'workflows');
+  assert.deepEqual(inspected, [originalDraft.workflow]);
+});
+
+test('Library says that a workflow is missing where Save workflows would be pressed', async () => {
+  const source = await readFile(
+    new URL('./views/WorkspaceRecords.svelte', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    source,
+    /const missing = \$derived\(selectedRecord \? '' : missingContent\(recordKind, draft\)\)/,
+  );
+  assert.match(source, /\{#if missing\}<p id="record-missing"[^>]*>\{missing\}<\/p>/);
+  assert.match(source, /disabled=\{busy \|\| !recordName\.trim\(\) \|\| !!missing\}/);
 });

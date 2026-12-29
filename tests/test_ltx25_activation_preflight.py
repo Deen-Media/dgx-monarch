@@ -6,13 +6,13 @@ shape that completed on this rig is checked against the shipped constants.
 
 Provenance for every number below:
 
-* the calibration series, docs/VALIDATION.md "LTX activation calibration
-  (2026-08-12, two DGX Sparks)" (raw: out/ltx25_preflight/mem.tsv and fit.md):
-  sibling MemAvailable at 1 s through two warm uly2 renders, 32,640 then
-  57,600 video rows, int8 DiT and int8 text encoder;
-* the promotion ladder, docs/VALIDATION.md "LTX 2.5 promotion evidence
-  (2026-08-12, two DGX Sparks)" (raw: out/ltx25_ladder/ladder_state.md): the
-  Config A and Config B legs that completed, on int8 and on bf16;
+* the calibration series, docs/VALIDATION.md "LTX calibration": sibling
+  MemAvailable at 1 s through two warm uly2 renders, 32,640 then 57,600 video
+  rows, int8 DiT and int8 text encoder;
+* the promotion ladder of the same day: the Config A and Config B legs that
+  completed, on int8 and on bf16. docs/VALIDATION.md, "LTX 2.5 packed AV",
+  holds what those shapes drifted; the free memory read before each leg stands
+  only here;
 * the staged artifact sizes, byte exact, from the same ladder's model table;
 * the row formulas, read from comfy: EmptyLTXVLatentVideo and
   latent_formats.LTXV for video, the 2.5 audio VAE metadata (16000/160/4 = 25
@@ -41,7 +41,7 @@ from dgx_monarch.refusal import GUARDS, parse_refusal_tag
 
 _GIB = 2 ** 30
 
-# --- staged artifacts, byte exact (out/ltx25_ladder/ladder_state.md) --------
+# --- staged artifacts, byte exact -------------------------------------------
 DIT_BF16 = 42_018_190_584          # 39.13 GiB
 DIT_INT8 = 21_504_034_224          # 20.03 GiB
 TE_BF16 = 26_263_860_594           # 24.46 GiB
@@ -65,7 +65,7 @@ PRETEND_SIZE = {
     ("vae", VAE_AUDIO_NAME): VAE_AUDIO,
 }
 
-RESERVE = 4 * _GIB
+RESERVE = driver_footprint.reserve_bytes({})
 
 CONFIG_A = (960, 544, 121)
 CONFIG_B = (1920, 1088, 121)
@@ -82,7 +82,7 @@ ROWS_4K_VIDEO = 130_560     # 16 x 68 x 120
 ROWS_4K_LONG_VIDEO = 375_360  # 46 x 68 x 120
 ROWS_AUDIO_121 = 126        # round(121/24 * 25)
 
-# --- the calibration series (out/ltx25_preflight/fit.md) --------------------
+# --- the calibration series -------------------------------------------------
 # Sibling MemAvailable, one warm session, int8 DiT, uly2 world 2, 1 step.
 SERIES_IDLE = 115.17
 SERIES_POST_LOAD = 88.37       # weights + worker floor
@@ -277,7 +277,7 @@ def test_each_stream_shards_and_pads_on_its_own():
     total's parity."""
     rows = ltx25_activation.LTXRows(video=6_409, audio=97, resolved=True)
     if rows.video_per_rank(2) != 3_205 or rows.audio_per_rank(2) != 49:
-        pytest.fail("each axis rounds up on its own; pad rows are attended")
+        pytest.fail("each axis rounds up on its own; a pad row leaves attention but still costs")
 
 
 # 2. The calibration posture: the shipped constants against the series.
@@ -517,9 +517,8 @@ def test_each_guide_adds_one_latent_frame_of_video_rows(canvas, per_guide, guide
 
 
 def test_the_wave_two_ladder_shape_prices_exactly():
-    """The 2026-08-12 record: Config A is 8160 rows, one guide 8670, two 9180
-    (docs/VALIDATION.md, "Image conditioning: image to video and first and last
-    frame"; raw: out/ltx25_wave2/ladder_state.md, 'Shapes')."""
+    """The shapes of the 2026-08-12 guide renders (docs/VALIDATION.md, "LTX 2.5
+    packed AV"): Config A is 8160 rows, one guide 8670, two 9180."""
     got = [ltx25_activation.rows_from_prompt_graph(
         _graph(CONFIG_A, guides=n)).video for n in (0, 1, 2)]
     if got != [8_160, 8_670, 9_180]:
@@ -636,7 +635,8 @@ def test_a_guide_clip_that_states_its_length_charges_every_frame(artifacts):
 
 @pytest.mark.parametrize("frames,latent", [(1, 1), (8, 1), (9, 2), (17, 3), (25, 4)])
 def test_the_guide_frame_derivation_follows_comfys_crop(frames, latent):
-    """Pinned against comfy's own rule so a crop change is caught here."""
+    """The rule by hand. That ComfyUI's Add Guide still crops so is held by
+    tests/test_ltx_comfy_exactness.py, which runs the node."""
     got = ltx25_activation.latent_frames(frames)
     if got != latent:
         pytest.fail(f"{frames} pixel frames must be {latent} latent, got {got}")
@@ -741,8 +741,8 @@ def test_a_linked_geometry_widget_makes_the_whole_graph_unresolved(artifacts):
 
     Skipping that canvas would drop every guide on it too, while the audio
     canvas beside it still resolves, so the preflight would price the video
-    render off the audio rows alone: 5.4 GiB short of the same graph with
-    literal widgets (2026-09-09).
+    render off the audio rows alone, 1.4 GiB short of the same graph with
+    literal widgets on this canvas and 5.4 GiB short at 1920x1088.
     """
     literal = _graph(CONFIG_A, guides=1)
     linked = {node_id: (

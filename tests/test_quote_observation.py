@@ -218,7 +218,7 @@ def test_one_precheck_with_the_original_failure(schedule, monkeypatch, late):
     failure = RuntimeError()
     probes = []
 
-    def read(config, *, timeout, cutoff):
+    def read(config, *, timeout, cutoff, handle):
         probes.append((timeout, cutoff))
         clock.now = cutoff + (0.125 if late else 0)
         return restart.Moves(moved=ADDRESSES)

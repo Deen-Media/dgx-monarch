@@ -128,7 +128,7 @@ def test_retry_is_refused_when_the_live_schema_no_longer_fits(tmp_path, change):
 
 
 @pytest.mark.parametrize("settled", ["failed", "lost"])
-def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path, settled):
+def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path, monkeypatch, settled):
     from dgx_monarch.studio.experiments import GridExperiments
 
     async def scenario():
@@ -150,6 +150,12 @@ def test_grid_retry_records_runtime_per_cell_in_the_full_manifest(tmp_path, sett
             assert "retry_runtime" not in full["cells"][1]
             assert "retry_runtime" not in grids.get(grid["id"], compact=True)["cells"][0]
             assert sum(path == "/system_stats" for _, path, _ in driver.calls) == 2  # Preview, then one retry.
+            # A second retry that never reached a driver names no runtime, least of all the first retry's.
+            store.update("jobs", full["cells"][0]["job_id"], {"state": settled})
+            monkeypatch.setattr(jobs, "launch", lambda coroutine: coroutine.close())
+            grids.retry(grid["id"], {"indices": [0], "confirmed": True, "idempotency_key": "cells-again"})
+            again = grids.get(grid["id"])["cells"][0]
+            assert len(again["attempts"]) == 3 and "retry_runtime" not in again
         finally:
             store.close()
     asyncio.run(scenario())

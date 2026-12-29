@@ -126,8 +126,8 @@ on Boogu, Chroma, Krea 2 BF16 and Qwen-Image FP8 `auto` takes cfg2 only for a
 prompt and negative of different lengths, and gives a pair of equal lengths to
 Ulysses, which matches one GPU there. Where Ulysses would not, as on Krea 2 FP8
 or Chroma FP8 from 1.2 to 1.64 MP, such a pair stays on cfg2 and the render
-logs a notice. Anima pads every prompt to one length first, so one GPU always
-batches its pair and `auto` keeps Ulysses for it.
+logs a notice. Anima pads every prompt of up to 512 T5 tokens to one length, so
+one GPU batches such a pair, and `auto` keeps Ulysses for Anima.
 
 **Ulysses and ring (sequence parallelism, "USP").** The image is split across
 GPUs. Each GPU holds a token slice and exchanges attention data each step.
@@ -135,8 +135,9 @@ This mode targets large images and video.
 
 **FSDP (weight sharding).** The *model weights* are split across GPUs, so each
 holds its share, a half on a two-GPU pair. This is a capacity tool, not a
-speed tool: it is about 2x slower and exists for models that do not fit (or to
-leave headroom for a co-resident LLM).
+speed tool: matching image renders in the September 2026 campaign took between
+the same time and about twice as long, half of them more than 1.5 times. It
+exists for models that do not fit (or to leave headroom for a co-resident LLM).
 
 **Fleet.** Each GPU renders a complete image from a separate prompt. This mode
 targets throughput rather than single-render latency.
@@ -144,7 +145,7 @@ targets throughput rather than single-render latency.
 ## Memory words
 
 **Single-copy.** One weight allocation per GPU. The worker also needs memory
-for LoRA backups and the retained arena described below.
+for LoRA backups and for what its process retains, both described below.
 
 **Driver models.** The text encoders, VAEs and prompt upsampler a graph loads
 on the driver share the head with the DiT its Worker holds. Under `auto` the DiT loads at
@@ -179,14 +180,22 @@ re-bakes with identical results: about 10-23 seconds depending on the
 quantization and residency, with a ~150 MB working footprint instead of ~24 GB
 (measured 2026-07-07 and 2026-07-08).
 
-**The retained arena (the "pool" gauge).** The classic model-loading path
-retains a model-sized allocation (~20 GB for a 24 GB model) after model
-unload. It returns to the operating system only when the actor process exits.
-The "pool" segment in `dgxm top` shows this allocation. **Reset attached
+**The retained arena (the "pool" gauge).** Memory that a process has freed but
+its allocator still holds. Before 1.5.0 the classic model-loading path retained
+a model-sized allocation (~20 GB for a 24 GB model) after model unload, and it
+returned to the operating system only when the actor process exited. Workers now
+start with `MIMALLOC_PURGE_DELAY=0`, which gives such memory back at once. A
+Worker whose own service file or shell sets another value keeps that value, and
+the arena with it. Without one, a Worker can still hold freed weights of a
+quantized file from the second load of that file on, about 10 GiB in the one
+case measured, until it drops a model or its processes end.
+The "pool" segment in `dgxm top` adds up the anonymous mappings of 4 GiB or more
+in this account's CUDA processes, an arena among them. **Reset attached
 mesh** in the panel (or the `recycle` level on the Clear VRAM node) reclaims
 it (see Recycle below). Slab mode does not create the arena. What an actor
 keeps varies by load: on 2026-11-05 a stock load with no LoRA left about
-3 GiB of anonymous memory once the weights were placed, a load with a LoRA
+3 GiB of anonymous memory once the weights were placed, a load with a LoRA and
+`lora_low_rss` off
 kept 33.6 to 34.0 GiB, ComfyUI's backup of the weights the LoRA patches, and
 after four templates on one Worker generation the head's actor had kept
 6.0 GiB and the sibling's 29.9 GiB
@@ -213,7 +222,8 @@ not need a GPU-managed copy. Measured on the pair on 2026-07-08 with krea2
 checkpoints:
 
 * the model costs about its file size;
-* no retained arena: measured 0.0 GiB against 20.7 GiB in the same worker;
+* no retained arena: measured 0.0 GiB against 20.7 GiB in the same worker,
+  before stock loads gave theirs back too;
 * the 24.5 GiB pread itself is ~8.5 s; complete load readiness is ~20.1 s
   end to end versus ~26.0 s for the classic path;
 * unloading returns the slab allocation to the OS without a recycle;
@@ -222,9 +232,15 @@ checkpoints:
 
 `auto` (the default) turns it on per model family on unified memory, for the
 families with slab identity-gate evidence on this hardware class, a fixed list
-in the code: Krea2 (2026-07-09) and Flux 2 (2026-08-06). Each dated campaign
-included the family's recorded identity ceremony and a slab-vs-stock
-comparison in its documented scope. A checkpoint's very first load stays on
+in the code: Krea2 and Flux 2. The first-use check, which compares the slab with
+a stock load, passed for both
+([Krea2](VALIDATION.md#proof-block-40af2d7),
+[Flux 2](VALIDATION.md#release-test-v5-f297c70)). The evidence for Flux 2 is of
+its fp8mixed file only. A BF16 file takes the slab by its family, without a
+comparison of its own, because the stock load to compare with does not fit beside
+the text encoder. What the load itself checks for every file is that the bytes in
+the slab are the checkpoint's own: samples of each tensor by default, every byte
+with `DGXM_SLAB_CERTIFY=full`. A checkpoint's very first load stays on
 the classic path while its family is learned; every later load of the same
 file uses the slab. Other families stay classic until validated. Slab requires
 low_rss and is disabled under FSDP, and under `compile_dit` for a family it
@@ -237,18 +253,19 @@ DynamicVRAM inside each actor, as stock ComfyUI's `main.py` does. ComfyUI then
 places and pages the weights. Enable it on the Init node or in
 `cluster.toml`. It has no `auto` value, forces `lora_low_rss` and `slab_weights` off,
 and refuses unsupported contexts: a LoRA stack, FSDP, a dual-model render, a
-Fleet call without an exact `PASS`, and RDMA latent return.
+Fleet call without an exact `PASS`, any other render without one while the
+automatic gate is on, and RDMA latent return.
 Changing it needs an Attached mesh reset so fresh actor processes can
 start with the new setting. See [docs/TROUBLESHOOTING.md #62](TROUBLESHOOTING.md#62-comfy-managed-residency-what-the-comfy_managed-widget-does-and-everything-it-refuses).
 
 **Recycle / Reset attached mesh.** Retire the mesh-owned actor processes and
 spawn fresh ones on the next render. `recycle` is the graph and internal term;
 the sidebar says **Reset attached mesh** to distinguish it from restarting a
-Worker service. A reset reclaims the retained arena; slab mode normally avoids
-it. It resets one fleet: a session whose graphs name two cluster files has two
+Worker service. A reset reclaims everything the actor processes hold, a retained
+arena included. It resets one fleet: a session whose graphs name two cluster files has two
 attached, and the answer names the file of the one that stays. When you move
 from one large model to another on the same attached mesh, the Worker drops the
-last one before it loads the next, and the price counts that, but the retained
+last one before it loads the next, and the price counts that, but any retained
 arena and any model in the other slot stay, within one setup: a graph with
 another topology, attention kernel or `sync_ulysses` rebuilds the setup first,
 which unloads every model on every Worker ([TROUBLESHOOTING #33](TROUBLESHOOTING.md#33-a-live-topology-or-residency-policy-change-times-out-while-retiring-a-large-resident)).
@@ -278,7 +295,7 @@ already holds a `PASS` for that exact combination and configuration. A
 dual-model render proves both of its models in one gate run, and that verdict
 covers only the pair.
 
-FSDP refuses without a `PASS`. Elsewhere any other verdict turns `slab_weights`
+FSDP and `comfy_managed` refuse without a `PASS`. Elsewhere any other verdict turns `slab_weights`
 and `lora_low_rss` off, with one exception. When the fully loaded model does
 not fit and you accept the slab residency card, or a standing setting accepts
 it, the gate has nothing to compare slab against. The verdict then stays
@@ -309,10 +326,14 @@ them off for it, and uses the stock path when fallback is permitted. Other
 checkpoints on the same Init node keep the settings the graph asked for. A
 `FAIL` does turn `comfy_managed` off for the whole Init node.
 
-**Ambient verify.** After each LoRA swap the worker recomputes a sample of
+**Ambient verify.** At each LoRA swap under low_rss the worker recomputes a sample of
 weights (two keys by default) through stock ComfyUI math. A mismatch drops
 that model slot and reloads it the stock way, and counts the failure in the
-Cluster Status node.
+Cluster Status node. On an FSDP model the reload bakes through the same path as
+the swap, not the stock one. With `lora_low_rss` off one kind of bake is checked
+the same way: the one a Worker makes in place because ComfyUI's own bake of the
+stack does not fit there. After a mismatch it drops the slot, and the load that
+follows is priced with ComfyUI's own bake. No other swap is checked then.
 
 ## Model words
 

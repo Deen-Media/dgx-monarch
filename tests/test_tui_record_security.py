@@ -84,3 +84,13 @@ def test_record_writers_refuse_non_regular_targets(tmp_path: Path, writer: str) 
             RingStore().save(str(target))
         else:
             _append_record(str(target), {"t": 1.0})
+
+
+def test_the_guide_names_the_samples_a_replay_keeps(tmp_path: Path) -> None:
+    kept = RingStore.for_replay().ticks.maxlen
+    assert kept is not None
+    path = tmp_path / "long.jsonl"
+    path.write_text("".join(json.dumps({"t": float(index)}) + "\n" for index in range(kept + 5)))
+    assert [RingStore.load(str(path)).ticks[index]["t"] for index in (0, -1)] == [5.0, kept + 4.0]
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "TUI.md").read_text()
+    assert f"state from the last {kept:,} samples of a file" in " ".join(guide.split())

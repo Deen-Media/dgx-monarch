@@ -291,17 +291,26 @@ def _build_class():
             return self._with(self._qdata)  # same storage, new wrapper object
 
         def _to(self, args, kwargs, *, copy: bool):
-            device = kwargs.get("device")
+            device, dtype, params = kwargs.get("device"), kwargs.get("dtype"), self._params
             for arg in args[1:]:
                 if isinstance(arg, torch.device):
                     device = arg
+                elif isinstance(arg, torch.dtype):
+                    dtype = arg
                 elif isinstance(arg, str) and (
                         arg in ("cpu", "cuda", "meta") or arg.startswith("cuda:")):
                     device = torch.device(arg)
+            recast = dtype is not None and dtype != params.orig_dtype
             if device is None or torch.device(device) == self._qdata.device:
-                return self._with(self._qdata.clone(), self._params.clone()) if copy else self
-            qdata = self._qdata.to(device=device, non_blocking=bool(kwargs.get("non_blocking", False)))
-            return self._with(qdata, self._params.to_device(torch.device(device)))
+                if not copy and not recast:
+                    return self
+                qdata, params = (self._qdata.clone(), params.clone()) if copy else (self._qdata, params)
+            else:
+                qdata = self._qdata.to(device=device, non_blocking=bool(kwargs.get("non_blocking", False)))
+                params = params.to_device(torch.device(device))
+            if recast:  # the bytes stay; like the resident tensor, it notes the dtype it dequantizes to
+                params = dataclasses.replace(params, orig_dtype=dtype)
+            return self._with(qdata, params)
 
         def _copy_from(self, src, kwargs):
             if not isinstance(src, QuantizedTensor):

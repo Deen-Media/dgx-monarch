@@ -12,12 +12,14 @@ CPU only: no Worker process and no ComfyUI.
 from __future__ import annotations
 
 import types
+from dataclasses import replace
 
 import pytest
 
 from dgx_monarch import mesh_safety
 from dgx_monarch.actor import backup_agreement, lora_partial_load, partial_load_guard, rank_readiness
 from dgx_monarch.nodes import (
+    common,
     consent_projection,
     consent_rescue,
     fleet_policy,
@@ -26,8 +28,12 @@ from dgx_monarch.nodes import (
     gate_inconclusive,
     gate_quarantine_scope,
     refusal_lead,
+    render_submit,
 )
+from dgx_monarch.nodes.pending import PendingRenderHandoff
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
+from dgx_monarch.topology import Topology
+from render_sessions_helpers import _real_handle, _stub_direct_submit
 from test_comfy_managed_gate import _fleet_environment
 from test_graph_load_price import _actor_error, _worker_stock_refusal
 
@@ -242,6 +248,45 @@ def test_a_dual_model_render_names_its_own_cause_and_no_identity_gate_node(monke
     assert remedy is None or remedy in text
 
 
+@pytest.mark.parametrize("preset", ["uly2", "auto"])
+@pytest.mark.parametrize(("gate_mode", "init"), [
+    ("off", {}), ("off", {"slab_weights": True}), ("off", {"slab_weights": True, "lora_low_rss": True}),
+    ("first_use", {"slab_weights": True, "lora_low_rss": True})])
+def test_a_pair_of_models_with_the_gate_off_keeps_the_workers_words(monkeypatch, gate_mode, init, preset):
+    """The driver turned both settings off, and no first use checks the pair: a text that blamed the
+    Init node and promised that check sent the user in a circle. With the gate on it can run."""
+    monkeypatch.setattr(consent_projection, "withdraw_stale_projection", lambda _model: None)
+    error = mesh_safety.StockLoadCapacityError(_worker_stock_refusal(monkeypatch))
+    sent: list[dict] = []
+
+    def submit_sample(_handle, request, *_args, **_kwargs):
+        sent.append(request)
+        raise _actor_error(error)
+
+    handle = _real_handle()
+    model = _stub_direct_submit(monkeypatch, handle, submit_sample)
+    handle.world = 2
+    pair = Topology(ulysses=2, world=2)
+    monkeypatch.setattr(common, "resolve_topology", lambda *_a, **_k: (pair, False, "test"))
+    model = replace(model, mesh=replace(
+        model.mesh, topology_preset=preset, auto_gate=gate_mode, worker_args=dict(init)))
+    uncond = {"unet_name": "uncond.safetensors", "options": {}, "loras": []}
+
+    @refusal_lead.lead_with_refusal
+    def node():
+        render_submit.submit_render(model, {"kind": "custom", "uncond_model": uncond},
+                                    {"samples": object()}, 1.0, 2, handoff=PendingRenderHandoff())
+
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        node()
+    assert len(sent) == 1
+    if gate_mode == "off":
+        assert str(raised.value) == str(error)
+    else:
+        assert refusal_lead.DUAL_GATE_REMEDY in str(raised.value)
+        assert refusal_lead.SLAB_NEEDS_BOTH_ON not in str(raised.value)
+
+
 def _handle(config: dict):
     return types.SimpleNamespace(config=types.SimpleNamespace(worker_args=config))
 
@@ -322,12 +367,13 @@ def test_with_lora_low_rss_off_the_text_still_says_that_the_init_node_set_slab_o
 
 @LORA_OFF
 def test_a_fleet_call_with_a_pass_names_lora_low_rss_too(monkeypatch, graph, config):
-    """Nothing is turned off for that call, and the Worker turns slab off itself."""
+    """Nothing is turned off for that call and it takes no PASS up: the Worker turns slab off itself."""
     spec, handle = _fleet_environment(monkeypatch, state="pass", effective={**config, **graph})
     spec.mesh.worker_args.update(graph)
 
     def before():
-        assert fleet_policy._fleet_worker_policy(spec, handle).residency_grant is not None
+        policy = fleet_policy._fleet_worker_policy(spec, handle)
+        assert (policy.residency_grant, policy.worker_args) == (None, spec.mesh.worker_args)
 
     assert THEN_THE_GATE in _stock_text(monkeypatch, before)
 

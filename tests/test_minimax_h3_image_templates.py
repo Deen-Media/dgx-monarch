@@ -142,8 +142,8 @@ def test_the_edit_scales_its_picture_to_4_mp_and_sizes_the_render_from_it():
     size_id, size = _one(graph, "GetImageSize")
     _, expand = _one(graph, "TextGenerateV2")
     assert image["image"] == "reference.png"
-    # Upstream's two Resize Image/Mask nodes, in its order and with its values:
-    # to 4 MP by area, then to a multiple of 32.
+    # Upstream's two Resize Image/Mask nodes, in its order: to 4 MP by area,
+    # this project's choice, then to a multiple of 32.
     resized = {key: node["inputs"] for key, node in graph.items()
                if node["class_type"] == "ResizeImageMaskNode"}
     (scale_id,) = [key for key, inputs in resized.items() if inputs["input"] == [image_id, 0]]
@@ -161,6 +161,15 @@ def test_the_edit_scales_its_picture_to_4_mp_and_sizes_the_render_from_it():
     # The expander reads the same picture, under Generate Text's own slot name.
     assert expand["images.image1"] == [multiple_id, 0]
     del cond_id
+
+
+@pytest.mark.parametrize("name", [T2I, EDIT])
+def test_the_note_says_4_mp_is_this_projects_choice(name):
+    """ComfyUI's own take 16 MP in workflow_templates 0.11.145, which ComfyUI 0.50.0 pins."""
+    note = " ".join(_note(name).split())
+    assert ("4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 "
+            "and 16 MP in 0.50.0") in note
+    assert "multiple of 32, as in ComfyUI's template" not in note
 
 
 def _chain(graph: dict) -> dict:
@@ -863,6 +872,8 @@ def test_the_sweep_labels_the_family_as_the_runtime_answers(tmp_path):
             assert cell["label"] == "render", where
         elif cell["artifact_quant"] == "w4a8":
             assert cell["label"] == "refuse:P", where  # FSDP refuses the W4A8 layout
+        else:
+            assert cell["preset"] == "uly2+fsdp" and cell["label"] == "render", where
 
 
 def test_a_world_of_one_gpu_renders_every_published_file_as_the_notes_say(tmp_path):

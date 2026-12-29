@@ -26,7 +26,7 @@ from typing import Final
 
 import torch
 
-from .. import accuracy_waiver
+from .. import accuracy_waiver, render_models
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import sol_attention_guards as guards
@@ -233,6 +233,7 @@ class _CallScope(threading.local):
     def __init__(self) -> None:
         self.active = False
         self.sink_tokens: int | None = 0
+        self.runs_as: render_models.RunsAs | None = None
         self.dense = False
 
 
@@ -256,8 +257,8 @@ def sol_dense_scope(dense: bool) -> Iterator[None]:
 
 
 @contextmanager
-def sol_sink_scope(sink_tokens: int | None) -> Iterator[None]:
-    """Declare the contiguous key prefix this forward keeps exact.
+def sol_sink_scope(sink_tokens: int | None, diffusion_model: object = None) -> Iterator[None]:
+    """Declare the contiguous key prefix this forward keeps exact, and the model that runs it.
 
     The kernel takes exactly one such range. The adapter owns the offset because
     only it knows the packed order; the value is a full-sequence coordinate,
@@ -271,12 +272,12 @@ def sol_sink_scope(sink_tokens: int | None) -> Iterator[None]:
             isinstance(sink_tokens, bool) or not isinstance(sink_tokens, int)
             or sink_tokens < 0):
         raise ValueError("sol-attn sink_tokens must be a non-negative integer")
-    previous = (_SCOPE.active, _SCOPE.sink_tokens)
-    _SCOPE.active, _SCOPE.sink_tokens = True, sink_tokens
+    previous = (_SCOPE.active, _SCOPE.sink_tokens, _SCOPE.runs_as)
+    _SCOPE.active, _SCOPE.sink_tokens, _SCOPE.runs_as = True, sink_tokens, render_models.runs_as(diffusion_model)
     try:
         yield
     finally:
-        _SCOPE.active, _SCOPE.sink_tokens = previous
+        _SCOPE.active, _SCOPE.sink_tokens, _SCOPE.runs_as = previous
 
 
 def _current_sink(attended_rows: int) -> int:
@@ -304,7 +305,7 @@ class _Sentinel:
 
 
 def _assert_waived(family: str, tau: float) -> None:
-    """Refuse a render under known-wrong math without a stamped waiver for this exact tau.
+    """Refuse a render under known-wrong math without a stamped waiver for this exact tau and model.
 
     Checked on every call so grants and revocations apply per render, and
     ``waived`` fires its ledger record once per dispatch rather than once per
@@ -314,8 +315,15 @@ def _assert_waived(family: str, tau: float) -> None:
     from ..attention_pin_scope import widget_sol_scope
 
     kernel_scope = widget_sol_scope(tau)
-    if accuracy_waiver.waived(SOL_WAIVER_GUARDS[family], kernel=kernel_scope):
+    runs = _SCOPE.runs_as
+    slot, second = (runs.slot, runs.spec or {}) if runs else (None, {})
+    if accuracy_waiver.waived(SOL_WAIVER_GUARDS[family], kernel=kernel_scope, slot=slot):
         return
+    tail = (accuracy_waiver.card_tail(SOL_ATTN_H3_GUARD, family_hint=family, kernel=kernel_scope)
+            if runs is None or slot != "uncond" else accuracy_waiver.card_tail_for(
+                SOL_ATTN_H3_GUARD, unet_name=str(second.get("unet_name") or ""), options=second.get("options"),
+                lora_stack=second.get("loras"), topology=runs.topology, world=runs.world, family_hint=family,
+                detail="the unconditional model of the render", kernel=kernel_scope))
     raise UnsupportedModelError(refusal(
         RefusalClass.KNOWN_WRONG,
         "the sol-attn kernel is approximate by construction and is NOT "
@@ -325,12 +333,13 @@ def _assert_waived(family: str, tau: float) -> None:
         "composition from the same seed under exact attention (2026-08-15). "
         "No tau has passed a render ceremony, so this is known-wrong math and "
         "refuses by default. Render it under an accuracy waiver, which stamps "
-        "the output, or pick a SAGE_* kernel or TORCH_FLASH for exact framing.",
+        "the output, or pick a SAGE_* kernel or TORCH_FLASH for exact framing."
+        f"{render_models.whose(slot, second.get('unet_name'))}",
         guard=SOL_ATTN_H3_GUARD,
         waivable=True,
         panel_action=accuracy_waiver.panel_action(SOL_ATTN_H3_GUARD),
         troubleshooting=84,
-    ) + accuracy_waiver.card_tail(SOL_ATTN_H3_GUARD, family_hint=family, kernel=kernel_scope))
+    ) + tail)
 
 
 def make_sol_usp_attention(kernel: str, sync_ulysses: bool, *,

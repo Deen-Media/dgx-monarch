@@ -35,7 +35,7 @@ def run_client(monkeypatch, report=None, error=None):
         exit_code = 0
         with contextlib.redirect_stdout(output):
             try:
-                exec(compile(code, '<mock-inspector-client>', 'exec'), {})  # noqa: S102 - generated client with mocked API
+                exec(compile(code, '<mock-inspector-client>', 'exec', dont_inherit=True), {})  # noqa: S102 - generated client with mocked API
             except SystemExit as error:
                 exit_code = error.code
         return subprocess.CompletedProcess([], exit_code, output.getvalue(), '')

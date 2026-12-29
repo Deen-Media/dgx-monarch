@@ -109,7 +109,7 @@ def main() -> None:
     if quant_checked == 0:
         raise SystemExit("RESTORABLE_QUANT_FORMATS is empty; quant surface canary is vacuous")
     assert hasattr(comfy.quant_ops, "QuantizedTensor"), "comfy lost QuantizedTensor"
-    # the quant reabsorb (actor/slab.py) reads _qdata, _layout_cls and _params
+    # the quant reabsorb (actor/slab_quant.py) reads _qdata, _layout_cls and _params
     # off a wrapper and rebuilds it through the (qdata, layout_cls, params) ctor
     qt_init = inspect.signature(comfy.quant_ops.QuantizedTensor.__init__)
     for pname in ("qdata", "layout_cls", "params"):
@@ -208,7 +208,6 @@ def main() -> None:
     model = SimpleNamespace(
         diffusion_model=SimpleNamespace(blk=module),
     )
-    before = module.state_dict()
     with tempfile.TemporaryDirectory() as directory:
         direct_path = os.path.join(directory, "direct.safetensors")
         save_file(
@@ -224,6 +223,9 @@ def main() -> None:
             ["diffusion_model.blk.weight"],
             direct_path,
         )
+        # a bake rewrites both: only the file's own bytes make them equal again
+        module.weight._qdata.fill_(1)
+        module.weight._params.scale.fill_(9.0)
         restored = restore_pristine(model, record)
     after = module.state_dict()
     spec = record.quant["diffusion_model.blk.weight"]
@@ -231,10 +233,10 @@ def main() -> None:
     assert spec.full_precision_mm_config is True
     assert restored["restored_keys"] == 1
     assert torch.equal(
-        before["weight"].view(torch.uint8),
         after["weight"].view(torch.uint8),
-    )
-    assert torch.equal(before["weight_scale"], after["weight_scale"])
+        weight.view(torch.uint8),
+    ), "the FP8 restore did not replay the checkpoint bytes"
+    assert torch.equal(after["weight_scale"], scale), "the FP8 restore did not replay the scale"
 
     # 6b. direct int8-convrot marker: the pruned MiniMax H3 spelling, where
     # the per-layer marker is the whole quantization authority. Comfy reads

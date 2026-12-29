@@ -336,6 +336,7 @@ def test_authoritative_outcome_cancellation_outranks_join_timeout(monkeypatch):
         return real_register(job)
 
     def short_join(runner, timeout_s, thread_name):
+        assert entered.wait(2.0)  # the reader is where the join must find it
         runner.join(timeout=0.01)
         if runner.is_alive():
             raise TimeoutError(f"{thread_name} timed out in the test")
@@ -464,6 +465,7 @@ def test_detached_final_recovery_boundary_retires_root(monkeypatch, successor):
         return real_register(job)
 
     def short_join(runner, timeout_s, thread_name):
+        assert entered.wait(2.0)  # the reader is where the join must find it
         runner.join(timeout=0.01)
         if runner.is_alive():
             raise TimeoutError(f"{thread_name} timed out in the test")
@@ -562,6 +564,7 @@ def test_holder_publication_never_substitutes_for_root_retirement(
         return real_register(job)
 
     def short_join(runner, timeout_s, thread_name):
+        assert entered.wait(2.0)  # the reader is where the join must find it
         runner.join(timeout=0.01)
         if runner.is_alive():
             raise TimeoutError(f"{thread_name} timed out in the test")

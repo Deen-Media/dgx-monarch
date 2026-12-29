@@ -1,12 +1,14 @@
-"""The file key of a tensor ComfyUI renames as it loads a checkpoint.
+"""The file key of a tensor ComfyUI renames or unwraps as it loads a checkpoint.
 
 A ComfyUI model config may rename a checkpoint's keys on the way into the
 model (``supported_models.*.process_unet_state_dict``). FLUX files store a
 q/k norm weight as ``<...>_norm.scale`` and the model holds it as
 ``<...>_norm.weight``; Chroma, Hunyuan3D and HunyuanVideo rename more. A LoRA
 names the model's key, so a bake that restores a key from the file has to find
-the file's name for it. ``actor/unbake_file._candidate_file_keys`` knows the
-namespaces a key may sit under, not these renames.
+the file's name for it. ``actor/unbake_file._candidate_file_keys`` spells a
+key under the namespaces of ``CANDIDATE_NAMESPACES`` and knows neither these
+renames nor the other prefixes ComfyUI strips: ``net.`` (Anima, PiD) and
+``model.model.`` (HunyuanImage 2.1). The map holds every key of such a file.
 
 The inverse comes from ComfyUI's own function, run over the header's names
 with a stand-in for each tensor, so no rename list lives here and a ComfyUI
@@ -27,10 +29,16 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-# The namespaces a diffusion model's tensors sit under in a checkpoint file,
-# longest first, as unbake_file._candidate_file_bindings spells them.
-FILE_NAMESPACES = ("model.diffusion_model.", "diffusion_model.", "")
 PATCHER_NAMESPACE = "diffusion_model."
+# The one list of the namespaces a patcher key is looked for under without the
+# map, likely first (unbake_file._candidate_file_bindings), each with the prefix
+# ComfyUI's diffusion-only load strips from it (None: it strips none). A key
+# read under any other namespace is in the map, renamed or not.
+# Read-only after import.
+CANDIDATE_NAMESPACES: dict[str, str | None] = {
+    PATCHER_NAMESPACE: None, "": "", "model.diffusion_model.": "model.diffusion_model."}
+# The same, longest first: what is read where ComfyUI's own detection cannot be asked.
+FILE_NAMESPACES = tuple(sorted(CANDIDATE_NAMESPACES, key=len, reverse=True))
 
 
 class _Built:
@@ -38,8 +46,8 @@ class _Built:
 
     It is no tensor of the file, so the weight it becomes maps to no file key.
     Any read on a stand-in, or on what such a read gave, yields it. Arithmetic
-    on it raises, and ``load_time_renames`` then knows no rename under that
-    namespace.
+    on it and a walk over its parts raise, and ``load_time_renames`` then knows
+    no rename under that namespace.
     """
 
     __slots__ = ()
@@ -54,6 +62,10 @@ class _Built:
 
     def __getitem__(self, index: Any) -> Any:
         return _BUILT
+
+    def __iter__(self) -> Any:
+        # Without it Python walks by index, and here every index has a part.
+        raise TypeError("a stand-in for a tensor has no parts to walk")
 
 
 _BUILT = _Built()
@@ -115,7 +127,10 @@ def detected_namespace(names: list[str], detect: Callable[[dict], str] | None = 
 
 def load_time_renames(model: Any, header: Iterable[str],
                       detect: Callable[[dict], str] | None = None) -> dict[str, str]:
-    """Model key to file key, for each tensor ComfyUI renames as it loads this file.
+    """Model key to file key, for each tensor ``CANDIDATE_NAMESPACES`` does not spell.
+
+    That is one ComfyUI renames as it loads this file, and every one it reads
+    under a prefix that list does not hold.
 
     Keys are the model's names without the patcher's ``diffusion_model.``
     prefix; values are file keys present in ``header``. Only tensors ComfyUI
@@ -150,7 +165,8 @@ def load_time_renames(model: Any, header: Iterable[str],
             if not (isinstance(model_key, str) and isinstance(moved, _Named)):
                 continue
             file_key = moved.file_key
-            if file_key in present and model_key != file_key[len(namespace):]:
+            spelled = namespace in CANDIDATE_NAMESPACES and model_key == file_key[len(namespace):]
+            if file_key in present and not spelled:
                 renames.setdefault(model_key, file_key)
     return renames
 
@@ -170,5 +186,5 @@ def with_renamed(candidates: Iterable[str], renames: dict[str, str] | None, key:
     return out
 
 
-__all__ = ["FILE_NAMESPACES", "PATCHER_NAMESPACE", "load_time_renames", "renamed_file_key",
-           "with_renamed"]
+__all__ = ["CANDIDATE_NAMESPACES", "FILE_NAMESPACES", "PATCHER_NAMESPACE", "detected_namespace",
+           "load_time_renames", "renamed_file_key", "with_renamed"]

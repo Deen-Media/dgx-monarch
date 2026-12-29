@@ -464,7 +464,7 @@ def test_one_dirty_fleet_decides_the_whole_verdict():
     assert health.state == "dirty"
 
 
-def test_the_snapshot_takes_the_registry_lock_and_holds_no_lock_to_decide():
+def test_the_snapshot_takes_the_registry_lock_and_holds_no_lock_to_decide(monkeypatch):
     class RecordingLock:
         def __init__(self):
             self.taken = 0
@@ -482,16 +482,13 @@ def test_the_snapshot_takes_the_registry_lock_and_holds_no_lock_to_decide():
     stub = types.ModuleType("dgx_monarch.mesh")
     stub._MESH_LOCK = lock
     stub._MESHES = {("key",): _handle(abandoned_sample_leases={0: 1})}
-    original = sys.modules.get("dgx_monarch.mesh")
-    sys.modules["dgx_monarch.mesh"] = stub
-    try:
-        block = mesh_health.mesh_health_snapshot()
-    finally:
-        if original is None:
-            del sys.modules["dgx_monarch.mesh"]
-        else:
-            sys.modules["dgx_monarch.mesh"] = original
+    monkeypatch.setitem(sys.modules, "dgx_monarch.mesh", stub)
+    decide, held_while_deciding = mesh_health._handle_health, []
+    monkeypatch.setattr(mesh_health, "_handle_health",
+                        lambda handle: held_while_deciding.append(lock.held) or decide(handle))
+    block = mesh_health.mesh_health_snapshot()
     assert block["state"] == "dirty"
+    assert held_while_deciding == [False]
     assert lock.taken == 1
     assert not lock.held
 
@@ -862,8 +859,34 @@ def test_every_state_the_accessor_emits_renders_its_own_row():
 
 
 def test_the_row_reads_only_keys_the_accessor_emits():
-    emitted = set(mesh_health.MeshHealth().as_dict())
-    assert {"state", "active_leases", "reason", "remedy"} <= emitted
+    read: set[str] = set()
+
+    class Recording(dict):
+        def get(self, key, default=None):
+            read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            read.add(key)
+            return super().__getitem__(key)
+
+    for block in (
+        mesh_health.health_of([]).as_dict(),
+        _block(),
+        _block(setup_cleanup_state=_in_flight()),
+        _block(abandoned_sample_leases={0: 1}),
+        mesh_health.MeshHealth(verdict="unknown").as_dict(),
+        mesh_health.MeshHealth(poison="transport").as_dict(),
+    ):
+        for reader in (mesh_health_row.status_line, mesh_health_row.state_name,
+                       mesh_health_row.doctor_verdict, mesh_health_row.unobserved):
+            reader(Recording(block))
+    assert {"state", "verdict", "active_leases", "reason", "remedy", "busy_phase", "poisoned",
+            "heals_on_next_render", "attach_fails_until"} <= read
+    # The first is this command's own mark for a driver it could not read. The shared
+    # predicates (mesh_evidence) also accept the other two, which no block of this build holds.
+    assert read - set(mesh_health.MeshHealth().as_dict()) == {
+        "dgxm_probe_unreadable", "replacement_blocked", "abandoned_leases"}
 
 
 def _fake_urlopen(payloads: dict):
@@ -1009,6 +1032,7 @@ def test_a_dirty_mesh_fails_a_doctor_run_that_is_otherwise_green(monkeypatch, ca
     torch = types.ModuleType("torch")
     torch.__version__ = "2.test"
     torch.cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    torch.jit = SimpleNamespace(script=None)  # yunchang loads on it
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
     monkeypatch.setattr(
@@ -1184,7 +1208,7 @@ def test_a_server_without_the_packs_route_is_no_driver():
           _server(503, b"") as (busy, _)):
         for order in ((plain, other, driver), (driver, other, plain)):
             assert mesh_health_row.state_name(mesh_health_row.fetch_mesh_block(order)) == "ok"
-        assert asked == ["/dgxm/telemetry"] * 2
+        assert asked == ["/api/dgxm/telemetry"] * 2
         assert mesh_health_row.fetch_mesh_block((plain, other)) is None
         # A driver that is there and cannot be read still shows.
         assert mesh_health_row.state_name(

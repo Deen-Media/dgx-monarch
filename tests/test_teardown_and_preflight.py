@@ -229,10 +229,10 @@ def _interrupted_end_recycle(monkeypatch):
     def end_interrupted(token, stop_confirmed):
         raise _Interrupted()   # before the store: the old snapshot survives
 
-    monkeypatch.setattr(mesh_safety, "end_deliberate_teardown", end_interrupted)
-    with pytest.raises(_Interrupted):
-        handle._recycle_impl()
-    monkeypatch.undo()  # restore the real end/state for the assertions below
+    with monkeypatch.context() as patched:  # the real end again for the assertions below
+        patched.setattr(mesh_safety, "end_deliberate_teardown", end_interrupted)
+        with pytest.raises(_Interrupted):
+            handle._recycle_impl()
     return handle
 
 
@@ -298,10 +298,10 @@ def test_interrupted_end_in_shutdown_has_the_same_guarantees(monkeypatch):
     def end_interrupted(token, stop_confirmed):
         raise _Interrupted()
 
-    monkeypatch.setattr(mesh_safety, "end_deliberate_teardown", end_interrupted)
-    with pytest.raises(_Interrupted):
-        handle._shutdown_impl()
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(mesh_safety, "end_deliberate_teardown", end_interrupted)
+        with pytest.raises(_Interrupted):
+            handle._shutdown_impl()
     assert handle.teardown_complete is True
     monkeypatch.setattr(mesh_safety, "_TEARDOWN_STATE",
                         ({id(handle): mesh_safety.time.monotonic()}, float("-inf"), 1))
@@ -1139,10 +1139,9 @@ def test_cache_gate_retries_a_torn_handle_outcome_without_token_churn(monkeypatc
 
 
 def test_absorb_authority_covers_the_second_teardown_phase(monkeypatch):
-    """Authority spans the whole legal envelope: the 180 s recycle deadline,
-    which contains the 60 s group teardown and the 60 s proc stop. A real stop
-    sampled at t=150 s, inside that deadline, still counts in flight and
-    absorbs, not live and ERROR."""
+    """Authority spans the whole legal envelope: the 60 s group teardown and the
+    proc stop at its 100 s bound. A real stop sampled at t=150 s still counts in
+    flight and absorbs, not live and ERROR."""
     import dgx_monarch.mesh as mesh_mod
 
     monkeypatch.setattr(mesh_safety, "_TEARDOWN_STATE", ({}, float("-inf"), 0))
@@ -1157,7 +1156,7 @@ def test_absorb_authority_covers_the_second_teardown_phase(monkeypatch):
     finally:
         mesh_mod._MESHES.pop(key, None)
     assert (live, in_flight) == (False, True)
-    assert mesh_safety.TOKEN_AUTHORITY_S >= 180.0    # envelope + margin
+    assert mesh_safety.TOKEN_AUTHORITY_S >= mesh_stop.shutdown_envelope_s(300.0)    # envelope + margin
 
 
 def test_expired_outcome_less_token_surfaces_without_a_second_stop(monkeypatch):

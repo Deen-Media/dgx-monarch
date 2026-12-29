@@ -21,9 +21,11 @@ from pathlib import Path
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.cli import private_group, update_installation_remote
 from dgx_monarch.cli import sol_install_payload as payload
 from dgx_monarch.config import ClusterConfig, HostConfig
+from dgx_monarch.studio import driver_service, management_update
 
 TOKEN = "s-0123456789abcdef"  # noqa: S105 - a setup token shape, not a secret
 _NONE = 0xFFFFFFFF
@@ -82,9 +84,44 @@ def test_a_list_that_cannot_be_read_counts_as_one(monkeypatch, code, listed):
     assert update_installation_remote.has_access_list("/anywhere") is listed
 
 
-def test_the_update_s_copy_of_the_check_is_the_same_text():
+@pytest.mark.parametrize("name", ["has_access_list", "shared_group"])
+def test_the_update_s_copy_of_the_check_is_the_same_text(name):
     """The update's host module travels as its own text; it keeps a copy, held equal here."""
-    assert inspect.getsource(update_installation_remote.has_access_list) == private_group.ACCESS_LIST_SOURCE
+    assert inspect.getsource(getattr(update_installation_remote, name)) == inspect.getsource(getattr(private_group, name))
+
+
+@pytest.mark.parametrize(("accounts", "shared"), [
+    ({}, False),
+    ({"name": "root"}, False),
+    ({"listed": False}, False),  # a directory that gives each account a private group and lists none of them
+    ({"group": "domain users", "listed": False}, True),  # both lists empty: nobody is named, everybody may be in it
+    ({"group": "domain users"}, True),
+    ({"primary": 77}, True),  # a second group, even one of the account's name
+    ({"others": ("alice",)}, True),
+], ids=["private", "root", "directory-private", "directory-shared", "shared-none-known", "secondary", "other-primary"])
+def test_a_group_is_private_only_by_name_primary_group_and_members(monkeypatch, tmp_path, accounts, shared):
+    only_group(monkeypatch, 4242, **accounts)
+    monkeypatch.setattr(private_group, "has_access_list", lambda _where: False)
+    info = os.stat_result((0o040775, 0, 0, 0, os.geteuid(), 4242, 0, 0, 0, 0))
+    for module in (private_group, update_installation_remote):
+        assert module.shared_group(4242, os.geteuid()) is shared
+    assert private_group.others_can_write(info, str(tmp_path)) is shared
+    monkeypatch.setattr(management_update, "has_access_list", lambda _where: False)
+    monkeypatch.setattr(driver_service, "has_access_list", lambda _where: False)
+    assert driver_service._others_can_write(info, tmp_path) is shared
+    assert management_update.writers_trusted(info, tmp_path) is not shared
+
+
+def test_a_listed_member_or_an_account_nobody_knows_makes_a_group_shared(monkeypatch):
+    only_group(monkeypatch, 4242, "alice")
+    assert private_group.shared_group(4242, os.geteuid()) is True
+
+    def unknown(_id):
+        raise KeyError
+
+    only_group(monkeypatch, 4242)
+    monkeypatch.setattr("pwd.getpwuid", unknown)
+    assert private_group.shared_group(4242, os.geteuid()) is True
 
 
 def _venv(tmp_path, monkeypatch) -> Path:
@@ -140,7 +177,7 @@ def test_the_source_manifest_refuses_a_root_another_account_can_write(tmp_path):
     from dgx_monarch.cli.setup_services_manifest_script import trusted_manifest_source
 
     namespace: dict = {}
-    exec(compile(trusted_manifest_source(), "<manifest>", "exec"), namespace)  # noqa: S102 - our generated helper
+    exec(compile(trusted_manifest_source(), "<manifest>", "exec", dont_inherit=True), namespace)  # noqa: S102 - our generated helper
     root = tmp_path / "site"
     root.mkdir()
     _grant_another_account_write(root)
@@ -154,7 +191,7 @@ def test_the_managed_source_check_refuses_a_parent_another_account_can_write(tmp
     host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     code = shlex.split(managed_source_probe(ClusterConfig(python_bin=sys.executable), host).partition(" -c ")[2])[0]
     namespace: dict = {}
-    exec(compile(code.partition("try: verdict()")[0], "<managed probe>", "exec"), namespace)  # noqa: S102
+    exec(compile(code.partition("try: verdict()")[0], "<managed probe>", "exec", dont_inherit=True), namespace)  # noqa: S102
     folder = tmp_path / "share"
     folder.mkdir()
     _private_group_or_skip()
@@ -167,21 +204,21 @@ def test_the_managed_source_check_refuses_a_parent_another_account_can_write(tmp
 
 
 def test_activation_refuses_a_folder_another_account_can_write(tmp_path):
-    """The activation and its probe keep their own group test; both ask the same list check."""
+    """The activation and its probe ask the same rule."""
     from dgx_monarch.cli import setup_services_activation_scripts as activation
 
     # The activation's own check, and the shared header the probe and the compensation use.
     for builder in (activation.build_activate_script, activation._header):
         source = inspect.getsource(builder)
-        assert "or has_access_list(where)" in source
+        assert "or others_can_write(info,where)" in source
     folder = tmp_path / "units"
     folder.mkdir()
     _grant_another_account_write(folder)
     namespace: dict = {"os": os, "pwd": pwd, "grp": grp}
-    exec(compile(private_group.ACCESS_LIST_SOURCE, "<rule>", "exec"), namespace)  # noqa: S102
+    exec(compile(private_group.SOURCE, "<rule>", "exec", dont_inherit=True), namespace)  # noqa: S102
     body = inspect.getsource(activation._header)
     unsafe = body[body.index("def unsafe(info,where):"):body.index("home=pathlib.Path.home()")]
-    exec(compile(unsafe.replace("{{", "{").replace("}}", "}"), "<unsafe>", "exec"), namespace)  # noqa: S102
+    exec(compile(unsafe.replace("{{", "{").replace("}}", "}"), "<unsafe>", "exec", dont_inherit=True), namespace)  # noqa: S102
     assert namespace["unsafe"](folder.stat(), str(folder)) is True
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -227,7 +264,7 @@ def test_setup_s_manifest_refuses_a_studio_resource_another_account_can_write(tm
     for path in (package, *package.rglob("*")):
         path.chmod(0o700 if path.is_dir() else 0o600)
     namespace: dict = {}
-    exec(compile(trusted_manifest_source(), "<manifest>", "exec"), namespace)  # noqa: S102 - our generated helper
+    exec(compile(trusted_manifest_source(), "<manifest>", "exec", dont_inherit=True), namespace)  # noqa: S102 - our generated helper
     namespace["trusted_manifest"](package)
     resource = package / "studio/static/index.html"
     _grant_another_account_write(resource)

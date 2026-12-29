@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Job } from './contracts.ts';
 import { QueueFocus, focusPlace, queueFocus, queueRowId } from './queueFocus.ts';
+import { keptPage } from './queueRows.ts';
 import { componentFunctions, renderComponent } from './renderHarness.js';
 
 const job = (id: string, state: string) => ({ id, state, created_at: 1, submission: {} }) as Job;
@@ -55,18 +56,19 @@ function queue(options: {
   history?: Job[];
   snapshot?: Job[];
   summary?: Job | Error;
+  page?: number;
 }) {
   return new Function(
     'options',
     'focusPlace',
     'queueRowId',
+    'keptPage',
     `'use strict';
     const asked = [], failures = [], scrolled = [];
     let focus = options.focus, pinned = null, selectedJob = null, revision = 0, revealing = 0,
       history = [],
-      cursor = null, loading = true, query = '', status = '', page = 0, terminal = [];
+      cursor = null, loading = true, unread = false, query = '', status = '', page = options.page ?? 0, terminal = [];
     const active = options.active ?? [], jobs = [...active, ...(options.snapshot ?? [])];
-    const keptPage = (value) => value;
     const fail = (cause) => failures.push(cause.message);
     const tick = async () => {};
     const document = { getElementById: (id) => ({ scrollIntoView: (how) => scrolled.push([id, how]) }) };
@@ -76,17 +78,18 @@ function queue(options: {
       return options.summary;
     };
     const client = { request: async () => {
-      terminal = history = options.history ?? [];
-      return { items: terminal, next_cursor: null };
+      const items = options.history ?? [];
+      terminal = items.filter((row) => !active.includes(row));
+      return { items, next_cursor: null };
     } };
     ${queueCode}
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     return {
-      load: async (reset) => (await load(reset), await settle()),
+      load: async (reset, keep) => (await load(reset, keep), await settle()),
       state: () => ({ page, selectedJob, pinned, focus, asked, failures, scrolled }),
     };`,
-  )(options, focusPlace, queueRowId) as {
-    load: (reset: boolean) => Promise<void>;
+  )(options, focusPlace, queueRowId, keptPage) as {
+    load: (reset: boolean, keep?: boolean) => Promise<void>;
     state: () => QueueState & { asked: string[]; failures: string[]; scrolled: unknown[] };
   };
 }
@@ -114,6 +117,19 @@ test('Queue turns to the history page that holds the requested row', async () =>
   assert.equal(selectedJob, history[50]);
   assert.equal(pinned, null);
   assert.deepEqual(asked, []);
+});
+
+test('a reload in place keeps the history page only while settled rows still reach it', async () => {
+  // The newest hundred rows hold the active jobs too, which stand above the pages.
+  const active = Array.from({ length: 29 }, (_, index) => job(`new-${index}`, 'queued'));
+  for (const [settled, page] of [
+    [71, 1],
+    [81, 2],
+  ]) {
+    const view = queue({ focus: '', active, history: [...active, ...rows(settled)], page: 2 });
+    await view.load(true, true);
+    assert.equal(view.state().page, page, `${settled} settled rows`);
+  }
 });
 
 test('Queue pins a requested row its history lacks, read by its identity when needed', async () => {

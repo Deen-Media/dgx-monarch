@@ -317,9 +317,9 @@ class _CallPreflight:
             )
         if (skip_reshape or skip_output_reshape or enable_gqa
                 or query_bias_groups or kwargs):
-            # A query-group bias belongs here rather than beside the pad guard:
-            # this treatment is the ring path, and no ring rank ever holds the
-            # key axis such a bias spans (base.assert_ulysses_only_query_bias).
+            # A query-group bias is not wired into this path. Each rank does hold the
+            # whole key axis such a bias spans, since K and V are gathered for the one
+            # Flash call, so it could be.
             raise UnsupportedModelError(
                 "Wan ring TORCH_FLASH received an unsupported Comfy attention surface"
             )

@@ -55,7 +55,7 @@ def fetch_mesh_block(
     probes = comfy_ports.driver_candidates() if candidates is None else candidates
     seen: list[tuple[int, Mapping]] = []
     for candidate in probes:
-        url = f"http://{candidate}/dgxm/telemetry"
+        url = loopback_http.api_url(candidate, "/dgxm/telemetry")
         try:
             with loopback_http.urlopen(url, timeout=timeout_s) as response:
                 payload = json.load(response)

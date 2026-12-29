@@ -154,6 +154,31 @@ def test_a_read_that_fails_at_exit_after_an_earlier_fault_surfaces_as_itself(
     assert isinstance(raised.value, NativeReturnLatchedError) and raised.value.__cause__ is error
 
 
+@pytest.mark.parametrize("exiting", [True, False], ids=["exiting", "not_exiting"])
+def test_a_single_render_reads_by_the_same_rule(monkeypatch, exit_flag, exiting):
+    """Its reader had a copy of the wrap without the exit, so a second render in
+    flight blamed the native return for ComfyUI's own exit."""
+    from dgx_monarch.nodes import render_result
+
+    native_return_latch.record(TimeoutError("an earlier render's native read"))
+    error = (driver_exit.DriverExitingError(driver_exit.SENT_NOTHING) if exiting
+             else RuntimeError("ibverbs read failed"))
+
+    def read(*_args):
+        raise error
+
+    monkeypatch.setattr(render_result, "read_latent_result", read)
+    monkeypatch.setattr(render_result, "verify_cross_rank_signatures", lambda *_args: None)
+    if exiting:
+        exit_flag.set()
+    with pytest.raises(Exception) as raised:
+        render_result._finish_render(
+            [{"rank": 0, "dp_rank": 0, "latent": _native_descriptor()}], SimpleNamespace(dp=1), {})
+
+    assert (raised.value if exiting else raised.value.__cause__) is error
+    assert isinstance(raised.value, NativeReturnLatchedError) is not exiting
+
+
 def test_cancellation_and_message_returns_leave_the_latch_alone(monkeypatch):
     _failing_read(monkeypatch, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
@@ -356,7 +381,7 @@ def _supervision_error():
 
 
 def _context_held():
-    """The receiver's shape: context kept, cause cleared by raise_with_distinct_cause."""
+    """The receiver's shape: the fault stands in the context, and no cause is named."""
     try:
         try:
             raise _supervision_error()

@@ -5,7 +5,7 @@ For every model class ``test_scale_rows_every_family`` discovers from
 ``_layouts``, this module either:
 
 - runs a real toy forward twice (once unpatched on one GPU as the stock
-  reference, once on two or three rank threads through the family's real
+  reference, once on two, three or four rank threads through the family's real
   adapter with ``nan_pads`` poisoning divisibility pad rows and distinct
   per-stream magnitudes peaking on the last real row), asserting that every
   quantized Linear call across entry, off-block, block, and final projections

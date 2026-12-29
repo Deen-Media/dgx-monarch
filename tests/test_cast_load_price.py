@@ -617,6 +617,11 @@ def test_an_unreadable_header_credits_nothing_and_the_fleet_refuses_together(tmp
     assert head.resident_bytes["cond"] == 0
     assert head.verdict == "refuse" and "credit_bytes" not in (head.measured or {})
     assert head.measured is not None and head.measured["required_gib"] == 36.0
+    sibling = _endpoint_row(monkeypatch, tmp_path, want="b_fp16.ckpt", held="a_fp16.ckpt",
+                            available=90.0, slab_weights=False, files=unreadable)
+    assert sibling.verdict == "fits"
+    with pytest.raises(FleetCapacityError, match=r"The head priced a stock load of b_fp16\.ckpt"):
+        decide(_fleet(head, sibling), 2, unet_name="b_fp16.ckpt", keep=frozenset({"b_fp16.ckpt", "a_fp16.ckpt"}))
 
 
 def test_explicit_slab_over_a_held_model_does_not_claim_a_price_it_never_took(tmp_path, monkeypatch):

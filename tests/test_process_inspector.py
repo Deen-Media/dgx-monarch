@@ -285,6 +285,11 @@ def test_socket_requires_peer_uid_and_eof_terminated_token_then_cleans_up(tmp_pa
     assert not rejected.is_alive()
     assert not path.exists()
 
+    mistaken = _start_server(path, tmp_path, lambda connection: os.geteuid())
+    assert _request(path, inspector.TOKEN[::-1]) == b""
+    mistaken.join(1)
+    assert not mistaken.is_alive()
+
     accepted = _start_server(path, tmp_path, lambda connection: os.geteuid())
     response = json.loads(_request(path, inspector.TOKEN).decode())
     second_response = json.loads(_request(path, inspector.TOKEN).decode())
@@ -353,14 +358,12 @@ def test_server_outlives_a_quiet_wait_on_the_oldest_system_python(tmp_path, monk
 
 def test_cleanup_socket_does_not_remove_a_replaced_inode(tmp_path):
     path = tmp_path / "inspect.sock"
-    first = socket.socket(socket.AF_UNIX)
-    first.bind(str(path))
-    expected_info = path.stat()
-    expected = SimpleNamespace(st_dev=expected_info.st_dev, st_ino=expected_info.st_ino + 1)
-    first.close()
-    path.unlink()
     replacement = socket.socket(socket.AF_UNIX)
     replacement.bind(str(path))
+    # The server's own socket, gone by now, had another number. Taken from a real first
+    # socket it could be the same one: a file system may give a freed number out again.
+    info = path.stat()
+    expected = SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino + 1)
     try:
         inspector._cleanup_socket(path, expected)
         assert path.exists()
@@ -370,10 +373,17 @@ def test_cleanup_socket_does_not_remove_a_replaced_inode(tmp_path):
 
 
 def test_main_rejects_non_root_without_starting_a_socket(monkeypatch):
-    monkeypatch.setenv("SUDO_UID", str(os.geteuid() or 1))
+    served = []
+    monkeypatch.setattr(inspector, "serve", lambda uid, lifetime: served.append((uid, lifetime)))
+    monkeypatch.setattr(sys, "argv", ["process_inspector.py"])  # or argparse refuses pytest's own arguments
+    monkeypatch.setenv("SUDO_UID", "1000")
     monkeypatch.setattr(inspector.os, "geteuid", lambda: 1)
-    with pytest.raises(SystemExit, match="2"):
+    with pytest.raises(SystemExit, match=r"^2$"):
         inspector.main()
+    assert served == []
+    monkeypatch.setattr(inspector.os, "geteuid", lambda: 0)
+    inspector.main()
+    assert served == [(1000, inspector.DEFAULT_LIFETIME)], "the same call serves as root"
 
 
 def test_environment_actor_positive_survives_unreadable_command_line(tmp_path, monkeypatch):

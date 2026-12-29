@@ -300,9 +300,11 @@ def test_a_remote_decode_unit_is_not_sent_at_exit(flag, monkeypatch, exiting):
     dispatched: list[str] = []
     monkeypatch.setattr(mesh_setup, "dispatch_endpoint",
                         lambda _handle, endpoint, _send, **_k: dispatched.append(endpoint))
+    import torch
+
     from vae_decode_wire_helpers import evidence
 
-    send = vae_decode_remote.sender(handle, None, evidence(), [object()])
+    send = vae_decode_remote.sender(handle, None, evidence(), [torch.zeros(1)])
     if exiting:
         flag.set()
         with pytest.raises(driver_exit.DriverExitingError):

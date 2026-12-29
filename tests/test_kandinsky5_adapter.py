@@ -15,6 +15,7 @@ import torch
 from dgx_monarch.adapters import base, cfg_pad_rows
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter, _trim_context_or_raise
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 
 
 def test_trim_uniform_pad_is_exact():
@@ -47,20 +48,9 @@ def test_trim_ragged_batch_raises_typed():
     ctx = torch.ones(2, 8, 8)
     ctx[0, 5:] = 0.0
     ctx[1, 3:] = 0.0
-    with pytest.raises(UnsupportedModelError, match="maskless"):
+    with pytest.raises(UnsupportedModelError, match="more than one real text length") as caught:
         _trim_context_or_raise(ctx, torch.tensor([5, 3]))
-
-
-def test_zero_pad_rows_are_not_neutral_through_text_embeddings():
-    # Why the pad is trimmed: TextEmbeddings is Linear(bias=True) then an affine
-    # LayerNorm, so a zero pad row embeds to LayerNorm(bias), not zero, and the
-    # text blocks and every cross-attention would attend to it.
-    lin = torch.nn.Linear(4, 4)
-    with torch.no_grad():
-        lin.weight.zero_()
-        lin.bias.copy_(torch.arange(4.0))
-        embedded = torch.nn.LayerNorm(4)(lin(torch.zeros(1, 4)))
-    assert float(embedded.abs().sum()) > 0.0
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 def test_freqs_batch1_broadcast_survives_sharding(sp):
@@ -77,8 +67,9 @@ def test_freqs_batch1_broadcast_survives_sharding(sp):
         t_local, t_orig = base.shard_seq(tokens, dim=1)
         assert f_local.shape[0] == 1  # broadcast batch intact
         assert f_local.shape[1] == t_local.shape[1]
-        # Positions align: the freqs slice is the token slice's position run.
-        assert torch.equal(f_local[0, :, 0, 0, 0, 0], t_local[0, :, 0])
+        # Positions align: the freqs slice and the token slice are one run.
+        run = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]][rank]
+        assert f_local[0, :, 0, 0, 0, 0].tolist() == t_local[0, :, 0].tolist() == run
         shards.append(f_local)
     assert torch.equal(torch.cat(shards, dim=1).narrow(1, 0, t_orig), freqs)
 

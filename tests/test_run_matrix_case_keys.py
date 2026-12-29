@@ -164,9 +164,15 @@ def test_the_recorded_only_vae_key_does_not_stop_a_case(fakes):
     assert row["status"] == "ok"
 
 
+# What a case needs before it can render, so that a refusal below has one cause.
+_CELL = ('unet = "u.safetensors"\nte = { name = "t.safetensors", type = "krea2" }\nprompt = "p"\n'
+         'negative = ""\ntopology = "uly2"\nwidth = 64\nheight = 64\nsteps = 1\ncfg = 1.0\nseed = 1\n'
+         'repeats = 1\nsampler = "euler"\nscheduler = "simple"\n')
+
+
 def _main(monkeypatch, tmp_path, cases: str, *more: str) -> tuple[int, list]:
     matrix = tmp_path / "matrix.toml"
-    matrix.write_text(cases)
+    matrix.write_text(cases.replace("[[case]]\n", "[[case]]\n" + _CELL))
     ran = []
     monkeypatch.setattr(run_matrix, "CLI_ARGS", ["--matrix", str(matrix),
                                                  "--out", str(tmp_path / "out.json"), *more])
@@ -205,7 +211,7 @@ def test_main_refuses_an_unapplied_key_before_any_case_runs(monkeypatch, tmp_pat
     "model_sampling_sd3_shift = -1", 'model_sampling_discrete = { sampling = "v_prediction" }',
     'model_sampling_discrete = { sampling = "flow", zsnr = true }',
     'model_sampling_discrete = { sampling = "v_prediction", zsnr = true }\nmodel_sampling_sd3_shift = 3.0',
-    'slg_single_layers = 22',
+    'slg_single_layers = 22', "latent_channels = 0", "latent_downscale = 1.5", "latent_t = -1",
 ])
 def test_main_refuses_a_value_a_later_case_cannot_render_before_any_case_runs(
         monkeypatch, tmp_path, capsys, second):
@@ -435,7 +441,7 @@ def test_a_latent_that_cannot_be_saved_does_not_cost_the_report(monkeypatch, tmp
 def _finish(monkeypatch, tmp_path, *more: str) -> int:
     """One rendered case through main to its written report, with every machine query answered here."""
     matrix = tmp_path / "matrix.toml"
-    matrix.write_text('[[case]]\nname = "a"\n')
+    matrix.write_text(f'[[case]]\nname = "a"\n{_CELL}')
     monkeypatch.setattr(run_matrix, "CLI_ARGS", ["--matrix", str(matrix),
                                                  "--out", str(tmp_path / "out.json"), *more])
     monkeypatch.setattr(sys, "argv", ["run_matrix.py"])

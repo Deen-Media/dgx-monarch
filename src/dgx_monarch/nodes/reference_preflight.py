@@ -13,20 +13,16 @@ from typing import Any
 
 from .. import family_select
 
-# The families with a pair-scoped cfg2 row, and the flux family Chroma's
-# forward comes from, whose sharded forwards refuse a mask or
-# index_timestep_zero references (adapters/qwen_image.py, flux_family.py,
-# boogu.py), each read as ComfyUI hands it to the forward (comfy/model_base.py
-# extra_conds). Qwen-Image passes on any mask. The flux family's rule is
-# adapters/flux_shared.py's, which the render's own refusal reads too. Boogu
-# passes a mask with a zero, and its forward refuses where the kept rows
-# (num_tokens) differ from the caption's.
+# The families with a pair-scoped cfg2 row whose sharded forward refuses a
+# mask, read as ComfyUI hands it to the forward (comfy/model_base.py
+# extra_conds). Qwen-Image passes on any mask. Boogu passes a mask with a zero,
+# and its forward refuses where the kept rows (num_tokens) differ from the
+# caption's. The flux family's masks and the families that refuse
+# index_timestep_zero references are adapters/flux_shared.py's, which the
+# render's own refusal reads too.
 # Krea2's references refuse cfg2 too, so they keep no pair on cfg2.
 _REFUSES_A_MASKED_ROW = frozenset({"boogu"})
 _REFUSES_ANY_MASK = frozenset({"qwen_image"})
-_REFUSES_TIMESTEP_ZERO_REFERENCES = frozenset({"qwen_image", "chroma", "flux", "flux2",
-                                               "longcat"})
-TIMESTEP_ZERO = "index_timestep_zero"
 
 
 def krea2_ref_preflight_summary(positive, negative=None) -> tuple[bool, str | None]:
@@ -99,9 +95,20 @@ def _default_ref_method(path: str) -> str | None:
     """The method a Qwen-Image file defaults to, as comfy's model detection
     reads it: Edit 2511 carries an ``__index_timestep_zero__`` key."""
     from ..adapters.detect import read_safetensors_keys
+    from ..adapters.flux_shared import TIMESTEP_ZERO
 
     keys, _header = read_safetensors_keys(path)
     return TIMESTEP_ZERO if any(key.endswith("__index_timestep_zero__") for key in keys) else None
+
+
+def file_reference_method(model: Any) -> str | None:
+    """The method a model's file gives references that name none, or None where it cannot be read."""
+    try:
+        import folder_paths
+
+        return _default_ref_method(folder_paths.get_full_path("diffusion_models", model.unet_name))
+    except Exception:
+        return None  # every Worker rank asks its loaded model
 
 
 def sequence_split_refused(model: Any, positive: object, negative: object) -> bool:
@@ -111,7 +118,7 @@ def sequence_split_refused(model: Any, positive: object, negative: object) -> bo
     Qwen-Image refuses any text attention mask; Chroma and the flux family a
     regional mask ComfyUI passes them that hides a key; Boogu a mask that masks
     a row, whose num_tokens then differs from its caption rows. Qwen-Image and
-    the flux family refuse references whose
+    the flux family without Chroma refuse references whose
     method is index_timestep_zero, named in the conditioning or, with none
     named, the default an Edit 2511 file carries. A header that cannot be read
     answers True where the pair carries a mask or references: cfg2 runs every
@@ -126,7 +133,12 @@ def sequence_split_refused(model: Any, positive: object, negative: object) -> bo
         import folder_paths
 
         from ..adapters.detect import sniff_checkpoint
-        from ..adapters.flux_shared import MASKED_FAMILIES, published_mask_is_effective
+        from ..adapters.flux_shared import (
+            MASKED_FAMILIES,
+            SPAN_REFERENCE_FAMILIES,
+            TIMESTEP_ZERO,
+            published_mask_is_effective,
+        )
 
         path = folder_paths.get_full_path("diffusion_models", model.unet_name)
         family = family_select.effective_family(
@@ -137,7 +149,7 @@ def sequence_split_refused(model: Any, positive: object, negative: object) -> bo
                 or (family in _REFUSES_A_MASKED_ROW
                     and any(_masks_a_row(entry["attention_mask"]) for entry in masks))):
             return True
-        if refs and family in _REFUSES_TIMESTEP_ZERO_REFERENCES:
+        if refs and family in SPAN_REFERENCE_FAMILIES:
             methods = {entry.get("reference_latents_method") for entry in refs}
             if None in methods and family == "qwen_image":
                 methods = (methods - {None}) | {_default_ref_method(path)}

@@ -159,6 +159,18 @@ def test_a_config_lock_held_by_another_command_refuses_before_any_change(ops, mo
     assert "Another dgxm command holds" in refusal(result, "config_locked")
 
 
+def test_a_config_lock_folder_open_to_others_is_named_with_a_command_that_can_be_copied(ops, monkeypatch, tmp_path):
+    """The command ends the sentence, so a full stop behind it would become a part of the folder's name."""
+    removable(monkeypatch, {})
+    review = ops.preview({"action": "uninstall"})
+    (tmp_path / "open").mkdir()
+    (tmp_path / "open").chmod(0o777)
+    monkeypatch.setattr(management_config, "SetupConfigLock",
+                        lambda path: SetupConfigLock(path, state_root=tmp_path / "open" / "locks"))
+    message = refusal(apply(ops, review), "config_locked")
+    assert message.startswith("The folder of the config lock") and message.endswith(f"run chmod go-w {tmp_path / 'open'}")
+
+
 def link(path, target):
     """Put a link where the configuration was, as a move into a folder of settings leaves it."""
     if path.exists():
@@ -314,20 +326,24 @@ def test_a_recording_that_cannot_be_read_after_the_review_is_failed_with_the_rea
     assert ops.client.calls == []
 
 
+@pytest.mark.parametrize(("error", "words"), [
+    (FileNotFoundError(2, "No such file or directory"), "No such file"),
+    (subprocess.TimeoutExpired(["git", "status"], 60), "timed out after 60 seconds"),
+])
 @pytest.mark.parametrize("kept", [None, {"phase": "driver_stop_requested"}])
-def test_an_update_that_could_not_read_its_checkout_is_a_refusal_only_before_its_first_receipt(ops, kept):
+def test_an_update_that_could_not_read_its_checkout_is_a_refusal_only_before_its_first_receipt(ops, kept, error, words):
     async def execute(parameters, reviewed, checkpoint):
         if kept:
             checkpoint(kept)
-        raise FileNotFoundError(2, "No such file or directory")
+        raise error
     ops.management.updates.execute = execute
     operation = ops.store.create("operations", {"id": "update", "action": "update", "parameters": {}, "adapter_plan": {}})
     if kept:
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(type(error)):
             asyncio.run(ops.management.execute(operation))
         return
     state, receipt = asyncio.run(ops.management.execute(operation))
-    assert "No such file" in refusal({"state": state, "receipt": receipt}, "operation_changed")
+    assert words in refusal({"state": state, "receipt": receipt}, "operation_changed")
 
 
 @pytest.mark.parametrize("action", ["top.replay", "top.record"])
@@ -412,6 +428,32 @@ def test_a_driver_answer_that_leaves_the_outcome_open_keeps_what_the_driver_said
     assert result["state"] == "unknown"
     assert (result["receipt"]["reason"], result["receipt"]["detail"]) == (
         "Driver returned HTTP 503.", "mesh reset still running")
+
+
+@pytest.mark.parametrize(("status", "detail"), [
+    ("no_live_mesh", "no attached mesh to reset; worker services are unchanged"),
+    ("poisoned", "a failed bring-up left processes on a host"),
+])
+def test_a_reset_the_driver_says_did_not_happen_is_failed_in_the_drivers_words(ops, status, detail):
+    answer = {"ok": False, "status": status, "retryable": False, "detail": detail}
+    ops.client.answers[("POST", "/dgxm/recycle")] = answer
+    result = apply(ops, ops.preview({"action": "actors.recycle"}))
+    assert (result["state"], result["receipt"]["detail"], result["receipt"]["result"]) == ("failed", detail, answer)
+
+
+@pytest.mark.parametrize("answer", [{"ok": False}, {"ok": False, "status": "proc_stop_timed_out"}, {"status": "no_live_mesh"}, []])
+def test_a_reset_answer_that_says_nothing_definite_stays_unknown(ops, answer):
+    ops.client.answers[("POST", "/dgxm/recycle")] = answer
+    assert apply(ops, ops.preview({"action": "actors.recycle"}))["state"] == "unknown"
+
+
+def test_a_plan_whose_command_ran_out_of_time_names_the_cause(ops, monkeypatch):
+    def preview(action, parameters):
+        raise subprocess.TimeoutExpired(["git", "status"], 60)
+    monkeypatch.setattr(ops.management, "preview", preview)
+    with pytest.raises(StudioError, match="timed out after 60 seconds") as caught:
+        ops.preview({"action": "top.replay", "parameters": {"path": "/recording.jsonl"}})
+    assert (caught.value.code, caught.value.status) == ("operation_plan", 409)
 
 
 def test_a_plan_that_cannot_be_made_names_the_cause(ops, tmp_path):

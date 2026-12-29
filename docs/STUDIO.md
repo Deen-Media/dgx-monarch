@@ -130,7 +130,8 @@ a file, so it counts as a management action.
 
 Without `--allow-management`, the owner token controls jobs, outputs, saved
 records and the read-only actions above. With it, setup and init run a browser-supplied interpreter on every
-host and update runs a browser-named checkout, so the token is code execution as
+host, and with `--driver-service` too, update runs the checkout that the bound
+ComfyUI imports, so the token is code execution as
 the worker account on every host;
 [THREAT_MODEL.md](THREAT_MODEL.md#browser-to-studio-companion) records its scope
 and where it can land. Browser JSON never becomes command text. Read the exact
@@ -144,7 +145,11 @@ records the version the command itself printed. A doctor repair receipt path
 must be absolute. An exit code of 75 (an unanswered critical probe) records
 unknown, not failed. A 4xx refusal from the driver's consent or recycle route
 records failed with the driver's short reason; a 5xx or a lost response records
-unknown. A driver start, stop or restart refused by the check of the unit just
+unknown. A reset that the driver answers with `no_live_mesh` or `poisoned` is over
+and did not succeed, so it records failed with the driver's words. An Identity Gate
+run goes on when the driver misses a poll, and records unknown when the driver
+answers that it no longer holds the prompt, as after a restart, or when nothing
+listens at the driver's port any more. A driver start, stop or restart refused by the check of the unit just
 before the command, for example because the unit changed after the review,
 records failed with the reason. Once the command was sent, a result Studio
 cannot confirm records unknown. Studio waits up to 280 seconds for those two
@@ -268,7 +273,7 @@ came from:
 
 ```text
 Config: /home/user/.config/dgx-monarch/cluster.toml
-Driver: http://127.0.0.1:8191 (from [studio] driver)
+Driver: http://127.0.0.1:8188 (from [studio] driver)
 ```
 
 A file found in the working directory reads
@@ -277,7 +282,7 @@ typed `--driver` reads `(from --driver)`.
 
 ```toml
 [studio]
-driver = "http://127.0.0.1:8191"
+driver = "http://127.0.0.1:8188"
 port = 8220
 driver_service = "comfyui-driver.service"
 driver_command = "bash /home/user/start-comfyui.sh"
@@ -305,7 +310,8 @@ the file and the key; [CLUSTER.md](CLUSTER.md#studio-optional) lists the same
 rules.
 
 Studio reads cluster.toml only when it is a regular file you own that no other
-account can write; a group that holds only you counts as yours. `dgxm studio`
+account can write; a group counts as yours when it is your primary group, has
+your account's name and lists nobody else. `dgxm studio`
 and `dgxm-studio --config` refuse to start on a file that they can open and
 that breaks this rule, and on a symbolic link, with or without
 `--allow-management`. When another account gains write access while Studio
@@ -321,7 +327,10 @@ The first start on a fresh state directory needs `[studio] driver` or
 `--driver`. Studio refuses to guess, because it keeps its records for the first
 driver address it uses. A state directory already bound to
 `http://127.0.0.1:8188`, the `dgxm-studio --driver` default, keeps starting
-without one.
+without one. A new driver address needs fresh records: Studio then refuses the
+start and prints the `mv` command that sets the old records aside, and an export
+of the library from the old directory carries them into the new one
+([Install and start](#install-and-start)).
 
 Adding the table has three consequences:
 
@@ -334,11 +343,10 @@ Adding the table has three consequences:
    the file's bytes on every Queue, and any byte change, a comment included,
    retires the old fleet before attaching a replacement. Edit `[studio]` when
    no render runs.
-3. Only guided setup keeps the table. `dgxm setup --apply` keeps `[studio]`
-   when it rewrites the file ([CLUSTER](CLUSTER.md#re-running-setup)).
-   `dgxm init` and Studio's init action write a new file without `[studio]`,
-   as they drop `[monarch]` and `[fabric.*]`; the reviewed diff shows the
-   removal. After either, add the table again. An installed Studio service
+3. A rewrite keeps the table, but not the comments in it. `dgxm setup --apply`,
+   `dgxm init` and Studio's init action carry `[studio]` into the new file, show
+   the difference before they write, and name a table that cannot be kept
+   ([CLUSTER](CLUSTER.md#re-running-setup)). An installed Studio service
    keeps the values it was written with, and `dgxm studio open` names the
    fields that differ.
 
@@ -357,7 +365,7 @@ On a terminal it prints:
 
 ```text
 Config: /home/user/.config/dgx-monarch/cluster.toml
-Driver: http://127.0.0.1:8191 (from [studio] driver)
+Driver: http://127.0.0.1:8188 (from [studio] driver)
 Interpreter: /home/user/monarch-env/bin/python
 Source: /home/user/projects/dgx-monarch/src
 Wrote /home/user/.config/systemd/user/dgxm-studio.service (starts with comfyui-driver.service)
@@ -408,7 +416,7 @@ The unit text, with `driver_service` set and without management:
 # dgxm-managed-studio-unit-v1
 # dgxm-studio-state=/home/user/.local/state/dgx-monarch/studio
 # dgxm-studio-port=8220
-# dgxm-studio-driver=http://127.0.0.1:8191
+# dgxm-studio-driver=http://127.0.0.1:8188
 # dgxm-studio-config=/home/user/.config/dgx-monarch/cluster.toml
 # dgxm-studio-driver-service=comfyui-driver.service
 # dgxm-studio-management=no
@@ -426,7 +434,7 @@ StartLimitBurst=5
 [Service]
 UnsetEnvironment=PYTHONHOME PYTHONUSERBASE PYTHONSTARTUP PYTHONINSPECT PYTHONWARNINGS LD_ASSUME_KERNEL LD_AUDIT LD_BIND_NOT LD_BIND_NOW LD_DEBUG LD_DEBUG_OUTPUT LD_DYNAMIC_WEAK LD_HWCAP_MASK LD_LIBRARY_PATH LD_ORIGIN_PATH LD_POINTER_GUARD LD_PREFER_MAP_32BIT_EXEC LD_PRELOAD LD_PROFILE LD_PROFILE_OUTPUT LD_SHOW_AUXV LD_TRACE_LOADED_OBJECTS LD_TRACE_PRELINKING LD_USE_LOAD_BIAS LD_VERBOSE LD_WARN GLIBC_TUNABLES GCONV_PATH LOCPATH NLSPATH
 WorkingDirectory=/
-ExecStart="/usr/bin/env" "-i" "HOME=%h" "USER=%u" "LOGNAME=%u" "XDG_RUNTIME_DIR=%t" "PATH=/usr/bin:/bin" "LANG=C.UTF-8" "PYTHONPATH=/home/user/projects/dgx-monarch/src:/home/user/monarch-env/lib/python3.12/site-packages" "PYTHONNOUSERSITE=1" "PYTHONSAFEPATH=1" "PYTHONDONTWRITEBYTECODE=1" "PYTHONPYCACHEPREFIX=/proc/self/fd/2147483647" "/home/user/monarch-env/bin/python" "-S" "-P" "-s" "-B" "-m" "dgx_monarch.studio" "--host" "127.0.0.1" "--port" "8220" "--driver" "http://127.0.0.1:8191" "--state-dir" "/home/user/.local/state/dgx-monarch/studio" "--config" "/home/user/.config/dgx-monarch/cluster.toml" "--driver-service" "comfyui-driver.service" "--no-open"
+ExecStart="/usr/bin/env" "-i" "HOME=%h" "USER=%u" "LOGNAME=%u" "XDG_RUNTIME_DIR=%t" "PATH=/usr/bin:/bin" "LANG=C.UTF-8" "PYTHONPATH=/home/user/projects/dgx-monarch/src:/home/user/monarch-env/lib/python3.12/site-packages" "PYTHONNOUSERSITE=1" "PYTHONSAFEPATH=1" "PYTHONDONTWRITEBYTECODE=1" "PYTHONPYCACHEPREFIX=/proc/self/fd/2147483647" "/home/user/monarch-env/bin/python" "-S" "-P" "-s" "-B" "-m" "dgx_monarch.studio" "--host" "127.0.0.1" "--port" "8220" "--driver" "http://127.0.0.1:8188" "--state-dir" "/home/user/.local/state/dgx-monarch/studio" "--config" "/home/user/.config/dgx-monarch/cluster.toml" "--driver-service" "comfyui-driver.service" "--no-open"
 UMask=0077
 NoNewPrivileges=yes
 Restart=on-failure
@@ -442,8 +450,9 @@ WantedBy=default.target
 Line by line:
 
 - The first line marks a unit dgxm wrote. `up` and `down` refuse any other file
-  at that path, a symbolic link, and any file in a `dgxm-studio.service.d` or
-  `dgxm-.service.d` drop-in directory. After the reload, `up` reads back where
+  at that path and a symbolic link. `up` also refuses any file in a
+  `dgxm-studio.service.d` or `dgxm-.service.d` drop-in directory; `down` removes
+  the unit all the same and names the files it left there. After the reload, `up` reads back where
   systemd loaded the unit from and refuses a unit that systemd loads from
   another file or with a drop-in from a directory this account or the
   administrator writes; a vendor drop-in under `/usr/lib/systemd/user` only
@@ -501,8 +510,8 @@ review or operation holds it they refuse; once they hold it, the companion
 refuses new reviews and operations with `operation_unavailable` until the
 restart or stop has finished. They create both lock files when they are
 missing, and a command that ends for any reason releases both locks. A
-group-writable unit or lock folder counts as safe only when its group holds no
-other account, as everywhere else in Studio. They also read the service's control group and
+group-writable unit or lock folder counts as safe only when its group is your
+own by that same rule, as everywhere else in Studio. They also read the service's control group and
 refuse while any process other than the companion runs there, such as an
 update controller, a management command or a status report, and print one
 line per process. Wait for it to finish, or stop the service yourself with
@@ -573,9 +582,13 @@ If ssh says "Address already in use" or "Could not request local forwarding", an
 ```
 
 With a named host, on another computer, without a terminal, with `--run`, or
-when no Studio runs, the two sign-in lines become one that points at
-`dgxm studio open` in an SSH session on the Studio host; for a management
-service it points at `dgxm studio token --value`. `Then browse:` and the
+when no Studio runs, the two sign-in lines become one that points at `dgxm
+studio open` in an SSH session on the Studio host; for a management service it
+points at `dgxm studio token --value`. A Studio that you started in a terminal
+over SSH leaves no sign-in page that this command can read. It then prints the
+port of the config, or the default, and says that only that terminal shows the
+Studio's own port and its sign-in link or token: if that port is another one,
+run the command again with `--port`. `Then browse:` and the
 "another way" line always print: a jump host, a router port forward, a stale
 SSH session variable in an old tmux pane or a phone SSH app can make the
 derived line wrong.
@@ -631,7 +644,7 @@ you stopped to free memory comes back; `up` and `--rotate` then print
 Studio's driver controls and Studio update accept a driver unit that runs an
 absolute Python and an absolute ComfyUI `main.py` directly, with no
 `ExecStartPre` or other extra commands, no `EnvironmentFile=`,
-`KillMode=mixed`, no dependency on another `.service` in either direction
+`KillMode=control-group` (systemd's default) or `mixed`, no dependency on another `.service` in either direction
 (another service's `PartOf=`, `BindsTo=`, `Requires=`, `Requisite=`,
 `Upholds=` or `Conflicts=` naming the driver refuses too; the Studio unit's
 own `Wants=` does not), no socket, timer or path unit that triggers it and no
@@ -742,9 +755,10 @@ driver](#start-studio-with-the-driver)). Studio never runs the panel's command:
 the page shows it as text, and only a token holder reads it, with any home
 paths in it. The catalog and workflow inspection answer HTTP 503 with the code
 `driver_not_running`, which Studio uses only for a refused connection; a
-timeout or a DNS or TLS failure stays unavailable with `driver_unknown`. A job
-dispatched while no driver listens still settles `unknown`, which is why the
-page disables Generate and Review settings.
+timeout or a DNS or TLS failure stays unavailable with `driver_unknown`. The page
+disables Generate and Review settings while no driver listens. A job that was
+sent just then settles `failed` with `driver_not_running`: its prompt never
+reached a driver, so start the driver and use Retry as new job.
 
 ## Workspace controls and media
 
@@ -874,8 +888,9 @@ open it.
 
 A video's preview in the strip, the Gallery and Queue is its first frame, drawn
 in the browser, with its length from the video's own metadata in the corner. To
-draw it Studio downloads the video once per page, two videos at a time, within
-the viewer's 64 MiB limit. A tile that gets no frame, after a failed download or
+draw it Studio downloads the video, two videos at a time, within
+the viewer's 64 MiB limit. The page keeps the 64 frames used last, and a tile
+whose frame it does not hold downloads the video again. A tile that gets no frame, after a failed download or
 for a file with no picture, says No thumbnail, with the length when known. Only
 a video the browser cannot decode says Cannot play in this browser.
 
@@ -946,12 +961,17 @@ packaged workflow carries a layout, and ComfyUI's App Mode shows the same one.
 It lists, where the graph has them: the prompt, the negative prompt, the seed,
 the image size, steps, CFG and any Flux guidance, sampler and scheduler, the
 denoise or strength of an upscale, the input image, video or audio, the LoRA
-strength and the model file. A graph that samples in two stages, or holds the
+strength and the model file. A graph that samples at CFG 1 leaves the negative
+prompt under All inputs when its sampler does not read it there. A graph
+that samples in two stages, or holds the
 size on two nodes, lists each copy side by side; change them together. All inputs lists every supported
 primitive field, such as the DGX Monarch Init settings, the frame count and the
 VAE and text encoder files. The Layout tab changes which inputs are
 prominent, their labels and their order without changing binding identity, and
-its edits also update the workflow repair text. Validating unchanged source
+its edits also update the workflow repair text. While that box holds text you typed
+and have not validated, the layout controls wait, and the tab says so: validate the
+text or discard it first. Undo keeps such text or brings it back. Validating
+unchanged source
 preserves edits made in typed controls; intentional JSON changes use the edited
 workflow's defaults. A workflow loaded from the Workflow list, Import JSON,
 Library or Send to edit, and a JSON change validated here, starts without the
@@ -1048,14 +1068,17 @@ does a subgraph that no running instance reaches:
 - **Edit** needs an image, video or mask input node, such as Load Image or Load
   Image (as Mask).
 - **Upscale** needs an image or video input node and a node that enlarges by a
-  factor or a model, such as Upscale Image By or PiD Conditioning. A resize to a
+  factor or a model, such as Upscale Image By or PiD Conditioning. Studio knows
+  ComfyUI's own nodes of that kind, and Ultimate SD Upscale. A resize to a
   fixed size does not count, because it also shrinks.
 - **Fleet** needs the Fleet KSampler (DGX Monarch) node.
 - **Workflow** fits every graph.
 
 Loading a workflow keeps the draft's operation when the graph supports it, and
 otherwise picks the first one it supports of Fleet, Upscale, Video, Edit and
-Image. A draft can still hold an operation its graph lacks, for example after
+Image. For a graph that makes a clip without a video input it leaves Upscale out of
+that order, so such a graph opens as Video also when one of its steps enlarges the
+latent. A draft can still hold an operation its graph lacks, for example after
 Upscale on an output of a text to image workflow. The select then marks it not
 supported, and a line under it names the input the operation needs. That line
 does not stop Generate. An operation you choose while a workflow loads stays as
@@ -1086,7 +1109,11 @@ shares its name.
 
 Compilation preserves the original workflow and extension metadata. Unknown
 widgets, ambiguous bindings and unsupported graph constructs refuse execution
-with a repair reason. Repeated nested subgraphs have separate execution and
+with a repair reason. As in ComfyUI, only the nodes that an output node reaches are
+checked: a spare node may have open inputs, but its type must be one the driver
+knows. A muted node feeds nothing, and a bypassed one hands on the input that
+ComfyUI's page picks. A required input that is left without a source this way is
+refused, and the message names both nodes. Repeated nested subgraphs have separate execution and
 input-binding identities, so changing one instance leaves the others intact.
 Bindings identify the root graph, host-instance path, node and typed input;
 legacy definition bindings remain aliases only when they identify one instance.
@@ -1132,7 +1159,8 @@ goes out as typed in both.
 
 Preview resolves values and seed policy and freezes the submission. Styles
 require explicit positive/negative prompt bindings. LoRA stacks fill and extend
-a single supported loader chain. For a workflow without slots, select the
+a single supported loader chain. A stack may replace a LoRA name that this machine
+does not have; a name that stays in a slot has to be one the driver lists. For a workflow without slots, select the
 loader and exact connected consumers that should receive the new chain.
 Core loaders require `MODEL` sockets; `DGXMonarchLoraLoader` requires
 `DGXM_MODEL`. A loader with text-encoder support also requires the corresponding
@@ -1233,8 +1261,11 @@ operation, the model files, the seeds, the prompt text the job sends, the
 requested topology, one line on checks and the time the review expires. The
 checks line says that Studio checked the values against the driver's inputs and
 that the backend checks memory, topology, identity and consent when the job
-runs. The prompt text lists each multi-line text input and any input a style
-rewrote. When a style changed the text, the summary also shows your draft text.
+runs. The prompt text lists each multi-line text input, a text that a subgraph
+node or a primitive node holds for an input included, and any input a style
+rewrote. A text that is sent as typed says so, and one whose braces or comments
+ComfyUI's own page would have changed says that too. When a style changed a text,
+the summary also shows your draft text.
 A workflow with no multi-line text input lists every text input. No checkbox
 appears unless a warning asks for one.
 
@@ -1298,8 +1329,7 @@ values or the connection change while Reuse settings, Upscale or Load workflow
 reads the record, the draft stays as it is and a notice says so; a change to
 another draft control is replaced by the record, and Undo brings it back. An
 uploaded input has no job, so these actions say that no settings are recorded
-for it. **Use this seed** refuses seeds above 9007199254740991 because adjacent
-seeds can become the same number. Copy named inputs, Copy API prompt and Export
+for it. **Use this seed** refuses seeds above 9007199254740991. Copy named inputs, Copy API prompt and Export
 provenance read the job's full record with every digit of each whole number, so
 a seed above 9007199254740991 comes out exact in the prompt, the frozen seed
 list and the workflow's widget values. A grid cell's Inspect full submission
@@ -1322,18 +1352,20 @@ not applied twice; the job's record retains the original workflow separately. A
 recorded prompt or workflow with integers outside the safe range of
 -9007199254740991 to 9007199254740991 does not load. Reuse settings, Upscale
 and Load workflow name each such input with its digits and leave the draft
-unchanged. Import JSON on Create, Import draft in Settings and the workflow
-text editor on Layout check whether writing an integer back would change its
-value. If so, the file does not load and the message names up to five such
-numbers by place and digits, with a count of any others. A number written with
-a fraction or an exponent is a float by its own text and loads as before,
-unless it is too large for the browser to hold at all, such as 1e400: that file
-is refused too, and so is a library file that holds one. Reuse settings accepts
-a recorded float of magnitude 1e21 or greater, such as 1e22, because the draft
-holds it as the record does and sends it in exponent form. Studio checks nested
-numbers without relying on the browser's call stack. An integer literal longer
-than 4,300 digits is refused. A tiny fraction can still become zero when a
-draft loads it.
+unchanged. Import draft in Settings, Import JSON on Create and the workflow text
+editor on Layout read such numbers digit for digit, as Export draft and Export on
+Create write them, and Studio sends them unchanged. An integer field that holds
+one shows every digit, and Generate sends it exactly when it lies within the
+input's own minimum and maximum. A number typed into the field must still lie
+inside the safe range. A number written with a fraction or an exponent is a
+float by its own text and loads as before, unless it is too large for the
+browser to hold at all, such as 1e400. That file is refused, the message names
+the first such number by place and digits, and nothing is read; a library file
+that holds one is refused alike. Reuse settings accepts a recorded float of
+magnitude 1e21 or greater, such as 1e22, because the draft holds it as the
+record does and sends it in exponent form. Studio checks nested numbers without
+relying on the browser's call stack. An integer literal longer than 4,300 digits
+is refused. A tiny fraction can still become zero when a draft loads it.
 
 When a save node writes ComfyUI's metadata into a file, the file carries your
 workflow with its widgets set to the values the job ran: your edits, the text
@@ -1403,8 +1435,13 @@ cell stays disabled until the draft has a workflow, Axis A names an input and
 each chosen axis holds a JSON array with at least one value; the line beside the
 button names what is missing. It also stays disabled while an integer on
 either axis is outside the safe range of -9007199254740991 to 9007199254740991
-or the base seed of an incrementing grid is above 9007199254740991. Outside
-that range, two adjacent seeds can become the same number. The
+or the base seed of an incrementing grid is above 9007199254740991. While the
+draft holds a LoRA stack, an axis on the file or a strength of a LoRA loader holds
+the button too, also when every entry of the stack is off: the stack writes those
+inputs in every cell. The axis says so as soon as a LoRA joins the draft, and
+names the loader. Set the strength in the stack, or remove every LoRA from it on
+the LoRAs tab. Outside the safe range,
+two adjacent seeds can become the same number. The
 line names the offending integers up to 4,300 digits and reports the limit
 for longer ones. Studio also checks numbers inside nested values on both
 axes. It refuses overflow such as `1e400` and decimals whose value would
@@ -1430,6 +1467,12 @@ of it. An excluded cell number must be a positive whole number that the
 browser holds exactly. Studio checks these decimal digits too. A fractional
 entry stops the entire preview request.
 
+A cell whose job ComfyUI queued without one of its outputs says so below its
+heading, with the first input at fault and how many more there are. The run says
+how many of its cells did and names the first by its number, since the view shows
+40 cells at a time; excluded cells are not counted. Such a cell can still read
+succeeded, and a succeeded cell offers no retry.
+
 The retry button counts the selected cells. A selected lost cell gets a note
 beside the button: the driver holds its prompt in neither its queue nor its
 history, so Studio cannot tell whether it ran, and Retry runs it again as a new
@@ -1451,7 +1494,11 @@ no styles. Each cell freezes the selected definitions and revisions before
 expanding its prompt. Later library edits do not change that submission or its
 retry. Fixed seed mode preserves draft seeds; incrementing mode requires an
 explicit seed binding and base value. Invalid cells remain visible and block
-dispatch until corrected or explicitly excluded. Each accepted cell has its
+dispatch until corrected or explicitly excluded. When one axis picks a choice that
+brings inputs of its own and the other axis is one of those inputs, a cell whose
+choice lacks that input is invalid and says "This cell would not send `<input>` of
+node `<id>` as its heading says: the choice it makes has no such input. Exclude
+this cell." Each accepted cell has its
 own immutable submission and outcome, with selective failed, cancelled or lost retries
 through the existing ComfyUI queue.
 Changing a grid definition invalidates its reviewed preview and confirmation;
@@ -1566,13 +1613,22 @@ the viewer status line and the Queue row start with the class, such as
 The classes are those of
 [DESIGN.md section 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do):
 P physics, C capacity-protective, U unproven correctness and K known-wrong math.
-Any other message shows its error code and its first sentence. When the message
+Any other message shows its error code and its first sentence. When ComfyUI
+refused the prompt before it queued it, the line then names the first input at
+fault, as in "Node 12 (LoadImage), input image: the node refused the value, and
+4 more." The expanded Queue row lists the first 8 and counts the rest. Full
+provenance holds the first 64. Where checking a node raised an error, the line
+names that node and gives ComfyUI's own reason. A code that Studio has no words for shows as
+ComfyUI wrote it. When the message
 names the driver's panel and headless remedy, the status line shows it. When a
 model loaded earlier is in the way, the message says which old model
 is still loaded on which box, and its remedy names the ComfyUI panel's Old
 model in the way card and its Clear and retry button, or Reset attached mesh,
-then queue again. Studio has no control for either, so clear the attached mesh
-in the ComfyUI panel, then retry the job. Expand
+then queue again. A companion started with `--allow-management` can do both under
+Operations: Consent apply lists the card among the pending requests and accepts
+it, and the attached-mesh reset is the panel's own. Without that flag, use the
+ComfyUI panel. Then retry the job. The card's Always clear and retry box and its
+Dismiss button have no control in Studio. Expand
 the Queue row for the full text, the guard, the error code and a link to the
 docs/TROUBLESHOOTING.md entry the message cites. The link opens that page, so
 find the entry by its number. When the companion shortens a long message it
@@ -1596,7 +1652,14 @@ older driver, shows its reason and the label of the ComfyUI panel button that
 grants it, with a Grant and retry button. That button opens Operations with
 consent apply chosen and its key and id empty, beside the request's model, kind
 and consent id. Review it: with one pending request the review selects it, and
-with several it lists each one with its consent id. Studio says whether the
+with several it lists each one with its consent id. Above the plan's own text the
+review shows each request as a card that says what the card in the ComfyUI panel
+says, in the same order: the accuracy waiver mark, the title, the model and its
+figures, the request's own sentence, the risk, the evidence, what was measured,
+the label of the panel's button, how often it was asked when that is more than
+once, and the key and id. For the Old model in the way request it also says that
+accepting resets the attached mesh at once, so every model loaded on it goes.
+Studio says whether the
 chosen request carries the job's consent id, and offers to fill the key and id of
 the listed request that does. Studio never grants a consent by itself. You
 review the exact plan and confirm it, as for any operation. After the grant
@@ -1801,9 +1864,17 @@ jobs. A driver row that cannot be read is skipped and counted in the driver
 state, and a non-finite number in a driver response reads as null.
 
 A 4xx refusal of a prompt marks its job failed with the failing nodes (node,
-class, input and type only); a 5xx, a lost response or an unreadable
+class, input and type only, and ComfyUI's own reason where checking a node raised
+an error). A refused connection marks it failed too, because the
+prompt was never sent. A 5xx, a lost response or an unreadable
 acknowledgement stays unknown. A prompt the driver queued with node errors stays
-queued with a warning. The driver state carries `code` and `since` while it is
+queued with a warning: ComfyUI can queue a prompt and leave out an output whose
+nodes failed validation. The viewer's status line and the Queue row then say so
+in yellow, with the node, its input and what failed, while the job runs and after
+it has ended, whatever its outcome. While the viewer has no output of the job to
+show, its frame says that the job was queued without some of its outputs. In
+Grids the cell says so below its heading, and the run counts such cells. Only a
+job that Studio submitted has this warning. The driver state carries `code` and `since` while it is
 unavailable, `queue.state`, the current `history.limit`, a count of skipped
 driver rows, and the event watcher's state while it waits to reconnect.
 Background failures are logged and retried with a growing pause of up to 30
@@ -1822,6 +1893,9 @@ snapshot, so nothing reads absent that cycle. A job reads
 succeeded only once the companion has stored the outputs that the driver's
 history lists for it, so a snapshot never shows a succeeded job without them.
 Restarted in-flight operations become unknown and are never automatically re-executed.
+Before a cancel Studio reads the driver's queue and history, but not its
+telemetry, so neither a cancel nor the live progress waits for a Worker that does
+not answer.
 A cancel settles as cancelled only when the driver's prompt-specific route
 acknowledged it while the job was queued and the prompt has left both the queue
 and its history. Queue deletion, the fallback on a driver without that route,

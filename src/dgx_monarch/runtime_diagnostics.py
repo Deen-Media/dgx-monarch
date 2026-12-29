@@ -22,6 +22,9 @@ PHASES = frozenset({
 })
 OUTCOMES = frozenset({"ok", "error", "timeout", "cancelled", "unknown"})
 RETURN_MODES = frozenset({"none", "message", "rdma"})
+# Read by name, so this module imports neither asyncio nor torch: a task's cancel, and the
+# one a cancelled render raises on a Worker (actor/sampling.RenderCancelledError).
+_CANCELS = frozenset({"CancelledError", "RenderCancelledError"})
 BUCKET_BOUNDS_S = (0.001, 0.01, 0.1, 1.0, 10.0, 60.0, 300.0, 1800.0)
 MAX_RECENT = 128
 MAX_SERIES = len(PHASES) * len(OUTCOMES) * len(RETURN_MODES)
@@ -189,7 +192,7 @@ def phase(phase_name: str, *, return_mode: str = "none") -> Iterator[None]:
     except BaseException as error:
         if isinstance(error, TimeoutError):
             outcome = "timeout"
-        elif isinstance(error, (KeyboardInterrupt, SystemExit)) or type(error).__name__ == "CancelledError":
+        elif isinstance(error, (KeyboardInterrupt, SystemExit)) or type(error).__name__ in _CANCELS:
             outcome = "cancelled"
         else:
             outcome = "error"

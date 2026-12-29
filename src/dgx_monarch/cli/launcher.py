@@ -14,12 +14,14 @@ import stat
 import sys
 from pathlib import Path
 
+from .private_group import open_folder, others_can_write
+
 _MARKER = "# dgx-monarch-launcher-v1 "
 _MAX_BYTES = 16384
 
 
 def _absolute(value: str) -> Path:
-    path = Path(value).expanduser()
+    path = Path(os.path.expanduser(value))
     if not path.is_absolute() or ".." in path.parts or any(ord(c) < 32 or ord(c) == 127 for c in str(path)):
         raise ValueError("launcher paths must be absolute and contain no traversal or control characters")
     return path
@@ -61,15 +63,23 @@ def _refuse_launcher_target(target: Path) -> None:
         os.close(fd)
 
 
-def _read_owned(parent: int, name: str) -> tuple[bytes, tuple[int, ...]] | None:
+def _refuse_shared(what: str, path: Path, info: os.stat_result, descriptor: int) -> None:
+    """Refuse what another account could write; group write by the account's own private group passes."""
+    if others_can_write(info, descriptor):
+        raise ValueError(f"{what} {path} (mode {stat.S_IMODE(info.st_mode):04o}) can be written by another account; "
+                         f"run chmod go-w {shlex.quote(str(path))}")
+
+
+def _read_owned(parent: int, output: Path) -> tuple[bytes, tuple[int, ...]] | None:
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        fd = os.open(output.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     except FileNotFoundError:
         return None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise ValueError("refusing an unsafe or foreign launcher")
+        _refuse_shared("launcher", output, info, fd)
         data = os.read(fd, _MAX_BYTES + 1)
         lines = data.decode().splitlines()
         if len(data) > _MAX_BYTES or len(lines) < 2 or not lines[1].startswith(_MARKER):
@@ -88,11 +98,12 @@ def _read_owned(parent: int, name: str) -> tuple[bytes, tuple[int, ...]] | None:
 
 def _parent(path: Path, *, create: bool) -> int | None:
     """Walk directories without following symlinks, including the final parent."""
-    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    fd = open_folder("/")
     try:
-        for part in path.parts[1:]:
+        for index, part in enumerate(path.parts[1:], 2):
+            last = index == len(path.parts)
             try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = open_folder(part, dir_fd=fd, last=last)
             except FileNotFoundError:
                 if not create:
                     return None
@@ -100,12 +111,14 @@ def _parent(path: Path, *, create: bool) -> int | None:
                     os.mkdir(part, 0o755, dir_fd=fd)
                 except FileExistsError:
                     pass
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                child = open_folder(part, dir_fd=fd, last=last)
             os.close(fd)
             fd = child
         info = os.fstat(fd)
-        if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise ValueError("launcher directory must be owned by the current user and not writable by others")
+        if info.st_uid != os.getuid():
+            raise ValueError(f"launcher directory {path} must be owned by the current user; "
+                             "choose another place with --destination")
+        _refuse_shared("launcher directory", path, info, fd)
         result, fd = fd, -1
         return result
     finally:
@@ -140,7 +153,7 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if _identity(os.stat(".dgxm-launcher.lock", dir_fd=parent, follow_symlinks=False)) != _identity(os.fstat(lock)):
                 raise ValueError("launcher lock changed")
-        before = _read_owned(parent, output.name)
+        before = _read_owned(parent, output)
         if before is not None and before[0] == payload and before[1][2] & stat.S_IXUSR:
             return "unchanged"
         if not apply:
@@ -162,7 +175,7 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
         if before is None:
             os.link(temporary, output.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
         else:
-            current = _read_owned(parent, output.name)
+            current = _read_owned(parent, output)
             if current != before:
                 raise ValueError("launcher changed; preserving the replacement")
             # Cooperative lock plus exact identity/content check. POSIX rename
@@ -170,7 +183,7 @@ def install(executable: str, config: str, destination: str, *, apply: bool = Fal
             os.replace(temporary, output.name, src_dir_fd=parent, dst_dir_fd=parent)
             temporary = None
         os.fsync(parent)
-        after = _read_owned(parent, output.name)
+        after = _read_owned(parent, output)
         if after is None or after[0] != payload:
             raise ValueError("launcher publication could not be verified")
         return "installed"

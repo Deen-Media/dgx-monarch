@@ -18,9 +18,11 @@ python tools/check_artifacts.py --sync
 ```
 
 The artifact sync preserves recorded download links, file sizes and checksums.
-See [the sweep guide](../../../docs/SWEEP.md) for media preparation and hardware
-validation requirements. Do not queue these workflows on a running cluster
-without the required checks and approval.
+`benchmark/sweep/media.py` writes the synthetic media, the `dgxm_test_` files
+these graphs read, into the ComfyUI input folder. See
+[the sweep guide](../../../docs/SWEEP.md) for the hardware validation
+requirements. Do not queue these workflows on a running cluster without the
+required checks and approval.
 
 The API-format JSON files in this directory are separate regression fixtures.
 They are not produced by the workflow generator.

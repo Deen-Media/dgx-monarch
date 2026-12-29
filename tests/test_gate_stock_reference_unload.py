@@ -53,7 +53,7 @@ class _ComfyModels:
 
 def _rig(monkeypatch, tmp_path, renders):
     handle, ledger, model = _cross_mode_rig(
-        monkeypatch, tmp_path, renders, {"lora_low_rss": False},
+        monkeypatch, tmp_path, renders, {"lora_low_rss": True},
         cycle_response=NO_STACK_SLAB, driver_unload=True)
     model.loras = ()
     model.unet_name = "flux2_dev_fp8mixed.safetensors"
@@ -108,6 +108,30 @@ def test_a_reference_that_still_cannot_load_names_itself_as_the_reason(
     lines = [record.getMessage() for record in caplog.records
              if "identity gate INCONCLUSIVE" in record.getMessage()]
     assert lines and not any("lazy path" in line for line in lines)
+
+
+LAZY = {"load": "load", "nudge": "hot-swap", "back": "hot-swap"}
+RELOADED = {**LAZY, "back": "load"}
+
+
+@pytest.mark.parametrize("transitions", [LAZY, RELOADED], ids=["all lazy", "one reloaded"])
+def test_the_warning_blames_the_swaps_only_where_one_reloaded(
+        monkeypatch, tmp_path, caplog, transitions):
+    """A LoRA whose swaps were all lazy, on a checkpoint stock cannot load here: only memory for
+    the reference is missing, and the line named the swaps as a second cause."""
+    lazy = transitions is LAZY
+    _handle, _ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [torch.zeros(1), torch.zeros(1), _refusal()],
+        {"lora_low_rss": True, "slab_weights": True},
+        cycle_response=[{"conclusive": lazy, "transitions": transitions, "family": "krea2", "slab_active": True,
+                         **({} if lazy else {"reason": "swaps fell back to reload"})}])
+    with caplog.at_level(logging.WARNING):
+        result = _run(model)
+    assert (result["verdict"], result["cross_mode"]["verdict"]) == ("INCONCLUSIVE", "CAPACITY")
+    [line] = [record.getMessage() for record in caplog.records
+              if "identity gate INCONCLUSIVE" in record.getMessage()]
+    assert ("the swaps did not take the lazy path" in line) is not lazy
+    assert ("stock reference cannot load here" in line) is lazy
 
 
 def test_a_busy_driver_keeps_its_models_and_the_leg_refuses_once(monkeypatch, tmp_path):

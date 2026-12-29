@@ -8,8 +8,9 @@ an absent key reading on (``env_from_worker_args``), never from its own
 environment, so a variable exported by hand on one box cannot make the ranks
 differ. The payload stays the published policy, so the policy a Worker
 records still equals the one a residency grant names (mesh_residency.py). As
-a second line the post-load readiness exchange carries each rank's count of
-wrapped Linears and refuses on disagreement (actor/rank_readiness.py). The
+a second line the post-load readiness exchange carries each rank's plan of
+wrapped Linears, their number, names, order, slots and reducers, and refuses on
+disagreement (actor/rank_readiness.py). The
 trace switch only logs, and its bare variable stays a single-box aid. The
 scale itself lives in adapters/quant_activation_scale.py, which re-exports
 these names.

@@ -20,6 +20,7 @@ from dgx_monarch.actor import store_residency
 from dgx_monarch.adapters import fsdp as fsdp_adapter
 from dgx_monarch.capacity_agreement import FleetCapacityError, RankAnswer
 from dgx_monarch.capacity_question import Load, Question
+from dgx_monarch.memory_amounts import shortfall_gib
 
 GIB = 1 << 30
 NAME = "model.safetensors"
@@ -92,7 +93,7 @@ def test_a_shard_build_names_only_files_its_own_price_admits(quoted, dtype):
     row = quoted(60 * GIB, room, fsdp=True, dtype=dtype)
     assert row.verdict == cq.VERDICT_REFUSE and row.blocker is None
     text = _card(row, quoted(60 * GIB, 200 * GIB, fsdp=True, dtype=dtype))
-    assert text.startswith(f"{-row.measured['headroom_gib']} GiB more free memory")
+    assert text.startswith(f"{shortfall_gib(-row.measured['headroom_bytes'])} GiB more free memory")
 
     quantized = _named(text, "a supported fp8 or int8 file of at most")
     assert capacity_fit.fsdp_required_bytes(int(quantized * GIB), 2, "fp8") <= room
@@ -168,6 +169,14 @@ def test_below_the_host_floor_only_memory_is_offered(room):
                  wall_remedy.shard_build(build)):
         assert "GiB more free memory" in text
         assert "at most" not in text and " or " not in text and "slab" not in text
+
+
+@pytest.mark.parametrize("short", [int(5.04 * GIB), int(0.06 * GIB), 5 * GIB])
+def test_freeing_the_memory_a_wall_names_is_enough(short):
+    from dgx_monarch.actor import wall_remedy
+
+    text = wall_remedy.stack_read(capacity_fit.preflight_wall_measured(20 * GIB, 40 * GIB, 40 * GIB + short, False))
+    assert float(text.split(" GiB more")[0]) * GIB >= short
 
 
 def test_a_refusal_whose_second_reading_fits_names_no_larger_file():

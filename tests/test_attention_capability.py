@@ -173,18 +173,33 @@ def test_a_capacity_shortfall_is_not_a_statement_about_the_kernel() -> None:
             "TORCH_EFFICIENT", "family", 64, probe=probe)
 
 
-def test_every_rank_answers_alike_because_every_input_is_shared() -> None:
-    """Rank symmetry: the inputs carry no rank, so the verdict cannot either."""
-    verdicts = []
-    for _rank in range(4):
+@pytest.mark.parametrize(("kernel", "family", "head_dim", "probe", "refused"), [
+    ("TORCH_CUDNN", "ideogram4", IDEOGRAM4_HEAD_DIM, _declining_probe, True),  # the table refuses
+    ("TORCH_EFFICIENT", "family", 64, _declining_probe, True),  # the probe declines
+    ("TORCH_EFFICIENT", "family", 64, _RecordingProbe(), False),
+], ids=["table", "declined", "admitted"])
+def test_every_rank_answers_alike(monkeypatch, kernel, family, head_dim, probe, refused) -> None:
+    """The verdict reads nothing that differs between ranks: four ranks, each with its own rank,
+    device and free memory, get one answer, word for word. No rank refuses while its peer
+    enters the ring."""
+    from dgx_monarch.adapters import base
+
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    answers = set()
+    for rank in range(4):
+        monkeypatch.setenv("RANK", str(rank))
+        monkeypatch.setenv("LOCAL_RANK", str(rank))
+        monkeypatch.setattr(torch.distributed, "get_rank", lambda *_a, rank=rank: rank)
+        monkeypatch.setattr(base, "sp_rank", lambda *_a, rank=rank: rank)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda rank=rank: rank)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a, rank=rank: (rank << 30, 4 << 30))
         try:
-            capability.assert_kernel_capability(
-                "TORCH_CUDNN", "ideogram4", IDEOGRAM4_HEAD_DIM,
-                probe=_declining_probe)
-            verdicts.append("render")
+            capability.assert_kernel_capability(kernel, family, head_dim, probe=probe)
+            answers.add("render")
         except UnsupportedModelError as exc:
-            verdicts.append(_tag(exc).refusal_class.value)
-    assert verdicts == ["P"] * 4
+            assert _tag(exc).refusal_class.value == "P"
+            answers.add(str(exc))
+    assert len(answers) == 1 and (answers == {"render"}) == (not refused), answers
 
 
 def _dispatch(monkeypatch):
@@ -301,7 +316,29 @@ def test_a_warm_switch_that_cannot_build_refuses_and_never_runs_the_old_kernel_u
     text = str(refused.value)
     assert parse_refusal_tag(text).refusal_class.value == "P"
     assert "SAGE_AUTO could not be built on this Worker" in text and "SageAttention build broke" in text
+    assert "Use TORCH_FLASH with the Init node's attention input instead, or fix the kernel's install" in text
+    assert "docs/TROUBLESHOOTING.md #89" in text  # the entry that speaks of a failed build
     assert dispatch._impl is flash and dispatch._kernel == "TORCH_FLASH"
+
+
+def test_a_substitute_that_cannot_build_is_the_kernel_the_refusal_names(monkeypatch):
+    """The selected kernel stands; the one that was to carry this family's head failed."""
+    cudnn = object()
+    dispatch = _switching_dispatch(
+        monkeypatch, {"TORCH_CUDNN": cudnn, "TORCH_FLASH": RuntimeError("no such build")})
+    topology = {"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1}
+    dispatch.configure("TORCH_CUDNN", True, topology=topology, world=2, setup_generation=1)
+    dispatch.bind_capability("flux", None)
+    for _again in range(2):  # the next load of this family builds again, and never takes the kernel that stands
+        with pytest.raises(UnsupportedModelError) as refused:
+            dispatch.bind_capability("ideogram4", IDEOGRAM4_HEAD_DIM)
+        text = str(refused.value)
+        assert ("the attention kernel TORCH_FLASH, which stands for TORCH_CUDNN with this model, could not be "
+                "built on this Worker (RuntimeError('no such build'))") in text
+        assert "TORCH_CUDNN stays built for the renders that ask for it. Fix the kernel's install" in text
+        assert "Use " not in text  # both ways out would end in the kernel that failed
+        assert (dispatch.kernel, dispatch.effective_kernel) == ("TORCH_CUDNN", "TORCH_CUDNN")
+        assert dispatch._impl is cudnn
 
 
 @pytest.mark.parametrize("importable", [True, False])

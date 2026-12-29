@@ -19,6 +19,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import SEAMLESS_RELEASE, skip_or_fail, stock_module
 from dgx_monarch import driver_uma_memory, driver_unload, mesh_safety, vae_decode_relief
 from module_location_helpers import from_checkout
 from test_anima_cond_branch import CFG, SEED, STEPS, _pair, _same, _tiny_state
@@ -172,7 +173,7 @@ def test_the_need_is_comfyuis_own_price_and_its_loaders_reserve():
 
 
 def _pad_18(self, x, dims, _scale):
-    """What ComfyUI 0.49.1's ``VAE.seamless_pad`` does with both axes tiled."""
+    """What ComfyUI 0.49.0's ``VAE.seamless_pad`` does with both axes tiled."""
     for dim in dims:
         x = x.index_select(dim, torch.arange(-18, x.shape[dim] + 18, device=x.device) % x.shape[dim])
     return x
@@ -373,12 +374,19 @@ def test_the_sampler_count_is_seen_from_every_thread_nests_and_comes_back_after_
 def test_the_relief_does_not_ask_the_packs_shared_busy_check(monkeypatch, caplog):
     """That check read busy after a finished render on hardware (2026-11-12); this rule has its own tests.
 
-    The shared check guards an unload of every model and a call to the
-    Workers. The relief frees neither a diffusion model nor the VAE in hand,
-    calls no Worker, and stands down inside a sampler, so a busy answer from
-    the shared check must not stop it.
+    The shared check guards an unload of every model. The relief frees neither
+    a diffusion model nor the VAE in hand and stands down inside a sampler. It
+    does ask the Workers of a serving fleet, but only for the device pools
+    they hold idle, which drops nothing and which each runs under its own GPU
+    lock. So a busy answer from the shared check must stop neither half.
     """
-    asked = []
+    asked, trimmed = [], []
+    fleet = SimpleNamespace(world=2)
+    monkeypatch.setitem(vae_decode_relief._SERVING, "handle", lambda: fleet)
+    monkeypatch.setattr(driver_unload, "serving_fleet", lambda noted: noted)
+    monkeypatch.setattr(driver_unload, "trimmable", lambda _fleet: True)
+    monkeypatch.setattr(driver_unload, "trim_actors", lambda handle, level: trimmed.append((handle, level))
+                        or SimpleNamespace(actors=2, before=20.0, after=26.0))
     monkeypatch.setattr(driver_unload, "busy_reason",
                         lambda handle: asked.append(handle) or "a call to the Workers is still in flight")
     mm = _model_management([GIB, 30 * GIB], held=[_loaded(_TextEncoder())])
@@ -387,6 +395,7 @@ def test_the_relief_does_not_ask_the_packs_shared_busy_check(monkeypatch, caplog
     with caplog.at_level("INFO"):
         assert wrapped(_Vae(price=4 * GIB), LATENT) is answer
     assert asked == [] and len(mm.freed) == 1 and "kept what it holds" not in caplog.text
+    assert trimmed == [(fleet, driver_unload.POOL_LEVEL)]
     assert vae_decode_relief.state() == vae_decode_relief.UNSET
 
 
@@ -753,7 +762,7 @@ def _toy_vae(sd, channels=4):
 
 def test_on_real_comfyui_a_seamless_decode_is_priced_as_comfyui_prices_it(comfy_sd, real_comfy, monkeypatch):
     if not hasattr(comfy_sd.VAE, "seamless_pad"):
-        pytest.skip("this ComfyUI has no seamless tiling")
+        skip_or_fail(comfy_sd, "seamless tiling (VAE.seamless_pad)", SEAMLESS_RELEASE)
     vae = _toy_vae(comfy_sd)
     asked = []
 
@@ -851,6 +860,8 @@ def test_real_comfyui_still_reads_as_the_relief_mirrors(comfy_sd, real_comfy):
     assert "if self.latent_dim == 2 and samples_in.ndim == 5:" in decode
     assert "memory_used = self.memory_used_decode(samples_in.shape, self.vae_dtype)" in decode
     assert "model_management.load_models_gpu([self.patcher], memory_required=memory_used" in decode
+    # That price is for one latent: ComfyUI shares the free memory out by it (vae_decode_protocol.unit_price).
+    assert "batch_number = int(free_memory / memory_used)" in decode
     loader = inspect.getsource(mm.load_models_gpu)
     assert "extra_mem = max(inference_memory, memory_required + extra_reserved_memory())" in loader
     assert "if free_mem < minimum_memory_required:" in loader
@@ -917,7 +928,7 @@ def test_on_real_comfyui_a_whole_sampler_with_a_preview_decode_frees_nothing_whi
     every preview equal stock's. The same decode after the sampler returns is
     relieved, and the sampled model is among the models kept.
     """
-    anima =pytest.importorskip("comfy.ldm.anima.model", reason="this ComfyUI predates Anima")
+    anima = stock_module("comfy.ldm.anima.model")
     import comfy.ops
     import comfy.sample
     import comfy.samplers
@@ -1001,7 +1012,7 @@ def test_on_real_comfyui_a_preview_decoded_from_another_thread_frees_nothing(com
     kept per thread would read 0 there and free the text encoder under the
     sampler at the first step.
     """
-    anima = pytest.importorskip("comfy.ldm.anima.model", reason="this ComfyUI predates Anima")
+    anima = stock_module("comfy.ldm.anima.model")
     import comfy.ops
     import comfy.sample
     import comfy.samplers

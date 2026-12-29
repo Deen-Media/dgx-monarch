@@ -82,7 +82,7 @@
    ],
    "size": [
     560,
-    422
+    572
    ],
    "flags": {},
    "order": 1,
@@ -93,7 +93,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Qwen Image 2.1 native edit with ten ordered references. Load Image returns RGB plus its inverse-alpha MASK, so every reference first passes through Join Image With Alpha. Text Encode Qwen Image 2.1 then composites that alpha over white for the vision tower while passing all four RGBA channels to the VAE reference latent. image_1 is the canvas and sets the output size; image_2 through image_10 are ordered references, with image_10 named as an optional RGBA mask/reference. Keep this order: the model records each insertion index. The sampler is the native 25-step Euler/simple cfg 1.0 recipe and Save Image writes PNG. It uses the same bf16 DiT, Qwen3-VL-8B encoder and Qwen Image 2.1 VAE as the text graph: qwen_image_2.1_bf16.safetensors in models/diffusion_models, qwen3vl_8b_bf16.safetensors in models/text_encoders, and qwen_image_2.1_vae_bf16.safetensors in models/vae. This graph leaves prefix caching off; do not add stock Qwen Image 2.1 Cache to a DGX graph. The optional DGX cache node has lossless default storage, and its int8/int4 K/V compression modes are approximate. docs/MODELS.md records its limited native mode-equivalence scope, the exact 25-step T2I, masked-edit and ten-reference controls, and the classic three-step default/int8/int4 cache equivalence. These results do not extend past their named inputs, resolution, topology or FSDP scope. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. ComfyUI's own Qwen Image 2.1 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
+    "Qwen Image 2.1 native edit with ten ordered references. Load Image returns RGB plus its inverse-alpha MASK, so every reference first passes through Join Image with Alpha. Text Encode Qwen Image 2.1 then composites that alpha over white for the vision tower while passing all four RGBA channels to the VAE reference latent. image_1 is the canvas and sets the output size; image_2 through image_10 are ordered references, with image_10 named as an optional RGBA mask/reference. Keep this order: the model records each insertion index. A Load Image that still holds a demo file counts as a reference too, so for fewer than ten pictures disconnect the unused image inputs on Text Encode Qwen Image 2.1; it skips an empty one. The sampler is the native 25-step Euler/simple cfg 1.0 recipe and Save Image writes PNG. At cfg 1.0 ComfyUI does not evaluate the negative prompt, so its text changes nothing. It uses the same bf16 DiT, Qwen3-VL-8B encoder and Qwen Image 2.1 VAE as the text graph: qwen_image_2.1_bf16.safetensors in models/diffusion_models, qwen3vl_8b_bf16.safetensors in models/text_encoders, and qwen_image_2.1_vae_bf16.safetensors in models/vae. This graph leaves prefix caching off; do not add stock Qwen Image 2.1 Cache to a DGX graph. Qwen Image 2.1 Cache (DGX Monarch) is the optional node for it. Its default storage equals ComfyUI's own cache, and its int8/int4 K/V compression is approximate. The prefix cache itself changes the picture a little: at 25 steps two BF16 renders read NRMS 0.0200 and 0.0461 against the same renders without it (docs/VALIDATION.md, Qwen Image 2.1). docs/MODELS.md records its limited native mode-equivalence scope, the exact 25-step T2I, masked-edit and ten-reference controls, and the classic three-step default/int8/int4 cache equivalence. These results do not extend past their named inputs, resolution, topology or FSDP scope. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. ComfyUI's own Qwen Image 2.1 graphs can have Generate Text rewrite the request before it is encoded; that prompt enhancer is not part of this graph, so write the full prompt yourself. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
    ],
    "title": "DGX Monarch | Qwen Image 2.1 ten-reference RGBA edit"
   },
@@ -245,7 +245,7 @@
    },
    "widgets_values": [
     "qwen21_canvas_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -286,7 +286,7 @@
    },
    "widgets_values": [
     "qwen21_reference_02_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -327,7 +327,7 @@
    },
    "widgets_values": [
     "qwen21_reference_03_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -368,7 +368,7 @@
    },
    "widgets_values": [
     "qwen21_reference_04_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -409,7 +409,7 @@
    },
    "widgets_values": [
     "qwen21_reference_05_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -450,7 +450,7 @@
    },
    "widgets_values": [
     "qwen21_reference_06_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -491,7 +491,7 @@
    },
    "widgets_values": [
     "qwen21_reference_07_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -532,7 +532,7 @@
    },
    "widgets_values": [
     "qwen21_reference_08_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -573,7 +573,7 @@
    },
    "widgets_values": [
     "qwen21_reference_09_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -614,7 +614,7 @@
    },
    "widgets_values": [
     "qwen21_mask_rgba.png",
-    ""
+    "image"
    ]
   },
   {
@@ -1651,10 +1651,6 @@
     [
      26,
      "prompt"
-    ],
-    [
-     26,
-     "negative_prompt"
     ],
     [
      27,

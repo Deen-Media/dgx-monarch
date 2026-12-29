@@ -4,9 +4,9 @@ ComfyUI's ``validate_inputs`` checks only the inputs a node declares once its V3
 dynamic inputs are finalized from the prompt, and ``validate_node_input`` types
 links by overlap. A node whose own validator takes ``input_types`` skips the
 link check in ComfyUI; object_info does not show that, so these tests do not
-model it. The node rows come from the 2026-10-16 recording that
-``fixtures/studio/README.md`` describes, with tooltips dropped and file names
-replaced by neutral ones.
+model it. The node rows were cut from a 2026-10-16 ``/object_info`` recording
+(ComfyUI 29e28e2b4), older than the one ``fixtures/studio/README.md`` describes,
+with tooltips dropped and file names replaced by neutral ones.
 """
 from __future__ import annotations
 

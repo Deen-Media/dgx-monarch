@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch.actor import sampling
+from dgx_monarch.actor import effective_sampling, sampling
 from dgx_monarch.graph_advisor import SWAPS
 from dgx_monarch.model_sampling import ModelSamplingSpec, freeze_model_sampling, normalize_model_sampling
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
@@ -83,3 +83,25 @@ def test_chroma_keeps_its_first_step_and_spends_more_steps_on_detail(comfy):
     fine = [int((comfy.samplers.calculate_sigmas(model, "beta", 26)[:-1] < 0.5).sum())
             for model in (without, with_node)]
     assert fine == [7, 12]
+
+
+def test_two_models_read_as_equal_only_where_a_sampler_reads_the_same_from_both(comfy):
+    """What the ranks of cfg2 compare for Ideogram4, whose two models can have a node each."""
+    config = comfy.models.Ideogram4({"image_model": "ideogram4", "disable_unet_model_creation": True})
+    model = comfy.base.BaseModel(config, model_type=comfy.base.ModelType.FLOW)
+    resident = comfy.patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    def read(wire, noise_scale=None):
+        clone = sampling.model_sampling_render_clone(resident, wire)
+        if noise_scale is not None:
+            own = comfy.base.model_sampling(config, comfy.base.ModelType.FLOW)
+            own.noise_scale = noise_scale
+            clone.add_object_patch("model_sampling", own)
+        return effective_sampling.settings(clone.get_model_object("model_sampling"))
+
+    without = read(None)
+    assert read({**WIRE, "shift": 1.0}) == without  # the values the model has by itself
+    others = [read({**WIRE, "shift": 3.0}), read({**WIRE, "sampling": "img_to_img_velocity"}),
+              read({"kind": "sd3", "shift": 1.0}), read({"kind": "discrete", "sampling": "eps", "zsnr": False}),
+              read({"kind": "discrete", "sampling": "eps", "zsnr": True}), read(None, noise_scale=0.8)]
+    assert all(one != other for index, one in enumerate(others) for other in [without, *others[:index]])

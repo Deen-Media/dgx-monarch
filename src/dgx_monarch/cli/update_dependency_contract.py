@@ -36,7 +36,8 @@ def check_contract(contract: dict, roots: list[str]) -> list[str]:
             return ["dependency closure exceeds inspection limit"]
         target_version = Version(contract["version"])
         python_version = Version(platform.python_version())
-        if python_version not in SpecifierSet(contract["requires_python"]):
+        # An installed prerelease that is inside the bounds meets them, as pip reads them.
+        if not SpecifierSet(contract["requires_python"]).contains(python_version, prereleases=True):
             errors.append("torchmonarch: incompatible Python version")
         environment = {str(key): str(value) for key, value in default_environment().items()}
         pending: list[tuple[str, tuple[str, ...]]] = [(raw, ("",)) for raw in roots]
@@ -76,9 +77,9 @@ def check_contract(contract: dict, roots: list[str]) -> list[str]:
                 children = distribution.requires or []
                 requires_python = (distribution.metadata.get_all("Requires-Python") or [""])[0]
                 provided_extras = list(distribution.metadata.get_all("Provides-Extra") or ())
-            if installed not in requirement.specifier:
+            if not requirement.specifier.contains(installed, prereleases=True):
                 errors.append(f"{name}: installed {installed}, requires {requirement.specifier}")
-            if python_version not in SpecifierSet(requires_python):
+            if not SpecifierSet(requires_python).contains(python_version, prereleases=True):
                 errors.append(f"{name}: incompatible Python version")
             if any(extra and extra not in {canonicalize_name(item) for item in provided_extras}
                    for extra in extras):

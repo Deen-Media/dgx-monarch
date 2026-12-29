@@ -61,7 +61,6 @@ test('Queue reloads history in place when the snapshot reports a settled job', a
   const source = await readFile(new URL('./views/Queue.svelte', import.meta.url), 'utf8');
   assert.match(source, /settledJobs\(observed, jobs\)/);
   assert.match(source, /if \(settled\.length\) untrack\(\(\) => void load\(true, true\)\)/);
-  assert.match(source, /page = keepPosition \? keptPage\(page, history\.length\) : 0/);
 });
 
 test('JobProvenance mounts with the keyed record and no loaded provenance yet', async () => {

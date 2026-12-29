@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { exportText, saveBlob } from './files.ts';
+import { exportText, jsonName, saveBlob } from './files.ts';
 import { componentFunctions } from './renderHarness.js';
 
 /** A browser that names each blob URL, notes every click and forgets a URL when told. */
@@ -65,3 +65,10 @@ for (const [name, start] of [
     assert.equal(live.size, 0);
   });
 }
+
+test('an imported file keeps its name when it is exported again', () => {
+  assert.equal(jsonName('graph.json'), 'graph.json');
+  assert.equal(jsonName('Graph.JSON'), 'Graph.JSON');
+  assert.equal(jsonName('dgx-monarch-krea2-t2i'), 'dgx-monarch-krea2-t2i.json');
+  assert.equal(jsonName('graph.json.bak'), 'graph.json.bak.json');
+});

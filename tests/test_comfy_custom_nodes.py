@@ -1,12 +1,15 @@
 """Headless custom-node preloading logs why it loaded nothing."""
 from __future__ import annotations
 
+import re
 import sys
 import types
 
 import pytest
 
-from dgx_monarch.actor import comfy_custom_nodes
+from dgx_monarch.actor import comfy_custom_nodes, worker_switches
+
+_SWITCH_FILE = worker_switches.FILE  # read here: conftest.py names another file while a test runs
 
 
 def _capture_info(monkeypatch) -> list[str]:
@@ -128,6 +131,31 @@ def test_an_extras_failure_never_stops_the_packs(tmp_path, monkeypatch):
     assert len(warnings) == 1 and "were not loaded before the custom node packs" in warnings[0]
 
 
+def test_the_skip_hint_followed_to_the_letter_leaves_the_pack_out(tmp_path, monkeypatch, isolated_environ):
+    """A managed unit clears its environment, so the hint names the one file a Worker reads."""
+    home, packs, order = tmp_path / "home", tmp_path / "packs", []
+    packs.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(worker_switches, "FILE", _SWITCH_FILE)
+    monkeypatch.delenv("DGXM_SKIP_NODE_PACKS", raising=False)
+    _fake_comfy_nodes(monkeypatch, order)
+    _packs_dir(packs, monkeypatch, order, names=("my pack (old)", "pack_a", "pack_b"))
+    hint = comfy_custom_nodes.preload_failure_hint(RuntimeError("pack initialization failed"))
+    line, file, mode = re.search(
+        r"write (\S+=)<the pack's folder name> into ~/(\S+) .*give that file mode (\d+)", hint).groups()
+    (home / file).parent.mkdir(parents=True)
+    (home / file).write_text(f"{line}pack_a, my pack (old)\n")
+    (home / file).chmod(0o664)  # what a login whose umask is 0002 writes
+    (home / file).chmod(int(mode, 8))
+
+    assert worker_switches.apply() == (), "leaving a pack out is no diagnosis"
+    try:
+        comfy_custom_nodes.load_custom_node_modules()
+    finally:
+        sys.modules.pop(str(packs / "pack_b").replace(".", "_x_"), None)
+    assert order == ["public apis", "extras", "pack_b"]
+
+
 def _failing_pack(tmp_path, monkeypatch, *, prestartup: bool,
                   source: str = "import a_module_only_the_script_provides\n") -> str:
     """The Worker's warning for a pack that fails to import, by default on a module it lacks."""
@@ -210,3 +238,89 @@ def test_comfys_inner_folder_goes_on_the_path_between_the_extras_and_the_packs(t
     assert order == ["public apis", "extras", "pack_a"]
     assert paths[0][0] == str(tmp_path)
     assert paths[1] == [str(tmp_path.resolve() / "comfy"), str(tmp_path), str(package)]
+
+
+def _policy_build(monkeypatch, *, required=True, start=None, refusal=None):
+    """A ComfyUI build with a pack policy, as app/governance.py ships it; the calls it took."""
+    calls: list[str] = []
+    governance = types.ModuleType("app.governance")
+    governance.GOVERNANCE_REQUIRED = required
+
+    def initialize():
+        calls.append("initialize")
+        if start is not None:
+            raise start
+
+    def pack_refusal(module_path):
+        name = module_path.rsplit("/", 1)[-1]
+        calls.append(f"ask {name}")
+        return None if refusal is None else refusal(name)
+
+    def pack_module_spec(name, path):
+        calls.append(f"spec {path.rsplit('/', 2)[-2]}")
+        return comfy_custom_nodes.importlib.util.spec_from_file_location(name, path)
+
+    governance.initialize, governance.pack_refusal = initialize, pack_refusal
+    governance.pack_module_spec = pack_module_spec
+    app = types.ModuleType("app")
+    app.governance = governance
+    app.__path__ = []
+    monkeypatch.setitem(sys.modules, "app", app)
+    monkeypatch.setitem(sys.modules, "app.governance", governance)
+    return calls
+
+
+def _load_two_packs(tmp_path, monkeypatch):
+    """The packs that ran, and the Worker's lines at each level."""
+    order: list[str] = []
+    said: dict[str, list[str]] = {"info": [], "warning": [], "error": []}
+    for level, lines in said.items():
+        monkeypatch.setattr(comfy_custom_nodes.log, level, lambda fmt, *a, _lines=lines: _lines.append(fmt % a))
+    _fake_comfy_nodes(monkeypatch, order)
+    _packs_dir(tmp_path, monkeypatch, order)
+    try:
+        comfy_custom_nodes.load_custom_node_modules()
+    finally:
+        for name in ("pack_a", "pack_b"):
+            sys.modules.pop(str(tmp_path / name).replace(".", "_x_"), None)
+    return [name for name in order if name.startswith("pack")], said
+
+
+def test_a_pack_the_comfyui_build_refuses_does_not_load_in_a_worker(tmp_path, monkeypatch):
+    calls = _policy_build(monkeypatch, refusal=lambda name: "pack_a is not permitted." if name == "pack_a" else None)
+    loaded, said = _load_two_packs(tmp_path, monkeypatch)
+    assert loaded == ["pack_b"]
+    assert calls == ["initialize", "ask pack_a", "ask pack_b", "spec pack_b"]
+    assert said["warning"] == ["pack_a is not permitted. This Worker does not load it either."]
+
+
+def _no_digest(_name):
+    raise ImportError("No module named 'blake3'")
+
+
+@pytest.mark.parametrize("build", [
+    pytest.param({"start": SystemExit(1)}, id="a policy ComfyUI would not start under"),
+    pytest.param({"start": RuntimeError("unreadable")}, id="a policy that does not load"),
+    pytest.param({"refusal": _no_digest}, id="a pack it cannot measure"),
+])
+def test_no_pack_loads_when_a_required_policy_cannot_be_asked(tmp_path, monkeypatch, build):
+    _policy_build(monkeypatch, **build)
+    loaded, said = _load_two_packs(tmp_path, monkeypatch)
+    assert loaded == [] and len(said["error"]) == 1
+    assert "requires its organization's custom-node policy" in said["error"][0]
+
+
+def test_a_stock_build_is_asked_nothing(tmp_path, monkeypatch):
+    calls = _policy_build(monkeypatch, required=False, refusal=lambda _name: "refused")
+    loaded, said = _load_two_packs(tmp_path, monkeypatch)
+    assert loaded == ["pack_a", "pack_b"] and calls == []
+    assert said["info"] == ["preloaded 2 custom node pack(s) for by-reference deserialization"]
+
+
+def test_a_comfyui_without_the_policy_module_loads_every_pack(tmp_path, monkeypatch):
+    app = types.ModuleType("app")
+    app.__path__ = []
+    monkeypatch.setitem(sys.modules, "app", app)
+    monkeypatch.delitem(sys.modules, "app.governance", raising=False)
+    loaded, said = _load_two_packs(tmp_path, monkeypatch)
+    assert loaded == ["pack_a", "pack_b"] and said["error"] == []

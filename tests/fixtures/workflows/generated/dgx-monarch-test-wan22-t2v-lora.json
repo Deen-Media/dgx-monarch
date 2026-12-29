@@ -540,7 +540,7 @@
    "widgets_values": [
     "disable",
     0,
-    "randomize",
+    "fixed",
     20,
     3.5,
     "euler",
@@ -552,7 +552,7 @@
    "dgxm_widgets": {
     "add_noise": "disable",
     "noise_seed": 0,
-    "control_after_generate": "randomize",
+    "control_after_generate": "fixed",
     "steps": 20,
     "cfg": 3.5,
     "sampler_name": "euler",

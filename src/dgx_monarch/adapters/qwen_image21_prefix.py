@@ -18,20 +18,6 @@ from ..refusal import RefusalClass, refusal
 from .base import UnsupportedModelError
 
 
-def validate_reference_count(ref_latents) -> tuple:
-    """Normalize the stock optional reference list and enforce its public bound."""
-    refs = tuple(ref_latents or ())
-    if len(refs) > 10:
-        raise UnsupportedModelError(
-            refusal(
-                RefusalClass.PHYSICS,
-                f"qwen_image21 accepts at most 10 reference images, got {len(refs)}. "
-                "Use at most 10 ordered reference images.",
-            )
-        )
-    return refs
-
-
 def prefix_cache_is_exact(*, enabled: bool, hooks_present: bool,
                           refs, image_slots, cache_owner: str | None) -> bool:
     """Return whether an explicitly scoped prefix cache can be reused.
@@ -42,9 +28,8 @@ def prefix_cache_is_exact(*, enabled: bool, hooks_present: bool,
     (``distributed_prefix_cache_key``) adds the sequence-parallel degree, world
     and rank to comfy's native prefix key. This guards reuse identity only:
     comfy's optional int8 and int4 cache storage is lossy by design. Raises on
-    more than 10 references, or more image slots than references.
+    more image slots than references.
     """
-    validate_reference_count(refs)
     if image_slots is not None and len(image_slots) > len(tuple(refs or ())):
         raise UnsupportedModelError(
             refusal(

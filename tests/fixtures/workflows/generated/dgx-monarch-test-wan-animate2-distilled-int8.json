@@ -1,8 +1,8 @@
 {
  "id": "wan-animate-2-distilled-int8-convrot",
  "revision": 0,
- "last_node_id": 24,
- "last_link_id": 35,
+ "last_node_id": 25,
+ "last_link_id": 38,
  "nodes": [
   {
    "id": 1,
@@ -418,8 +418,8 @@
      "type": "IMAGE",
      "slot_index": 0,
      "links": [
-      10,
-      19
+      19,
+      36
      ]
     },
     {
@@ -574,7 +574,7 @@
     "lanczos",
     480,
     832,
-    "disabled"
+    "center"
    ]
   },
   {
@@ -604,7 +604,8 @@
      "type": "INT",
      "slot_index": 0,
      "links": [
-      17
+      17,
+      37
      ]
     },
     {
@@ -612,7 +613,8 @@
      "type": "INT",
      "slot_index": 1,
      "links": [
-      18
+      18,
+      38
      ]
     },
     {
@@ -997,7 +999,7 @@
     "Node name for S&R": "TrimVideoLatent"
    },
    "widgets_values": [
-    ""
+    0
    ]
   },
   {
@@ -1086,19 +1088,12 @@
     "Node name for S&R": "CreateVideo"
    },
    "widgets_values": [
-    "",
+    30.0,
     8,
     "sRGB",
     "auto",
     "none"
-   ],
-   "dgxm_widgets": {
-    "fps": "",
-    "bit_depth": 8,
-    "color_space": "sRGB",
-    "chroma_subsampling": "auto",
-    "codec": "none"
-   }
+   ]
   },
   {
    "id": 24,
@@ -1137,6 +1132,64 @@
     "auto",
     "auto"
    ]
+  },
+  {
+   "id": 25,
+   "type": "ImageScale",
+   "pos": [
+    1020,
+    2750
+   ],
+   "size": [
+    315,
+    206
+   ],
+   "flags": {},
+   "order": 24,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "image",
+     "type": "IMAGE",
+     "link": 36
+    },
+    {
+     "name": "width",
+     "type": "INT",
+     "widget": {
+      "name": "width"
+     },
+     "link": 37
+    },
+    {
+     "name": "height",
+     "type": "INT",
+     "widget": {
+      "name": "height"
+     },
+     "link": 38
+    }
+   ],
+   "outputs": [
+    {
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "slot_index": 0,
+     "links": [
+      10
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "ImageScale"
+   },
+   "widgets_values": [
+    "area",
+    480,
+    832,
+    "center"
+   ],
+   "title": "Crop Reference to Canvas"
   }
  ],
  "links": [
@@ -1214,7 +1267,7 @@
   ],
   [
    10,
-   11,
+   25,
    0,
    16,
    1,
@@ -1419,6 +1472,30 @@
    24,
    0,
    "VIDEO"
+  ],
+  [
+   36,
+   11,
+   0,
+   25,
+   0,
+   "IMAGE"
+  ],
+  [
+   37,
+   15,
+   0,
+   25,
+   1,
+   "INT"
+  ],
+  [
+   38,
+   15,
+   1,
+   25,
+   2,
+   "INT"
   ]
  ],
  "groups": [],

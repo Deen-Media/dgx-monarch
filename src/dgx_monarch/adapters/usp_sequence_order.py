@@ -158,8 +158,8 @@ class RankMajorJointOrder(_RankMajorOrder):
     def permutation(self, rows: int, device: torch.device) -> torch.Tensor:
         """Indices mapping canonical order to the current rank-major order."""
         # Build on the device, not from Python lists of every row: those took 0.7 ms
-        # per double-block call on the CPU, against 0.02 ms here (docs/VALIDATION.md,
-        # Flux-family key order under pure Ulysses).
+        # per double-block call on the CPU, against 0.02 ms here (docs/VALIDATION.md
+        # holds no entry for these two times).
         starts = torch.arange(self._world(rows), device=device).unsqueeze(1) * (
             self.text_rows + self.image_rows)
         text = starts + torch.arange(self.text_rows, device=device)

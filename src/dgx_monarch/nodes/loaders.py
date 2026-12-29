@@ -1,11 +1,10 @@
 """Loader nodes: describe what should be resident on the workers.
 
 DiT weights never enter the driver process. With an explicit topology the base
-model loads eagerly at node execution, except a dm-cfg2 slot, which defers to
-the sample path, and a load an identity gate would drop before its first proof
-render, which defers to that render (nodes/loader_gate_defer.py, #157); with
-`auto` the load happens on the first render (topology must exist before load so
-USP injection binds at load). LoRA nodes only extend
+model loads eagerly at node execution, except in the five cases that DESIGN.md
+section 5.9 lists ("The driver host's own prices count the same drop"), which
+wait for the first render; with `auto` the load happens on the first render
+(topology must exist before load so USP injection binds at load). LoRA nodes only extend
 the request signature. The model store (DESIGN.md section 5.5) turns a LoRA
 tweak into a hot-swap, never a reload.
 """
@@ -154,14 +153,15 @@ class DGXMonarchUNETLoader:
                                     topo: Topology) -> bool:
         """Whether this eager load is a dm-cfg2 slot to defer to the sample path.
 
-        True only for an explicit cfg2 world-2 topology whose checkpoint family
-        runs the split guider (Ideogram4). Then each rank loads one checkpoint at
+        True only for an explicit cfg2 world-2 topology without FSDP whose
+        checkpoint family runs the split guider (Ideogram4), as the Worker's own
+        rule (``sample_protocol._dual_model_cfg2_topology``) reads it. Then each rank loads one checkpoint at
         sample time (cond on rank 0, uncond on rank 1); an eager call_all here
         would load this slot on every rank and defeat the residency halving. An
         unreadable header falls to the normal eager load, never a refusal.
         """
         if not (topo.cfg == 2 and topo.ulysses == 1 and topo.ring == 1
-                and topo.world == 2):
+                and topo.world == 2 and not topo.fsdp):
             return False
         try:
             import folder_paths
@@ -284,7 +284,8 @@ class DGXMonarchUNETLoader:
                 # Setup stays eager (topology is known), but a dm-cfg2 load
                 # defers to the first render so the sample path loads one
                 # checkpoint per rank, and a load an identity gate would drop
-                # before its first proof render defers to that render (#157).
+                # before its first proof render defers to that render (#157),
+                # as does one the options of a node behind the loader replace.
                 # An approximate widget Sol or pinned checkpoint load also
                 # defers so render-time waiver preflight runs with the full
                 # LoRA stack before any Worker loads weights.
@@ -306,6 +307,8 @@ class DGXMonarchUNETLoader:
                 elif rescue_load is None and loader_gate_defer.ceremony_drops_load(
                         spec, handle, prompt, unique_id):
                     reason = loader_gate_defer.REASON
+                elif loader_gate_defer.dropped_for_a_node_behind(prompt, unique_id):
+                    reason = loader_gate_defer.CACHE_REASON
                 else:
                     return False
                 with mutation_render_session(handle):
@@ -377,7 +380,7 @@ class DGXMonarchUNETLoader:
                 # residency credits go too; then price and attach as above.
                 from . import recycle_drain
 
-                recycle_drain.drop_residency_memos()
+                recycle_drain.drop_residency_memos(old)
                 return reprice_then_respawn(old)
 
             try:

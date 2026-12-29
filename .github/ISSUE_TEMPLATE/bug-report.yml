@@ -92,8 +92,8 @@ body:
     id: versions
     attributes:
       label: Version line
-      description: dgx-monarch version and commit, torchmonarch, torch, and the ComfyUI frontend/backend you are on.
-      placeholder: "dgx-monarch 0.0.0 (commit abc1234), torchmonarch 0.0.0, torch 0.0.0+cuXXX, ComfyUI frontend 0.0.0"
+      description: dgx-monarch version and commit, torchmonarch, torch, ComfyUI's version and commit, and its frontend version.
+      placeholder: "dgx-monarch 0.0.0 (commit abc1234), torchmonarch 0.0.0, torch 0.0.0+cuXXX, ComfyUI 0.0.0 (commit abc1234), ComfyUI frontend 0.0.0"
     validations:
       required: true
 

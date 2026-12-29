@@ -19,6 +19,7 @@ nvfp4 activation scale.
 from __future__ import annotations
 
 from ..log import get_logger
+from ..refusal import RefusalClass
 from . import scale_rows
 from .base import (
     Adapter,
@@ -27,6 +28,7 @@ from .base import (
     padded_row_indices,
     shard_seq,
     sp_gather,
+    step_refusal,
     usp_options,
 )
 from .usp_sequence_order import RankMajorJointOrder
@@ -80,11 +82,12 @@ class CogVideoXAdapter(Adapter):
 
         def usp_forward(self, x, timestep, context, ofs=None, transformer_options=None, **kwargs):
             if kwargs.get("attention_mask") is not None:
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     "cogvideo: this render carries an attention mask, which the USP "
                     "kernels cannot honor. Use topology 'single' "
-                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."
-                )
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1).",
+                ))
             if transformer_options is None:
                 transformer_options = {}
 
@@ -124,7 +127,7 @@ class CogVideoXAdapter(Adapter):
             encoder_hidden_states, txt_orig_len = shard_seq(encoder_hidden_states, dim=1)
             hidden_states, img_orig_len = shard_seq(hidden_states, dim=1)
 
-            # A stream that does not divide the shard takes zero rows at its
+            # A stream that does not split evenly takes zero rows at its
             # tail, and after the block's LayerNormZero a zero row is a real
             # key that stock never attends. The rows are named on every
             # topology: pure Ulysses drops them at its full-axis point, and

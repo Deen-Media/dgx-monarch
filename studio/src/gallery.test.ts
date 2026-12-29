@@ -70,6 +70,52 @@ test('every gallery filter option maps to a field the companion stores', () => {
   assert.equal(sized.has('height'), false);
   assert.equal(sized.get('project_id'), 'p');
   assert.equal(query({ sort: 'oldest' }).get('sort'), 'oldest');
+  const typed = query({ query: 'a fox', operation: 'edit', model: 'krea' });
+  assert.deepEqual(
+    ['q', 'operation', 'model'].map((name) => typed.get(name)),
+    ['a fox', 'edit', 'krea'],
+  );
+  // Both chosen days count whole, in the browser's own time zone.
+  const days = query({ from: '2026-03-01', until: '2026-03-02' });
+  assert.equal(Number(days.get('after')), new Date(2026, 2, 1).getTime() / 1000);
+  assert.equal(Number(days.get('before')), (new Date(2026, 2, 3).getTime() - 1) / 1000);
+  assert.equal(query({}).has('after') || query({}).has('before'), false);
+});
+
+const compareCode = await componentFunctions('./views/Gallery.svelte', ['compareWith']);
+test('Compare on the output in view asks for a second one instead of comparing it with itself', () => {
+  const press = (selected: { id: string } | null, id: string) => {
+    const calls: unknown[][] = [];
+    const record =
+      (name: string) =>
+      (...args: unknown[]) =>
+        calls.push([name, ...args]);
+    new Function(
+      'selected',
+      'onselect',
+      'oncompare',
+      'setNotice',
+      'navigate',
+      `'use strict'; ${compareCode} return compareWith;`,
+    )(
+      selected,
+      record('select'),
+      record('compare'),
+      record('notice'),
+      record('navigate'),
+    )({ id });
+    return calls;
+  };
+  const asks = [
+    ['select', { id: 'a' }],
+    ['notice', 'Choose the second comparison output.'],
+  ];
+  assert.deepEqual(press(null, 'a'), asks);
+  assert.deepEqual(press({ id: 'a' }, 'a'), asks);
+  assert.deepEqual(press({ id: 'a' }, 'b'), [
+    ['compare', { id: 'b' }],
+    ['navigate', 'workspace'],
+  ]);
 });
 
 test('size filters are offered only when loaded rows carry dimensions', () => {
@@ -115,7 +161,7 @@ test('a settled filter change keeps the current page until the new page arrives'
     let loaded = [{ id: 'kept' }];
     const query = 'limit=100';
     ${loadCode}
-    return { loadPage, state: () => ({ loaded, loading, loadError }) };`,
+    return { loadPage, state: () => ({ loaded, loading, loadError, nextCursor }) };`,
   );
   let finish!: (page: unknown) => void;
   let refuse!: (cause: Error) => void;
@@ -131,9 +177,10 @@ test('a settled filter change keeps the current page until the new page arrives'
   const pending = gallery.loadPage('kind=video', true);
   assert.deepEqual(gallery.state().loaded, [{ id: 'kept' }], 'no blank grid during the request');
   assert.equal(gallery.state().loading, true);
-  finish({ items: [{ id: 'video' }], next_cursor: null });
+  finish({ items: [{ id: 'video' }], next_cursor: 'next' });
   await pending;
   assert.deepEqual(gallery.state().loaded, [{ id: 'video' }]);
+  assert.equal(gallery.state().nextCursor, 'next');
   const failed = gallery.loadPage('kind=image', true);
   refuse(new Error('Companion unavailable'));
   await failed;
@@ -141,6 +188,7 @@ test('a settled filter change keeps the current page until the new page arrives'
     loaded: [{ id: 'video' }],
     loading: false,
     loadError: 'Companion unavailable',
+    nextCursor: null, // Load more results adds no page of another filter.
   });
 });
 

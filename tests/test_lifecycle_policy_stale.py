@@ -356,10 +356,13 @@ def test_each_probe_failure_names_its_own_cause(case):
 
 def test_stderr_tail_is_bounded_printable_and_home_relative():
     tail = lifecycle_managed.stderr_tail('first\n' + 'x\x1b[31m' + '/home/user/a ' * 60 + '\n\n')
-    assert len(tail) == 200 and '\x1b' not in tail and '/root' not in tail
+    assert len(tail) == 200 and '\x1b' not in tail
     assert tail.startswith('x?[31m~/a ~/a')
     assert lifecycle_managed.stderr_tail('') == '' and lifecycle_managed.stderr_tail(None) == ''
     assert lifecycle_managed.stderr_tail("denied: '/Users/user/x' and /srv/data") == "denied: '~/x' and <path>"
+    assert lifecycle_managed.stderr_tail('bash: /' + 'root/env/bin/python: No such file') == (
+        'bash: ~/env/bin/python: No such file')
+    assert lifecycle_managed.stderr_tail('bash: /rootless/x: No such file') == 'bash: <path>: No such file'
 
 
 @pytest.mark.parametrize(('line', 'expected'), [

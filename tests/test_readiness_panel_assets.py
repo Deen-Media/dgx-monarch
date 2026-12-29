@@ -20,9 +20,11 @@ def test_readiness_model_is_pure_and_panel_uses_text_nodes():
     assert 'from "./dgx_monarch_readiness_model.js"' in panel
     assert "readinessPanelModel(telemetry)" in panel
     assert 'el("span", "opacity:.75;", row.detail)' in panel
-    assert "readinessCard(null)" in panel
     assert "await refreshOnce(root, zones)" in panel
-    assert "replaceWithUnknown(root, zones)" in panel
+    # After a failed read the card shows only what that answer itself carried.
+    assert "replaceWithUnknown(root, zones, e.telemetry)" in panel
+    assert "function replaceWithUnknown(root, zones, telemetry = null)" in panel
+    assert "down.appendChild(readinessCard(telemetry))" in panel
     assert "current readiness is unknown" in panel
 
 

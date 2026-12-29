@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Artifact, Job } from '../contracts';
   import type { StudioClient } from '../api';
-  import { COMPARE_DEPTH, differenceText, parameterDifferences } from '../gallery';
+  import { COMPARE_DEPTH, comparisonTitle, differenceText, parameterDifferences } from '../gallery';
   import { comparableSubmission, exactJob } from '../jobProvenance';
   import { keyedRecord } from '../keyedRecord.svelte';
   let { left, right, client }: { left: Artifact; right: Artifact; client: StudioClient } = $props();
@@ -17,18 +17,19 @@
           comparableSubmission(pair.value[0]),
           comparableSubmission(pair.value[1]),
         )
-      : [],
+      : null,
   );
+  const title = $derived(comparisonTitle(differences, pair.error, !!left.job_id && !!right.job_id));
 </script>
 
 <details class="comparison-details">
-  <summary>Parameter differences ({differences.length})</summary>
+  <summary>{title}</summary>
   <p>
     Recorded submission fields include prompts, seeds, model names, LoRA stacks, workflow and
     topology. Paths are preserved so similarly named inputs remain distinct. A retry shows the
     runtime and versions it recorded itself.
   </p>
-  {#if pair.error}<p class="error">{pair.error}</p>{:else if pair.value?.length !== 2}<p>
+  {#if pair.error}<p class="error">{pair.error}</p>{:else if !differences}<p>
       Loading immutable submissions…
     </p>{:else}
     <div class="comparison-table">

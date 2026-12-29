@@ -301,10 +301,7 @@ test('the grid definition holds Validate every cell back while the Base seed box
     editor,
     /use:numberField=\{\{\s+value: baseSeed,\s+commit: commitSeed,\s+integer: 'exact',\s+min: 0,\s+unsettled: seedShown,\s+\}\}/,
   );
-  assert.match(
-    editor,
-    /\$derived\(\s+seedBoxBlocker\(seedBox, baseSeed\) \|\|\s+validateBlocker\(/,
-  );
+  assert.match(editor, /reason = \$derived\(\s+seedBoxBlocker\(seedBox, baseSeed\) \|\|/);
   assert.match(editor, /disabled=\{blocked \|\| !!reason\}/);
   // A text the box was left with keeps its own line, which holds nothing back.
   assert.match(

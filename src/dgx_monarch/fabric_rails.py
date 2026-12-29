@@ -45,14 +45,34 @@ def nccl_selected(selector: str, names: Iterable[str]) -> list[str]:
     return [name for name in names if named(name) is not exclude]
 
 
-_IFACE_PROBE = '''_states = []
-try:
-    for _name in (nccl_selected(want, sorted(os.listdir(_net))) if want else []):
-        try:
-            _states.append(open(os.path.join(_net, _name, "operstate")).read().strip())
-        except FileNotFoundError:
-            pass
-    iface = "unset" if not want else "up" if "up" in _states else "down" if _states else "absent"
+def _operstate(net: str, name: str) -> str | None:
+    """The state ``name`` reports under ``net`` (/sys/class/net); None for an entry that is no interface.
+
+    With the bonding module loaded a plain file lies among the interfaces there.
+    """
+    try:
+        with open(os.path.join(net, name, "operstate")) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def selector_state(selector: str, net: str) -> str:
+    """Whether NCCL can use an interface ``selector`` selects under ``net``: "up", "down" or "absent".
+
+    Tunnels and some drivers report no state of their own: they read "unknown"
+    while they work, and the kernel's rules count that as usable. Loopback reads
+    so too and reaches no other host. "absent": it selects no interface.
+    An ``OSError`` says that ``net`` could not be listed.
+    """
+    states = {name: _operstate(net, name) for name in nccl_selected(selector, sorted(os.listdir(net)))}
+    if any(state == "up" or (state == "unknown" and name != "lo") for name, state in states.items()):
+        return "up"
+    return "down" if any(state is not None for state in states.values()) else "absent"
+
+
+_IFACE_PROBE = '''try:
+    iface = selector_state(want, _net) if want else "unset"
 except OSError:
     iface = "unread"
 '''
@@ -62,22 +82,15 @@ def probe_source(selector: str, sys_root: str = "/sys") -> str:
     """Python source that sets ``iface`` for ``selector`` on the host that runs it.
 
     ``dgxm doctor``'s remote probe runs it on each Worker host (it needs only
-    ``os``): "up" when an interface the selector selects is up, "down" when
-    it selects some and none is up, "absent" when it selects none, "unset"
-    for an empty selector, "unread" when sysfs could not be listed. It carries
-    ``nccl_selected`` itself, so the host reads the selector by the same rules
-    as the Worker's repair.
+    ``os``): ``selector_state``'s answer, "unset" for an empty selector, or
+    "unread" when sysfs could not be listed. It carries that function itself,
+    so the host reads the selector and the states by the same rules as the
+    Worker's repair.
     """
-    return ("from collections.abc import Iterable\n" + textwrap.dedent(inspect.getsource(nccl_selected))
-            + f"want = {selector!r}\n_net = {os.path.join(sys_root, 'class', 'net')!r}\n" + _IFACE_PROBE)
-
-
-def _operstate(sys_root: str, name: str) -> str | None:
-    try:
-        with open(os.path.join(sys_root, "class", "net", name, "operstate")) as f:
-            return f.read().strip()
-    except OSError:
-        return None
+    carried = "".join(textwrap.dedent(inspect.getsource(function)) + "\n"
+                      for function in (nccl_selected, _operstate, selector_state))
+    return (f"from collections.abc import Iterable\n{carried}want = {selector!r}\n"
+            f"_net = {os.path.join(sys_root, 'class', 'net')!r}\n{_IFACE_PROBE}")
 
 
 def detect_roce_rails(sys_root: str = "/sys") -> list[tuple[str, str]]:
@@ -96,7 +109,7 @@ def detect_roce_rails(sys_root: str = "/sys") -> list[tuple[str, str]]:
         if not os.path.isdir(net_dir):
             continue
         for netdev in os.listdir(net_dir):
-            if _operstate(sys_root, netdev) == "up":
+            if _operstate(os.path.join(sys_root, "class", "net"), netdev) == "up":
                 rails.append((netdev, rdma_dev))
     rails.sort(key=lambda pair: pair[1].lower())
     return rails
@@ -107,20 +120,20 @@ def fixup_fabric_ifaces(env: dict[str, str], sys_root: str = "/sys") -> tuple[di
 
     A selector that selects an active interface passes through unchanged.
     Otherwise sysfs supplies the active RDMA rails used to rewrite socket and
-    HCA variables, a rail that a ``^`` selector excludes included. The note is empty only when a selected interface is up or
-    the selector is unset.
+    HCA variables, a rail that a ``^`` selector excludes included. The note is
+    empty only when a selected interface is up (``selector_state``) or the
+    selector is unset.
     """
     want = env.get("NCCL_SOCKET_IFNAME", "")
     if not want:
         return env, ""
     try:
-        names = sorted(os.listdir(os.path.join(sys_root, "class", "net")))
+        found = selector_state(want, os.path.join(sys_root, "class", "net"))
     except OSError:
-        names = []
-    states = [_operstate(sys_root, name) for name in nccl_selected(want, names)]
-    if "up" in states:
+        found = "absent"
+    if found == "up":
         return env, ""
-    state = "not up" if any(found is not None for found in states) else "absent"
+    state = "not up" if found == "down" else found
     rails = detect_roce_rails(sys_root)
     if not rails:
         return env, (

@@ -83,7 +83,7 @@
    ],
    "size": [
     560,
-    242
+    257
    ],
    "flags": {},
    "order": 1,
@@ -94,7 +94,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Testing-only workflow for the sweep harness; hidden from the template browser. Based on dgx-monarch-hunyuan-image, with only the changes needed for this test. This graph adds the refiner tail the base note describes. The refiner is a separate checkpoint with its own VAE and its own latent layout, so it cannot resample the first stage's latent: the pixels come back through the 2.1 VAE, go out again through the refiner VAE, and Hunyuan Latent Refiner writes that encode onto both conditionings while handing back a fresh 32 channel canvas of zeros for the refiner to fill. noise_augmentation says how much noise the refiner is told the input carries, and 0.10 is the node default. 4 steps at cfg 1.0. Both checkpoints take the mesh from the same Init, so the pair holds two 17B class models at once and the capacity preflight prices both. Adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors in models/diffusion_models and hunyuan_image_refiner_vae_fp16.safetensors in models/vae."
+    "Testing-only workflow for the sweep harness; hidden from the template browser. Based on dgx-monarch-hunyuan-image, with only the changes needed for this test. This graph adds the refiner tail the base note describes. The refiner is a separate checkpoint with its own VAE and its own latent layout, so it cannot resample the first stage's latent: the pixels come back through the 2.1 VAE, go out again through the refiner VAE, and Hunyuan Latent Refiner writes that encode onto both conditionings while handing back a fresh 32 channel canvas of zeros for the refiner to fill. noise_augmentation says how much noise the refiner is told the input carries, and 0.10 is the node default. 4 steps at cfg 1.0. Both checkpoints use the Worker's one cond slot, so they swap: each stage loads its own file, the second load drops the first, and a queue that starts with the base model again reloads it. Adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors in models/diffusion_models and hunyuan_image_refiner_vae_fp16.safetensors in models/vae."
    ],
    "title": "DGX Monarch | HunyuanImage 2.1 text to image with the refiner"
   },

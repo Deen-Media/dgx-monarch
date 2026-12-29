@@ -9,8 +9,15 @@ const source = await readFile(
 const moduleUrl = `data:text/javascript;base64,${source.toString("base64")}`;
 const { computeMemorySegments, selectMemoryHostCards } = await import(moduleUrl);
 
+// Each table gives every segment in GiB: a category that takes another reading, or
+// none, still adds up to the total.
 const tables = [
-    { name: "missing telemetry", stats: {}, meta: null },
+    {
+        name: "missing telemetry",
+        stats: {},
+        meta: null,
+        expected: { total: 121.6, used: 121.6, gpu: 0, slab: 0, pool: 0, anon: 0, other: 121.6, reclaimable: 0, free: 0 },
+    },
     {
         name: "normal MemFree telemetry",
         stats: {
@@ -27,6 +34,7 @@ const tables = [
             pool_gib: 10,
         },
         meta: { memory: { slab_gib: 8 } },
+        expected: { total: 120, used: 88, gpu: 24, slab: 8, pool: 10, anon: 38, other: 8, reclaimable: 24, free: 8 },
     },
     {
         name: "legacy cache fallback",
@@ -43,6 +51,27 @@ const tables = [
             pool_gib: 7,
         },
         meta: { memory: { slab_gib: 5 } },
+        expected: { total: 120, used: 80, gpu: 20, slab: 5, pool: 7, anon: 23, other: 25, reclaimable: 23, free: 17 },
+    },
+    {
+        name: "each category stops at what the earlier ones left of the used memory",
+        stats: {
+            mem_gib: { MemTotal: 100, MemAvailable: 40, MemFree: 10, AnonPages: 50, Shmem: 40 },
+            gpu_proc_gib: 30,
+            pool_gib: 20,
+        },
+        meta: { memory: { slab_gib: 25 } },
+        expected: { total: 100, used: 60, gpu: 30, slab: 25, pool: 5, anon: 0, other: 0, reclaimable: 30, free: 10 },
+    },
+    {
+        name: "slab stops at Shmem, the pool at AnonPages, free memory at what is available",
+        stats: {
+            mem_gib: { MemTotal: 100, MemAvailable: 50, MemFree: 60, AnonPages: 9, Shmem: 6 },
+            gpu_proc_gib: 10,
+            pool_gib: 15,
+        },
+        meta: { memory: { slab_gib: 20 } },
+        expected: { total: 100, used: 50, gpu: 10, slab: 6, pool: 9, anon: 0, other: 25, reclaimable: 0, free: 50 },
     },
     {
         name: "overreported categories clamp to physical bounds",
@@ -58,6 +87,7 @@ const tables = [
             pool_gib: 999,
         },
         meta: { memory: { slab_gib: 999 } },
+        expected: { total: 64, used: 0, gpu: 0, slab: 0, pool: 0, anon: 0, other: 0, reclaimable: 64, free: 0 },
     },
     {
         name: "invalid numeric telemetry stays finite and nonnegative",
@@ -71,6 +101,7 @@ const tables = [
             gpu_proc_gib: -2,
         },
         meta: { memory: { slab_gib: -1 } },
+        expected: { total: 121.6, used: 121.6, gpu: 0, slab: 0, pool: 0, anon: 0, other: 121.6, reclaimable: 0, free: 0 },
     },
 ];
 
@@ -86,6 +117,7 @@ function close(actual, expected) {
 
 for (const table of tables) {
     const segments = computeMemorySegments(table.stats, table.meta);
+    assert.deepEqual(segments, table.expected, `${table.name}: each category in GiB`);
     for (const [name, value] of Object.entries(segments)) {
         assert.ok(Number.isFinite(value), `${table.name}: ${name} must be finite`);
         assert.ok(value >= 0, `${table.name}: ${name} must be nonnegative`);

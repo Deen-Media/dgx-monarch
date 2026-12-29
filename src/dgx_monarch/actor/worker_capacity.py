@@ -60,13 +60,8 @@ def _charged_bytes(row: RankPrice, spec: Any = None) -> int:
     is read: a slot this rank could not price still fills the box, and charging
     it nothing admits a second checkpoint against the first one's memory.
     """
-    if row.would_load == capacity_quote.WOULD_LOAD_REUSE:
-        return 0
-    block = row.slab_measured if row.use_slab else row.measured
-    required = (block or {}).get("required_bytes")
-    if isinstance(required, int):
-        return required
-    return int(row.checkpoint_bytes) or _spec_bytes(spec)
+    spent = row.spent_bytes()
+    return _spec_bytes(spec) if spent is None else spent
 
 
 def _spec_bytes(spec: Any) -> int:

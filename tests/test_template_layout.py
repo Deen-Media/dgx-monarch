@@ -88,7 +88,7 @@ def _page_sockets(ntype: str, slots: list[dict]) -> int:
 
     Generate Text gets an empty socket for each input that grows (pictures,
     clips, tracks), one more where such an input is wired, and from ComfyUI
-    0.49 one for a model state. With these the size below is the one the page
+    0.48 one for a model state. With these the size below is the one the page
     drew, to the pixel: 516, 476 and 308 for the three shipped nodes (frontend
     1.58.5 on ComfyUI 0.49.1).
     """

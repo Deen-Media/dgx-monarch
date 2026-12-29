@@ -12,11 +12,12 @@ from aiohttp.test_utils import TestServer
 from dgx_monarch.studio.cancellation import cancel_job, reserve
 from dgx_monarch.studio.comfy import ComfyClient
 from dgx_monarch.studio.contracts import StudioError
+from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.store import Store
 
 
 def owner(store, client):
-    async def reconcile():
+    async def reconcile(*, telemetry=True):
         pass
     return SimpleNamespace(store=store, client=client, reconcile=reconcile)
 
@@ -24,6 +25,53 @@ def owner(store, client):
 def job(store, identity="job", state="queued"):
     return store.create("jobs", {"id": identity, "state": state, "prompt_id": "prompt-" + identity,
                                   "submission": {"original": True}})
+
+
+def test_a_cancel_and_a_live_event_pass_a_telemetry_read_that_waits_for_a_silent_worker(tmp_path):
+    """The driver answers the telemetry only after 10 seconds when a Worker is silent, which is when a user cancels."""
+    class Driver:
+        history_limit = 200
+
+        def __init__(self):
+            self.calls, self.asked, self.answer = [], asyncio.Event(), asyncio.Event()
+
+        async def request(self, method, path, data=None):
+            self.calls.append(path)
+            if path == "/dgxm/telemetry":
+                self.asked.set()
+                await self.answer.wait()
+            return {"queue_running": [[1, "prompt-job", {}, {}, []]], "queue_pending": []} if path == "/queue" else {}
+
+        async def cancel_prompt(self, prompt_id):
+            self.calls.append("cancel " + prompt_id)
+            return {"cancelled": True}
+
+        async def stream_events(self, _client_id):
+            yield {"type": "progress", "data": {"prompt_id": "prompt-job", "value": 3, "max": 20, "node": "5"}}
+            await asyncio.Event().wait()
+
+    async def scenario():
+        store, driver = Store(tmp_path / "state"), Driver()
+        job(store, state="running")
+        jobs = Jobs(store, driver)
+        observer = asyncio.create_task(jobs.reconcile())
+        await driver.asked.wait()
+        watcher = asyncio.create_task(jobs.watch_events())
+        try:
+            async with asyncio.timeout(5):
+                while not store.get("jobs", "job").get("progress"):
+                    await asyncio.sleep(0.01)
+                await jobs.cancel("job", {"confirmed": True, "idempotency_key": "now"})
+            assert not observer.done() and driver.calls.count("/dgxm/telemetry") == 1
+            assert driver.calls[-1] == "cancel prompt-job"
+        finally:
+            driver.answer.set()
+            await observer
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+        assert jobs.driver["state"] == jobs.telemetry["state"] == "connected"
+        store.close()
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("atomic", [True, False])
@@ -240,7 +288,7 @@ class _nothing:
 
 def route_missing(status=404):
     exc = StudioError("driver_rejected", f"Driver returned HTTP {status}; inspect its local diagnostics.", 502)
-    exc.upstream_status = status  # Contract C1: the transport carries the upstream status.
+    exc.upstream_status = status  # as the driver transport raises it
     return exc
 
 
@@ -266,7 +314,7 @@ def test_a_driver_without_the_cancel_route_gets_a_queue_deletion_over_http(tmp_p
                 raise
 
         app = web.Application(middlewares=[record])
-        app.router.add_post("/queue", queue)
+        app.router.add_post("/api/queue", queue)
         app.router.add_get("/api/jobs/{job_id}", one_job)
         if page_files:
             (tmp_path / "web").mkdir()
@@ -410,7 +458,7 @@ def test_other_scoped_route_failures_keep_the_durable_unknown_intent(tmp_path):
 
 
 def test_a_released_intent_frees_every_key_that_joined_it(tmp_path):
-    """Review F11: A waits on the scoped route, B joins its intent, the route is missing."""
+    """A waits on the scoped route, B joins its intent, the route is missing."""
     async def scenario():
         store = Store(tmp_path / "state")
         job(store, state="running")

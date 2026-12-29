@@ -11,20 +11,34 @@ routed here: it errors, as any import fault does.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import re
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn
 
 import pytest
 
 from dgx_monarch.adapters import int8_linear_layout
 
-# ComfyUI 0.44.0 added MiniMax H3 (comfy_extras.nodes_minimax_h3), its context windows,
-# Sol-H3-VAE, and VAE Compute Dtype; 0.45.0 added MiniMax-H3-Image.
-H3_RELEASE = (0, 44, 0)
+# ComfyUI 0.30.0 added MiniMax H3 (comfy_extras.nodes_minimax_h3). 0.44.0 added its context
+# windows, p-h3-image, Sol-H3-VAE and VAE Compute Dtype; 0.45.0 added MiniMax-H3-Image.
+# 0.3.44 added SkipLayerGuidanceDiTSimple. 0.47.0 runs a long FLUX stream in pieces and keeps a table
+# of pending casts, and 0.48.0 runs the MLP of a long MiniMax H3 stream in pieces. 0.48.0 added Ideogram 4.6, 0.49.0 the seamless
+# tiling nodes and the AB3 sampler. OLDEST_SUPPORTED is the floor docs/INSTALL.md states.
+H3_RELEASE = (0, 30, 0)
+H3_ADDITIONS_RELEASE = (0, 44, 0)
 H3_IMAGE_RELEASE = (0, 45, 0)
-SLG_RELEASE = (0, 44, 0)
+SLG_RELEASE = (0, 3, 44)
+FLUX_PIECES_RELEASE = (0, 47, 0)
+PENDING_CASTS_RELEASE = (0, 47, 0)
+H3_MLP_PIECES_RELEASE = (0, 48, 0)
+IDEOGRAM46_RELEASE = (0, 48, 0)
+SEAMLESS_RELEASE = (0, 49, 0)
+AB3_RELEASE = (0, 49, 0)
+OLDEST_SUPPORTED = (0, 45, 0)
 
 
 def parse_version_tuple(raw: str | None) -> tuple[int, int, int] | None:
@@ -60,7 +74,7 @@ def comfy_version(comfy_module: Any) -> tuple[int, int, int] | None:
     return parse_version_tuple(int8_linear_layout.comfy_checkout_version(root))
 
 
-def skip_or_fail(comfy_module: Any, missing: str, since: tuple[int, int, int] = H3_RELEASE) -> NoReturn:
+def skip_or_fail(comfy_module: Any, missing: str, since: tuple[int, int, int]) -> NoReturn:
     """Skip when this ComfyUI predates ``since``; otherwise fail, naming what is missing."""
     version = comfy_version(comfy_module)
     first = ".".join(map(str, since))
@@ -69,3 +83,25 @@ def skip_or_fail(comfy_module: Any, missing: str, since: tuple[int, int, int] = 
     seen = ".".join(map(str, version)) if version is not None else "of no readable version"
     pytest.fail(f"ComfyUI {seen} lacks {missing}, which every ComfyUI from {first} has: an upstream "
                 "rename or removal this test must follow, not a reason to skip")
+
+
+def fail_if_supported(comfy_module: Any, missing: str) -> NoReturn:
+    """Report a stock name that every supported ComfyUI has: only an older one may skip."""
+    version = comfy_version(comfy_module)
+    if version is not None and version < OLDEST_SUPPORTED:
+        pytest.skip(f"ComfyUI {'.'.join(map(str, version))} lacks {missing} and is older than "
+                    f"{'.'.join(map(str, OLDEST_SUPPORTED))}, the oldest supported one")
+    skip_or_fail(comfy_module, missing, OLDEST_SUPPORTED)
+
+
+def stock_module(name: str) -> ModuleType:
+    """Import a module that every supported ComfyUI has, once ``comfy.options`` is imported.
+
+    ``pytest.importorskip`` would turn a module that ComfyUI moved into a skip.
+    """
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not f"{name}.".startswith(f"{exc.name}."):
+            raise
+        fail_if_supported(sys.modules["comfy.options"], name)

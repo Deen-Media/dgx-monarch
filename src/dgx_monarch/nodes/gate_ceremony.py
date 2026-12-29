@@ -235,7 +235,7 @@ def gather_ceremony_evidence(
             runtime["gate_capacity_stop"].stop_unless_request_fits(
                 ceremony_model, frozen_request, frozen_latent, capacity_row,
                 origin=origin, run_id=run_id, loras=len(stack),
-                worker_args=original_worker_args)
+                worker_args=original_worker_args, fsdp=resolved_fsdp)
         ledger.begin_retest_required(
             key,
             artifacts,

@@ -328,14 +328,23 @@ def admit_config(cfg, return_mode, driver_host=None):
     return identities
 
 
+def owns(handoff, procs):
+    """Whether this run's own spawn, and no other, gave this child.
+
+    Read off the meshes that the spawn callback caught: the only one on the
+    isolated host object of this run must be ``procs``.
+    """
+    mine = [mesh for mesh in handoff.proc_meshes
+            if getattr(mesh, "_host_mesh", None) is handoff.spawn_host]
+    return handoff.spawn_host is not None and len(mine) == 1 and mine[0] is procs
+
+
 def stop_owned(procs, handoff, handle, pending_jobs, poisoned, renewals):
     """Stop only this exact child after the caller's ownership checks passed.
 
     The lease renewals end once these checks pass too, just before the stop.
     """
-    from dgx_monarch.mesh_factory import owned_spawned_proc
-
-    require(owned_spawned_proc(handoff, procs) is procs, "ProcMesh ownership changed")
+    require(owns(handoff, procs), "ProcMesh ownership changed")
     require(not handle.sample_leases and not handle.abandoned_sample_leases
             and pending_jobs == 0 and not poisoned, "receiver unsettled at owned stop")
     renewals.end()
@@ -475,11 +484,7 @@ def run(args, evidence, cfg, driver_facts):
     )
 
     from dgx_monarch import client_lease, return_phases, transfer, worker_proc_id
-    from dgx_monarch.mesh_factory import (
-        FleetHandoff,
-        _isolated_spawn_host,
-        owned_spawned_proc,
-    )
+    from dgx_monarch.mesh_factory import FleetHandoff, _isolated_spawn_host
     from dgx_monarch.mesh_lease import SetupBoundFuture
     from dgx_monarch.mesh_runtime import bootstrap_proc
     from dgx_monarch.monarch_launch import actor_bootstrap_command
@@ -517,7 +522,7 @@ def run(args, evidence, cfg, driver_facts):
             OWNED.append(procs)
         finally:
             unregister_proc_mesh_spawn_callback(capture)
-        require(owned_spawned_proc(handoff, procs) is procs, "owned ProcMesh unresolved")
+        require(owns(handoff, procs), "owned ProcMesh unresolved")
         procs.initialized.get(timeout=90)
         actors = procs.spawn("return-probe", Probe, args.expect_sha,
                              args.expect_manifest, identities, args.return_mode)
@@ -846,7 +851,9 @@ def main(argv=None):
         return 0
     admit_timing_args(args)
     require(args.source, "explicit source required")
-    root = Path(args.source).expanduser().resolve(strict=True)
+    root = Path(os.path.expanduser(args.source))
+    require(not str(root).startswith("~"), "--source starts with the home folder of an account that is not here")
+    root = root.resolve(strict=True)
     sys.dont_write_bytecode, sys.pycache_prefix = True, "/proc/self/fd/2147483647"
     sys.path.insert(0, str(root / "src"))
     from dgx_monarch.runtime_provenance import enforce_source_only_imports
@@ -906,6 +913,9 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         code = main()
+    except QualificationRefused as refusal:  # its reasons are fixed texts that name no host or path
+        print(f"REFUSED before qualification: {refusal}", file=sys.stderr)
+        code = 2
     except Exception as error:
         print(f"REFUSED before qualification: {type(error).__name__}", file=sys.stderr)
         code = 2

@@ -91,7 +91,7 @@ test('an operation the graph does not support stays selected and names the input
   assert.doesNotMatch(visibleText(unread), /Output:/);
 });
 
-test('the Inputs tab shows one Duration control after the size fields, writing both lengths', async () => {
+test('the Inputs tab shows one Duration control right after the size fields', async () => {
   const body = await render(generationProps());
   const text = visibleText(body);
   assert.match(text, /Duration MiniMax H3 clip Frames Seconds/);
@@ -109,6 +109,8 @@ test('the Inputs tab shows one Duration control after the size fields, writing b
     /The conditioning node and the latent node describe the same clip, so they need the same frame count\. Duration sets both\./,
   );
   assert.equal(all.match(/Duration MiniMax H3 clip/g)?.length, 1);
+  // Its place is right after the last size field, and the field after that one follows it.
+  assert.match(text, /width height width height Duration MiniMax H3 clip .* format This input/);
 });
 
 test('the Duration control shows each count when they differ, and nothing to sync when one is wired', async () => {

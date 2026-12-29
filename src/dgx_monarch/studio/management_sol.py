@@ -16,6 +16,7 @@ import uuid
 from typing import Any
 
 from ..cli import sol_install, sol_smoke, sol_staging
+from ..cli.probe_certainty import SSH_LOST_EXIT
 from ..cli.sol_install_payload import canonical, protected
 from ..config import ClusterConfig
 from .contracts import StudioError, digest, timestamp
@@ -242,12 +243,19 @@ def execute(action: str, config: ClusterConfig, parameters: dict[str, Any], revi
                 result = sol_smoke.run_on_host(config, host, script, timeout=parameters["timeout_s"], require_known_locality=True)
                 if result.returncode:
                     refusal = sol_smoke.source_refusal(result.stdout)
+                    if refusal is None and result.returncode == SSH_LOST_EXIT:  # no answer, not a failed kernel
+                        raise ConnectionError("smoke transport exited 255")
                     reason = (f"The Worker source check refused this host: {refusal}; remaining hosts were not tested."
                               if refusal else "Kernel guard or execution failed; remaining hosts were not tested.")
                     return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index, "reason": reason}
                 rows.append({"ordinal": index, "result": sol_smoke._parse_result(result.stdout)})
-            except (OSError, subprocess.TimeoutExpired, ValueError):
-                return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index}
+            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+                cause = (f"This host did not finish the smoke within {parameters['timeout_s']:g} s"
+                         if isinstance(exc, subprocess.TimeoutExpired) else
+                         "This host could not be reached, or the connection to it was lost" if isinstance(exc, OSError) else
+                         "This host's answer could not be read as a smoke result")
+                return "unknown", {"source": "sol_smoke", "hosts": rows, "incomplete_host": index,
+                                   "reason": f"{cause}; remaining hosts were not tested."}
         return "succeeded", {"source": "sol_smoke", "hosts": rows, "scope": reviewed["scope"]}
     token, allowed = reviewed["token"], allowed_names(parameters["allow_change"])
     plans = read_plans(config, token, allowed, "read")
@@ -257,9 +265,11 @@ def execute(action: str, config: ClusterConfig, parameters: dict[str, Any], revi
         applied = sol_install._host(config, host, "apply", token, allowed, plans[host.name]["digest"])
         if applied is None or applied.get("status") != "ok":
             return "unknown", {"source": "sol_install", "token": token, "hosts": rows,
-                               "incomplete_host": index, "recovery": "No restart or rollback attempted; staging is retained."}
+                               "incomplete_host": index, "reason": sol_install.refusal_reason(applied),
+                               "recovery": "No restart or rollback attempted; staging is retained."}
         if applied["plan"] != plans[host.name]:
-            return "unknown", {"source": "sol_install", "token": token, "hosts": rows, "incomplete_host": index}
+            return "unknown", {"source": "sol_install", "token": token, "hosts": rows, "incomplete_host": index,
+                               "reason": "The host reports another plan than the one reviewed."}
         rows.append({"ordinal": index, "status": "verified"})
     return "succeeded", {"source": "sol_install", "token": token, "fleet_digest": reviewed["fleet_digest"],
                          "hosts": rows, "kernel_execution": "not_run"}

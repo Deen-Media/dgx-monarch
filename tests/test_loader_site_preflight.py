@@ -3,7 +3,7 @@ slab rescue offer.
 
 CPU only, no torch, no CUDA, no comfy beyond tiny stubs. Artifact sizes are
 byte exact from the staged set, and MemAvailable values come from the recorded
-2026-08-04 series (docs/VALIDATION.md, driver-side footprint window), so three
+2026-08-04 series (docs/VALIDATION.md, H3 capacity, has what each leg left), so three
 of that day's four reference-to-video legs replay here on paper: the one that
 froze the host and two that completed (the pruned fp8 leg is not replayed).
 This site has to separate them as the render site does.
@@ -273,7 +273,7 @@ def test_an_unresolvable_artifact_name_is_omitted_not_guessed():
 # which match no reference prefix, so the guide takes its own charge: without
 # it a 1344x768 guide graph prices like a text-to-video graph with no media,
 # while a five-frame encode at that canvas alone needs more than 94 GiB
-# (docs/VALIDATION.md, 2026-08-14).
+# (docs/VALIDATION.md, H3 capacity).
 
 H3 = "minimax_h3"
 
@@ -565,8 +565,8 @@ def test_the_refusal_leads_with_the_numbers_so_a_gate_leg_truncation_keeps_them(
 # The FSDP shard-build price. Under a `*+fsdp` preset each rank builds one shard
 # of the checkpoint and the streaming build assigns file-backed rows rather than
 # copying the file. The whole file plus a legacy arena is the price of a stock
-# load this placement never runs, and it refused the M6 A leg before the shard
-# build (docs/VALIDATION.md, the driver's FSDP shard price, 2026-09-09).
+# load this placement never runs, and it refused a sharded render before the shard
+# build (docs/VALIDATION.md, FSDP calibration, has the price of one shard).
 
 FSDP_PRESET = "uly2+fsdp"
 SHARD_BF16 = driver_footprint.fsdp_shard_build_bytes(DIT_REF2VA_BF16, 2)
@@ -609,7 +609,7 @@ def test_the_shard_refusal_names_the_fraction_and_the_world(monkeypatch):
     # stays the unwaivable class C the decision rule already answered.
     from dgx_monarch.refusal import parse_refusal_tag
 
-    assert "Slab residency maps the weights" not in message
+    assert consent_pending.KIND_SPECS["rescue-slab"].evidence not in message
     assert consent_pending.pending_cards() == []
     tag = parse_refusal_tag(message)
     assert tag is not None and tag.waivable is False
@@ -635,8 +635,7 @@ def test_only_a_full_precision_file_takes_the_shard_price(monkeypatch, kind):
 @pytest.mark.parametrize("slab", [True, False, "auto"])
 def test_slab_policy_does_not_move_the_shard_price(slab):
     """`worker_env.slab_mode_effective` is False under FSDP, so a sharded rank
-    takes no slab whatever it asked for, and M6 leg H built its shards with
-    slab on."""
+    takes no slab whatever it asked for."""
     assert loader_preflight.preflight_loader_footprint(
         _fsdp_mesh({"slab_weights": slab}), REF2VA_BF16, {},
         _graph(dit=REF2VA_BF16, refs="video")) is None
@@ -686,7 +685,7 @@ def test_a_stock_preset_keeps_the_arena_and_the_whole_file():
     assert transient.weight_bytes == DIT_REF2VA_BF16
     assert transient.arena_bytes == int(
         capacity_fit.STOCK_PLACEMENT_RATIO * DIT_REF2VA_BF16)
-    assert "stock load host copy while it places the weights, slab_weights is off" in transient.notes["arena"]
+    assert "stock load host copy while it places the weights, with no slab" in transient.notes["arena"]
     assert settled.weight_bytes == DIT_REF2VA_BF16
 
     sharded, _ = loader_preflight._windows(replace(shape, fsdp_world=2),
@@ -721,7 +720,7 @@ def test_a_rescue_is_offered_and_registered_when_slab_is_what_would_fit():
                       prompt=_graph(dit=FL2VA_BF16, refs="keyframes"))
     assert f'"{spec.primary_label}"' in message
     assert "DGX Monarch panel" in message
-    assert "verified against the checkpoint" in message
+    assert spec.evidence is not None and spec.evidence in message
     assert f"{spec.env_var}=1" in message
 
     cards = consent_pending.pending_cards()
@@ -731,6 +730,21 @@ def test_a_rescue_is_offered_and_registered_when_slab_is_what_would_fit():
     assert card["artifact"] == FL2VA_BF16
     assert card["primary"] == {"label": spec.primary_label, "action": "accept"}
     assert "GiB available on this box" in str(card["numbers"])
+
+
+def test_no_card_is_offered_for_a_file_whose_dtype_no_slab_can_wrap(monkeypatch):
+    """The same refusal as above, for a file the slab loader hands back to the stock loader."""
+    from dgx_monarch import safetensors_header
+
+    def stores_a_strange_dtype(path):
+        raise safetensors_header.UnsupportedSafetensorsDtypeError(f"{path}: unsupported dtype 'F6_E3M2'")
+
+    monkeypatch.setattr(safetensors_header, "read_safetensors_header", stores_a_strange_dtype)
+    spec = consent_pending.KIND_SPECS["rescue-slab"]
+    message = _refuse(_Mesh(worker_args={"slab_weights": "auto"}), FL2VA_BF16,
+                      prompt=_graph(dit=FL2VA_BF16, refs="keyframes"))
+    assert spec.primary_label not in message and "waivable=0" in message
+    assert consent_pending.pending_cards() == []
 
 
 def test_the_card_is_reachable_on_the_DEFAULT_residency(monkeypatch):
@@ -873,13 +887,15 @@ def test_no_card_when_slab_is_already_the_requested_residency():
 
 
 def test_a_granted_consent_stands_the_refusal_down(monkeypatch):
-    grant = types.SimpleNamespace(consent_id="c-0123456789ab", granted_by="panel",
+    grant = types.SimpleNamespace(id="c-0123456789ab", consent_source="panel",
                                   capability_context=None)
     monkeypatch.setattr(consent_pending, "resolve",
                         lambda *, kind, path, context: grant)
-    loader_preflight.preflight_loader_footprint(
+    load = loader_preflight.preflight_loader_footprint(
         _Mesh(worker_args={"slab_weights": "auto"}), FL2VA_BF16, {},
         _graph(dit=FL2VA_BF16, refs="keyframes"))
+    # A fault in the preflight also raises nothing, but it returns None.
+    assert load is not None and load.grant is grant and load.consent_id == grant.id
     assert consent_pending.pending_cards() == []
 
 
@@ -984,9 +1000,13 @@ def test_the_headless_env_fallback_grants_the_rescue(monkeypatch):
     """The panel is the primary route and the env var is the fallback, so the
     headless path must clear the same refusal without a click."""
     monkeypatch.setenv(consent_pending.KIND_SPECS["rescue-slab"].env_var, "1")
-    loader_preflight.preflight_loader_footprint(
-        _Mesh(worker_args={"slab_weights": "auto"}), FL2VA_BF16, {},
-        _graph(dit=FL2VA_BF16, refs="keyframes"))
+    mesh = _Mesh(worker_args={"slab_weights": "auto"})
+    load = loader_preflight.preflight_loader_footprint(
+        mesh, FL2VA_BF16, {}, _graph(dit=FL2VA_BF16, refs="keyframes"))
+    # No refusal alone proves nothing: a fault in the preflight admits the load as well.
+    assert load is not None and load.grant.consent_source == "env"
+    assert load.worker_args["slab_weights"] is True
+    assert mesh.worker_args == {"slab_weights": True}
 
 
 def test_a_stack_comfy_already_holds_is_credited_not_charged(monkeypatch):
@@ -1124,13 +1144,17 @@ def test_a_worker_not_on_the_driver_host_is_not_charged(monkeypatch):
         mesh, REF2VA_BF16, {}, _graph(dit=REF2VA_BF16, refs="video"))
 
 
-def test_a_broken_estimator_never_blocks_a_load(monkeypatch):
+def test_a_broken_estimator_never_blocks_a_load_and_says_so_once(monkeypatch, caplog):
     def _boom(**kwargs):
         raise ValueError("estimator is broken")
 
     monkeypatch.setattr(driver_footprint, "estimate_driver_footprint", _boom)
     loader_preflight.preflight_loader_footprint(
         _Mesh(), REF2VA_BF16, {}, _graph(dit=REF2VA_BF16, refs="video"))
+    line, = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+             and record.name == driver_footprint.log.name]
+    assert line == (f"the load of {REF2VA_BF16} goes on without a memory price, because the estimate failed "
+                    "(ValueError: estimator is broken)")
 
 
 def test_an_operator_reserve_widens_the_budget_it_is_measured_against():
@@ -1284,7 +1308,7 @@ def test_the_rescue_clause_names_the_panel_before_any_widget(monkeypatch):
     the env second. A widget named inside the body lands before both."""
     message = _refuse(_Mesh(worker_args={"slab_weights": "auto"}), FL2VA_BF16,
                       prompt=_graph(dit=FL2VA_BF16, refs="keyframes"))
-    assert "slab_weights=on on the DGX Monarch Init node" not in message
+    assert "slab_weights" not in message[:message.index("DGX Monarch panel")]
     assert message.index("DGX Monarch panel") < message.index("Headless:")
 
 

@@ -38,6 +38,7 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family
 from dgx_monarch.vae_decode_h3_tiles import tiles_per_call
 from dgx_monarch.vae_decode_plan import h3_canvas_shape, instance_attribute
+from dgx_monarch.vae_decode_protocol import unit_price
 from dgx_monarch.vae_decode_schedule import UnitBoard
 from dgx_monarch.vae_decode_telemetry import DecodeRecord
 from test_vae_decode_split_comfy import _handle, _route, same_bytes
@@ -372,6 +373,13 @@ def test_what_counts_on_a_gpu(machines, monkeypatch, shared):
     assert gpu.room(_held_on("cuda", gpu.picture), makes_it_on="cuda") == (call + replies, ROOM)
 
 
+def test_the_driver_counts_a_call_for_every_latent_as_a_worker_does(machines, monkeypatch):
+    gpu = _OnAGpu(machines, monkeypatch, shared=False)
+    gpu.latent.shape = (4, *LATENT[1:])
+    assert gpu.room(_held_on("cuda", 0), makes_it_on="cuda")[0] == 4 * (PRICE + GIB)
+    assert unit_price(gpu.vae, gpu.latent.shape) == 4 * PRICE
+
+
 @pytest.mark.parametrize("budget, waiting", [(CHUNKS * 2, CHUNKS), (2, 2), (0, 1)], ids=["all", "two", "never less than one"])
 def test_no_more_replies_count_than_may_wait(machines, monkeypatch, budget, waiting):
     gpu = _OnAGpu(machines, monkeypatch, shared=True)
@@ -631,6 +639,6 @@ def test_a_unit_of_another_family_carries_no_count_and_needs_none(monkeypatch):
                       lambda _unit: shape, torch.float32, evidence()["vae"]):
         assert asked.wait(timeout=60)
     assert set(sent[0]) == {"schema", "kind", "vae", "env", "context", "output_dtype", "census", "piece", "rank", "world",
-                            "unit", "input"}
+                            "unit", "input", "strides"}
     assert vae_decode._validated(_request()).tiles is None
     assert vae_decode._validated(_request(tiles_per_call="not read")).tiles is None

@@ -15,25 +15,29 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import base
 from .attention_inputs import STOCK_BACKEND_RUNS, note_preferred_attention
-from .attention_patches import assert_usp_scope
+from .attention_patches import assert_usp_scope, refuse_whole_stream_patches
 from .base import (
     Adapter,
     InjectionContext,
     UnsupportedModelError,
     shard_seq,
     sp_gather,
+    step_refusal,
 )
 from .stock_attention import stock_attention_options
 from .wan_animate2 import WanAnimate2Adapter  # noqa: F401
+from .wan_dancer_size import refuse_undivided_audio_groups
 from .wan_family import named_pads as _named_pads
 from .wan_family import video_frames
+from .wan_norm_parity import one_gpus_rows
 from .wan_timestep import FrameRows
 
 log = get_logger(__name__)
 
 # The cfg-parallel exclusion is a hardware measurement, as PixelDiT's is: the
-# one-step probe of 2026-10-28 (docs/VALIDATION.md, SCAIL-2 degree-2 probe)
+# one-step probe of 2026-10-28 (docs/VALIDATION.md, "Degree-2 probe, 2026-10-28")
 # read cfg2 over the fidelity floor while uly2 and ring2 were byte-identical.
 # The reason reaches the Worker's guard through assert_cfg_parallel_supported.
 SCAIL_CFG_PARALLEL_REFUSAL_REASON = (
@@ -78,26 +82,6 @@ def assert_scail_ring_degree(ring: int, sp_world: int) -> None:
         "uly2 or ring2 at world 2, or mode=local with gpus_per_host=1 for a stock "
         "one-GPU path.",
         troubleshooting=SCAIL_TROUBLESHOOTING,
-    ))
-
-def refuse_ungrouped_audio_tokens(seq_len: int, num_frames: int) -> None:
-    """Refuse image tokens that WanDancer's audio frame groups do not divide.
-
-    Stock's audio injector reshapes the image tokens into ``num_frames`` equal
-    groups (``rearrange(x, "b (t n) c -> (b t) n c", t=num_frames)`` in comfy's
-    AudioInjector_WAN), which raises on a remainder. The sharded forward
-    indexes each token's group instead, so without this check it would render
-    a geometry stock stops on, with the remainder folded into the last group.
-    """
-    if num_frames > 0 and seq_len % num_frames == 0:
-        return
-    raise UnsupportedModelError(refusal(
-        RefusalClass.PHYSICS,
-        f"wan_dancer: the video has {seq_len} image tokens and the audio "
-        f"conditioning {num_frames} frame groups, which do not divide them, and "
-        "stock ComfyUI refuses this pair too (its audio injector needs equal "
-        "groups). Use an audio embedding whose frame count matches the latent "
-        "length the WanDancer workflow builds.",
     ))
 
 
@@ -200,6 +184,7 @@ class SCAILAdapter(Adapter):
         family = self.family
         # A model whose class has no _forward of its own names no frame count.
         stock_forward: Any = getattr(type(diffusion_model), "_forward", None)  # class fn
+        FrameRows(diffusion_model.blocks)  # for the fused norm alone: SCAIL's timestep is one row
 
         def frames_forward(self, x, *args, **kwargs):
             with video_frames(frames, x.shape[2]):
@@ -213,6 +198,7 @@ class SCAILAdapter(Adapter):
             # flattening. The resulting token axis and freqs shard identically.
             # Stock cross-attention ignores a pinned kernel (stock_attention.py).
             assert_usp_scope(transformer_options, family, ("attn1_patch", "attn2_patch"))  # as Wan's
+            refuse_whole_stream_patches(transformer_options, family, ("double_block",))
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             transformer_options = stock_attention_options(transformer_options)
@@ -271,8 +257,9 @@ class SCAILAdapter(Adapter):
             blocks_replace = transformer_options.get("patches_replace", {}).get("dit", {})
             transformer_options["total_blocks"] = len(self.blocks)
             transformer_options["block_type"] = "double"
-            with _named_pads(pads, orig_len, x.shape[1], family, getattr(self, "num_heads", 0),
-                             frames[0], per_frame):
+            with one_gpus_rows(base.sp_world(), orig_len), _named_pads(
+                    pads, orig_len, x.shape[1], family, getattr(self, "num_heads", 0),
+                    frames[0], per_frame):
                 for i, block in enumerate(self.blocks):
                     transformer_options["block_index"] = i
                     if ("double_block", i) in blocks_replace:
@@ -365,14 +352,16 @@ class WanDancerAdapter(Adapter):
                              freqs=None, audio_embed=None, fps=30,
                              audio_inject_scale=1.0, transformer_options={}, **kwargs):
             assert_usp_scope(transformer_options, family, ("attn1_patch", "attn2_patch"))  # as Wan's
+            refuse_whole_stream_patches(transformer_options, family, ("double_block",))
             if self.ref_conv is not None and kwargs.get("reference_latent") is not None:
                 # seq_len is captured before full_ref is prepended, which would
                 # misalign every per-frame residual index.
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     "WanDancer + reference_latent is not supported: the audio injector's "
                     "seq_len predates the full_ref prepend and would misalign the per-frame "
-                    "residual (docs/MODELS.md)."
-                )
+                    "residual (docs/MODELS.md). Use this workflow without a reference latent.",
+                ))
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             # Stock cross-attention ignores a pinned kernel (stock_attention.py).
@@ -430,7 +419,7 @@ class WanDancerAdapter(Adapter):
             num_frames = 0
             if audio_emb is not None:
                 num_frames = audio_emb.shape[1]
-                refuse_ungrouped_audio_tokens(seq_len, num_frames)
+                refuse_undivided_audio_groups(int(grid_sizes[1]), int(grid_sizes[2]))
                 tokens_per_group = seq_len // num_frames
                 group_full = (torch.arange(seq_len, device=x.device) // tokens_per_group).view(1, -1, 1)
                 group_local, _ = shard_seq(group_full, dim=1)
@@ -443,7 +432,7 @@ class WanDancerAdapter(Adapter):
             transformer_options["block_type"] = "double"
             # WanDancer's audio embedding fixes its length (149 frames), so the
             # refusal names no other frame count.
-            with frame_rows.reading(rows), _named_pads(
+            with frame_rows.reading(rows), one_gpus_rows(base.sp_world(), orig_len), _named_pads(
                     pads, orig_len, x.shape[1], family, getattr(self, "num_heads", 0)):
                 for i, block in enumerate(self.blocks):
                     transformer_options["block_index"] = i

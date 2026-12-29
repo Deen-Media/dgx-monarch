@@ -1,13 +1,14 @@
 """adapters/flux3_adaln_parity.py: each span piece's fused norm at stock's row count.
 
 comfy-kitchen's fused AdaLN picks its CUDA kernel by a call's kernel rows
-(batch times rows), and the kernels round a few outputs one bf16 step apart.
+(batch times rows; up to 0.2.41 at 1024, from 0.2.42 on a GB10 only below a
+width of 512), and the kernels round a few outputs one bf16 step apart.
 The CPU half pins the padding arithmetic, the stock row count each clipped
 span carries, and the bound forward, with a stand-in block whose forward makes
 stock's norm calls through a module global here and a fake op that records
-each call's rows. The GPU half is the seam test: on a CUDA device it shows the
-short call takes the other kernel and that the padded call returns stock's
-bits. tests/test_flux3_comfy_exactness.py runs the same route through
+each call's rows. The GPU half is the seam test: on a CUDA device it shows that
+the padded call returns stock's bits, and that the short call differs up to
+comfy-kitchen 0.2.41 and is equal from 0.2.42 on a GB10. tests/test_flux3_comfy_exactness.py runs the same route through
 ComfyUI's own FLUX.3 blocks.
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import parse_version_tuple
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.flux3_adaln_parity import (
     at_stock_rows,
@@ -397,12 +399,19 @@ def test_a_piece_padded_to_its_spans_rows_gets_stocks_bits_on_the_gpu(batch, sta
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the kernel branch needs a CUDA device")
 @pytest.mark.parametrize("batch,start,rows", SHORT_CASES)
-def test_the_unpadded_short_call_takes_the_other_kernel_on_this_gpu(batch, start, rows):
-    """The branch the padding closes exists here. If it fails, comfy-kitchen
-    no longer splits its kernels at these rows; the padded test above still
-    holds, and the docs' account of the branch needs updating."""
+def test_the_unpadded_short_call_differs_up_to_0_2_41_and_is_equal_from_0_2_42_on_a_gb10(batch, start, rows):
+    """Up to comfy-kitchen 0.2.41 a call of 1024 kernel rows or fewer takes another
+    kernel than the span's call, the branch the padding closes. From 0.2.42 on a GB10
+    takes one kernel for both at a width of 512 or more. Other GPUs have a further limit
+    there, so theirs is only printed. If this fails, comfy-kitchen picks its kernels
+    otherwise; the padded test above still holds, and the docs need updating."""
     ck = _comfy_kitchen()
     span, scale, shift = _probe_inputs(batch)
     stock = ck.adaln(span, scale, shift, EPS)[:, start:start + rows]
     short = ck.adaln(span[:, start:start + rows].contiguous(), scale, shift, EPS)
-    assert _report("unpadded", batch, rows, short, stock) > 0
+    mismatched = _report("unpadded", batch, rows, short, stock)
+    if parse_version_tuple(metadata.version("comfy-kitchen")) < (0, 2, 42):
+        assert mismatched > 0
+    elif torch.cuda.get_device_capability(0)[0] == 12:  # a GB10 is 12.1
+        assert mismatched == 0
+        assert torch.equal(short, stock)

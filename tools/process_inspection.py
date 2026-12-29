@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Check local inspection access or launch the reviewed foreground inspector."""
 import argparse
-import grp
+import contextlib
 import hashlib
 import os
-import pwd
 import stat
 import subprocess
 import sys
@@ -112,22 +111,44 @@ def check_access(proc=Path('/proc'), limit=MAX_PIDS, timeout=DEADLINE):
     return {'status': status, **counts}
 
 
-def private_group(gid, uid):
-    user = pwd.getpwuid(uid)
-    group = grp.getgrgid(gid)
-    return (
-        gid == user.pw_gid
-        and set(group.gr_mem) <= {user.pw_name}
-        and all(entry.pw_uid == uid for entry in pwd.getpwall() if entry.pw_gid == gid)
-    )
+# This tool runs on the system Python with nothing to import, so it carries the text of
+# has_access_list and shared_group from dgx_monarch.cli.private_group; a test holds each equal.
+def has_access_list(where):
+    """True when ``where`` (a path, not followed, or a descriptor) carries a POSIX access list, or that cannot be read."""
+    import errno
+    import os
+    try:
+        if isinstance(where, int):
+            os.getxattr(where, 'system.posix_acl_access')
+        else:
+            os.getxattr(where, 'system.posix_acl_access', follow_symlinks=False)
+    except AttributeError:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP)
+    return True
+
+def shared_group(gid, uid):
+    """True unless ``gid`` is the private group of account ``uid``: its primary group, of its name, with nobody else in it."""
+    import grp
+    import pwd
+    try:
+        user = pwd.getpwuid(uid)
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return True
+    members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == gid} | set(group.gr_mem)
+    return user.pw_gid != gid or group.gr_name != user.pw_name or bool(members - {user.pw_name})
 
 
 def validate_path(path, uid):
     metadata = path.stat()
     if metadata.st_uid not in (0, uid) or metadata.st_mode & stat.S_IWOTH:
         raise ValueError('Source or parent has unsafe ownership or write access')
-    if metadata.st_mode & stat.S_IWGRP and not private_group(metadata.st_gid, uid):
+    if metadata.st_mode & stat.S_IWGRP and shared_group(metadata.st_gid, uid):
         raise ValueError('Source or parent is writable by a shared group')
+    if metadata.st_mode & stat.S_IWGRP and has_access_list(path):
+        raise ValueError('Source or parent has an access list, which may let another account write')
 
 
 def source_hash():
@@ -141,6 +162,33 @@ def source_hash():
     if not data or len(data) > MAX_SOURCE:
         raise ValueError('Inspector source size is invalid')
     return source, hashlib.sha256(data).hexdigest()
+
+
+def run_to_its_end(command, text, env):
+    """The exit code of a command that Ctrl-C reaches by itself, once it has ended.
+
+    ``subprocess.run`` waits 0.25 s after a Ctrl-C and then kills the child, which
+    a user may not do to sudo. The inspector ends by itself, at its lifetime at
+    the latest, so wait for it and raise the interrupt afterwards.
+    """
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, text=True, env=env)
+    interrupted = False
+    while True:
+        try:
+            if interrupted:
+                process.wait()
+            else:
+                process.communicate(text)
+            break
+        except KeyboardInterrupt:
+            if not interrupted:
+                print('Waiting for the inspector to end.', file=sys.stderr, flush=True)
+            interrupted = True
+            with contextlib.suppress(OSError):
+                process.stdin.close()
+    if interrupted:
+        raise KeyboardInterrupt
+    return process.returncode
 
 
 def serve(lifetime=DEFAULT_LIFETIME):
@@ -158,11 +206,10 @@ def serve(lifetime=DEFAULT_LIFETIME):
                 raise ValueError('Unsafe system executable')
     duration = 'four hours' if lifetime == MAX_LIFETIME else f'{lifetime // 60} minutes' if lifetime % 60 == 0 else f'{lifetime} seconds'
     print(f'Starting the read-only inspector for up to {duration}. Keep this terminal open.', flush=True)
-    return subprocess.run(
+    return run_to_its_end(
         ['/usr/bin/sudo', '/bin/bash', '-s', '--', str(source), digest, str(lifetime)],
-        input=ROOT_SCRIPT, text=True, check=False,
-        env={'PATH': '/usr/bin:/bin', 'TERM': 'dumb'},
-    ).returncode
+        ROOT_SCRIPT, {'PATH': '/usr/bin:/bin', 'TERM': 'dumb'},
+    )
 
 
 def main(argv=None):
@@ -187,6 +234,8 @@ def main(argv=None):
             return 2
     result = check_access()
     print(f'Process inspection access: {result["status"]}.')
+    if 'reason' in result:
+        print(f'The check stopped before the end: {result["reason"]}.')
     print(f'Readable: {result["checked"]}; denied: {result["denied"]}; changed or unknown: {result["changed_or_unknown"]}.')
     print('This checks access only. It does not establish process ownership or absence.')
     return 0 if result['status'] == 'readable' else 2

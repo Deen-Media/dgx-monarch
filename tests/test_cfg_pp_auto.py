@@ -64,8 +64,9 @@ def test_a_plain_sampler_drops_an_inherited_tag(monkeypatch):
     assert KEY not in latent
 
 
-def test_the_custom_sampler_never_carries_a_tag(monkeypatch):
-    # Auto does not read the sampling function, so the fail-closed answer holds.
+def test_the_custom_sampler_drops_an_inherited_tag(monkeypatch):
+    # This guider keeps no negative pass. One whose sampler forces that pass at CFG 1 sets a
+    # tag of its own (tests/test_custom_negative_pricing.py).
     seen = _capture_run_render(monkeypatch)
     monkeypatch.setattr(samplers, "_canonical_noise_for_wire", lambda _noise: None)
     guider = {"model": "model", "spec": {}, "cfg": 1.0}
@@ -188,7 +189,6 @@ def test_the_submit_path_gate_context_and_setup_token_resolve_alike(
     setups: list[Topology] = []
     monkeypatch.setattr(mesh_setup, "ensure_request_setup",
                         lambda _handle, topology, *_args, **_kwargs: setups.append(topology))
-    monkeypatch.setattr(common, "validate_render_topology", lambda *_args: None, raising=False)
     pending = common.submit_render(
         spec, {}, latent, cfg_value=1.0, steps_hint=2, handoff=PendingRenderHandoff())
     pending.abandon()

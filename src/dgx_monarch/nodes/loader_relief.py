@@ -83,8 +83,8 @@ class Relief:
     unloaded: driver_unload.Unloaded | None = None
     # Why the driver kept ComfyUI's models although the load does not fit.
     kept: str = ""
-    # An explicit preset: the load is eager unless a ceremony or dm-cfg2 defers
-    # it, so the driver models were checked beside the old model in case it waits.
+    # An explicit preset: the load is eager unless one of nodes/loaders.py's reasons
+    # defers it, so the driver models were checked beside the old model in case it waits.
     may_wait: bool = False
     # Local to the loader call. A refused price may still supply a remedy.
     current: Callable[[], bool] | None = None
@@ -103,8 +103,9 @@ class Relief:
             new = old_model.display_name(unet_name)
             freed = (f"The Worker on {self.box} drops {old} before this load, which frees at "
                      f"least {self.credit.gib} GiB{self.credit.note}")
-            first = ("But this load may wait for the first render (an identity ceremony or a "
-                     "one-model-a-rank cfg2 split defers it), and this graph's driver models then "
+            first = ("But this load may wait for the first render (an identity ceremony, a second diffusion "
+                     "model, an attention kernel's waiver check or a Qwen Image 2.1 Cache node can defer "
+                     "it), and this graph's driver models then "
                      f"load first, beside {old}" if self.may_wait else
                      f"But this graph's driver models load first, beside {old}")
             parts.append(
@@ -326,7 +327,7 @@ def relieve(shape: Any, windows: Callable[[Any], tuple[Any, ...]], *, mesh: Any,
     deferred load does it at the first render, after the driver has built the
     graph's text encoder and VAEs beside the old model. Under ``auto`` the
     load is deferred and ``shape`` already says so. Under an explicit preset
-    it is eager unless an identity ceremony or the dm-cfg2 split defers it
+    it is eager unless one of five reasons defers it
     (``nodes/loaders.py``), which is decided after this price, on the live
     fleet. So there the credit must hold both ways: the load is priced as a
     deferred one, and ``stack`` must fit beside the old model on the reading

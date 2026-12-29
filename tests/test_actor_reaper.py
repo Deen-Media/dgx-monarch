@@ -1,10 +1,11 @@
 """The actor sweep: identity, orphan policy, the kill ladder, the doctor report,
 `dgxm reap` and the liveness answer.
 
-Everything runs against a synthetic /proc built in tmp_path plus a recording
-signal sender. No real process is ever signalled, no GPU is touched, and no
-pattern ever reaches a process argv: identification happens in Python against
-procfs contents.
+Most tests run against a synthetic /proc built in tmp_path plus a recording
+signal sender. A few read the real /proc, run a bash script or start a child of
+their own, and no real process but such a child is signalled. No GPU is touched,
+and no pattern ever reaches a process argv: identification happens in Python
+against procfs contents.
 """
 from __future__ import annotations
 
@@ -205,7 +206,7 @@ def test_process_that_only_mentions_the_module_is_not_a_candidate(tmp_path):
 
 def test_self_and_ancestors_and_the_loop_are_excluded(tmp_path):
     root = make_proc_root(tmp_path)
-    make_proc(root, 500, argv=("bash", "-s"), env=SPAWNER_ENV)
+    make_proc(root, 500, argv=("bash", "-s"))  # it carries the actor marker: only the ancestry spares it
     make_proc(root, SELF_PID, ppid=500, argv=(
         "python", "-m", "dgx_monarch.cli.actor_reaper", "--sweep"))
     make_proc(root, 300, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=500)
@@ -1291,7 +1292,10 @@ def test_only_a_host_with_no_actor_and_a_whole_record_is_idle(tmp_path, case, an
     make_proc(root, 4100, ppid=1, starttime=900, argv=LOOP_ARGV, env=SPAWNER_ENV)
     record = tmp_path / "actor-procs.json"
     if case.startswith("actor-of"):
-        make_proc(root, 4101, ppid=4100, driver=str(SELF_PID if case == "actor-of-this-driver" else 777))
+        make_proc(root, SELF_PID, ppid=1, starttime=950, argv=("python", "main.py"), env=())
+        make_proc(root, 777, ppid=1, starttime=960, argv=("python", "main.py"), env=())
+        make_proc(root, 4101, ppid=4100,
+                  driver=f"{SELF_PID}:950" if case == "actor-of-this-driver" else "777:960")
     elif case == "actor-whose-driver-is-gone":
         make_proc(root, 4101, ppid=1)
     elif case == "actor-without-a-marker":
@@ -1375,6 +1379,18 @@ def test_a_foreign_programs_actor_beside_a_gone_fleet_does_not_keep_the_host_ali
     answer = liveness(root, ledger_file=ledger)
     assert answer["actors"] == 0 and answer["ledger_rows_alive"] == 0
     assert sorted(entry["pid"] for entry in answer["foreign"]) == [5001, 5002]
+
+
+def test_a_foreign_actor_whose_leader_exited_is_left_out_like_any_other(tmp_path):
+    """A thread of it still says whose it is, so it is placed: foreign, and not unreadable as well."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 4000, ppid=1, starttime=10, argv=USER_MANAGER_ARGV, env=SPAWNER_ENV, session=4000)
+    make_proc(root, 5000, ppid=4000, starttime=950, argv=PYTEST_ARGV, env=SPAWNER_ENV, session=5000)
+    _zombie_leader(root, 5001, ppid=5000, starttime=960, session=5000, argv=(), env=(), tasks=(5001,))
+    _thread_reads(root, 5001, 5009, env=(*OWNED_ENV, "DGXM_DRIVER=5000:950"))
+    answer = liveness(root)
+    assert [entry["pid"] for entry in answer["foreign"]] == [5001]
+    assert (answer["actors"], answer["unreadable"], answer["zombies"]) == (0, 0, 0)
 
 
 @pytest.mark.parametrize("case", ["loop_child", "loop_grandchild", "orphan", "adopted", "ledger_row",
@@ -1481,7 +1497,7 @@ def test_a_zombie_leader_whose_threads_still_run_is_never_read_as_gone(tmp_path)
     assert (answer["actors"], answer["zombies"]) == (0, 0)
     assert answer["unreadable"] == 1 and answer["ledger_rows_alive"] == 1
     assert pi.zombie_group(5100, str(root)) == "threads"
-    assert pi.alive_and_not_zombie(5100, 1000, str(root)) is True
+    assert pi.alive(5100, 1000, str(root)) is True
 
 
 def _thread_reads(root: Path, pid: int, tid: int, *, argv=ACTOR_ARGV, env=OWNED_ENV) -> None:
@@ -1571,7 +1587,7 @@ def test_a_real_process_whose_leader_exited_while_a_thread_runs_reads_as_threads
         starttime = pi.read_stat(child.pid)[1]
         assert child.poll() is None and pi.read_state(child.pid) == "Z"
         assert pi.zombie_group(child.pid) == "threads"
-        assert pi.alive_and_not_zombie(child.pid, starttime) is True
+        assert pi.alive(child.pid, starttime) is True
     finally:
         child.kill()
         child.wait(timeout=10)
@@ -1899,6 +1915,22 @@ def test_an_actor_whose_live_parent_cannot_be_read_is_never_signalled(tmp_path, 
     assert killer.calls == []
 
 
+def test_an_actor_whose_own_second_read_fails_beside_its_parents_is_held(tmp_path, monkeypatch):
+    """The scan missed the parent, then the actor's own stat failed once: no read says that anybody exited."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 300, ppid=1, argv=LOOP_ARGV, env=SPAWNER_ENV, starttime=150)
+    make_proc(root, 100, ppid=300, starttime=900)
+    _stat_reads(monkeypatch, {300: [None], 100: [(300, 900), None, (300, 900)]})
+
+    found = {proc.pid: proc for proc in scan(root)}
+    assert found[100].provenance == actor_reaper.HELD and found[100].parent_unread
+    killer = Killer(root)
+    _stat_reads(monkeypatch, {300: [None], 100: [(300, 900), None, (300, 900)]})
+    with pytest.raises(actor_reaper.ParentUnreadable, match="the parent 300 of actor 100"):
+        sweep(root, killer=killer)
+    assert killer.calls == []
+
+
 def test_a_parent_that_exited_during_the_scan_is_not_an_unread_parent(tmp_path, monkeypatch):
     """The kernel reparents an exited parent's children: the actor's own stat names its new parent."""
     root = make_proc_root(tmp_path)
@@ -1990,7 +2022,7 @@ def test_a_failed_pidfd_open_never_falls_back_to_a_numeric_signal(monkeypatch, e
 def test_an_actor_that_no_signal_could_reach_is_not_said_to_have_survived_one(
     monkeypatch, tmp_path, capsys, err, reason, others,
 ):
-    """From the real sweep to the line a person reads. Only what got a SIGKILL and lives needs a reboot."""
+    """From the real sweep to the line a person reads."""
     import subprocess
 
     from dgx_monarch.cli import actor_sweep
@@ -2024,7 +2056,115 @@ def test_an_actor_that_no_signal_could_reach_is_not_said_to_have_survived_one(
     assert actor_sweep.report_result(HostConfig("worker", LOOP_ADDRESS), result) is False
     said = capsys.readouterr().out
     assert "1 actor process(es) were not killed" in said and reason in said
-    assert ("survived SIGKILL" in said and "reboot" in said) is bool(others)
+    assert ("1 actor process(es) got SIGKILL and are still ending" in said and "dgxm reap again" in said) is bool(others)
+    assert "reboot" not in said  # nothing shows that it is stuck
+
+
+class Frees:
+    """Kills nothing by itself. After the SIGKILL the processes change state look by look, then are gone."""
+
+    def __init__(self, root: Path, looks: dict[int, str]):
+        self.root, self.looks, self.killed, self.waits = root, looks, False, 0
+
+    def __call__(self, _pid: int, sig: int) -> None:
+        self.killed = self.killed or sig == signal.SIGKILL
+
+    def sleep(self, _seconds: float) -> None:
+        if not self.killed:
+            return
+        self.waits += 1
+        for pid, states in self.looks.items():
+            stat = self.root / str(pid) / "stat"
+            if self.waits > len(states):
+                stat.unlink(missing_ok=True)
+            elif stat.exists():
+                head, _, tail = stat.read_text().rpartition(") ")
+                stat.write_text(f"{head}) {states[self.waits - 1]}{tail[1:]}")
+
+
+def _sweep_that_frees(root: Path, looks: dict[int, str]) -> tuple[dict, Frees]:
+    frees = Frees(root, looks)
+    summary = actor_reaper.run_sweep(
+        proc_root=str(root), uid=UID, self_pid=SELF_PID, loop_addresses=(LOOP_ADDRESS,),
+        killer=frees, sleep=frees.sleep)
+    return summary, frees
+
+
+def test_a_large_actor_gets_the_time_that_freeing_its_memory_takes(tmp_path, capsys):
+    """48 GiB is not free within the 5 s that a small one gets: it ends in the time its size is given."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=1, anon_gib=48.0)
+    small = int(actor_reaper.SWEEP_KILL_WAIT_S / actor_reaper.SWEEP_POLL_S)
+    summary, frees = _sweep_that_frees(root, {100: "R" * (2 * small)})
+    assert (summary["reaped"], summary["killed"], summary["left"]) == (1, 1, 0)
+    assert small < frees.waits <= 2 * small + 1
+    assert capsys.readouterr().err == ""
+
+
+def test_the_longest_sweep_ends_before_its_callers_limit():
+    from dgx_monarch.cli import actor_sweep
+
+    longest = actor_reaper.SWEEP_TERM_WAIT_S + actor_reaper.SWEEP_KILL_WAIT_S + actor_reaper.SWEEP_FREE_MAX_S
+    assert longest + 5 <= actor_sweep.SWEEP_TIMEOUT_S
+
+
+@pytest.mark.parametrize(("states", "stuck"), [
+    ("D" * 200, True), ("R" * 50 + "D" * 150, True), ("R" * 200, False), ("RD" * 100, False),
+    ("D" * 50 + "R" * 150, False)])
+def test_only_an_actor_that_stays_asleep_in_the_kernel_is_called_stuck(tmp_path, capsys, states, stuck):
+    """One in uninterruptible sleep at every look at the end of the wait needs a reboot; another only time."""
+    import subprocess
+
+    from dgx_monarch.cli import actor_sweep
+    from dgx_monarch.config import HostConfig
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=1, anon_gib=120.0)
+    summary, _frees = _sweep_that_frees(root, {100: states})
+    assert (summary["reaped"], summary["killed"], summary["left"]) == (0, 1, 1)
+    result = subprocess.CompletedProcess(
+        [], 1, "ACTOR_SWEEP " + actor_reaper.summary_fields(summary) + "\n", capsys.readouterr().err)
+    assert actor_sweep.report_result(HostConfig("worker", LOOP_ADDRESS), result) is False
+    said = capsys.readouterr().out
+    assert ("1 actor process(es) got SIGKILL and are stuck in the kernel" in said and "reboot" in said) is stuck
+    assert ("still ending" in said and "dgxm reap again" in said) is not stuck
+
+
+@pytest.mark.parametrize(("state", "said"), [("D", "stuck in the kernel; a reboot"), ("R", "still ending")])
+def test_a_reap_of_this_box_says_what_became_of_an_actor_that_is_left(tmp_path, monkeypatch, capsys, state, said):
+    """Without a cluster.toml this is the only sweep, and Studio's reap runs it too."""
+    from dgx_monarch.cli import actor_sweep
+
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=1, anon_gib=1.0)
+    frees, sweep_box = Frees(root, {100: state * 200}), actor_reaper.run_sweep
+    monkeypatch.setattr(actor_reaper, "run_sweep", lambda **_kwargs: sweep_box(
+        proc_root=str(root), uid=UID, self_pid=SELF_PID, killer=frees, sleep=frees.sleep))
+    assert actor_sweep.reap_command(None) is False
+    told = capsys.readouterr()
+    assert f"  local: 1 actor process(es) got SIGKILL and are {said}" in told.out
+    assert ("process 100" in told.err) is (state == "D")
+
+
+def test_a_thread_asleep_in_the_kernel_counts_for_its_process(tmp_path):
+    root = make_proc_root(tmp_path)
+    _zombie_leader(root, 100, tasks=(100, 107))
+    assert pi.in_kernel_sleep(100, str(root)) is False
+    (root / "100/task/107/stat").write_text("107 (python) D 1 0\n")
+    assert pi.in_kernel_sleep(100, str(root)) is True
+
+
+@pytest.mark.parametrize("state", ["Z", "X"])
+def test_a_killed_actor_that_nobody_waits_for_counts_as_reaped(tmp_path, state):
+    """Under a container whose process 1 collects nothing, an ended actor keeps its number for good."""
+    root = make_proc_root(tmp_path)
+    make_proc(root, 100, ppid=1)
+
+    def ends(_pid: int, _sig: int) -> None:
+        make_proc(root, 100, ppid=1, state=state, argv=(), env=())
+
+    summary = sweep(root, killer=ends)
+    assert (summary["reaped"], summary["killed"], summary["left"]) == (1, 0, 0)
 
 
 @pytest.mark.parametrize("err", [errno.ENOSYS, errno.ENODEV, errno.EOPNOTSUPP])

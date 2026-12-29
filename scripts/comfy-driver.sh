@@ -26,7 +26,8 @@ Launcher options:
   -h, --help         Show this help
 
 COMFY_DIR, VENV, PYTHON_BIN, LISTEN, PORT, RESERVE_VRAM, SAGE, LOG, and
-EXTRA_ARGS remain available as explicit environment inputs. COMFY_DIR and any
+EXTRA_ARGS remain available as explicit environment inputs; an option wins over
+its variable, and --venv or --python over both VENV and PYTHON_BIN. COMFY_DIR and any
 provided VENV, PYTHON_BIN, or LOG path must be absolute. Prefer arguments for
 desktop shortcuts and for values containing spaces.
 EOF
@@ -117,6 +118,8 @@ CHECK_ONLY=0
 WITH_TOP=0
 CLUSTER_CONFIG=${DGXM_CLUSTER_TOML:-}
 COMFY_ARGS=()
+ASKED_VENV=
+ASKED_PYTHON=
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -127,12 +130,12 @@ while [ "$#" -gt 0 ]; do
             ;;
         --venv)
             need_value "$@"
-            VENV=$2
+            ASKED_VENV=$2
             shift 2
             ;;
         --python)
             need_value "$@"
-            PYTHON_BIN=$2
+            ASKED_PYTHON=$2
             shift 2
             ;;
         --listen)
@@ -217,6 +220,11 @@ if ! repository_is_discoverable; then
     fail "this dgx-monarch checkout is not discoverable under $COMFY_DIR/custom_nodes, the only directory this launcher checks; clone it there or add a direct symlink to $REPOSITORY_ROOT"
 fi
 
+# Either option stands for both variables: a VENV that the session exports is no second choice beside --python.
+if [ -n "$ASKED_VENV$ASKED_PYTHON" ]; then
+    VENV=$ASKED_VENV
+    PYTHON_BIN=$ASKED_PYTHON
+fi
 if [ -n "$VENV" ] && [ -n "$PYTHON_BIN" ]; then
     fail "choose either --venv or --python, not both"
 fi
@@ -290,7 +298,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
-# Reuse only a listener whose /object_info/DGXMonarchInit exposes this pack.
+# Reuse only a listener whose /api/object_info/DGXMonarchInit exposes this pack.
 # Reject other listeners, including ComfyUI without DGX Monarch.
 set +e
 "$PYTHON_BIN" - "$LISTEN" "$PORT" <<'PY'
@@ -314,7 +322,7 @@ except OSError:
     raise SystemExit(10)
 
 url_host = f"[{connect_host}]" if ":" in connect_host else connect_host
-request_url = f"http://{url_host}:{port}/object_info/DGXMonarchInit"
+request_url = f"http://{url_host}:{port}/api/object_info/DGXMonarchInit"
 opener = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
     _NoRedirect(),

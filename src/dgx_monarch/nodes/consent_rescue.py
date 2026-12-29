@@ -1,6 +1,6 @@
 """Resolve and project capacity-rescue consent consistently across driver sites.
-Class-K quarantine outranks consent; `consent_quarantine` owns the ledger read
-that settles it. Worker args remain inside the capability context.
+An identity gate's quarantine outranks consent; `consent_quarantine` owns the
+ledger read that settles it. Worker args remain inside the capability context.
 """
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from .. import capacity_reply, consent_pending, consent_store
+from .. import capacity_reply, consent_pending, consent_store, driver_spend_settings
 from ..log import get_logger
-from ..restart_words import RESTART
+from . import rescue_words
 from .consent_quarantine import (  # noqa: F401  # Public consent_rescue API.
     QuarantineDecision,
     QuarantineQuery,
@@ -100,10 +100,10 @@ def record_rescue_row(load: RescueLoad | None, results: object, world: object = 
     """
     if load is None:
         return False
+    rows, cause = results if isinstance(results, (list, tuple)) else [], ""
     try:
         from ..gate_ledger import artifact_set_signature
 
-        rows = results if isinstance(results, (list, tuple)) else []
         if (not _complete_rank_cohort(rows, world)
                 or (handle is not None and not _placed(load, rows, cast(int, world), slot, handle))):
             raise ValueError("missing or mismatched rescue placement")
@@ -115,13 +115,17 @@ def record_rescue_row(load: RescueLoad | None, results: object, world: object = 
         certificate = _folded_certificate(load, sorted(rows, key=lambda row: row["rank"]), world, slot)
         identity = load.grant.file_identity if load.grant is not None else None
         if certificate is None:
+            if rescue_words.copies_differ(rows, slot):
+                cause = rescue_words.COPIES_DIFFER
+                raise ValueError("the ranks' slab certificates name different copies of the checkpoint")
             raise ValueError("missing slab certificate")
         if load.grant is not None and (
                 not identity or artifact_set_signature([certificate["artifact_signature"]]).current != load.artifacts
                 or certificate["checkpoint_bytes"] != int(identity.split(":")[2])):
+            cause = rescue_words.ANOTHER_FILE
             raise ValueError("slab certificate names a different checkpoint")
     except Exception as exc:
-        raise _uncertified_slab_load(load, slot, handle) from exc
+        raise _uncertified_slab_load(load, slot, handle, cause) from exc
     except BaseException:
         _drop_uncertified_slot(load, handle)
         raise
@@ -163,27 +167,18 @@ def _every_rank_took_stock(results: Sequence[Any], world: object, slot: str) -> 
     return True
 
 
-def _uncertified_slab_load(load: RescueLoad, slot: str, handle: Any) -> Exception:
+def _uncertified_slab_load(load: RescueLoad, slot: str, handle: Any, cause: str = "") -> Exception:
     """Build the non-waivable refusal for an uncertified consented slab load.
 
     Missing certificate evidence is a class-P protocol failure, not measured
-    class-K divergence. The message names a working alternative, as required
-    by docs/DESIGN.md section 5.9.
+    class-K divergence, and so are certificates of the wrong file. The message
+    names a working alternative, as required by docs/DESIGN.md section 5.9
+    (``rescue_words``, which holds the causes too).
     """
     from ..actor.slab_certificate import SlabCertificateError
-    from ..refusal import RefusalClass, refusal
 
     _drop_uncertified_slot(load, handle)
-    return SlabCertificateError(refusal(
-        RefusalClass.PHYSICS,
-        f"the consented pre-gate slab load of {load.unet_name} came back with no "
-        f"byte-verify certificate for the {slot} slot, so its weights were never checked "
-        "against the checkpoint. Every pre-gate slab load is certified or refused, and a "
-        "certificate this driver cannot read is a protocol skew rather than measured "
-        "wrongness, so no waiver can exist for it. The usual cause is a Worker service older "
-        "than this driver. The driver asked the workers to unload their models. What "
-        f"works instead: {RESTART}, so both sides run one build, and queue again.",
-        troubleshooting=54))
+    return SlabCertificateError(rescue_words.refusal_text(load.unet_name, slot, cause))
 
 
 def _unconfirmed(handle: Any, exc: BaseException) -> None:
@@ -311,10 +306,11 @@ def mesh_worker_args(mesh: Any) -> dict[str, Any]:
     """The worker args every driver-side residency check must read.
 
     The graph's own overrides merged with configured cluster policy, which is
-    what the worker will run with. The read is safe before the mesh is live and
-    advisory: a handle that cannot answer leaves the graph's args in place. The
-    loader checks and every consent read below use this one merge, because a
-    quarantine can turn a residency lever off between two separate merges.
+    what the worker will run with; without a live fleet, the policy the next one
+    starts on. The read is safe before the mesh is live and advisory: a handle
+    that cannot answer leaves the graph's args in place. The loader checks and
+    every consent read below use this one merge, because a quarantine can turn a
+    residency lever off between two separate merges.
     """
     from .gate_identity import resolve_effective_worker_args
     from .recycle_drain import attached_fleet
@@ -322,8 +318,11 @@ def mesh_worker_args(mesh: Any) -> dict[str, Any]:
     worker_args = dict(getattr(mesh, "worker_args", None) or {})
     try:
         handle = attached_fleet(getattr(mesh, "handle", None))
-        if handle is None:
-            return worker_args
+        if handle is None:  # the next fleet starts on the file as it stands now (mesh.ensure_live)
+            gone = mesh.handle
+            asked = ({"config_path": gone.config.source, "mode": "cluster"} if gone.config.hosts
+                     else {"config_path": gone.asked_config_path, "mode": "local"})
+            return driver_spend_settings.configured(asked, worker_args)
         return dict(resolve_effective_worker_args(None, handle, requested_worker_args=worker_args))
     except Exception:  # advisory merge only
         return worker_args

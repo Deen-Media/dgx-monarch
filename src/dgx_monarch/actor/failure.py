@@ -13,8 +13,8 @@ import gc
 
 from ..error_utils import is_device_memory_shortage
 from ..log import get_logger
+from ..refusal import RANK_ATTRIBUTE, read_rank
 from ..refusal import mark_rank as _marked
-from ..refusal import read_rank
 from ..transfer_utils import (
     failure_summary,
     raise_with_distinct_cause,
@@ -91,9 +91,10 @@ def mark_rank(worker, exc: BaseException) -> None:
     Monarch's wrapper carries no rank, so at a collective call the driver
     could not tell which box refused (``worker_box.py`` names it from this
     mark). A Fleet actor is world 1, and the driver knows the actor it sent
-    the job to, so it marks nothing. Only an exception whose args are exactly
-    the one message it prints is marked, so unpickling one whose constructor
-    takes other arguments cannot break; operational cancellation (a bare
+    the job to, so it marks nothing. An exception whose args are exactly the
+    one message it prints is marked in that message. Any other one (an OSError
+    with its errno, a KeyError) keeps its args, so that it unpickles, and
+    carries the rank as an attribute. Operational cancellation (a bare
     BaseException) and a refusal that speaks for the whole fleet
     (``fleet_wide``) are left as they are.
     """
@@ -105,6 +106,7 @@ def mark_rank(worker, exc: BaseException) -> None:
             return
         args = exc.args
         if len(args) != 1 or not isinstance(args[0], str) or str(exc) != args[0]:
+            setattr(exc, RANK_ATTRIBUTE, rank)
             return
         if read_rank(args[0])[1] is None:
             exc.args = (_marked(args[0], rank),)
@@ -115,8 +117,9 @@ def mark_rank(worker, exc: BaseException) -> None:
 def cleanup_on_failure(func):
     """Decorator for GPUWorker sampler/loader endpoints.
 
-    On failure: clean up the active patchers, empty the allocator cache, and
-    run gc. Ordinary cleanup errors stay secondary; operational cancellation
+    On failure: clean up the active patchers, drop the locals of the calls that
+    failed (their traceback holds the tensors of the step), run gc and empty the
+    allocator cache last, so that their memory goes back to the box. Ordinary cleanup errors stay secondary; operational cancellation
     wins with exact identity so the driver can stop promptly. The error that
     leaves carries this rank's mark (``mark_rank``).
     """
@@ -138,13 +141,15 @@ def cleanup_on_failure(func):
             failure: BaseException = primary
             failure_cause: BaseException | None = None
             cleanup_failed = False
+            step = "garbage collection"
+            flush = None
             try:
                 import comfy.model_management as mm
 
                 store = getattr(self, "store", None)
                 if store is not None:
                     store.cleanup_active()
-                mm.soft_empty_cache()
+                flush = mm.soft_empty_cache
             except BaseException as cleanup_exc:
                 cleanup_failed = True
                 failure, failure_cause = reconcile_error(
@@ -160,13 +165,17 @@ def cleanup_on_failure(func):
                 except BaseException:
                     pass
             try:
+                slab_lifetime.clear_exception_frames(primary)
                 gc.collect()
+                step = "cache flush"
+                if flush is not None:
+                    flush()
             except BaseException as gc_exc:
                 cleanup_failed = True
                 failure, failure_cause = reconcile_error(
                     failure,
                     gc_exc,
-                    "post-failure garbage collection also failed",
+                    f"post-failure {step} also failed",
                 )
             # A sticky device fault outlives this exception: probe the
             # context once per failure so the next endpoint refuses typed

@@ -15,6 +15,9 @@ widest dtype comfy-kitchen's RoPE kernel takes), NaN pad rows.
 """
 from __future__ import annotations
 
+import math
+import threading
+
 import pytest
 import torch
 
@@ -110,6 +113,16 @@ def _sharded(monkeypatch, model, inputs, kernel, *, pure_ulysses=True, ring_worl
             topology_sp=WORLD, usp_attention=dispatch, pure_ulysses=pure_ulysses))
     outputs = run_ranks(harness, models, lambda m: m._forward(*inputs, transformer_options={}))
     return outputs, harness
+
+
+def test_a_zero_text_row_does_not_embed_to_zero(comfy_kandinsky5):
+    """Why the adapter trims the Worker's zero text rows: ComfyUI's TextEmbeddings
+    has a bias and an affine norm, so such a row embeds to values of its own, and
+    the text blocks and every cross-attention would attend to it."""
+    model = _toy(comfy_kandinsky5)
+    with torch.no_grad():
+        embedded = model.text_embeddings(torch.zeros(1, 1, TEXT_DIM))
+    assert embedded.abs().sum() > 0
 
 
 @pytest.mark.parametrize("force", ["auto", "kandinsky5"])
@@ -291,6 +304,36 @@ def test_pure_ulysses_attends_stock_keys_and_returns_stock_output(
             assert same(k, stock_k) and same(v, stock_v) and same(q, stock_q)
     assert torch.equal(outputs[0], outputs[1])
     assert not torch.isnan(outputs[0]).any()
+    assert same(outputs[0], expected)
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("latent", [
+    (1, 6, 10), (1, 60, 60), (1, 66, 66), (1, 92, 92)])  # 15, 900, 1089 and 2116 visual tokens
+def test_every_norm_on_a_rank_launches_at_one_gpus_rows(monkeypatch, comfy_kandinsky5, latent, batch):
+    """comfy-kitchen's fused AdaLN may pick its kernel by a call's rows, batch times rows,
+    so a rank's half of the visual stream must launch as many rows as one GPU's call. Up to
+    0.2.41 the limit was 1024 rows; from 0.2.42 on a GB10 takes one kernel at widths of 512 or
+    more. The sizes put one GPU and a rank on the same side of 1024 and on both sides."""
+    _ops, k5 = comfy_kandinsky5
+    stock_norm = k5.apply_scale_shift_norm
+    launches: dict[object, list[int]] = {}
+
+    def record(norm, x, scale, shift):
+        launches.setdefault(threading.current_thread().name, []).append(math.prod(x.shape[:-1]))
+        return stock_norm(norm, x, scale, shift)
+
+    monkeypatch.setattr(k5, "apply_scale_shift_norm", record)
+    model = _toy(comfy_kandinsky5)
+    inputs = _inputs(latent, batch)
+    expected, _calls, kernel = _stock(monkeypatch, comfy_kandinsky5, model, inputs, _tokens(latent))
+    (one_gpu,) = launches.values()
+    rows = batch * _tokens(latent)
+    # One text block of two norms, two visual blocks of three, then the out layer.
+    assert one_gpu == [batch * TEXT_ROWS] * 2 + [rows] * 7
+    launches.clear()
+    outputs, _harness = _sharded(monkeypatch, model, inputs, kernel)
+    assert launches == {f"rank-{rank}": one_gpu for rank in range(WORLD)}
     assert same(outputs[0], expected)
 
 

@@ -11,7 +11,8 @@ const DESCRIPTOR = `<<<DGXM-CONSENT-V1 ${JSON.stringify({
   consent_id: '0123456789abcdef0123456789abcdef',
   context_fingerprint: 'c0ffee00c0ffee00',
   env_fallback: 'DGXM_ALLOW_SLAB_RESCUE',
-  evidence: 'weights will be byte-verified against the checkpoint during load',
+  evidence:
+    'a sample of every tensor will be compared with the checkpoint during the load (DGXM_SLAB_CERTIFY=full on the Workers compares every byte)',
   family_hint: null,
   file_identity: 'size:1:mtime:2',
   human_reason:

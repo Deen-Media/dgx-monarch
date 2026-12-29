@@ -113,9 +113,13 @@ def test_pad_rows_names_the_family_neutral_route():
 # --- the GPU seam ---------------------------------------------------------------------
 
 WIDTH, HEADS, HEAD_DIM, EPS = 3072, 24, 128, 1e-6
-# (batch, N, ranks): 1 MP-class streams on both sides of the 1024 kernel-row
-# branch at batch 1 and 2, the vendor tag prompt at 1024 square (N 4119) on two
-# and four ranks, and a 4 MP stream.
+# (batch, N, ranks): 512 square streams (1024 image rows and the text), the vendor
+# tag prompt at 1024 square (N 4119) on two and four ranks, and a 4 MP stream. Up to
+# comfy-kitchen 0.2.41 a call of 1024 kernel rows (batch times rows) or fewer took
+# another kernel; at this width 0.2.42 dropped that switch. At batch 1 the 512 square
+# calls have 1047 and 1031 kernel rows and their windows 515 to 524, on the two sides
+# of 1024; at batch 2 the call has 2094 and its windows 1048 and 1046, all above it,
+# and so are the calls and windows of the larger streams.
 GEOMETRIES = [(1, 1047, 2), (2, 1047, 2), (1, 1031, 2), (1, 4119, 2), (1, 4119, 4), (1, 16420, 2)]
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason="the kernel branches need a CUDA device")
 

@@ -209,7 +209,7 @@ def test_an_alias_does_not_override_the_registered_operation(submit):
 def test_only_a_valid_single_sigma_is_a_zero_step_request(submit):
     sampler = KSAMPLER(res_multistep, True)
     with pytest.raises(ValueError, match="sigmas"):
-        submit(sampler, schedule=())
+        submit(sampler, schedule=(float("nan"),))
     idle = submit(sampler, schedule=(0.8,))
     _check_route(idle, forced=False, whole=False)
     assert _peak(*idle[:2]) == 8

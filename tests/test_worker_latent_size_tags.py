@@ -3,8 +3,7 @@
 Stock samplers pass downscale_ratio_spacial and downscale_ratio_temporal to
 comfy.sample.fix_empty_latent_channels. It rescales an all-zero latent onto the
 model's grid while preserving the requested output size. pack_latent carries
-both tags as non-tensor keys; omitting them can change the render dimensions
-(docs/VALIDATION.md, 2026-10-05).
+both tags as non-tensor keys; omitting them can change the render dimensions.
 
 Recording stubs check that each sampler passes both tags positionally (None
 when absent), fixes the latent once, and derives noise and batch slices from
@@ -24,13 +23,16 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
+from dgx_monarch import accuracy_waiver, render_memory_price
 from dgx_monarch.actor import sampling
-from dgx_monarch.nodes import render_preflight, render_result
+from dgx_monarch.nodes import render_preflight, render_result, samplers
 from dgx_monarch.sampling_contract import (
     LATENT_SIZE_TAG_KEYS,
     fixed_latent_shape,
     latent_size_tags,
     latent_without_size_tags,
+    schedule_is_empty,
 )
 from dp_noise_helpers import add_noise_modules
 from module_location_helpers import from_checkout
@@ -215,7 +217,7 @@ def test_custom_seeded_noise_draws_from_the_fixed_latent(stub_comfy, single_rank
 
 def test_custom_zero_step_schedule_returns_the_fixed_grid(stub_comfy, single_rank):
     samples, out = sampling.run_custom(object(), _custom_request(
-        {"samples": torch.zeros(4, 4, 8, 8), SPATIAL: 8}, sigmas=torch.tensor([1.0])))
+        {"samples": torch.zeros(4, 4, 8, 8), SPATIAL: 8}, sigmas=torch.tensor([0.0])))
     assert tuple(samples.shape) == FIXED_SHAPE
     assert tuple(out["samples"].shape) == FIXED_SHAPE
 
@@ -232,7 +234,7 @@ def _run_sample_for_equalize(monkeypatch, request: dict, latent_format) -> list:
         model=types.SimpleNamespace(),
         get_model_object=lambda name: {"latent_format": latent_format}[name])
     monkeypatch.setattr(sample_protocol, "dual_model_cfg2_slot", lambda _w, _r: None)
-    monkeypatch.setattr(sample_protocol, "_post_load_readiness", lambda _w: None)
+    monkeypatch.setattr(sample_protocol, "_post_load_readiness", lambda _w, _r: None)
     monkeypatch.setattr(sample_protocol.store_fsdp, "ensure",
                         lambda *_args, **_kwargs: (patcher, "warm"))
     monkeypatch.setattr(worker_env, "verify_sample_artifact_authorization",
@@ -361,9 +363,9 @@ def real_comfy():
                 pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options as options
             options.enable_args_parsing()
-            comfy_sample = pytest.importorskip("comfy.sample")
-            latent_formats = pytest.importorskip("comfy.latent_formats")
-            pytest.importorskip("comfy.samplers")
+            comfy_sample = stock_module("comfy.sample")
+            latent_formats = stock_module("comfy.latent_formats")
+            stock_module("comfy.samplers")
         finally:
             sys.argv = original_argv
         yield comfy_sample, latent_formats
@@ -459,6 +461,122 @@ def test_custom_prepares_stocks_latent_and_noise(
     assert tuple(stock_latent.shape) == expected
     assert torch.equal(captured_guider["latent"], stock_latent)
     assert torch.equal(captured_guider["noise"], stock_noise)
+
+
+# A schedule without one sigma: Sampler Custom answers it on the driver, as ComfyUI's
+# SamplerCustomAdvanced does before it loads a model.
+def _refuse(name):
+    return lambda *_args, **_kwargs: pytest.fail(f"an empty schedule reached {name}")
+
+
+@pytest.fixture
+def driver_alone(monkeypatch):
+    """Sampler Custom on a mesh whose use would fail the test; returns a call of the node."""
+    for owner, name in ((samplers, "run_render"), (samplers.requeue_price, "price_cached_loader"),
+                        (samplers.expander_prompt, "refuse_dead_expander")):
+        monkeypatch.setattr(owner, name, _refuse(name))
+    folder_paths = types.SimpleNamespace(get_full_path=lambda kind, name: f"/{kind}/{name}")
+    model = types.SimpleNamespace(unet_name="file.safetensors", mesh=None)
+
+    def call(latent_format, latent, sigmas):
+        monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
+        monkeypatch.setattr(render_memory_price, "detect_comfy_model_config",
+                            lambda path: path == "/diffusion_models/file.safetensors"
+                            and types.SimpleNamespace(latent_format=latent_format))
+        return samplers.DGXMonarchSamplerCustom().sample(
+            types.SimpleNamespace(seed=7), {"model": model, "spec": {"kind": "basic"}}, object(), sigmas, latent)
+
+    return call
+
+
+def _stock_custom(latent_format, latent, sigmas):
+    """ComfyUI's own Sampler Custom Advanced on a model that nothing may load."""
+    custom = stock_module("comfy_extras.nodes_custom_sampler")
+    patcher = _Patcher(latent_format)
+    patcher.model_options, patcher.load_device = {}, torch.device("cpu")
+    patcher.model = types.SimpleNamespace(latent_format=latent_format)
+    guider = stock_module("comfy.samplers").CFGGuider(patcher)
+    noise, = custom.RandomNoise.execute(7).args
+    return custom.SamplerCustomAdvanced.execute(noise, guider, object(), sigmas, latent).args
+
+
+def _assert_same_latents(ours, stock):
+    for mine, theirs in zip(ours, stock, strict=True):
+        assert mine.keys() == theirs.keys()
+        for key, value in theirs.items():
+            same = torch.equal if isinstance(value, torch.Tensor) else (lambda a, b: a == b)
+            assert same(mine[key], value), key
+        assert mine["samples"].dtype == theirs["samples"].dtype
+
+
+@pytest.mark.parametrize("filled", [False, True])
+@pytest.mark.parametrize(("case", "fmt", "shape", "tags", "expected"), CASES, ids=[case[0] for case in CASES])
+def test_an_empty_schedule_gives_back_what_comfy_gives_back(
+        real_comfy, driver_alone, case, fmt, shape, tags, expected, filled):
+    latent_format = getattr(real_comfy[1], fmt)()
+    samples = torch.randn(shape, generator=torch.Generator().manual_seed(3)) if filled else torch.zeros(shape)
+    latent = {"samples": samples, "noise_mask": torch.ones(1, 1, 64, 64), "batch_index": [4], **tags}
+    before = dict(latent)
+    ours = driver_alone(latent_format, latent, torch.empty(0))
+    _assert_same_latents(ours, _stock_custom(latent_format, latent, torch.empty(0)))
+    assert filled or tuple(ours[0]["samples"].shape) == expected
+    assert latent.keys() == before.keys() and all(latent[key] is before[key] for key in before)
+    assert ours[0]["samples"].data_ptr() != ours[1]["samples"].data_ptr()
+
+
+def test_an_empty_schedule_gives_back_both_streams_of_a_packed_latent(real_comfy, driver_alone):
+    nested = stock_module("comfy.nested_tensor").NestedTensor
+    latent = {"samples": nested((torch.ones(1, 16, 2, 4, 4), torch.zeros(1, 8, 5)))}
+    latent_format = real_comfy[1].Wan21()
+    for mine, theirs in zip(driver_alone(latent_format, latent, torch.empty(0)),
+                            _stock_custom(latent_format, latent, torch.empty(0)), strict=True):
+        assert all(torch.equal(a, b) for a, b in zip(
+            mine["samples"].unbind(), theirs["samples"].unbind(), strict=True))
+
+
+def test_an_empty_schedule_does_not_judge_the_latent_it_gives_back(real_comfy, driver_alone):
+    """A latent that no sampler of the pack would hand on: a value that is no number, in a view with gaps."""
+    samples = torch.ones(1, 16, 8, 16)[..., ::2]
+    samples[0, 0, 0, 0], samples[0, 0, 0, 1] = float("nan"), float("inf")
+    assert not samples.is_contiguous()
+    latent_format, latent = real_comfy[1].Flux(), {"samples": samples}
+    ours = driver_alone(latent_format, latent, torch.empty(0))
+    for mine, theirs in zip(ours, _stock_custom(latent_format, latent, torch.empty(0)), strict=True):
+        assert torch.allclose(mine["samples"], theirs["samples"], rtol=0, atol=0, equal_nan=True)
+    assert ours[0]["samples"].data_ptr() != ours[1]["samples"].data_ptr()
+
+
+def test_an_empty_schedule_hands_on_the_waivers_of_the_latent_it_was_given(real_comfy, driver_alone):
+    entry = {"run_id": "an-earlier-run", "guard": "ring_pad"}
+    latent = {"samples": torch.ones(1, 16, 8, 8), accuracy_waiver.STAMPED_RESULT_KEY: [entry]}
+    out, denoised = driver_alone(real_comfy[1].Flux(), latent, torch.empty(0))
+    for output in (out, denoised):
+        carried, = output[accuracy_waiver.STAMPED_RESULT_KEY]
+        assert carried["inherited"] and entry.items() <= carried.items()
+
+
+def test_comfys_own_nodes_make_the_schedules_the_driver_answers(real_comfy):
+    custom = stock_module("comfy_extras.nodes_custom_sampler")
+    full = torch.linspace(1, 0, 5)
+    _high, past_the_end = custom.SplitSigmas.execute(full, 9).args
+    no_denoise, _low = custom.SplitSigmasDenoise.execute(full, 0.0).args
+    nothing, = custom.BasicScheduler.execute(None, "simple", 4, 0.0).args
+    assert all(schedule_is_empty(sigmas) for sigmas in (past_the_end, no_denoise, nothing))
+    ours, = samplers.DGXMonarchBasicScheduler().get_sigmas(None, "simple", 4, 0.0)
+    assert ours.dtype == nothing.dtype and ours.shape == nothing.shape
+
+
+@pytest.mark.parametrize("sigmas", [
+    None, [], torch.empty(1, 0), torch.empty(0, 1), torch.empty(0, dtype=torch.int64), torch.tensor(0.0),
+    torch.tensor([float("nan")]),
+], ids=["none", "list", "one-by-nothing", "nothing-by-one", "integral", "scalar", "nan"])
+def test_any_other_malformed_schedule_stays_refused(monkeypatch, sigmas):
+    assert not schedule_is_empty(sigmas)
+    monkeypatch.setattr(samplers, "run_render", _refuse("run_render"))
+    with pytest.raises(ValueError, match="finite, non-empty, 1-D floating Tensor"):
+        samplers.DGXMonarchSamplerCustom().sample(
+            types.SimpleNamespace(seed=7), {"model": object(), "spec": {"kind": "basic"}}, object(), sigmas,
+            {"samples": torch.zeros(1, 4, 8, 8)})
 
 
 def test_dp_rank_slices_stocks_full_batch(real_comfy, monkeypatch):

@@ -15,6 +15,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch import mesh_safety
 from dgx_monarch import render_memory_price as rmp
 from dgx_monarch.mesh_safety import StockLoadCapacityError
@@ -36,7 +37,7 @@ def _comfy_module(name: str, required: bool) -> ModuleType:
     """Import a comfy module, hard-failing when COMFY_DIR names a checkout."""
     if required:
         return importlib.import_module(name)
-    return pytest.importorskip(name)
+    return stock_module(name)
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -106,7 +107,7 @@ def test_an_over_box_estimate_refuses_typed_before_dispatch(monkeypatch):
     with pytest.raises(RenderMemoryPriceError) as raised:
         rmp.preflight_render_memory(**kwargs)
     text = str(raised.value)
-    assert "ComfyUI's own sample-" in text and "#339" in text
+    assert "ComfyUI's own sample-" in text and "only after every rank has loaded" in text
     assert "docs/TROUBLESHOOTING.md #79" in text
     # Never offer a single-box render as the remedy: on 2026-09-02 one kept
     # allocating until it had to be killed to keep the host alive.

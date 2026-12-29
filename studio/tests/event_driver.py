@@ -11,9 +11,8 @@ point it at a real driver, cluster config or management service.
   job, ``executing`` for node 2 (which reports no steps) at 47 percent, then
   ``execution_success`` or ``execution_error``, then ``executing`` with no node.
   As in ComfyUI, a prompt sent with a ``client_id`` gets every event on that
-  client's socket only, and a prompt without one gets ``progress`` and
-  ``executing`` on every socket and no ``execution_*`` event. A socket gets only
-  the events due after it connects.
+  client's socket only, and of a prompt without one only ``progress`` goes out,
+  on every socket. A socket gets only the events due after it connects.
 - A prompt whose text holds ``QA-FAIL-p`` or ``QA-FAIL-c`` stops at one third of
   the job with a refusal built by dgx_monarch's own builders: a synthetic class P
   refusal that cites TROUBLESHOOTING #135, or the class C capacity rescue with its
@@ -37,6 +36,7 @@ import re
 import struct
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -221,7 +221,7 @@ def build(fixture, texts: dict[str, dict[str, str]]):
                               f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
             self.wfile.flush()
             self.close_connection = True
-            client = parse_qs(urlsplit(self.path).query).get("clientId", [None])[0]
+            client = parse_qs(urlsplit(self.path).query).get("clientId", [""])[0] or uuid.uuid4().hex
             send_lock, closed = threading.Lock(), threading.Event()
 
             def send(opcode: int, payload: bytes) -> None:
@@ -258,10 +258,7 @@ def build(fixture, texts: dict[str, dict[str, str]]):
                         if event_key in sent:
                             continue
                         sent.add(event_key)
-                        if kind.startswith("execution_"):
-                            if target is not None and target == client:
-                                ready.append((when, kind, data))
-                        elif target is None or target == client:
+                        if target == client or (target is None and kind == "progress"):
                             ready.append((when, kind, data))
                     for _when, kind, data in sorted(ready, key=lambda item: item[0]):
                         send(0x1, json.dumps({"type": kind, "data": data}).encode())

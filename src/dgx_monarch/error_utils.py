@@ -118,7 +118,11 @@ def reconcile_error(
 def raise_with_distinct_cause(
     strongest: BaseException, cause: BaseException | None,
 ) -> NoReturn:
-    """Raise an exact winner without ever self-linking reused exceptions."""
-    if strongest is cause:
+    """Raise an exact winner without ever self-linking reused exceptions.
+
+    Without a second error the winner keeps the cause it already names, so the log still
+    shows what led to it.
+    """
+    if cause is None or strongest is cause:
         raise strongest
     raise strongest from cause

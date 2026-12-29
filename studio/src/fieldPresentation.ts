@@ -213,8 +213,9 @@ function distinct(group: Binding[], suffixes: Array<(b: Binding) => string>) {
 
 /**
  * Each field's name and source. A label the workflow's layout sets wins. A text input with a known
- * role reads Prompt or Negative prompt; when several share a role, each adds its input name, its
- * node's title or its node id. A multi-line text input without a role, and a text input whose name
+ * role reads Prompt or Negative prompt; when several share a role, each adds the first of these that
+ * tells them apart: its input name, its node's title, its node id, or its input name and node id
+ * together. A multi-line text input without a role, and a text input whose name
  * another text input repeats, read their node's title or class and their input name, with the node
  * id when that still repeats. Every other field keeps its input name.
  */
@@ -233,19 +234,25 @@ export function presentFields(
   const input = (b: Binding) => String(b.input_name ?? b.label ?? b.id);
   const node = (b: Binding) => `node ${[...(b.instance_path ?? []), b.node_id].join('/')}`;
   const where = (b: Binding) => [title(b), input(b)].filter(Boolean).join(' · ');
+  // Names are counted once: a comparison of every pair would hold the page at each key pressed.
+  const counts = (group: Binding[], name: (b: Binding) => string) => {
+    const seen = new Map<string, number>();
+    for (const b of group) seen.set(name(b), (seen.get(name(b)) ?? 0) + 1);
+    return seen;
+  };
   const plain = bindings.filter((b) => isText(b) && !layoutLabel(b) && !roles.has(b.id));
-  const named = plain.filter(
-    (b) => b.schema?.multiline || plain.some((o) => o !== b && input(o) === input(b)),
-  );
+  const inputs = counts(plain, input);
+  const named = plain.filter((b) => b.schema?.multiline || inputs.get(input(b))! > 1);
   const labels = new Map<string, string>();
   for (const role of ['prompt', 'negative'] as const) {
     const group = bindings.filter((b) => roles.get(b.id) === role && !layoutLabel(b));
-    const suffix = distinct(group, [input, title, node]);
+    const suffix = distinct(group, [input, title, node, (b) => `${input(b)} · ${node(b)}`]);
     for (const b of group)
       labels.set(b.id, group.length > 1 ? `${ROLE_NAMES[role]} · ${suffix(b)}` : ROLE_NAMES[role]);
   }
+  const places = counts(named, where);
   for (const b of named) {
-    const repeated = named.some((o) => o !== b && where(o) === where(b));
+    const repeated = places.get(where(b))! > 1;
     labels.set(b.id, repeated && b.node_id ? `${where(b)} · ${node(b)}` : where(b));
   }
   const result = new Map<string, FieldPresentation>();

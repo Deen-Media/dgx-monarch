@@ -21,8 +21,9 @@ REVIEWED = {
     # actor_lifetime.ActorLifetime.renew turns any value into a float or a
     # disabled lease under its own lock; nothing in it raises.
     "renew_client_lease": "actor_lifetime.renew",
-    # Takes str() of a str the driver sends, edits a bounded dict under a
-    # lock and sets an Event; no I/O beyond gethostname.
+    # Takes str() of a str the driver sends, edits a bounded dict under a lock,
+    # sets an Event, and clears the render's own dual bake receipt under that
+    # record's lock (dual_bake_receipts.invalidate); no I/O beyond gethostname.
     "cancel_sample": "actor/cancellation.py",
 }
 

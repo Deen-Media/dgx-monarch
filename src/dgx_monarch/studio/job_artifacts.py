@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any
 
-from .comfy import _clean, safe_descriptor
-from .contracts import StudioError, digest, timestamp
+from .comfy import safe_descriptor
+from .contracts import StudioError, clean_text, digest, timestamp
 from .library_values import optional_project_id
 from .store import Store
 
@@ -83,10 +83,11 @@ def import_artifacts(store: Store, job_id: str, outputs: Any, *, state: str | No
     skipped: dict[tuple[str, str], dict[str, Any]] = {}
     listed: dict[str, tuple[Any, str, dict[str, Any], dict[str, str], str]] = {}
     for node_id, key, value in _reported(outputs):
-        # Only the output store holds saved files. Under a key of a node's own, a file in another
-        # store is a preview or an input, such as either side of an image comparison.
+        # Only the output store holds saved files. Under a key of a node's own, a file in the temporary
+        # store is a preview, such as either side of an image comparison. A file in the input store is
+        # never the job's: ComfyUI's Load Video reports the video it was given under images.
         saved = value.get("type", "output") == "output"
-        if not saved and key not in MEDIA_KEYS:
+        if value.get("type") == "input" or (not saved and key not in MEDIA_KEYS):
             continue
         try:
             descriptor = safe_descriptor(value)
@@ -99,8 +100,8 @@ def import_artifacts(store: Store, job_id: str, outputs: Any, *, state: str | No
                 continue
             reason = _KIND_REASON
         if saved and isinstance(filename := value.get("filename"), str) and filename:
-            place = _clean(filename, 255) or "", _clean(value.get("subfolder"), 255) or ""
-            skipped.setdefault(place, {"node_id": _clean(node_id, 128), "filename": place[0],
+            place = clean_text(filename, 255) or "", clean_text(value.get("subfolder"), 255) or ""
+            skipped.setdefault(place, {"node_id": clean_text(node_id, 128), "filename": place[0],
                                        "subfolder": place[1], "reason": reason})
     # The viewer shows the output stored last. So EXR images, which no browser draws, go first, and
     # what a node reports under a key of its own goes before what it reports as its images.

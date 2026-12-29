@@ -48,6 +48,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import FLUX_PIECES_RELEASE, fail_if_supported, skip_or_fail, stock_module
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.flux_family import Flux2Adapter, FluxAdapter, LongCatAdapter
@@ -86,15 +87,14 @@ def comfy_flux():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            flux_model = pytest.importorskip("comfy.ldm.flux.model")
+            flux_model = stock_module("comfy.ldm.flux.model")
             import comfy.ldm.flux.math
             import comfy.quant_ops
             import comfy.sd
         finally:
             sys.argv = argv_before
         if not hasattr(flux_model.Flux, "preprocess_token_masks"):
-            pytest.skip("this ComfyUI predates UltraTex (commit 61e524b, 0.45.0): its Flux "
-                        "forward reads no view input, so there is nothing to compare")
+            fail_if_supported(flux_model, "the Flux view input (Flux.preprocess_token_masks)")
         yield SimpleNamespace(ops=ops, model=flux_model, sd=comfy.sd, kitchen=comfy.quant_ops.ck,
                               adaln=comfy.quant_ops.ck.adaln,
                               kernel=comfy.ldm.flux.math.optimized_attention)
@@ -470,7 +470,7 @@ def test_a_stream_stock_runs_in_pieces_returns_stock_bits(monkeypatch, comfy_flu
     from comfy.ldm.flux import layers
 
     if not hasattr(layers, "CHUNK_TOKENS"):
-        pytest.skip("this ComfyUI runs every layer of a FLUX block in one call")
+        skip_or_fail(layers, "comfy.ldm.flux.layers.CHUNK_TOKENS", FLUX_PIECES_RELEASE)
     more: dict = {}
     if family == "flux2":
         base_model, adapter = _base(comfy_flux), Flux2Adapter

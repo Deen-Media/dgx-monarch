@@ -30,6 +30,17 @@
 .surface > .primary {
   margin-top: 14px;
 }
+/* A long word wraps only in a box that may be narrower than the word. */
+.operation-grid > *,
+.surface fieldset,
+.workflow-actions > span {
+  min-width: 0;
+}
+.page-section > .section-heading > .tag {
+  display: inline-block;
+  max-width: 45%;
+  white-space: normal;
+}
 .surface p {
   font-size: 12px;
   color: #a6b0bf;
@@ -133,6 +144,19 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.node-faults {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.consent-card {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
 .failure-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -181,11 +205,6 @@
 }
 .filter-bar select {
   width: 160px;
-}
-.gallery-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 20px;
 }
 .artifact-card {
   border: 1px solid var(--border);

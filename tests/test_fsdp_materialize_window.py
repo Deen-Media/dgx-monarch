@@ -1,10 +1,9 @@
 """The FSDP materialize window: released before the load, and priced per rank.
 
-Measurement M6 (2026-09-05 and 2026-09-07) found the shard price held and the
-placement did not: the head kept a second copy of its shard anonymous inside
-the checkpoint mapping, so ComfyUI partial-loaded the model and the
-partial-load divergence guard refused class C (docs/VALIDATION.md, 2026-09-07
-record). The driver breaks the mapping's copy-on-write under a device copy;
+A hardware run held the shard price but not the placement: the head kept a
+second copy of its shard anonymous inside the checkpoint mapping, so ComfyUI
+partial-loaded the model and the partial-load divergence guard refused class C
+(docs/VALIDATION.md, FSDP calibration). The driver breaks the mapping's copy-on-write under a device copy;
 the bounce copy that prevents it is pinned in tests/test_fsdp_streaming_build.py.
 
 Two claims, pinned here on CPU: no mapped file page survives the load, and the
@@ -15,6 +14,8 @@ tests/canary/comfy_seam_contracts.py, seam 30.
 from __future__ import annotations
 
 import gc
+import io
+import logging
 import mmap
 import os
 import sys
@@ -253,6 +254,29 @@ def test_a_page_written_through_the_mapping_is_never_dropped(tmp_path):
     assert float(tensor[0, 0]) == 7.0
 
 
+def test_a_copied_page_out_on_swap_is_never_dropped_and_is_counted(tmp_path, monkeypatch, caplog):
+    """The kernel moves a swapped page from ``Anonymous`` and ``Rss`` to ``Swap``; a drop would discard it there too."""
+    path = _checkpoint(tmp_path)
+    row = "{:x}-{:x} rw-p 00000000 00:00 7 {}\n"
+    counters = "Rss:   {:>8} kB\nPss:   {:>8} kB\nAnonymous: {:>4} kB\nSwap: {:>6} kB\nSwapPss: {:>4} kB\n"
+    smaps = (row.format(0x1000, 0x9000, path) + counters.format(12, 12, 0, 20, 20)
+             + row.format(0x10000, 0x18000, path) + counters.format(0, 0, 0, 8, 8)
+             + row.format(0x20000, 0x28000, path) + counters.format(32, 32, 0, 0, 0))
+    real_open = open
+    monkeypatch.setattr(mapped_pages, "open", lambda name, *args, **kwargs: (
+        io.StringIO(smaps) if name == "/proc/self/smaps" else real_open(name, *args, **kwargs)), raising=False)
+    held = mapped_pages.resident(frozenset({path}))
+    assert [(rss // 1024, copied // 1024) for _mapping, rss, copied in held] == [(12, 20), (0, 8), (32, 0)]
+
+    dropped = []
+    monkeypatch.setattr(mapped_pages.ctypes, "CDLL", lambda *_args, **_kwargs: types.SimpleNamespace(
+        madvise=lambda start, *_rest: dropped.append(start.value) or 0))
+    with caplog.at_level(logging.WARNING):
+        assert mapped_pages.drop_mapped_pages(frozenset({path})) == 32 * 1024
+    assert dropped == [0x20000]
+    assert [address in caplog.text for address in ("0x1000:", "0x10000:", "0x20000:")] == [True, True, False]
+
+
 class _FakeDTensor:
     """A DTensor's size contract: ``nbytes`` is the global tensor's, and
     ``_local_tensor`` is the rows this rank holds."""
@@ -293,7 +317,7 @@ def fake_model_management(monkeypatch):
 
 
 def test_comfy_is_charged_this_rank_s_shard_and_not_the_world_s(fake_model_management):
-    """The number M6 caught. comfy sums the state dict's ``nbytes`` per module,
+    """The size a shard has to be charged at. comfy sums the state dict's ``nbytes`` per module,
     and a DTensor answers for the whole logical tensor, so a rank holding half
     a 61.7 GiB checkpoint was charged 61.7 and offloaded what it already had."""
     local = torch.zeros(1024, 512, dtype=torch.bfloat16)

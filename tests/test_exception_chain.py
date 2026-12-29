@@ -1,9 +1,12 @@
 """error_utils.exception_chain: every chained exception once, bounded, never raising."""
 from __future__ import annotations
 
+import traceback
 from itertools import pairwise
 
-from dgx_monarch.error_utils import exception_chain
+import pytest
+
+from dgx_monarch.error_utils import exception_chain, raise_with_distinct_cause
 
 
 def _linked(count):
@@ -57,3 +60,17 @@ def test_a_link_that_raises_on_access_ends_that_branch_without_raising():
 
     hostile = Hostile("top")
     assert exception_chain(hostile) == [hostile]
+
+
+def test_an_error_raised_alone_keeps_the_cause_it_names():
+    """``raise error from None`` would wipe it, and the log would end at the outer message."""
+    failure, reason = RuntimeError("read failed"), OSError("link down")
+    failure.__cause__ = reason
+    with pytest.raises(RuntimeError) as raised:
+        raise_with_distinct_cause(failure, None)
+    assert raised.value is failure and failure.__cause__ is reason
+    assert "link down" in "".join(traceback.format_exception(failure))
+    second = RuntimeError("cleanup failed")
+    with pytest.raises(RuntimeError):
+        raise_with_distinct_cause(failure, second)
+    assert failure.__cause__ is second

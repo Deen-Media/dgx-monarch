@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-import os
 from types import SimpleNamespace
 
 from comfy_managed_helpers import (  # noqa: F401  # autouse fixture import.
@@ -92,7 +91,7 @@ def test_the_loader_site_gates_its_rescue_on_the_same_blocker():
     from dgx_monarch.nodes.consent_projection import projection_blocker
 
     source = inspect.getsource(loader_preflight.preflight_loader_footprint)
-    assert "consent_projection.projection_blocker(worker_args)" in source
+    assert "consent_projection.projection_blocker(worker_args, mesh)" in source
     assert "and not blocked else None" in source
     assert projection_blocker({"comfy_managed": True, "slab_weights": False})
 
@@ -119,21 +118,23 @@ def test_the_slab_proof_is_inert_under_the_rung():
     def _call_all(*args, **_kwargs):
         raise AssertionError(f"the slab proof reached the worker mesh: {args[:1]}")
 
-    handle = SimpleNamespace(world=1, call_all=_call_all)
-    proof = slab_proof.establish(
-        None, {"unet_name": "model.safetensors"}, {}, {}, {}, {}, 1.0, 1,
-        handle, {"comfy_managed": True, "slab_weights": False}, {"latent": "b"},
-        [{"family": "krea2", "conclusive": True, "slab_active": False}], _render)
-    assert proof.expected is False
+    handle = SimpleNamespace(world=1, setup_generation=1, call_all=_call_all)
+    row = {"rank": 0, "world": 1, "setup_generation": 1, "family": "krea2", "conclusive": True}
+
+    def _establish(worker_args, slab_active):
+        return slab_proof.establish(
+            None, {"unet_name": "model.safetensors"}, {}, {}, {}, {}, 1.0, 1,
+            handle, worker_args, {"latent": "b"}, [{**row, "slab_active": slab_active}], _render)
+
+    proof = _establish({"comfy_managed": True, "slab_weights": False}, False)
+    assert proof.family == "krea2" and proof.expected is False
     assert proof.active is False
     assert proof.error is None
     assert proof.b == {"latent": "b"}
     assert rendered == []
-    # krea2 is in the vouched set, so `expected` is False because of the
-    # policy, not because the fixture picked an unvouched family.
-    from dgx_monarch.capacity_fit import SLAB_VOUCHED_FAMILIES
-
-    assert "krea2" in SLAB_VOUCHED_FAMILIES
+    # `expected` is False because of the policy, not because of the reply or its
+    # family: the same reply under slab auto is expected to hold a slab.
+    assert _establish({}, True).expected is True
 
 
 def test_the_cross_residency_leg_does_not_run_under_the_rung():
@@ -236,28 +237,25 @@ def test_only_the_known_sites_force_lora_low_rss_off():
     allowed = {
         "actor/comfy_dynamic.py",      # the rung's own policy forcing
         "residency_mode.py",           # the one quarantine lever table
-        "nodes/render_quarantine.py",  # the persisted quarantine
         "nodes/fleet_policy.py",       # the fleet fail-closed stamp
         "nodes/gate_identity.py",      # the ceremony's stock stamps
         "nodes/gate_dual.py",          # a dual-model render's stock stamp, moved from gate_identity
         "nodes/gate_verdict.py",       # the cross-mode temporary policy
-        "nodes/consent_rescue.py",     # the rescue's own residency projection
         "nodes/init.py",               # the widget's own forcing, beside the schema's
         "operator_profiles.py",        # reviewed safe/balanced setup profile output
     }
-    offenders = []
+    forcing = set()
     for path in sorted(SRC.rglob("*.py")):
-        relative = path.relative_to(SRC).as_posix()
-        if relative in allowed:
-            continue
         text = path.read_text()
         if ('lora_low_rss": False' in text or "lora_low_rss=False" in text
                 or _subscript_forces_lora_low_rss_off(text)):
-            offenders.append(relative)
-    assert not offenders, (
-        f"a new site forces lora_low_rss off: {offenders}. Every forcing site "
+            forcing.add(path.relative_to(SRC).as_posix())
+    assert not forcing - allowed, (
+        f"a new site forces lora_low_rss off: {sorted(forcing - allowed)}. Every forcing site "
         "must be reviewed against the sentinel-trap doctrine."
     )
+    # A file that forces it off no longer would let a new site in it pass unseen.
+    assert not allowed - forcing, sorted(allowed - forcing)
 
 
 def test_the_forcing_site_pin_catches_the_spelling_the_rung_itself_uses():
@@ -308,11 +306,8 @@ def test_other_fixed_ceiling_files_did_not_grow():
         assert lines <= ceiling, f"{relative} grew to {lines}, ceiling {ceiling}"
 
 
-def test_the_environment_variable_is_the_only_process_seam():
-    """One name, read in one shape, in both the pure ladder and the leaf."""
-    ladder = (SRC / "actor/store_residency.py").read_text()
-    assert residency_mode.ENV_ACTIVE not in ladder, (
-        "the ladder reads residency_mode.ENV_ACTIVE through the leaf, never by "
-        "spelling the variable name a second time"
-    )
-    assert os.environ.get(residency_mode.ENV_ACTIVE) is None
+def test_only_the_leaf_spells_the_environment_variable():
+    """Every other module, the ladder included, reads residency_mode.ENV_ACTIVE through the leaf."""
+    spelled = [path.relative_to(SRC).as_posix() for path in sorted(SRC.rglob("*.py"))
+               if residency_mode.ENV_ACTIVE in path.read_text()]
+    assert spelled == ["residency_mode.py"]

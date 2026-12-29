@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ _REASONS = {
     "payload_mismatch": "installed payload or metadata differs from the exact pin",
 }
 _TROUBLESHOOTING = "docs/TROUBLESHOOTING.md #155"
+_SPLIT_TROUBLESHOOTING = "docs/TROUBLESHOOTING.md #118"
 # The cause is known, and so is what clears it.
 _REMEDIES = {
     "record_outside_site": (
@@ -53,6 +55,16 @@ _ATTEST_LINE = re.compile(
     r"path=(?P<path>\S{1,240})")
 
 
+def driver_pin_command(pin: str) -> str:
+    """The one command that brings this interpreter's torchmonarch to ``pin``, whatever the Workers run from.
+
+    With a Worker in a release slot no update does it: plain update refuses the slot, and verified
+    update a driver off its pin. pip leaves a package of the right version as it is, changed files
+    included, so the command forces the reinstall.
+    """
+    return f"{shlex.quote(sys.executable)} -m pip install --no-deps --force-reinstall torchmonarch=={pin}"
+
+
 def _label(value: str | None, *, path: bool = False) -> str | None:
     if not isinstance(value, str) or len(value) > (240 if path else 128):
         return None
@@ -69,12 +81,14 @@ class PinDiagnostic:
     reason: str
     distribution: str | None = None
     relative_path: str | None = None
+    pin: str | None = None  # the version that was checked for, where the driver's own package was read
 
     def __post_init__(self) -> None:
         if self.reason not in _REASONS:
             object.__setattr__(self, "reason", "inspection_failed")
         object.__setattr__(self, "distribution", _label(self.distribution))
         object.__setattr__(self, "relative_path", _label(self.relative_path, path=True))
+        object.__setattr__(self, "pin", _label(self.pin))
 
     def terminal_message(self) -> str:
         context = "; ".join(
@@ -87,6 +101,8 @@ class PinDiagnostic:
 
     def remedy(self) -> str:
         """What to do, ending without a full stop; the generic advice when no repair is known."""
+        if self.reason == "payload_mismatch" and self.pin:
+            return f"Run `{driver_pin_command(self.pin)}`, then run the update again"
         return _REMEDIES.get(self.reason, _INSPECT)
 
     def attest_line(self) -> str:
@@ -108,13 +124,13 @@ def parse_attest_line(text: str) -> PinDiagnostic | None:
     return None
 
 
-def inspect_match(probe: Callable[[], bool]) -> tuple[bool, PinDiagnostic | None]:
+def inspect_match(probe: Callable[[], bool], *, pin: str | None = None) -> tuple[bool, PinDiagnostic | None]:
     # Imported here because ownership errors themselves carry this diagnostic.
     from .update_payload_ownership import PayloadOwnershipError
 
     try:
         matched = probe()
-        return matched, None if matched else PinDiagnostic("payload_mismatch")
+        return matched, None if matched else PinDiagnostic("payload_mismatch", pin=pin)
     except PayloadOwnershipError as exc:
         return False, exc.diagnostic
     except Exception:
@@ -139,7 +155,7 @@ def worker_mismatch_message(host_name: str) -> str:
     """One host's line for a Worker whose release differs with no package check refusing."""
     return (f"  {host_name}: the Worker does not run the driver's release exactly: its source, "
             "version or torchmonarch payload differs, or its installation or the check "
-            "could not be read there.")
+            f"could not be read there. {_SPLIT_TROUBLESHOOTING} has the steps that bring it back.")
 
 
 def prior_drift_message(releases: object) -> str:

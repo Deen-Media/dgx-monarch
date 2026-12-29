@@ -327,6 +327,8 @@ def collect_callee_aliases(
             elif type(item) is property and type(item.fget) is types.FunctionType:
                 raw_props.setdefault(id(item.fget), set()).add(name)
                 non_inst.add(name)
+                if name != item.fget.__code__.co_name:
+                    fn_ext_aliases.setdefault(id(item.fget), []).append((name, 0))
             else:
                 if not name.startswith("__"):
                     non_inst.add(name)

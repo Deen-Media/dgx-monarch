@@ -3,12 +3,14 @@ import itertools
 import pickle
 import threading
 
+import pytest
 import torch
 
 import dgx_monarch.transfer as transfer
 from dgx_monarch.transfer import (
     LatentReturn,
     pack_conditioning,
+    pack_latent,
     read_latent_result,
     tree_to_cpu,
 )
@@ -25,6 +27,36 @@ def test_tree_to_cpu_conditioning_shape():
     assert packed[0][0].device.type == "cpu"
     assert packed[0][1]["pooled_output"].shape == (1, 768)
     assert packed[0][1]["note"] == "x"
+
+
+_BLOCK = torch.randn(2, 16, 3, 6, 6)
+_FRAMES_OUT = _BLOCK.permute(0, 2, 1, 3, 4).contiguous().permute(0, 2, 1, 3, 4)
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param(_BLOCK, id="plain"),
+    pytest.param(_FRAMES_OUT, id="a video latent that a node upscaled"),
+    pytest.param(_FRAMES_OUT[1:], id="one clip of it"),
+    pytest.param(_BLOCK.transpose(-1, -2), id="turned"),
+    pytest.param(_BLOCK[..., ::2], id="with gaps"),
+    pytest.param(_BLOCK[:, :, :1].expand(-1, -1, 5, -1, -1), id="one frame repeated"),
+    pytest.param(_BLOCK[0].to(memory_format=torch.channels_last), id="channels last"),
+])
+def test_an_input_reaches_the_worker_in_the_memory_order_one_gpu_reads(value):
+    """torch picks a convolution's kernel by the order, so another one can round a reference differently."""
+    one_gpu = value.to(copy=True)
+    for sent in (pack_conditioning([["text", {"reference_latents": [value]}]])[0][1]["reference_latents"][0],
+                 pack_latent({"samples": value})["samples"]):
+        got = pickle.loads(pickle.dumps(sent))  # noqa: S301 - trusted round-trip
+        assert got.stride() == one_gpu.stride() and torch.equal(got, value)
+        assert got.untyped_storage().nbytes() == got.nbytes, "a slice sends its own values only"
+
+
+def test_an_input_with_its_own_storage_is_not_copied_and_a_result_is_plain():
+    assert pack_latent({"samples": _FRAMES_OUT})["samples"].data_ptr() == _FRAMES_OUT.data_ptr()
+    assert tree_to_cpu([_FRAMES_OUT])[0].is_contiguous()
+    desc = LatentReturn("message").pack("samples", _FRAMES_OUT)
+    assert desc["tensor"].is_contiguous() and torch.equal(read_latent_result(desc), _FRAMES_OUT)
 
 
 def test_tree_handles_nesting_and_none():
@@ -247,8 +279,12 @@ def test_byte_split_tiles_without_gaps():
 
 def test_rdma_size_gate_messages_small_latent(monkeypatch):
     # In rdma mode a latent below the size gate never builds an RDMABuffer, so
-    # image latents stay on the message path they were benchmarked on.
-    def _boom(*_a, **_k):
+    # image latents stay on the message path they were benchmarked on. pack
+    # turns a failed buffer into a message, so only the count shows an attempt.
+    built = []
+
+    def _boom(*args, **_kwargs):
+        built.append(args)
         raise AssertionError("RDMABuffer must not be built below the size gate")
 
     monkeypatch.setattr(transfer, "is_ibverbs_available", lambda: True)
@@ -256,9 +292,19 @@ def test_rdma_size_gate_messages_small_latent(monkeypatch):
     lr = LatentReturn("rdma")  # default 8 MiB gate
     t = torch.randn(1, 4, 8, 8)  # 1 KiB
     desc = lr.pack("samples", t)
-    assert desc["kind"] == "message"
+    assert desc["kind"] == "message" and built == []
     assert lr._keepalive == {}
     assert torch.equal(read_latent_result(desc), t)
+
+
+def test_the_default_size_gate_stands_at_eight_mib(monkeypatch):
+    monkeypatch.delenv("DGXM_RDMA_MIN_BYTES", raising=False)
+    monkeypatch.setattr(transfer, "is_ibverbs_available", lambda: True)
+    monkeypatch.setattr(transfer, "RDMABuffer", _FakeRDMABuffer)
+    lr = LatentReturn("rdma")
+    at_the_gate = torch.zeros(8 * 2**20, dtype=torch.uint8)
+    assert lr.pack("samples", at_the_gate[1:].clone())["kind"] == "message"
+    assert lr.pack("samples", at_the_gate)["kind"] == "rdma"
 
 
 def test_rdma_single_buffer_roundtrip(monkeypatch):

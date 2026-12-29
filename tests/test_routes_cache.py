@@ -123,7 +123,7 @@ def _fresh_routes(monkeypatch, call_all):
     # drifts from production tests a shape production never has
     monkeypatch.setattr(routes, "_CACHE",
                         {"t": 0.0, "workers": [], "inflight": False,
-                         "busy_note": None, "generation": 0})
+                         "busy_note": None, "generation": 0, "fresh": False})
     monkeypatch.setattr(
         routes, "_TELEMETRY_CACHE",
         {"t": 0.0, "data": None, "inflight": False, "generation": 0},
@@ -365,7 +365,7 @@ def test_recycle_invalidation_fences_an_inflight_whole_snapshot(monkeypatch):
     monkeypatch.setattr(
         routes, "_CACHE",
         {"t": 0.0, "workers": [], "inflight": False, "busy_note": None,
-         "generation": 0},
+         "generation": 0, "fresh": False},
     )
     monkeypatch.setattr(
         routes, "_TELEMETRY_CACHE",

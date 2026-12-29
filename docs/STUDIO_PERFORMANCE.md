@@ -1,6 +1,6 @@
 # Studio measurement record
 
-Asset sizes updated: 2026-12-25 (UTC). Observer timings updated: 2026-10-21
+Asset sizes updated: 2026-12-29 (UTC). Observer timings updated: 2026-10-21
 (UTC). Status: partial engineering measurements; performance acceptance remains
 **NOT RUN**.
 
@@ -14,12 +14,12 @@ overhead.
 | Asset | Bytes | Gzip bytes |
 |---|---:|---:|
 | `index.html` | 482 | 324 |
-| `index-DUvN6q0B.js` | 393,389 | 138,672 |
-| `index-BislXrPI.css` | 42,761 | 9,870 |
+| `index-CESGslym.js` | 412,565 | 145,852 |
+| `index-BJcPSQ7P.css` | 43,234 | 9,931 |
 
-The preceding bundle used `index-B1gzOvmh.js` (392,920 bytes, 138,495 gzip
-bytes) and the same stylesheet. Its `index.html` measured 450 bytes and
-307 gzip bytes.
+The preceding bundle, of 2026-12-28, used `index-B7P8iOoJ.js` (403,703 bytes,
+142,664 gzip bytes) and `index-CsKWO3hO.css` (42,716 bytes, 9,837 gzip bytes).
+Its `index.html` measured 482 bytes and 323 gzip bytes.
 
 ## CPU observer microbenchmark
 
@@ -100,17 +100,22 @@ performance, browser responsiveness or release regression budgets.
 | Long-session retention and growth | NOT RUN | NOT RUN |
 
 The CPU-only HTTP fixture verifies contract behavior and artifact transport;
-it is not a substitute for these measurements. The interface passed browser
-checks against the synthetic fixture for workflow import, generation
-review/submission, a two-cell grid, durable results, thumbnail gallery and image
-viewer. Those checks ran on an earlier build of the bundle and recorded no
-browser name, browser version or bundle hash. The
-[browser procedure](../studio/tests/README.md#browser-checks) describes how
-to repeat them on the shipped bundle. These checks do not establish video, accessibility or
-long-session performance acceptance.
+it is not a substitute for these measurements. The first browser checks against
+the synthetic fixture covered workflow import, generation review and
+submission, a two-cell grid, durable results, the thumbnail gallery and the
+image viewer. They ran on early builds and recorded no browser name, browser
+version or bundle hash. Since 2026-10-21 the rounds of the
+[browser procedure](../studio/tests/README.md#browser-checks) name the browser,
+its version and the bundle, and they repeated import, review and the review of a
+two-cell grid; the last round of all 26 rows is that of
+[2026-12-29](STUDIO_INTERFACE_QA.md#browser-evidence-2026-12-29), which also
+dispatched a two-cell grid and followed it to its end. The durable outcomes of a
+grid and the gallery's contents still rest on the early builds
+([acceptance record](STUDIO_ACCEPTANCE.md)). None of these checks
+establishes video, accessibility or long-session performance acceptance.
 
-The [interface QA record](STUDIO_INTERFACE_QA.md) adds scoped responsive,
-image geometry, video controls and reduced-motion checks. Its short disclosure
+The [interface QA record](STUDIO_INTERFACE_QA.md) holds these rounds, with
+responsive, image geometry, video controls and reduced-motion checks. Its short disclosure
 animation sample is interaction evidence, not a sustained performance budget.
 
 A release report must record exact source, driver, model, workflow, topology,

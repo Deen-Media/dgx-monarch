@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 import json
 import os
 import subprocess
@@ -22,7 +23,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch import mesh_safety, mesh_stop
+from dgx_monarch import (
+    cancel_landing,
+    mesh_liveness,
+    mesh_recycle,
+    mesh_runtime,
+    mesh_safety,
+    mesh_setup,
+    mesh_stop,
+    restart_reattach,
+)
 from dgx_monarch.config import ClusterConfigError
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
@@ -31,10 +41,6 @@ MEASURED_LOST_HOST_STOP_S = 52.7  # the slowest of the CPU lost-host stops on 0.
 # sent 0 to 45 s after the loss: 60.0 s, sent 8 s after it (each confirmed 68.0 s
 # after the loss; one sent within about 7.9 s got Monarch's report 30 s in).
 LONGEST_CLEANUP_CONFIRMATION_S = 60.0
-RECYCLE_DEADLINE_S = 180.0        # mesh_recycle.recycle_detailed
-RECYCLE_GROUP_TEARDOWN_S = 60.0   # mesh_recycle's group teardown
-LIFECYCLE_LOCK_S = 10.0           # mesh_setup.lifecycle_lock's default wait
-SAME_KEY_WAITER_S = 180.0         # mesh_runtime's default mesh creation timeout
 SETUP_ROLLBACK_JOIN = "proc_stop_bound_s() + ACTOR_STOP_S + 30"
 
 
@@ -206,23 +212,59 @@ def test_only_the_proc_stop_takes_the_bound(monkeypatch):
     assert mesh_stop.shutdown_phases(2.0) == (2.0, 2.0)                # restart_reattach's STOP_BOUND_S
 
 
+def _default(function, parameter):
+    return inspect.signature(function).parameters[parameter].default
+
+
+def _smoke_timeout_s():
+    """The limit update_command puts on one run of the cluster smoke."""
+    tree = ast.parse((SRC / "cli" / "update_command.py").read_text())
+    (smoke,) = (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                and "cluster_smoke import smoke_main" in ast.unparse(node))
+    (limit,) = (keyword.value.value for node in ast.walk(smoke) if isinstance(node, ast.Call)
+                for keyword in node.keywords if keyword.arg == "timeout")
+    return limit
+
+
+def _recycle_deadline_s(monkeypatch, handle):
+    """The wait ``recycle_detailed`` gives a whole reset that an event loop's thread asks for."""
+    given = []
+    with monkeypatch.context() as patched:
+        patched.setattr(mesh_recycle.mesh_helpers, "run_blocking_off_loop",
+                        lambda _reset, timeout_s, _name: given.append(timeout_s) or SimpleNamespace(ok=False))
+        mesh_recycle.recycle_detailed(handle, lambda: None, lambda: None)
+    (deadline,) = given
+    return deadline
+
+
+def _recycle_waits_s(hosts):
+    """Every wait of a reset in a row: the Worker loops' ids, before the stop and after one that ran out of
+    time, the proof for a stopped fleet, a cancel, the lock, the stops."""
+    return (2 * restart_reattach.PRECHECK_PROBE_S * hosts + mesh_liveness.PROBE_FLEET_BUDGET_S + cancel_landing.LANDING_S
+            + _default(mesh_recycle.recycle_detailed_impl, "lock_timeout_s") + mesh_recycle.GROUP_TEARDOWN_S
+            + mesh_stop.ACTOR_STOP_S + mesh_stop.proc_stop_bound_s())
+
+
+@pytest.mark.parametrize("state_limit", ["15s", "1m"], ids=["the_drivers_own", "monarchs_default"])
+def test_the_recycle_deadline_holds_every_wait_of_a_reset(monkeypatch, state_limit):
+    _config(monkeypatch, {"get_proc_state_max_idle": state_limit, "proc_stop_max_idle": "30s"})
+    handle = SimpleNamespace(config=SimpleNamespace(hosts=("head", "peer")))
+    assert _recycle_waits_s(hosts=2) <= _recycle_deadline_s(monkeypatch, handle) <= mesh_safety.TOKEN_AUTHORITY_S
+
+
 def test_every_budget_that_holds_the_stop_still_fits(monkeypatch):
     monkeypatch.delitem(sys.modules, "monarch.config", raising=False)
     bound, actor = mesh_stop.PROC_STOP_DEFAULT_S, mesh_stop.ACTOR_STOP_S
     authority = mesh_safety.TOKEN_AUTHORITY_S
     # MeshHandle.shutdown's join: group + actor stop + proc stop + 30 s, which holds the 10 s lock.
-    assert mesh_stop.SHUTDOWN_MARGIN_S >= LIFECYCLE_LOCK_S
+    assert mesh_stop.SHUTDOWN_MARGIN_S >= _default(mesh_setup.lifecycle_lock, "timeout_s")
     assert mesh_stop.shutdown_envelope_s(60.0) == 60 + actor + 60 + 30 == 155.0
     assert mesh_stop.shutdown_envelope_s(300.0) == 60 + actor + bound + 30 == 195.0 <= authority
     reconcile = mesh_stop.shutdown_envelope_s(mesh_stop.RECONCILE_GROUP_S, bound)
     assert reconcile == 30 + actor + bound + 30 == 165.0 <= authority
     # The config-change stop of the old fleet sits inside the same-key creation waiter.
-    assert reconcile <= SAME_KEY_WAITER_S
-    # Recycle: lock, group teardown, actor stop and proc stop inside its deadline.
-    assert LIFECYCLE_LOCK_S + RECYCLE_GROUP_TEARDOWN_S + actor + bound == 175.0 <= RECYCLE_DEADLINE_S
-    assert RECYCLE_DEADLINE_S <= authority
-    # The failed-setup rollback's join holds its actor and proc stops.
-    assert bound + actor + 30 >= actor + bound
+    creation = mesh_runtime._DEFAULT_MESH_CREATION_TIMEOUT_S
+    assert reconcile <= creation
     # The creation cleanup and the bring-up rollback wait the state limit plus
     # 5 s, 65 s at the defaults: past the longest confirmation measured on a lone
     # lost host (60.0 s, a stop sent 8 s after the loss) and its 52 s stop.
@@ -230,11 +272,12 @@ def test_every_budget_that_holds_the_stop_still_fits(monkeypatch):
     assert cleanup == 60.0 + mesh_stop.CLEANUP_STATE_MARGIN_S == 65.0 <= bound
     assert cleanup > LONGEST_CLEANUP_CONFIRMATION_S > MEASURED_LOST_HOST_STOP_S
     # cli/cluster_smoke ends each handle with one recycle_detailed and no detach
-    # after it, so the bound reaches the update's 600 s smoke timeout only
-    # through the recycle's own deadline, beside a bring-up at its 180 s default;
-    # a bring-up that fails at that deadline rolls back within the cleanup wait.
-    assert 180.0 + RECYCLE_DEADLINE_S <= 600.0
-    assert 180.0 + cleanup <= 600.0
+    # after it. No event loop runs there, so that reset has no deadline of its
+    # own: its waits in a row stand beside a bring-up at its default limit inside
+    # the update's smoke timeout. A bring-up that fails at that limit rolls back
+    # within the cleanup wait.
+    assert creation + _recycle_waits_s(hosts=2) <= _smoke_timeout_s()
+    assert creation + cleanup <= _smoke_timeout_s()
 
 
 @pytest.mark.parametrize("values,wait", [
@@ -368,12 +411,15 @@ def test_an_interrupt_in_the_actor_stop_still_propagates(interrupt):
 
 
 def test_the_liveness_proof_never_lengthens_a_stop():
-    """A slot is used only when a whole fleet probe fits before the stop's own wait ends.
+    """No probe outlives the stop's own wait.
 
-    The reconcile's stop after a death uses every slot; a restart heal's short
-    stop uses none, so every sum this file pins holds with the proof in place.
+    A slot is asked while more than PROOF_MIN_S is left and its budget is cut to
+    the time left; a wait no longer than one whole budget asks nothing. The
+    first slots of the reconcile's stop after a death all have room for a whole
+    fleet probe; a restart heal's short stop uses none, so every sum this file
+    pins holds with the proof in place.
     """
-    from dgx_monarch import mesh_liveness, restart_reattach
+    from dgx_monarch import mesh_liveness
 
     assert mesh_stop.PROOF_BUDGET_S == mesh_liveness.PROBE_FLEET_BUDGET_S
     reconcile_wait = mesh_stop.proc_stop_bound_s() + mesh_stop.ACTOR_STOP_S

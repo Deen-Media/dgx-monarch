@@ -1,4 +1,5 @@
 """Capacity certificate audit rows from a capacity-skipped cross leg."""
+import pytest
 import torch
 
 from gate_orchestration_helpers import (  # noqa: F401  # autouse fixture import.
@@ -128,24 +129,37 @@ _V9_SLAB_MEASURED = {
 }
 
 
-def test_ceremony_meeting_the_slab_wall_stays_inconclusive(monkeypatch, tmp_path):
-    """The vouching ceremony cannot vouch for a load no rank could place.
-
-    The slab rungs have a capacity wall, so a ceremony whose slab leg refuses
-    on capacity ends where a stock-leg refusal does: a capacity reason, an
-    INCONCLUSIVE verdict and no vouching verdict written. The refusal carries
-    the slab probe's own block, which the ledger vocabulary admits.
-    """
+def _slab_refusal():
     from dgx_monarch.gate_audit import measured_tag
     from dgx_monarch.mesh_safety import StockLoadCapacityError
 
-    refusal = StockLoadCapacityError(
+    return StockLoadCapacityError(
         "slab residency cannot load model.safetensors on this host "
         + measured_tag(_V9_SLAB_MEASURED))
+
+
+def test_a_slab_load_refused_in_the_first_proof_render_is_the_answer(monkeypatch, tmp_path):
+    """No rank could place the model, so nothing was compared: the user gets the
+    capacity refusal itself, and no row says that anything was proven."""
+    refusal = _slab_refusal()
+    _handle, ledger, model = _cross_mode_rig(
+        monkeypatch, tmp_path, [refusal],
+        {"lora_low_rss": True, "slab_weights": True}, cycle_response=_certified_cycle())
+    with pytest.raises(type(refusal)) as raised:
+        _run(model)
+    assert raised.value is refusal
+    assert not {"PASS", "CAPACITY_CERTIFIED"} & {record[3] for record in ledger.records}
+
+
+def test_a_stock_leg_refused_with_the_slab_probes_block_stays_inconclusive(monkeypatch, tmp_path):
+    """The third render is the stock reference. A capacity refusal there ends the
+    comparison INCONCLUSIVE whichever load probe measured it: the block of the
+    slab probe is one the ledger vocabulary admits, and no PASS is written.
+    """
     wa = {"lora_low_rss": True, "slab_weights": True}
     _handle, ledger, model = _cross_mode_rig(
         monkeypatch, tmp_path,
-        [torch.zeros(1), torch.zeros(1), refusal], wa,
+        [torch.zeros(1), torch.zeros(1), _slab_refusal()], wa,
         cycle_response=_certified_cycle())
     result = _run(model)
 

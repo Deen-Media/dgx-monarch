@@ -79,10 +79,9 @@ def test_the_rung_charges_the_artifact_at_one_x_and_no_arena(
     DynamicVRAM places weights lazily, but that does not put the resident cost
     below the file: in the one stock ComfyUI measurement on this hardware
     (2026-08-05), a 61.7 GiB artifact drove a working set of 86.3 GiB and a
-    MemAvailable floor of 28.4 GiB (docs/VALIDATION.md, comfy-managed residency
-    acceptance; summarized in docs/TROUBLESHOOTING.md #62, "The capacity wall
-    it keeps"). What the rung removes is the 0.85x legacy load arena, the only
-    term dropped here.
+    MemAvailable floor of 28.4 GiB (docs/TROUBLESHOOTING.md #62, "The capacity
+    wall it keeps"). What the rung removes is the second copy a stock load is
+    charged for, 1.1x the file, the only term dropped here.
     """
     big = tmp_path / "big.safetensors"
     with big.open("wb") as handle:      # sparse: 100 GiB of size, no disk
@@ -90,8 +89,8 @@ def test_the_rung_charges_the_artifact_at_one_x_and_no_arena(
     _avail(monkeypatch, 60 * GIB)
     with pytest.raises(mesh_safety.StockLoadCapacityError):
         _check(rung=True, path=big)
-    # The arena is not charged: 1.0x plus the floor is the whole sum, where a
-    # legacy load is charged 1.85x.
+    # No second copy is charged: 1.0x plus the floor is the whole sum, where a
+    # stock load is charged 2.1x.
     _avail(monkeypatch, 100 * GIB + capacity_floor.ABSOLUTE_HOST_FLOOR_BYTES)
     assert _check(rung=True, path=big) == []
 
@@ -150,8 +149,9 @@ def test_the_wall_skips_when_meminfo_is_unreadable(_integrated, monkeypatch, art
 
 
 def test_the_wall_skips_under_a_dtype_cast(_integrated, monkeypatch, artifact):
-    """Same skip semantics as stock_load_fit: a cast has a resident size the
-    file does not predict, so this can never falsely refuse."""
+    """A cast has a resident size the file does not predict, and this wall makes no
+    claim under one, so it can never falsely refuse. The stock wall does not skip:
+    stock_load_fit prices the copy a cast builds."""
     _avail(monkeypatch, 1)
     assert _check(rung=True, path=artifact, options={"dtype": "fp8_e4m3fn"}) == []
 

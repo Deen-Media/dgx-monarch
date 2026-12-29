@@ -8,12 +8,13 @@ weighed, and the refusal says why and that nothing was loaded.
 """
 from __future__ import annotations
 
+import dataclasses
 import types
 
 import pytest
 
 from dgx_monarch import box_names, capacity_agreement, capacity_reply
-from dgx_monarch.actor import capacity_quote
+from dgx_monarch.actor import capacity_quote, sample_protocol
 from dgx_monarch.capacity_agreement import (
     FleetCapacityError,
     FleetQuoteUnavailableError,
@@ -97,6 +98,9 @@ def test_a_slot_gap_refuses_before_a_rank_that_cannot_fit(monkeypatch):
 ])
 def test_slot_owners_mirrors_the_workers_split_preset_test(topology, owners):
     assert capacity_reply.slot_owners(topology, _PAIR_REQUEST) == owners
+    if isinstance(topology, Topology):  # the Worker holds the axes the driver pushed, never an unread one
+        worker = types.SimpleNamespace(topology=dataclasses.asdict(topology), world=topology.world)
+        assert sample_protocol._dual_model_cfg2_topology(worker) is (owners is not None)
     one = capacity_agreement.quote_request([{"unet_name": "a.safetensors", "slot": "uncond"}])
     assert capacity_reply.slot_owners(topology, one) is None
 

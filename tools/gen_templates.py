@@ -264,9 +264,6 @@ STOCK = {
     # Create Video is V3. Every declared widget retains a positional slot even
     # when a graph wires it: the converter consumes that slot while preserving
     # the link, so the later widgets never shift behind a linked FPS.
-    # chroma_subsampling arrived in ComfyUI 0.44.0 (#17463). Every template
-    # holds its default, "auto", which dgx_monarch/stock_widget_drift.py lets
-    # an older ComfyUI skip.
     "CreateVideo": ["fps", "bit_depth", "color_space", "chroma_subsampling", "codec"],
     "SaveVideo": ["filename_prefix", "format", "codec"],
     "SaveAudioAdvanced": ["filename_prefix", "format"],
@@ -779,7 +776,7 @@ STOCK_MULTILINE = {
 
 # Socket rows the page adds to a node as it opens a graph. Generate Text shows
 # an empty socket for each of its pictures, clips and tracks, and from ComfyUI
-# 0.49 one for a model state. The page drew the shipped nodes up to 516, 476
+# 0.48 one for a model state. The page drew the shipped nodes up to 516, 476
 # and 308 high (frontend 1.58.5, ComfyUI 0.45.0 and 0.49.1); five rows leave at
 # least 22 to spare.
 PAGE_SOCKETS = {"TextGenerateV2": 5}
@@ -899,6 +896,9 @@ def build(spec: dict) -> dict:
         ntype = n["type"]
         widgets = n.get("widgets", {})
         names = [] if ntype == "Note" else _node_widget_names(ntype, widgets)
+        unknown = sorted(set(widgets) - set(names))
+        if unknown:
+            raise KeyError(f"{spec['title']}: {ntype} has no widget {', '.join(unknown)}")
         if ntype == "Note":
             note = n.get("note", "")
             if GATE in note and _nothing_to_compare(spec):
@@ -910,8 +910,9 @@ def build(spec: dict) -> dict:
                 if wname == CONTROL_WIDGET:
                     # Ship every seed advancing. The seed value still holds,
                     # so the first render of a fresh template is the one the
-                    # card shows.
-                    wv.append(CONTROL_VALUE)
+                    # card shows. A seed that never reaches the render stays: a new
+                    # value would only keep ComfyUI's cache from answering.
+                    wv.append("fixed" if n.get("idle_seed") else CONTROL_VALUE)
                 elif wname in widgets:
                     wv.append(widgets[wname])
                 elif wname.partition(".")[0] in DYNAMIC_WIDGETS.get(ntype, {}):
@@ -981,12 +982,16 @@ def build(spec: dict) -> dict:
 @_with_comfy_stubs
 def _default_for(ntype: str, wname: str):
     if ntype in STOCK:
-        return {"width": 1024, "height": 1024, "batch_size": 1, "text": "",
+        defaults = {"width": 1024, "height": 1024, "batch_size": 1, "text": "",
                 "type": "flux", "device": "default", "length": 124, "format": "flac",
                 "clip_l": "", "qwen25_7b": "", "frame_rate": 24.0, "steps": 20,
                 "max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1,
                 "mu": 0.0, "std": 1.75, "noise_seed": 0, "sampler_name": "euler",
-                "filename_prefix": "dgx_monarch", "chroma_subsampling": "auto"}.get(wname, "")
+                "filename_prefix": "dgx_monarch", "chroma_subsampling": "auto",
+                "fps": 30.0, "trim_amount": 0, "upload": "image"}
+        if wname not in defaults:
+            raise KeyError(f"{ntype}.{wname} has no default here; the spec must set it")
+        return defaults[wname]
     cls = NODE_CLASS_MAPPINGS[ntype]
     declared = cls.INPUT_TYPES()
     for section in ("required", "optional"):
@@ -1112,6 +1117,15 @@ def _nothing_to_compare(spec: dict) -> bool:
                    for marks in VOUCHED_CHECKPOINT_MARKS.values() for mark in marks)
 
 
+# The pairs of two prompts that a cfg2 row reads as equal text rows
+# (docs/MODELS.md, Support matrix).
+CFG2_PLAIN_PAIRS = ("Auto counts a pair as equal if a side has several prompts, or carries "
+                    "a ControlNet, an area, a mask, a hook or a timestep range other than "
+                    "0 to 1. ")
+# The files whose equal pair stays on cfg2 on the rows of Chroma below 1.2 MP, Qwen-Image
+# and Boogu (topology_cfg_evidence, pair_quants).
+CFG2_KEPT_PAIRS = ("An MXFP8 or NVFP4 file, and a file cast to FP8 at load, keep cfg2 for an "
+                   "equal pair too. ")
 DERIVED = ("This graph is derived from the family adapter and stock node definitions, "
            "without a committed reference render. Check filenames and shapes against "
            "your artifacts before running it.")
@@ -1169,7 +1183,8 @@ _KANDINSKY5_PRO_PROMPT = (
 # sentence, and the MP4 template, which starts from that note, drops it.
 H3_SEPARATE_OUTPUTS = (
     " Saves the video as PNG frames through Save Image and the soundtrack as a "
-    "separate FLAC file through Save Audio. For one MP4 with sound, use the "
+    "separate FLAC file through Save Audio (Advanced). For one MP4 with "
+    "sound, use the "
     "MiniMax H3 MP4 template."
 )
 
@@ -1226,7 +1241,7 @@ TEMPLATES = {
              "the size of the LoRA-covered model, and stack changes stay exact. A "
              "stack change restores the weights from the checkpoint bytes and bakes "
              "them again with the same values in seconds. Replace the placeholder LoRA "
-             "names with your own."},
+             "names with your own. " + GATE},
             {"key": "lora0", "type": "DGXMonarchLoraLoader", "pos": (2, 0),
              "widgets": {"lora_name": "your_first_lora.safetensors", "strength_model": 0.8},
              "wire": {"model": ("unet", 0)}},
@@ -1243,10 +1258,11 @@ TEMPLATES = {
         "title": "Fleet: many prompts, one per GPU",
         "nodes": [*FLUX_STACK,
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "Fleet mode: each line in `prompts` becomes its own render on the next "
-             "free GPU, with stock single-GPU math and no NCCL. The output is one "
-             "latent batch in prompt order, and line i renders with seed "
-             "noise_seed+i. For per-prompt weighted conditioning, wire a "
+             "Fleet mode: each line in `prompts` becomes its own render on one GPU, "
+             "with stock single-GPU math and no NCCL. Jobs go to the GPUs in turn, "
+             "one per GPU per wave, and a wave starts when the one before it is "
+             "done. The output is one latent batch in prompt order, and line i "
+             "renders with seed noise_seed+i. For per-prompt weighted conditioning, wire a "
              "CONDITIONING list into `positive` instead."},
             {"key": "fleet", "type": "DGXMonarchFleetKSampler", "pos": (3, 1),
              "widgets": {"prompts": "a lighthouse on a rocky coast at dusk\n"
@@ -1290,11 +1306,13 @@ TEMPLATES = {
              "CFG. This graph renders Flux 1 Dev at 1536x1536 and cfg 1.0, because "
              "the checkpoint is guidance distilled, so auto picks sequence-parallel "
              "(Ulysses). Auto picks cfg-parallel only where the auto table has a "
-             "measured cfg2 row for the family, size and precision, such as Chroma "
-             "BF16 below 1.64 MP; Flux 1 has none. It also needs a CFG above 1.0, or "
+             "measured cfg2 row for the family, size and precision, such as "
+             "Chroma BF16 below 1.64 MP with a prompt and a negative that encode "
+             "to different text rows; Flux 1 has none. It also needs a CFG above "
+             "1.0, or "
              "a cfg_pp sampler, which keeps the unconditional pass at cfg 1.0. "
              "Nothing else changes from the one-box workflow. dgxm top "
-             "shows one burst of rail traffic per denoise step."},
+             "shows one burst of rail traffic per denoise step. " + GATE},
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 20, "cfg": 1.0},
              "wire": {"model": ("unet", 0), "positive": ("pos", 0),
@@ -1319,7 +1337,10 @@ TEMPLATES = {
              "splits it across the pair once a cluster.toml is configured. On a pair "
              "auto picks cfg2 for this graph: auto table row 15 covers an fp8 or "
              "bf16 checkpoint from 1.2 to 2.36 MP, and euler_cfg_pp keeps the "
-             "unconditional pass at cfg 1.0, so cfg2 has two halves to split. "
+             "unconditional pass at cfg 1.0, so cfg2 has two halves to split. A "
+             "bf16 file takes cfg2 only with a prompt and a negative that encode "
+             "to different text rows, as the shipped ones do; an equal pair of it "
+             "takes Ulysses, where an fp8 file keeps cfg2. " + CFG2_PLAIN_PAIRS +
              "Campaign K (2026-10-14) read this graph on cfg2 bit-identical to one "
              "GPU and faster than Ulysses. Above 2.36 MP, or under a plain sampler "
              "such as euler at cfg 1.0, auto picks Ulysses and turns SAGE on for an "
@@ -1334,8 +1355,8 @@ TEMPLATES = {
              "names wan_2.1_vae.safetensors because it records what one gate run "
              "loaded. VAE decode runs after the ranks' results are gathered, so "
              "the cross-rank latent check does not depend on which VAE is used. "
-             "The published NRMS figures compare decoded pixels, so each holds for "
-             "the VAE it decoded with."},
+             "A published NRMS figure that compares decoded pixels holds for the VAE "
+             "it decoded with."},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "krea2_turbo_fp8_scaled.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -1390,8 +1411,11 @@ TEMPLATES = {
              "5 s at 24 fps), 20 steps at cfg 1.0, because the released checkpoints "
              "are CFG distilled. Comfy caps this DiT at batch 1, so cfg-parallel and "
              "data-parallel refuse; topology=auto asks for sequence-parallel on a "
-             "configured pair and single on one box. Connect an image to first_frame "
-             "(and last_frame) to make this a keyframe render. " + GATE + " "
+             "configured pair and single on one box. Connect an image to "
+             "first_frame (and last_frame) to make this a keyframe render. Width, "
+             "height and length stand on two nodes, MiniMax H3 Image to Video and "
+             "Empty MiniMax H3 AV Latent: change them on both, because the "
+             "sampler takes the second node's latent. " + GATE + " "
              "Expects "
              "minimax_h3_fl2va_pruned_int8_convrot.safetensors in "
              "models/diffusion_models, qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors in "
@@ -1482,10 +1506,12 @@ TEMPLATES = {
             {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "MiniMax H3 with an image anchored partway through the video. Add Guide "
-             "pins a still or a clip at any frame of the target, not only the first "
-             "and last frames the image-to-video node reaches. Chain Add Guide nodes "
-             "to anchor several frames; each takes the conditioning from the one "
+             "MiniMax H3 with an image anchored partway through the video. Add "
+             "Guide for MiniMax H3 pins a still or a clip at any frame of the "
+             "target, not only the first "
+             "and last frames the image-to-video node reaches. Chain several of "
+             "these nodes to anchor several frames; each takes the conditioning "
+             "from the one "
              "before it. frame_idx counts pixel frames from the start, and a "
              "negative value counts back from the end. A multi-frame image batch is "
              "anchored as a clip and cropped to the model's legal clip lengths (5, "
@@ -1504,13 +1530,16 @@ TEMPLATES = {
              "still; the shipped filename is ComfyUI's stock sample. Any node "
              "between the loader and the guide hides the file, so nothing is proved "
              "and the clip charge stands. 1344x768, 124 frames at 24 fps, 20 steps "
-             "at cfg 1.0, because the released checkpoints are CFG distilled. Comfy "
-             "caps this DiT at batch 1, so cfg-parallel and data-parallel refuse. "
+             "at cfg 1.0, because the released checkpoints are CFG distilled. "
+             "Width, height and length stand on two nodes, MiniMax H3 Image to "
+             "Video and Empty MiniMax H3 AV Latent: change them on both, because "
+             "the sampler takes the second node's latent. Comfy caps this DiT at "
+             "batch 1, so cfg-parallel and data-parallel refuse. "
              "Expects "
              "minimax_h3_fl2va_pruned_int8_convrot.safetensors in "
              "models/diffusion_models, qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors in "
              "models/text_encoders, and minimax_h3_video_vae_fp16.safetensors plus "
-             "minimax_h3_audio_vae_fp32.safetensors in models/vae."},
+             "minimax_h3_audio_vae_fp32.safetensors in models/vae. " + GATE},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -1651,7 +1680,7 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Wan 2.1 image to video at 832x480, 81 frames (about 5 s at 16 fps), "
              "20 steps at cfg 6.0 with uni_pc. Point Load Image at your own first "
-             "frame; the shipped filename is a placeholder. Wan Image To Video "
+             "frame; the shipped filename is a placeholder. WanImageToVideo "
              "resizes the still to the widget size through a center crop, so keep "
              "the aspect ratio close, and write the prompt about what moves, "
              "because the subject comes from the image. That node encodes the "
@@ -1674,8 +1703,7 @@ TEMPLATES = {
              "bf16 file that loads as fp16; FSDP shards FP8 and INT8 files as stored "
              "bytes too. The scoped HW "
              "evidence covers the FP8-scaled auto/Ulysses 81-frame path: cold and "
-             "warm renders completed, and its decoded one-step probe matched the "
-             "local reference exactly. It does not cover this BF16 capacity "
+             "warm renders completed (docs/MODELS.md). It does not cover this BF16 capacity "
              "variant, other quantizations, FSDP or unlisted workflows. " + FRAMES + " " +
              GATE + " Expects wan2.1_i2v_480p_14B_fp8_scaled.safetensors in "
              "models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in "
@@ -1742,19 +1770,29 @@ TEMPLATES = {
                          "slab_weights": "off", "lora_low_rss": "off"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Wan-Animate 2 Base motion transfer: one 81-frame chunk. The visible "
-             "ImageScale (Upscale Image) node alone sets the output size; it defaults "
+             "Upscale Image node alone sets the output size; it defaults "
              "to portrait 480x832 for portrait reference and driving media. For a "
              "landscape character and driving clip, set it to 832x480 and use a "
              "landscape reference. Load Video is the driving motion and Load Image "
              "is the reference character; the reference prompt describes appearance "
              "and the pose prompt describes the driving action. Animate2 "
              "conditioning requires both CLIP Vision encodes and both prompt paths. "
-             "The native conditioner resizes the raw driving frames to this canvas, "
-             "and the export uses that loaded video's FPS, so playback speed does "
-             "not change. To extend a clip, copy the Animate2 conditioning and "
-             "sampling tail, then wire this chunk's decoded frames to its "
-             "continue_motion input and this node's video_frame_offset output to its "
-             "video_frame_offset input; each Queue press renders one 81-frame chunk. "
+             "Upscale Image resizes the raw driving frames to this canvas before "
+             "the native conditioner reads them; it crops a clip of another shape "
+             "from the centre, as ComfyUI's blueprint does, and stretches "
+             "nothing. The export uses the loaded video's FPS, so playback speed "
+             "does "
+             "not change. For a longer clip, load a driving video of more than 81 "
+             "frames and copy WanAnimate2ToVideo, the KSampler, Trim Video Latent "
+             "and VAE Decode with their links. Wire this chunk's decoded frames "
+             "to the copy's continue_motion and this WanAnimate2ToVideo's "
+             "video_frame_offset output to the copy's input of that name. The "
+             "copy starts on this chunk's last frame, so put Get Image from Batch "
+             "(batch_index 1, length 4096) after the copy's VAE Decode, join the "
+             "two parts with Batch Images and feed the result to the one Create "
+             "Video. One Queue press then renders both parts, 161 frames, and the "
+             "sound runs from the start of the driving video. Each further copy "
+             "adds a chunk less its first frame. "
              "This is the current ComfyUI Base blueprint recipe: the supplied "
              "LightX2V LoRA at 1.0, LCM, six steps, and the serialized DGX SD3 shift "
              "5.0. The sampler needs cfg=1.0, which here applies no CFG guidance. The "
@@ -1807,12 +1845,12 @@ TEMPLATES = {
              "wire": {"video": ("driving", 0)}},
             {"key": "driving_scale", "type": "ImageScale", "pos": (1, 9),
              "widgets": {"upscale_method": "lanczos", "width": 480, "height": 832,
-                         "crop": "disabled"}, "wire": {"image": ("parts", 0)}},
+                         "crop": "center"}, "wire": {"image": ("parts", 0)}},
             {"key": "canvas", "type": "GetImageSize", "pos": (2, 9),
              "wire": {"image": ("driving_scale", 0)}},
             {"key": "ref_vision", "type": "CLIPVisionEncode", "pos": (1, 6),
              "widgets": {"crop": "none"},
-             "wire": {"clip_vision": ("vision", 0), "image": ("reference", 0)}},
+             "wire": {"clip_vision": ("vision", 0), "image": ("ref_scale", 0)}},
             {"key": "pose_first", "type": "ImageFromBatch", "pos": (2, 8),
              "widgets": {"batch_index": 0, "length": 1}, "wire": {"image": ("driving_scale", 0)}},
             {"key": "pose_vision", "type": "CLIPVisionEncode", "pos": (2, 6),
@@ -1842,6 +1880,14 @@ TEMPLATES = {
             {"key": "save", "type": "SaveVideo", "pos": (8, 2),
              "widgets": {"filename_prefix": "video/dgx_monarch_wan_animate2", "format": "auto", "codec": "auto"},
              "wire": {"video": ("video", 0)}},
+            # The conditioner crops the reference to the canvas for its latent; CLIP
+            # Vision has to see that same cut, as in ComfyUI's blueprint.
+            {"key": "ref_scale", "type": "ImageScale", "pos": (1, 7),
+             "title": "Crop Reference to Canvas",
+             "widgets": {"upscale_method": "area", "width": 480, "height": 832,
+                         "crop": "center"},
+             "wire": {"image": ("reference", 0), "width": ("canvas", 0),
+                      "height": ("canvas", 1)}},
         ],
     },
     "dgx-monarch-wan-animate2-distilled": {
@@ -1851,17 +1897,24 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use",
                          "slab_weights": "off", "lora_low_rss": "off"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
-             "Wan-Animate 2 Distilled motion transfer: one 81-frame chunk. The visible "
-             "ImageScale (Upscale Image) node defaults to portrait 480x832 for "
+             "Wan-Animate 2 Distilled motion transfer: one 81-frame chunk. The "
+             "visible Upscale Image node defaults to portrait 480x832 for "
              "portrait reference and driving media; for a landscape composition, use "
              "832x480 with landscape media. Use your own raw driving video and "
              "reference image. The generation and pose prompts, the reference CLIP "
              "Vision encode and the CLIP Vision encode of the driving clip's first "
-             "frame all stay in the native conditioning. The native node resizes "
-             "frames spatially, and the export takes the loaded driving video's FPS. "
-             "For another 81-frame chunk, copy the Animate2 tail, then wire the "
-             "decoded frames to continue_motion and the prior video_frame_offset "
-             "output to the next node. This is the pinned ComfyUI Distilled "
+             "frame all stay in the native conditioning. Upscale Image resizes "
+             "the driving frames before the native node reads them and crops a "
+             "clip of another shape from the centre. The export takes the loaded "
+             "driving video's "
+             "FPS. "
+             "For a longer clip, copy WanAnimate2ToVideo, the KSampler, Trim "
+             "Video Latent and VAE Decode with their links, wire this chunk's "
+             "decoded frames to the copy's continue_motion and this chunk's "
+             "video_frame_offset output to the copy's input, take the doubled "
+             "first frame off the copy's frames with Get Image from Batch "
+             "(batch_index 1, length 4096), and join the parts with Batch Images "
+             "before the one Create Video. This is the pinned ComfyUI Distilled "
              "blueprint recipe: ten LCM steps, no LightX2V LoRA, and the serialized "
              "DGX SD3 shift 5.0. cfg=1.0 fills the sampler input and adds no CFG "
              "guidance. Cache stays off because native MODEL cache and patch nodes "
@@ -1902,12 +1955,12 @@ TEMPLATES = {
              "wire": {"video": ("driving", 0)}},
             {"key": "driving_scale", "type": "ImageScale", "pos": (1, 9),
              "widgets": {"upscale_method": "lanczos", "width": 480, "height": 832,
-                         "crop": "disabled"}, "wire": {"image": ("parts", 0)}},
+                         "crop": "center"}, "wire": {"image": ("parts", 0)}},
             {"key": "canvas", "type": "GetImageSize", "pos": (2, 9),
              "wire": {"image": ("driving_scale", 0)}},
             {"key": "ref_vision", "type": "CLIPVisionEncode", "pos": (1, 6),
              "widgets": {"crop": "none"},
-             "wire": {"clip_vision": ("vision", 0), "image": ("reference", 0)}},
+             "wire": {"clip_vision": ("vision", 0), "image": ("ref_scale", 0)}},
             {"key": "pose_first", "type": "ImageFromBatch", "pos": (2, 8),
              "widgets": {"batch_index": 0, "length": 1}, "wire": {"image": ("driving_scale", 0)}},
             {"key": "pose_vision", "type": "CLIPVisionEncode", "pos": (2, 6),
@@ -1937,6 +1990,14 @@ TEMPLATES = {
             {"key": "save", "type": "SaveVideo", "pos": (8, 2),
              "widgets": {"filename_prefix": "video/dgx_monarch_wan_animate2_distilled", "format": "auto", "codec": "auto"},
              "wire": {"video": ("video", 0)}},
+            # The conditioner crops the reference to the canvas for its latent; CLIP
+            # Vision has to see that same cut, as in ComfyUI's blueprint.
+            {"key": "ref_scale", "type": "ImageScale", "pos": (1, 7),
+             "title": "Crop Reference to Canvas",
+             "widgets": {"upscale_method": "area", "width": 480, "height": 832,
+                         "crop": "center"},
+             "wire": {"image": ("reference", 0), "width": ("canvas", 0),
+                      "height": ("canvas", 1)}},
         ],
     },
     "dgx-monarch-wan22-t2v": {
@@ -1961,10 +2022,13 @@ TEMPLATES = {
              "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors at the default dtype "
              "instead, which is half the download and leaves every number above "
              "unchanged. For the four-step lightx2v path, add a Load LoRA (DGX "
-             "Monarch) node after each UNET loader with "
+             "Monarch) node after each Load Diffusion Model (DGX Monarch) with "
              "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors and "
              "wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors at strength "
-             "1.0, then set 4 steps, cfg 1.0, and the split at step 2. " + FRAMES +
+             "1.0, then set 4 steps split at 2 and cfg 1.0. When you change the "
+             "steps, change them on both stages, set end_at_step of the "
+             "high-noise stage and start_at_step of the low-noise stage to half "
+             "of them, and end_at_step of the low-noise stage to all of them. " + FRAMES +
              " " + GATE + " Expects wan2.2_t2v_high_noise_14B_fp16.safetensors plus "
              "wan2.2_t2v_low_noise_14B_fp16.safetensors in models/diffusion_models, "
              "umt5_xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders, and "
@@ -2023,7 +2087,7 @@ TEMPLATES = {
             # Low stage: takes the high stage's latent, adds no noise of its own and
             # finishes the schedule. end_at_step is written as the step count rather
             # than left at the node's 10000 default, matching the official graph.
-            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1),
+            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1), "idle_seed": True,
              "widgets": {"add_noise": "disable", "steps": 20, "cfg": 3.5,
                          "sampler_name": "euler", "scheduler": "simple",
                          "start_at_step": 10, "end_at_step": 20,
@@ -2060,13 +2124,20 @@ TEMPLATES = {
              "world 2 with no pad. Point Load Image at your own first frame, because "
              "the shipped filename is a placeholder, and leave clip_vision_output "
              "empty: Wan 2.2 image to video needs no CLIP Vision encode. For the "
-             "four-step lightx2v path, add a LoRA loader after each UNET loader with "
+             "four-step lightx2v path, add a Load LoRA (DGX Monarch) node after each "
+             "Load Diffusion Model (DGX Monarch) with "
              "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors and "
              "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors from "
-             "models/loras at strength 1.0, then set steps 4, the boundary at 2, and "
-             "cfg 1.0, and leave sampler, scheduler and shift alone. The hardware "
-             "row records that four-step path at 640x640 with 17 decoded frames; "
-             "this 20-step default is outside it. " + FRAMES + " " +
+             "models/loras at strength 1.0, then set 4 steps split at 2 and cfg "
+             "1.0, and leave sampler, scheduler and shift alone. When you change "
+             "the steps, change them on both stages, set end_at_step of the "
+             "high-noise stage and start_at_step of the low-noise stage to half "
+             "of them, and end_at_step of the low-noise stage to all of them. Two "
+             "recipes "
+             "have a hardware record, each its own: that four-step path at "
+             "640x640 with 17 decoded frames, and an FP8-scaled high and low pair "
+             "without a LoRA, as in this graph, whose 81 decoded one-step frames "
+             "matched a local reference. " + FRAMES + " " +
              GATE + " Expects wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors plus "
              "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors in "
              "models/diffusion_models, umt5_xxl_fp8_e4m3fn_scaled.safetensors in "
@@ -2127,7 +2198,7 @@ TEMPLATES = {
                          "return_with_leftover_noise": "enable"},
              "wire": {"model": ("shift_high", 0), "positive": ("cond", 0),
                       "negative": ("cond", 1), "latent_image": ("cond", 2)}},
-            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1),
+            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1), "idle_seed": True,
              "widgets": {"add_noise": "disable", "steps": 20, "cfg": 3.5,
                          "sampler_name": "euler", "scheduler": "simple",
                          "start_at_step": 10, "end_at_step": 20,
@@ -2151,8 +2222,9 @@ TEMPLATES = {
              "5B checkpoint: 20 steps at cfg 5.0 with uni_pc on the simple schedule and "
              "sampling shift 8.0, the settings of ComfyUI's own TI2V template, so a stock "
              "render of that template is comparable. As shipped it is text to video. For "
-             "image to video, add a Load Image node and wire it to start_image on Wan 2.2 "
-             "Image To Video Latent: that node encodes the image into the first latent "
+             "image to video, add a Load Image node and wire it to start_image on "
+             "Wan22ImageToVideoLatent: that node encodes the image into the first "
+             "latent "
              "frame and adds a noise mask that keeps it, and the model then runs that "
              "frame at its own timestep. The 5B model uses the Wan 2.2 VAE, which "
              "compresses 16x in space and 4x in time; the 14B models use the Wan 2.1 VAE. "
@@ -2238,8 +2310,8 @@ TEMPLATES = {
              "uses 81). The prompt is a referring expression, so keep it short and "
              "name one object. The negative is the positive zeroed out, because cfg "
              "1.0 evaluates no second branch, and the seed has no effect, because "
-             "the sampler discards its noise before the first forward. One VAE "
-             "loader serves both ends: the mask VAE keeps the stock Wan encoder and "
+             "the sampler discards its noise before the first forward. One Load "
+             "VAE serves both ends: the mask VAE keeps the stock Wan encoder and "
              "changes only the decoder, which writes a single channel. So the tail "
              "passes through Convert Image to Mask and Convert Mask to Image before "
              "Save Image. VAE Decode (Tiled) reads this file too and returns the "
@@ -2258,8 +2330,11 @@ TEMPLATES = {
              "graph before 2026-12-01, when its loader still held the default, "
              "cover BF16 synthetic-clip auto/Ulysses: cold and warm renders "
              "completed, and the decoded 17-frame one-step probe matched its local "
-             "reference exactly. The graph as it now ships, real-media segmentation "
-             "quality, other recipes and FSDP have no passing reference comparison. "
+             "reference exactly. On 2026-12-15 the graph as it now ships rendered "
+             "to the end on two Sparks, on uly2 under auto, and its one-step "
+             "latent was bytes equal to one GPU's. Real-media segmentation "
+             "quality, other recipes and FSDP have no passing reference "
+             "comparison. "
              + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "wan21_1.3b_flow_rvs_bf16.safetensors",
@@ -2300,7 +2375,7 @@ TEMPLATES = {
             # One step of euler on simple puts the DiT at timestep 999 on the
             # eps-style table this family keeps; a hand-written 1.0 sigma would
             # land on 354 instead.
-            {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
+            {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1), "idle_seed": True,
              "widgets": {"steps": 1, "cfg": 1.0, "sampler_name": "euler",
                          "scheduler": "simple", "denoise": 1.0},
              "wire": {"model": ("unet", 0), "positive": ("pos", 0),
@@ -2331,8 +2406,8 @@ TEMPLATES = {
              "low-noise one for steps 20 to 40, and each stage starts its own "
              "res_multistep solver history. Bernini-R is a renderer fine tune of Wan "
              "2.2 and loads through the stock Wan path, so auto splits the token "
-             "sequence, not the CFG batch; the Bernini Conditioning node needs "
-             "ComfyUI f8e51b67 or newer. The two experts share one model slot on the "
+             "sequence, not the CFG batch. The two experts share one model slot "
+             "on the "
              "workers, so a render loads the high checkpoint and then swaps it for "
              "the low one, and each checkpoint runs its own first-render identity "
              "gate. With nothing wired into it, Bernini Conditioning is text to "
@@ -2345,14 +2420,23 @@ TEMPLATES = {
              "shift node. The vendor demo runs flow shift 5.0 with UniPC and APG "
              "guidance, and this graph reproduces neither, so change the widget "
              "only to try that shift. The negative prompt is an English rendering "
-             "of the vendor default, not a string the vendor published. The prompt "
-             "starts with the fixed task sentence that ComfyUI's own Bernini graphs "
-             "put before every prompt; keep it, with no space after it, when you "
-             "write your own. For the "
+             "of the vendor default, not a string the vendor published. The "
+             "prompt starts with a task sentence, as in ComfyUI's own Bernini "
+             "graph; keep it, with no space after it, when you write your own. "
+             "This graph uses the one for text to video, \"You are a helpful "
+             "assistant specialized in text-to-video generation.\" For another "
+             "task put its own words in place of text-to-video generation, from "
+             "ComfyUI's list: image-to-video generation, video editing, video "
+             "editing on content propagation, video editing with reference, or "
+             "ads insertion. For the "
              "six-step preview recipe, add Load LoRA (DGX Monarch) with "
              "lightx2v_T2V_14B_cfg_step_distill_v2_lora_rank64_bf16.safetensors from "
              "models/loras at 3.0 on the high expert and 1.5 on the low one, set "
-             "both stages to 6 steps split at 3, and drop cfg to 1.0. The "
+             "both stages to 6 steps split at 3, and drop cfg to 1.0. When you "
+             "change the steps, change them on both stages and set end_at_step of "
+             "the high-noise stage and start_at_step of the low-noise stage to "
+             "half of them; the low-noise stage's end_at_step of 10000 means the "
+             "last step. The "
              "int8_convrot pair in the same repository has the same shape and loads "
              "the same way, with no fidelity claim here. Tests "
              "cover the FP8-scaled high/low auto/Ulysses text-to-video graph: cold "
@@ -2435,7 +2519,7 @@ TEMPLATES = {
                       "negative": ("cond", 1), "latent_image": ("cond", 2)}},
             # add_noise stays disabled here: the latent arrives from the high
             # stage still carrying its leftover noise.
-            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1),
+            {"key": "ks_low", "type": "DGXMonarchKSamplerAdvanced", "pos": (3, 1), "idle_seed": True,
              "widgets": {"add_noise": "disable", "noise_seed": 0, "steps": 40,
                          "cfg": 5.0, "sampler_name": "res_multistep",
                          "scheduler": "simple", "start_at_step": 20,
@@ -2460,8 +2544,8 @@ TEMPLATES = {
              "frames (about 5 s at 16 fps), 40 steps at cfg 5.0 with uni_pc and an SD3 "
              "sampling shift of 3.0, the vendor's own defaults. This recipe rendered, "
              "but its reference failed for capacity; that comparison remains CHECK. "
-             "Hardware fidelity covers only synthetic 256x256, five-frame tests at "
-             "one and four steps, using Ulysses and Torch Flash with the BF16 "
+             "Hardware fidelity covers only a synthetic 256x256, five-frame test at "
+             "four steps, using Ulysses and Torch Flash with the BF16 "
              "checkpoint executing in FP16. It does not qualify this default recipe, "
              "pose input, LoRA, ring or FSDP. See docs/VALIDATION.md for details. "
              "The driver prices the render before "
@@ -2470,11 +2554,12 @@ TEMPLATES = {
              "reference image, no pose video, and auto_gate off on the Init node, "
              "then return to this geometry; width and height must stay divisible by "
              "32, and length must stay on the 4k+1 grid. SCAIL normally takes its "
-             "motion from a rendered 3D-consistent pose video, and no stock node "
-             "draws one, so pose_video is left unwired here and the clip animates "
-             "from the reference image and the prompt alone. To drive a specific "
-             "performance, render a pose video with the SCAIL pose pack at half "
-             "this resolution and wire it in. Point Load Image at your own "
+             "motion from a rendered 3D-consistent pose video. pose_video is left "
+             "unwired here, so the clip animates from the reference image and the "
+             "prompt alone. To drive a specific performance, draw the pose video "
+             "with ComfyUI's Render 3D Body Pose at render_style scail (SCAIL 3D "
+             "capsules), at half this resolution, and wire it in. Point Load "
+             "Image at your own "
              "character; the shipped filename is a placeholder. The model was "
              "trained on long detailed prompts, so keep the description of subject, "
              "motion and scene. Expects "
@@ -2583,8 +2668,9 @@ TEMPLATES = {
              "character colors. To have the masks drawn for you, add the stock SAM3 "
              "nodes: Load Checkpoint on sam3.1_multiplex_fp16.safetensors, a CLIP Text "
              "Encode naming the tracking target (the official graph writes `human`, "
-             "which is a tracking target, not the render prompt), one SAM3 Video "
-             "Track per media input, then Create SCAIL-2 Colored Mask, whose own "
+             "which is a tracking target, not the render prompt), one Run SAM3 "
+             "Video Track per media input, then Create SCAIL-2 Colored Mask, "
+             "whose own "
              "replacement_mode must match the one here. That route needs its own "
              "SAM3 checkpoint, so this graph leaves it out and starts from mask media "
              "you already have. Wan SCAIL-2 resizes each input itself, the pose pair "
@@ -2731,13 +2817,15 @@ TEMPLATES = {
              "num_segments counts five-second steps of finished video, so raise it "
              "only as far as your track reaches. The global prompt reaches its CLIP "
              "Text Encode through Concatenate Text, which appends the frame-rate "
-             "phrase the global WanDancer Encode Audio writes, after a space, as the "
+             "phrase the global WanDancerEncodeAudio writes, after a space, as "
+             "the "
              "official graph does: type the global prompt in Concatenate Text's "
              "first box and the local one in its own CLIP Text Encode. Only the "
-             "global expert takes a "
-             "Model Sampling SD3 node, because the official graph patches no model "
+             "global expert takes a Model Sampling SD3 (DGX Monarch) node, "
+             "because the official graph patches no model "
              "sampling onto the local checkpoint; adding a second one changes the "
-             "local stage's math. Reference Latent typed-refuses on this family. FSDP "
+             "local stage's math. Set Reference Latent typed-refuses on this "
+             "family. FSDP "
              "admits the FP8 files as stored bytes, with no measured fidelity here. The "
              "official graph also skips layer 9 of the global model on the negative "
              "pass. Skip Layer Guidance (DGX Monarch) after the shift node, with "
@@ -2895,12 +2983,14 @@ TEMPLATES = {
              "which is what sequence-parallel is for, so auto picks uly2 on a "
              "configured pair. The graph uses the custom-sampler route because the "
              "distilled checkpoint was tuned on a fixed sigma schedule: the nine "
-             "values are typed into Manual Sigmas instead of computed by a "
+             "values are typed into ManualSigmas instead of computed by a "
              "scheduler node, and Sampler Custom (DGX Monarch) takes them without "
              "needing a mesh model. The two text-encoder files load through one "
-             "Dual CLIP Loader set to type ltxv. Large video latents can come back "
-             "over RDMA; that path is off by default and its native leg is NOT RUN / "
-             "HOLD (DESIGN.md 5.6). " + FRAMES + " " + GATE + " Expects "
+             "Load CLIP (Dual) node set to type ltxv. Large video latents can "
+             "come back "
+             "over RDMA; that path is off by default, and native RDMA has not been run "
+             "for LTX 2.3 (NOT RUN / HOLD in docs/MODELS.md and docs/VALIDATION.md). " + FRAMES + " " + GATE +
+             " Expects "
              "ltx-2.3-22b-distilled_transformer_only_fp8_scaled.safetensors in "
              "models/diffusion_models, gemma_3_12B_it.safetensors plus "
              "ltx-2.3_text_projection_bf16.safetensors in models/text_encoders, and "
@@ -2975,16 +3065,20 @@ TEMPLATES = {
              "LTX 2.3 image to video with sound at 1280x704, 121 frames (about 5 s at 24 "
              "fps): one packed video and audio latent, denoised once, then decoded "
              "twice, the frames through the video VAE and the soundtrack through the "
-             "audio VAE. This is the concat route: LTXV Image To Video encodes your "
+             "audio VAE. This is the concat route: LTXVImgToVideo encodes your "
              "first frame into the head of an otherwise empty video latent and "
              "returns a noise mask that holds it still while the rest denoises. It "
              "sets no conditioning keys, so the prompt wiring matches text to video. "
              "Point Load Image at your own first frame; the shipped filename is a "
              "placeholder. The distilled checkpoint runs 8 steps at cfg 1.0 on a "
-             "fixed sigma schedule, typed into Manual Sigmas instead of computed by "
+             "fixed sigma schedule, typed into ManualSigmas instead of computed "
+             "by "
              "a scheduler node, and sampled with euler. This graph runs one pass; "
-             "the official graph upsamples the latent and runs the 22B DiT a second "
-             "time. The canvas gives 14080 video rows and 126 audio rows, both even, "
+             "the official graph upsamples the latent and runs the 22B DiT a "
+             "second time. It also sends the start image through LTXV Preprocess "
+             "at img_compression 18 and holds it at strength 0.7 in the first "
+             "pass; this graph wires Load Image straight in at strength 1.0. The "
+             "canvas gives 14080 video rows and 126 audio rows, both even, "
              "so neither stream pads at world 2. Packed data-parallel refuses with a "
              "typed refusal. FSDP admits this FP8 file as stored bytes and passes the "
              "load checks, but has no passing output comparison. This graph cannot "
@@ -2994,10 +3088,9 @@ TEMPLATES = {
              " Expects ltx-2.3-22b-distilled_transformer_only_fp8_scaled.safetensors in "
              "models/diffusion_models, gemma_3_12B_it.safetensors and "
              "ltx-2.3_text_projection_bf16.safetensors in models/text_encoders through "
-             "one Dual CLIP Loader at type ltxv, and LTX23_video_vae_bf16.safetensors "
-             "plus LTX23_audio_vae_bf16.safetensors in models/vae. Swap clip_name1 for "
-             "gemma_3_12B_it_fp8_scaled.safetensors if the driver host is short of "
-             "memory. "
+             "one Load CLIP (Dual) node at type ltxv, and "
+             "LTX23_video_vae_bf16.safetensors "
+             "plus LTX23_audio_vae_bf16.safetensors in models/vae. "
              + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name":
@@ -3095,17 +3188,20 @@ TEMPLATES = {
              "through the audio VAE. Both decode nodes take the packed latent and "
              "read their own half of it. The distilled checkpoint runs 8 steps at "
              "cfg 1.0 on a fixed sigma schedule, so the schedule is typed into "
-             "Manual Sigmas instead of computed by a scheduler node; euler_ancestral "
+             "ManualSigmas instead of computed by a scheduler node; "
+             "euler_ancestral "
              "is the sampler the released recipe uses. This is the single-stage "
              "shape: the official two-stage graph samples at half resolution and "
              "upsamples the video latent between two sampler passes, which runs the "
-             "22B DiT twice. Video Decode Tiled is required at this size. The prompt "
+             "22B DiT twice. VAE Decode (Tiled) is required at this size. The "
+             "prompt "
              "enhancer is left out: it is a second Gemma text encoder resident "
-             "beside the 15 GiB main one, so paste an enhanced prompt instead. The "
+             "beside the 14.3 GiB main one, so paste an enhanced prompt instead. "
+             "The "
              "official template asks for 1280x720 and lands on this same latent, "
              "because Empty LTXV Latent Video builds height//32 rows and the model "
-             "card wants both dimensions divisible by 32. Needs ComfyUI at "
-             "bd34f338 or newer. The LTX 2.5 files are in a gated Hugging Face "
+             "card wants both dimensions divisible by 32. Needs ComfyUI "
+             "0.45.0 or newer. The LTX 2.5 files are in a gated Hugging Face "
              "repo: accept the license on Lightricks/LTX-2.5, then download with a "
              "Hugging Face token from that account, or the downloads fail. The "
              "Gemma 4 encoder row in example_workflows/artifacts.toml pins the current "
@@ -3213,7 +3309,7 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "LTX 2.5 image to video with sound at 1280x704, 121 frames (about 5 s "
-             "at 24 fps). This is the concat route: LTXV Image To Video encodes your "
+             "at 24 fps). This is the concat route: LTXVImgToVideo encodes your "
              "first frame, writes it into an otherwise empty video latent and "
              "returns a per-frame noise mask that holds those frames still while the "
              "rest denoises. It sets no conditioning keys, so the prompt wiring "
@@ -3222,7 +3318,7 @@ TEMPLATES = {
              "exactly, and lower values let the model redraw it. The geometry gives "
              "14080 video rows and 126 audio rows, both even, so neither stream pads "
              "at world 2. The official 2.5 image to video template takes the other "
-             "route: LTXV Image To Video Inplace writes into an existing latent after "
+             "route: LTXVImgToVideoInplace writes into an existing latent after "
              "the image passes through LTXV Preprocess at img_compression 18, and it "
              "runs strength 0.7 in the first of two stages and 1.0 in the second. "
              "This template takes the route the row proves, and one stage wants "
@@ -3316,21 +3412,23 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "LTX 2.5 image to video at 1280x704, 121 frames, through the guide "
-             "route. LTXV Add Guide appends your frame to the video latent as an "
+             "route. LTXVAddGuide appends your frame to the video latent as an "
              "extra latent frame and records its position on the conditioning, "
              "where the concat route writes the frame in place. The appended frame "
-             "passes through the sampler as ordinary tokens and Crop Guides removes "
-             "it afterwards, so keep Crop Guides in the graph or the decode returns "
-             "one extra frame. Add Guide runs on the video latent before Concat AV "
+             "passes through the sampler as ordinary tokens and LTXVCropGuides "
+             "removes it afterwards, so keep LTXVCropGuides in the graph or the "
+             "decode returns eight extra frames. LTXVAddGuide runs on the video "
+             "latent before Concat AV "
              "Latent: it refuses a packed latent. Guide strength is not pinned to "
              "1.0 here. Any other value, or a connected attention_mask, asks for an "
              "additive self-attention bias, and Ulysses re-expresses that bias "
              "exactly: the shipped topology auto resolves to uly2 for LTX at every "
              "canvas, so an attenuated guide renders, while ring and hybrid refuse "
              "it before any pixels because the ring kernel takes no bias argument "
-             "(docs/TROUBLESHOOTING.md #80). Topology 'single' and the cfg "
-             "topologies run stock attention per rank and take it too. This graph "
-             "ships strength 1.0, which runs on every topology; the released "
+             "(docs/TROUBLESHOOTING.md #80). This graph ships strength 1.0, which "
+             "Ulysses and ring both take. The latent packs video with sound, so "
+             "cfg2, dp2 and, on two Sparks, single refuse it at any strength. The "
+             "released "
              "first-and-last-frame recipe uses 0.7, so a graph diffed against the "
              "stock template will not match at 1.0. Point Load Image at your own "
              "first frame. One guide frame gives 14960 video rows, still even. "
@@ -3428,27 +3526,31 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "LTX 2.5 first and last frame to video with sound at 1280x704, 121 "
-             "frames. Two LTXV Add Guide nodes chain on the video latent: the first "
+             "frames. Two LTXVAddGuide nodes chain on the video latent: the first "
              "at frame_idx 0 for your opening frame, the second at frame_idx -1, "
              "which counts back from the end. Both append a latent frame, so the "
-             "video stream carries 15840 rows here, still even at world 2, and Crop "
-             "Guides strips both before the decode. Guide strength is 1.0 on both "
-             "guides here, which runs on every topology. Any other value, or a "
+             "video stream carries 15840 rows here, still even at world 2, and "
+             "LTXVCropGuides strips both before the decode. Guide strength is 1.0 "
+             "on both "
+             "guides here, which Ulysses and ring both take. Any other value, or "
+             "a "
              "connected attention_mask, asks for an additive self-attention bias, "
              "and Ulysses re-expresses that bias exactly: the shipped topology auto "
              "resolves to uly2 for LTX at every canvas, so an attenuated guide "
              "renders, while ring and hybrid refuse it before any pixels because the "
              "ring kernel takes no bias argument (docs/TROUBLESHOOTING.md #80). "
-             "Topology 'single' and the cfg topologies take it too. The released "
+             "The latent packs video with sound, so cfg2, dp2 and, on two Sparks, "
+             "single refuse it at any strength. The released "
              "recipe runs strength 0.7 on both guides, so a graph diffed against the "
              "stock template will not match at 1.0. The decode reads the sampler's "
              "denoised output, slot 1, as the released first-and-last-frame recipe "
              "does; slot 0 is the plain sample. The sampler is euler, not the "
              "euler_ancestral its three siblings ship, because the released recipes "
              "differ: the official first-and-last-frame graph reaches this sigma "
-             "list through Sampler Euler Ancestral at eta 0.0, which adds no "
+             "list through SamplerEulerAncestral at eta 0.0, which adds no "
              "ancestral noise and is plain euler, while the official text-to-video "
-             "and image-to-video graphs ask KSampler Select for euler_ancestral and "
+             "and image-to-video graphs ask KSamplerSelect for euler_ancestral "
+             "and "
              "get comfy's eta 1.0. Point both Load Image nodes at your own frames. "
              + FRAMES + " " +
              GATE + " " + DERIVED},
@@ -3486,8 +3588,10 @@ TEMPLATES = {
             {"key": "avae", "type": "VAELoader", "pos": (0, 5),
              "widgets": {"vae_name": "ltx-2.5-audio-vae-bf16.safetensors"}},
             {"key": "first", "type": "LoadImage", "pos": (0, 3),
+             "title": "Load Image (first frame)",
              "widgets": {"image": "example.png", "upload": "image"}},
             {"key": "last", "type": "LoadImage", "pos": (0, 6),
+             "title": "Load Image (last frame)",
              "widgets": {"image": "example.png", "upload": "image"}},
             {"key": "vlatent", "type": "EmptyLTXVLatentVideo", "pos": (1, 4),
              "widgets": {"width": 1280, "height": 704, "length": 121, "batch_size": 1}},
@@ -3565,8 +3669,10 @@ TEMPLATES = {
              "Conditioning Zero Out leaves the glyph tokens of quoted words in the "
              "negative, so guidance does not strengthen those words. A real negative of "
              "another length, with quoted text or without, runs on cfg2 too: each "
-             "Spark runs one of the two prompts whole. That way has CPU tests and "
-             "no hardware reading. Put any words you want rendered in "
+             "Spark runs one of the two prompts whole. On 2026-12-27 a long "
+             "prompt against a short negative read bytes equal to one GPU that "
+             "way, with the FP8 file at 1024 square and 2 steps. Put any words "
+             "you want rendered in "
              "double quotes: the tokenizer builds glyph tokens only from quoted "
              "spans, so without them the second text encoder this graph loads does "
              "nothing. The refiner is a separate checkpoint with its own VAE and "
@@ -3633,13 +3739,16 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "HunyuanVideo 1.5 text to video at 1280x720, 121 frames (about 5 s at "
              "24 fps), 20 steps at cfg 6.0. An 8.3B DiT with a /16 spatial latent, "
-             "so use the Empty HunyuanVideo 1.5 Latent node, not the 1.0 node beside "
+             "so use the Empty Hunyuan Video 1.5 Latent node, not the 1.0 node "
+             "beside "
              "it in the menu. auto picks uly2 on a configured pair. The "
              "super-resolution checkpoints are a separate stage with an explicit "
              "topology, not part of this graph. Quoted text in the prompt adds ByT5 "
              "glyph tokens, which uly2 handles. An explicit cfg2 preset takes them "
-             "too: with prompts of different length each Spark runs one of the two "
-             "whole, a way that has CPU tests and no hardware reading. The negative is "
+             "too: with prompts of different length each Spark runs one of the "
+             "two whole, and on 2026-12-27 a long prompt against a short negative "
+             "read bytes equal to one GPU that way, with the FP16 file at "
+             "832x480, 33 frames and 2 steps. The negative is "
              "empty, as the official template ships it. Under uly2 the conditional "
              "and unconditional text streams shard separately, and the pad row an "
              "odd stream takes is dropped from attention: on 2026-10-06 a uly2 "
@@ -3700,13 +3809,14 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Kandinsky 5 text to image at 1024x1024, 50 steps at cfg 3.5. Model "
              "Sampling SD3 (DGX Monarch) carries shift 3 because the official Image "
-             "workflow does, but this checkpoint already defaults to 3, so the node "
+             "workflow does, but ComfyUI already defaults to 3 for this model, so the node "
              "restates the value instead of changing it: it puts the number where "
              "you can see and change it. In the two Video templates the node does "
-             "override the default. The text side is two encoders in one Dual CLIP "
-             "Loader, and the Kandinsky text encode node takes the prompt twice, "
+             "override the default. The text side is two encoders in one Load "
+             "CLIP (Dual) node, and the Kandinsky text encode node takes the "
+             "prompt twice, "
              "once per encoder. The latent is the native 16-channel image layout, "
-             "which Empty SD3 Latent Image builds. auto picks uly2 at every "
+             "which EmptySD3LatentImage builds. auto picks uly2 at every "
              "resolution. " + GATE + " Expects "
              "kandinsky5lite_t2i.safetensors in models/diffusion_models, "
              "clip_l.safetensors plus qwen_2.5_vl_7b_fp8_scaled.safetensors in "
@@ -3753,8 +3863,8 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Kandinsky 5 Video Lite text to video at 768x512, 121 frames (about 5 s "
              "at 24 fps, 31 latent frames), 50 steps at cfg 5.0 with euler_ancestral "
-             "on the beta schedule. Video runs SD3 sampling shift 5, which is not "
-             "the checkpoint default, so Model Sampling SD3 (DGX Monarch) stays in "
+             "on the beta schedule. Video runs SD3 sampling shift 5, where ComfyUI's "
+             "default for this model is 10, so Model Sampling SD3 (DGX Monarch) stays in "
              "the chain; without it the graph does not reproduce the official "
              "workflow. Lite fits resident on one Spark, so FSDP was never exercised "
              "for it; auto picks uly2 on a configured pair. " + FRAMES + " " + GATE +
@@ -3808,8 +3918,8 @@ TEMPLATES = {
              "on the beta schedule. No official ComfyUI workflow ships for Pro, so "
              "those values come from the official Lite workflow and the vendor's "
              "own Pro config. It is the Lite graph with the Pro checkpoint and the "
-             "same SD3 sampling shift 5, which the checkpoint default does not "
-             "supply. Pro is the 4096-dim model: if it does not fit resident, set "
+             "same SD3 sampling shift 5, where ComfyUI's default for this model is "
+             "10. Pro is the 4096-dim model: if it does not fit resident, set "
              "the Init topology to uly2+fsdp, which shards the weights across the "
              "pair for capacity and takes roughly twice the time. FSDP adds "
              "capacity, never speed. " + FSDP_RULES + " Pro passed under explicit "
@@ -3925,20 +4035,23 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "CogVideoX image to video at 1360x768, 45 frames (about 2.8 s at 16 fps), "
              "50 steps at cfg 6.0. " + COGVIDEO_SAMPLING + "Point Load Image at your own first frame; the "
-             "shipped filename is a placeholder, and Image Scale puts it on the "
+             "shipped filename is a placeholder, and Upscale Image puts it on the "
              "latent canvas before the VAE sees it. Comfy ships no CogVideoX image "
              "node, so the bridge is VAE Encode, LatentMultiply and the stock Hunyuan "
              "Latent Refiner, which only puts that one encoded frame into both "
              "conditionings as the concat latent; the model zero pads it to the length "
              "of the clip, as the vendor pipeline does. This model ignores the "
-             "refiner's noise_augmentation, and its LATENT output stays unwired: Empty "
-             "Hunyuan Latent Video builds the real canvas. LatentMultiply is at 2.04 "
+             "refiner's noise_augmentation, and its LATENT output stays unwired: "
+             "Empty Hunyuan Video 1.0 Latent builds the real canvas. "
+             "LatentMultiply is at 2.04 "
              "because the 1.5 image to video weights were trained on a start image "
              "divided by the VAE's scale factor 0.7, and ComfyUI multiplies by it. Set "
              "it to 1.0 for CogVideoX 1.0 image to video or Fun inpaint weights "
              "(docs/TROUBLESHOOTING.md #160). "
-             "An unwired image turns the render into text to video without an "
-             "error. The 1.5 image to video card asks for the short side at 768 and "
+             "Keep every node on the image path wired: with an input missing "
+             "there ComfyUI refuses the prompt. Without the Hunyuan Latent "
+             "Refiner in the path the graph renders text to video, with no error. "
+             "The 1.5 image to video card asks for the short side at 768 and "
              "the long side between 768 and 1360 and divisible by 16, and the latent "
              "frame count must be even because 1.5 patches two latent frames at "
              "once, so 45 frames is safe where the vendor's 81 is not; 53, 61, 69, "
@@ -3949,11 +4062,11 @@ TEMPLATES = {
              "both, but the auto table has no cfg2 row for this family and picks uly2 at every resolution; for the CFG split, set the Init "
              "topology to cfg2 by hand. A CogVideoX 1.0-layout LoRA skips every key "
              "on a 1.5 checkpoint and raises no error, and the 1.0 files sit beside "
-             "the 1.5 one under nearly the same name. The ComfyUI-layout BF16 I2V "
-             "auto/Ulysses path is HW-scoped: cold and warm 45-frame renders "
-             "completed, and the decoded one-step probe read NRMS 0.015932 against "
-             "its local reference; both predate the sampling node here, so they "
-             "show equal results and not a good picture. Diffusers-layout loading and inpaint are not "
+             "the 1.5 one under nearly the same name. On 2026-12-27 this graph "
+             "rendered as shipped on two Sparks, on uly2 in about 11 minutes, and "
+             "the result is not noise. After 4 of the 50 steps it was close to "
+             "ComfyUI's own nodes on one GPU but not equal, NRMS 0.0014. "
+             "Diffusers-layout loading and inpaint are not "
              "covered. " + FRAMES +
              " " + GATE + " Expects CogVideoX_1_5_5b_I2V_bf16.safetensors in "
              "models/diffusion_models, t5xxl_fp16.safetensors in "
@@ -4043,7 +4156,7 @@ TEMPLATES = {
              "Flux 2 text to image at 1024x1024, 20 steps at cfg 1.0 with the "
              "guidance embed at 4.0. Flux 2 is guidance distilled, so cfg stays at "
              "1.0, and the Conditioning Zero Out negative gives the sampler a real "
-             "unconditional; it steers nothing. The Flux Guidance node sets prompt "
+             "unconditional; it steers nothing. The FluxGuidance node sets prompt "
              "adherence instead, so change guidance, not cfg. The latent is the Flux "
              "2 layout (128 channels, /16 spatial), which only Empty Flux 2 Latent "
              "builds. The topology is resident uly2 on the fp8mixed repack, "
@@ -4106,7 +4219,8 @@ TEMPLATES = {
              "Ideogram 4 text to image at 1024x1024, 20 steps at cfg 7.0. Two things "
              "set this family apart. First, the unconditional pass is a separate "
              "checkpoint, so there is no CFG batch to split: the second loader holds "
-             "the unconditional model, the Dual Model Guider drives both, and the "
+             "the unconditional model, the Dual Model Guider (DGX Monarch) drives "
+             "both, and the "
              "negative input stays unconnected for the text-free unconditional. "
              "Both models are resident at once, so budget memory for the pair. "
              "Second, the topology is uly2, the row auto resolves to for this "
@@ -4114,7 +4228,8 @@ TEMPLATES = {
              "0.000 on this exact fp8 pair, and on 2026-10-06 this graph's uly2 "
              "render matched the single-GPU output exactly on the bf16, fp8 and int8 pairs. "
              "Ring2 measured 0.102 against the 0.100 limit and is an explicit "
-             "diagnostic only, and unlisted quantizations inherit the head-divisible "
+             "diagnostic only. On 2026-08-21 the MXFP8 pair passed that limit on uly2 "
+             "and the NVFP4 pair failed it; other quantizations inherit the head-divisible "
              "choice with no hardware claim of their own. The prompt is the "
              "structured JSON this family expects, not a plain sentence: plain text "
              "is accepted but performs worse and raises the safety filter's "
@@ -4133,8 +4248,10 @@ TEMPLATES = {
              "ideogram4_unconditional_fp8_scaled.safetensors in "
              "models/diffusion_models, qwen3vl_8b_fp8_scaled.safetensors in "
              "models/text_encoders, and the Flux 2 VAE, flux2-vae.safetensors, in "
-             "models/vae: this family uses the Flux 2 latent layout and has no VAE "
-             "of its own, and all four files come from the one repack. The VAE and "
+             "models/vae: this family uses the Flux 2 latent layout and has no "
+             "VAE of its own. The two diffusion files come from "
+             "Comfy-Org/Ideogram-4, the encoder from Comfy-Org/Qwen3-VL and the "
+             "VAE from Comfy-Org/flux2-dev. The VAE and "
              "the decode tail come from the stock node definitions."},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "ideogram4_fp8_scaled.safetensors"},
@@ -4193,7 +4310,7 @@ TEMPLATES = {
              "Flux 1 Dev text to image at 1024x1024, 20 steps at cfg 1.0, guidance "
              "embed 3.5. Flux 1 Dev is guidance distilled, so cfg stays at 1.0, and "
              "the Conditioning Zero Out negative gives the sampler an unconditional; "
-             "it steers nothing. The Flux Guidance node sets prompt adherence, and "
+             "it steers nothing. The FluxGuidance node sets prompt adherence, and "
              "its 3.5 is also what comfy applies when the graph has no such node. "
              "topology=auto runs this on one Spark and splits it across the pair "
              "once a cluster.toml is configured. At 1.05 MP no flux row of the auto "
@@ -4201,12 +4318,11 @@ TEMPLATES = {
              "2026-08-11 Flux 1 Dev hardware run covers; on 2026-10-06 this graph's uly2 "
              "render matched the single-GPU output exactly. Sequence-parallel shards the "
              "text and the image stream separately. 1024x1024 and the shipped prompt "
-             "both divide by two, so nothing pads. Since 2026-09-09 a stream that "
-             "does not divide is padded, and its pad rows are excluded from every "
-             "attention call instead of refused. The fidelity legs for that path "
-             "ran on 2026-09-09 and passed: 1-step NRMS 0.006 on the padded image "
-             "stream and 0.005 on the padded text stream, each against its own "
-             "divisible companion. A prompt past the T5 floor of 256 tokens to an "
+             "both divide by two, so nothing pads. A stream that does not divide "
+             "is padded, and its pad rows are excluded from every attention call: "
+             "on 2026-10-06 BF16 uly2 matched the dp2 latents exactly at 1024 and "
+             "1448 pixels a side, with odd and even image rows and with 313 and 316 "
+             "text rows. A prompt past the T5 floor of 256 tokens to an "
              "odd length pads the text stream, and an odd canvas such as 1456 "
              "square, 91 by 91 = 8281 rows, pads the image stream. For Flux 1 "
              "Schnell, point the loader at flux1-schnell.safetensors and set steps "
@@ -4270,23 +4386,25 @@ TEMPLATES = {
              "and the beta scheduler. Model Sampling AuraFlow (DGX Monarch) sets the "
              "shift to 1.0, as the ComfyUI workflow of the model's creator does; "
              "without it ComfyUI samples this family at a shift of about 3.16, which "
-             "spends fewer steps on fine detail. topology=auto runs it on one Spark. On a "
-             "configured pair below 1.2 MP with cfg above 1.0 it picks cfg2, a grant "
-             "that covers bf16, fp8 and int8 checkpoints; "
-             "1024x1024 is 1.05 MP, so the shipped fp8 graph lands on cfg2. The "
-             "negative is a real prompt: cfg-parallel pads the shorter side and "
-             "masks the appended rows, aligning the masked key extent to a multiple "
-             "of 8, so unequal prompt lengths batch cleanly on "
-             "cfg2. From 1.2 to 1.64 MP auto keeps cfg2 for bf16, fp8 and int8 "
-             "checkpoints (Campaign K, 2026-10-14). Above 1.64 MP auto selects "
-             "uly2, requalified on hardware "
-             "2026-08-21 for streams that divide the sequence-parallel degree "
-             "exactly. A Chroma stream that does not divide it is "
-             "padded and its pad rows are dropped from every attention call, so an "
+             "spends fewer steps on fine detail. topology=auto runs it on one "
+             "Spark. On a configured pair below 1.2 MP with cfg above 1.0 it "
+             "picks cfg2 for a bf16, fp8 or int8 checkpoint when the prompt and "
+             "the negative encode to different text rows; an equal pair takes "
+             "Ulysses. " + CFG2_KEPT_PAIRS + CFG2_PLAIN_PAIRS +
+             "1024x1024 is 1.05 MP and the shipped pair counts 100 and 28 rows, "
+             "so the shipped fp8 graph lands on cfg2. The negative is a real "
+             "prompt: cfg-parallel pads the shorter side, and each Worker trims "
+             "that pad before the model runs. From 1.2 to 1.64 MP auto keeps cfg2 "
+             "on the same terms (Campaign K, 2026-10-14), and there an fp8 file "
+             "keeps it for an equal pair too. At 1.64 MP and above auto selects "
+             "uly2 for every pair: at 1536 square BF16 matched one GPU exactly, "
+             "and an fp8 file, which runs SAGE there, read 1-step NRMS 0.072037. "
+             "A Chroma stream that does not divide the sequence-parallel degree "
+             "is padded and its pad rows are dropped from every attention call, "
+             "so an "
              "odd prompt and a blank negative both reach uly2 instead of refusing. "
-             "The two counts do not have to match; cfg2 is the path that pads and "
-             "masks a mismatch. The shipped pair counts 100 and 28, both even on "
-             "purpose: that exclusion has a full-sequence point only under "
+             "The shipped counts are both even on purpose: that exclusion has a "
+             "full-sequence point only under "
              "Ulysses, so on ring or hybrid a padded stream stops with the "
              "waivable ring_pad card. The sharded kernel still refuses an "
              "effective attention mask, so send a masked or regional "
@@ -4314,10 +4432,8 @@ TEMPLATES = {
                                  "photography. Unfiltered. Real life. Natural light. "
                                  "Subtle shadows. Sharp focus. "},
              "wire": {"clip": ("clip", 0)}},
-            # A real text negative: since the masked-extent fix (2026-08-21),
-            # unequal prompt lengths batch on cfg2. Checked on hardware through
-            # this template the same day: an unequal pair, padded and aligned to
-            # a multiple of 8, rendered with zero faults. This one counts 28
+            # A real text negative of another length than the prompt: each Worker
+            # pads the shorter side and trims the pad again. It counts 28
             # tokens against the positive's 100, so the pair stays unequal and
             # both halves stay even. uly2 does not need even counts: since
             # 2026-09-03 chroma pads a text stream that does not divide and drops
@@ -4356,9 +4472,14 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Chroma 1 Radiance text to image at 1024x1024, 30 steps at cfg 3.5 with "
-             "euler and the beta schedule; the official graph runs beta at alpha and "
-             "beta 0.4 while the KSampler's beta is fixed at 0.6, so the curve is "
-             "close but not identical. The checkpoint reports family chroma at "
+             "euler and the beta schedule; ComfyUI's own Radiance graph samples "
+             "another curve: it sets the flow shift to 1.0 with "
+             "ModelSamplingAuraFlow and runs beta at alpha and beta 0.4. This "
+             "graph keeps the shift ComfyUI's class for this model sets, 3.16, "
+             "and the KSampler's beta of 0.6, because the comparisons on record "
+             "ran at that shift; none ran at shift 1.0, which Model Sampling "
+             "AuraFlow (DGX Monarch) can set. The checkpoint reports family "
+             "chroma at "
              "runtime, but this is the Radiance row, validated on hardware "
              "2026-08-21 (cfg2 1-step NRMS 0.043 plus a 30-step render). The "
              "Conditioning Zero Out negative is deliberate: Radiance denoises in "
@@ -4382,7 +4503,8 @@ TEMPLATES = {
              "1024x1024. " + GATE +
              " Expects chroma-radiance-x0.safetensors in models/diffusion_models and "
              "t5xxl_fp8_e4m3fn_scaled.safetensors in models/text_encoders. There is "
-             "no VAE file to fetch: pick pixel_space in the VAE Loader list, and the "
+             "no VAE file to fetch: pick pixel_space in the Load VAE list, and "
+             "the "
              "decode passes the pixels through. " + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "chroma-radiance-x0.safetensors"},
@@ -4405,12 +4527,12 @@ TEMPLATES = {
                                  "yellow, and orange, creating a magical and "
                                  "mesmerizing effect."},
              "wire": {"clip": ("clip", 0)}},
-            # Conditioning Zero Out, not a written negative: auto picks cfg2 at
-            # this resolution, and the pad-plus-mask path for unequal prompt
-            # lengths dies in stock mask upscaling on a pixel-space grid
-            # (measured 2026-08-21; docs/MODELS.md Radiance row). Zeroing the
-            # positive gives an equal-length real unconditional input, so cfg2
-            # batches unmasked whatever the prompt says.
+            # Conditioning Zero Out, not a written negative: under an explicit
+            # cfg2 the pad-plus-mask path for unequal prompt lengths dies in
+            # stock mask upscaling on a pixel-space grid (measured 2026-08-21;
+            # docs/MODELS.md Radiance row). Zeroing the positive gives an
+            # equal-length real unconditional input, so cfg2 batches unmasked
+            # whatever the prompt says. auto takes Ulysses for this equal pair.
             {"key": "neg", "type": "ConditioningZeroOut", "pos": (2, 2),
              "wire": {"conditioning": ("pos", 0)}},
             # Pixel space: this node emits a 3-channel image-sized tensor, so the
@@ -4451,7 +4573,8 @@ TEMPLATES = {
              "available whatever you type. To render readable words, put them in "
              "quotation marks: the model encodes a quoted span character by "
              "character, and without the quotes that path never runs. The official "
-             "ComfyUI graph also patches the model with CFG Norm to hold saturation "
+             "ComfyUI graph also patches the model with CFGNorm to hold "
+             "saturation "
              "down at cfg 4.0, and the stock patch node cannot take a mesh model, so "
              "this graph leaves it out and relies on the negative prompt, which "
              "lists oversaturated for that reason. " + GATE + " Expects longcat_image_bf16.safetensors in "
@@ -4516,10 +4639,13 @@ TEMPLATES = {
              "this size for 50 steps is a long first render. There is no model "
              "sampling node here: the official ComfyUI example sets shift 3.1, "
              "which Model Sampling AuraFlow (DGX Monarch) can do, but "
-             "the render runs the checkpoint's own setting, 1.15 as an exponent and "
+             "the render runs ComfyUI's own setting for this model, 1.15 as an exponent and "
              "so a shift of 3.16, the value the recorded legs ran. On a configured pair topology=auto picks cfg2 for "
              "an FP8 checkpoint from 1.2 to 1.77 MP (auto table row 68), which "
-             "covers this 1328x1328 canvas: Campaign K (2026-10-14) read the base "
+             "covers this 1328x1328 canvas, when the prompt and the negative "
+             "encode to different text rows, as the shipped ones do; an equal "
+             "pair takes Ulysses. " + CFG2_KEPT_PAIRS + CFG2_PLAIN_PAIRS +
+             "Campaign K (2026-10-14) read the base "
              "2512 FP8 file on cfg2 bit-identical to one GPU and faster than "
              "Ulysses. Above 1.77 MP, and for other precisions from 1.2 MP, auto "
              "picks Ulysses, and below 1.2 MP it takes the generic uly2 fallback; "
@@ -4584,9 +4710,10 @@ TEMPLATES = {
              "wire": {"clip": ("clip", 0)}},
             {"key": "latent", "type": "EmptySD3LatentImage", "pos": (2, 3),
              "widgets": {"width": 1328, "height": 1328, "batch_size": 1}},
-            # No model sampling node: the only one this repo has patches with
-            # multiplier 1000 (ModelSamplingSD3), and Qwen-Image is a multiplier 1.0
-            # family whose timestep projection already scales by 1000 internally.
+            # No model sampling node: ComfyUI's own shift for this model is the one
+            # the recorded renders ran. Model Sampling SD3 (DGX Monarch) patches with
+            # multiplier 1000 and does not fit this multiplier 1.0 family; Model
+            # Sampling AuraFlow (DGX Monarch) does (the note above names it).
             {"key": "ks", "type": "DGXMonarchKSampler", "pos": (3, 1),
              "widgets": {"steps": 50, "cfg": 4.0},
              "wire": {"model": ("unet", 0), "positive": ("pos", 0),
@@ -4607,7 +4734,9 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Qwen Image 2.1 text to image: the pinned ComfyUI 2026-09-28 recipe is "
-             "1024x1024, 25 Euler/simple steps, cfg 1.0. This family uses its native "
+             "1024x1024, 25 Euler/simple steps, cfg 1.0. At cfg 1.0 ComfyUI does "
+             "not evaluate the negative prompt, so its text changes nothing. This "
+             "family uses its native "
              "Text Encode Qwen Image 2.1 node, whose positive, negative and empty "
              "64-channel /16 latent outputs stay together. The Qwen Image 2.1 VAE "
              "decodes four channels, so Save Image writes an RGBA PNG. Expects qwen_image_2.1_bf16"
@@ -4615,14 +4744,18 @@ TEMPLATES = {
              "models/text_encoders, and qwen_image_2.1_vae_bf16.safetensors in models/vae. "
              "This graph leaves the Qwen prefix KV cache off. Do not insert stock "
              "Qwen Image 2.1 Cache here: its MODEL port cannot keep the resident "
-             "DGXM_MODEL ownership contract. The optional DGX Qwen Image 2.1 Cache "
-             "node turns on a replicated worker cache only when a custom graph asks "
-             "for it; its default storage is lossless, and its int8/int4 native K/V "
-             "compression is approximate. docs/MODELS.md records its limited native "
+             "DGXM_MODEL ownership contract. The optional Qwen Image 2.1 Cache "
+             "(DGX Monarch) node turns on a replicated worker cache only when a "
+             "custom graph asks for it. Its default storage equals ComfyUI's own "
+             "cache, and its int8/int4 K/V compression is approximate. The prefix "
+             "cache itself changes the picture a little: at 25 steps two BF16 "
+             "renders read NRMS 0.0200 and 0.0461 against the same renders "
+             "without it (docs/VALIDATION.md, Qwen Image 2.1). docs/MODELS.md "
+             "records its limited native "
              "mode-equivalence scope, the exact 25-step T2I, masked-edit and "
              "ten-reference controls, and the classic three-step default/int8/int4 "
              "cache equivalence. These results do not extend past their named "
-             "inputs, resolution, topology or FSDP scope. " + DERIVED},
+             "inputs, resolution, topology or FSDP scope. " + GATE + " " + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "qwen_image_2.1_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -4656,25 +4789,36 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Qwen Image 2.1 native edit with ten ordered references. Load Image "
              "returns RGB plus its inverse-alpha MASK, so every reference first passes "
-             "through Join Image With Alpha. Text Encode Qwen Image 2.1 then composites "
+             "through Join Image with Alpha. Text Encode Qwen Image 2.1 then "
+             "composites "
              "that alpha over white for the vision tower while passing all four RGBA "
              "channels to the VAE reference latent. image_1 is the canvas and "
              "sets the output size; image_2 through image_10 are ordered references, "
-             "with image_10 named as an optional RGBA mask/reference. Keep this order: "
-             "the model records each insertion index. The sampler is the native 25-step "
-             "Euler/simple cfg 1.0 recipe and Save Image writes PNG. It uses the same "
+             "with image_10 named as an optional RGBA mask/reference. Keep this "
+             "order: the model records each insertion index. A Load Image that "
+             "still holds a demo file counts as a reference too, so for fewer "
+             "than ten pictures disconnect the unused image inputs on Text Encode "
+             "Qwen Image 2.1; it skips an empty one. The sampler is the native "
+             "25-step "
+             "Euler/simple cfg 1.0 recipe and Save Image writes PNG. At cfg 1.0 "
+             "ComfyUI does not evaluate the negative prompt, so its text changes "
+             "nothing. It uses the same "
              "bf16 DiT, Qwen3-VL-8B encoder and Qwen Image 2.1 VAE as the text graph: "
              "qwen_image_2.1_bf16.safetensors in models/diffusion_models, "
              "qwen3vl_8b_bf16.safetensors in models/text_encoders, and "
              "qwen_image_2.1_vae_bf16.safetensors in models/vae. "
              "This graph leaves prefix caching off; do not add stock Qwen Image 2.1 "
-             "Cache to a DGX graph. The optional DGX cache node has lossless default "
-             "storage, and its int8/int4 K/V compression modes are approximate. "
+             "Cache to a DGX graph. Qwen Image 2.1 Cache (DGX Monarch) is the "
+             "optional node for it. Its default storage equals ComfyUI's own "
+             "cache, and its int8/int4 K/V compression is approximate. The prefix "
+             "cache itself changes the picture a little: at 25 steps two BF16 "
+             "renders read NRMS 0.0200 and 0.0461 against the same renders "
+             "without it (docs/VALIDATION.md, Qwen Image 2.1). "
              "docs/MODELS.md records its limited native mode-equivalence scope, the "
              "exact 25-step T2I, masked-edit and ten-reference controls, and the "
              "classic three-step default/int8/int4 cache equivalence. These results "
              "do not extend past their named inputs, resolution, topology or FSDP "
-             "scope. " + DERIVED},
+             "scope. " + GATE + " " + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "qwen_image_2.1_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -4718,23 +4862,31 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Qwen Image 2.1 single-reference masked edit. Load Image supplies the "
-             "source RGB; Load Image Mask reads qwen21_edit_mask_alpha.png's alpha "
-             "channel; Join Image With Alpha restores those RGBA channels before the "
+             "source RGB; Load Image (as Mask) reads qwen21_edit_mask_alpha.png's "
+             "alpha "
+             "channel; Join Image with Alpha restores those RGBA channels before "
+             "the "
              "native Qwen encoder sees image_1. The encoder composites transparent "
              "pixels over white for vision and sends the four-channel reference through "
              "the VAE. This is alpha-conditioned reference editing, not traditional "
              "locked-pixel or denoise-mask inpainting: this model exposes no separate "
              "mask input. The native source recipe stays 1024x1024, 25 Euler/simple "
-             "steps at cfg 1.0, saving an RGBA PNG through the four-channel VAE. Expects "
+             "steps at cfg 1.0, saving an RGBA PNG through the four-channel VAE. "
+             "At cfg 1.0 ComfyUI does not evaluate the negative prompt, so its "
+             "text changes nothing. Expects "
              "qwen_image_2.1_bf16.safetensors in models/diffusion_models, "
              "qwen3vl_8b_bf16.safetensors in models/text_encoders, and "
              "qwen_image_2.1_vae_bf16.safetensors in models/vae. The prefix cache is "
-             "off. The optional DGX cache node has lossless default storage, and its "
-             "int8/int4 K/V compression is approximate. docs/MODELS.md records its "
+             "off. Qwen Image 2.1 Cache (DGX Monarch) is the optional node for "
+             "it. Its default storage equals ComfyUI's own cache, and its "
+             "int8/int4 K/V compression is approximate. The prefix cache itself "
+             "changes the picture a little: at 25 steps two BF16 renders read "
+             "NRMS 0.0200 and 0.0461 against the same renders without it "
+             "(docs/VALIDATION.md, Qwen Image 2.1). docs/MODELS.md records its "
              "limited native mode-equivalence scope, the exact 25-step T2I, "
              "masked-edit and ten-reference controls, and the classic three-step "
              "default/int8/int4 cache equivalence. These results do not extend past "
-             "their named inputs, resolution, topology or FSDP scope. " + DERIVED},
+             "their named inputs, resolution, topology or FSDP scope. " + GATE + " " + DERIVED},
             {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
              "widgets": {"unet_name": "qwen_image_2.1_bf16.safetensors"},
              "wire": {"mesh": ("init", 0)}},
@@ -4787,7 +4939,7 @@ TEMPLATES = {
              "2026-10-06 uly2 matched the single-GPU output exactly at 1024 and 1040, and on "
              "this graph. At 1024 square the image half is 64 by 64, an even 4096, "
              "so the text length decides whether a pad row is needed. The sampling "
-             "shift of 3.0 lives in the model config, so this graph adds no model "
+             "shift of 3.0 comes from ComfyUI's class for this model, so this graph adds no model "
              "sampling node. The vendor recommends 50 steps; 20 is what the official "
              "ComfyUI template ships and what this family was accepted on, so start "
              "there. The prompt is a dense paragraph because the optional prompt "
@@ -4853,19 +5005,22 @@ TEMPLATES = {
              "steps at cfg 1.0 with res_multistep and the simple scheduler. Turbo "
              "is CFG distilled, so cfg stays at 1.0, and the Conditioning Zero Out "
              "negative gives the sampler a real unconditional; it steers nothing. "
-             "1536x1536 is 2.36 MP, which keeps topology=auto on the uly2 row, the "
-             "only scope this family has hardware evidence for, and it is the shape "
-             "the 2026-08-11 run recorded (uly2 matched the DP2 reference at 1-step "
-             "NRMS 0.000). Below 1.2 MP no zimage row applies, and auto takes the "
+             "1536x1536 is 2.36 MP, which keeps topology=auto on the uly2 row, "
+             "and it is the shape the 2026-08-11 run recorded (uly2 matched the "
+             "DP2 reference at 1-step NRMS 0.000). docs/VALIDATION.md also "
+             "records equal-token cfg2 at NRMS 0.028 and FSDP output equal to the "
+             "resident one. Below 1.2 MP no zimage row applies, and auto takes "
+             "the "
              "generic uly2 fallback instead. The official ComfyUI graph adds a shift "
-             "3 model sampling patch that only restates the checkpoint default, so "
+             "3 model sampling patch that only restates ComfyUI's default for this model, so "
              "this template leaves it out; do not substitute Model Sampling SD3 "
              "(DGX Monarch), whose sd3 kind applies a 1000x timestep multiplier "
              "Z-Image already carries. Reference latents (the omni and edit path) "
              "and an effective caption attention mask both typed-refuse under "
              "sequence parallel, so keep the conditioning plain. The non-distilled "
              "z_image_bf16.safetensors is the higher-step alternative, 30 to 50 "
-             "steps at cfg 3 to 5; keep it at or above 1.2 MP too, the band the "
+             "steps at cfg 3 to 5, with an empty CLIP Text Encode as the negative in "
+             "place of Conditioning Zero Out, as in ComfyUI's graph for that file; keep it at or above 1.2 MP too, the band the "
              "2026-08-11 Z-Image uly2 evidence covers. " + GATE + " Expects "
              "z_image_turbo_bf16.safetensors in models/diffusion_models, "
              "qwen_3_4b.safetensors in models/text_encoders, and ae.safetensors, "
@@ -4929,15 +5084,16 @@ TEMPLATES = {
              "publishes no recipe of its own. The model decodes RGB patches through "
              "its own dec_net head after the sharded gather, so there is no VAE file "
              "to fetch: pixel_space is a built-in entry in the Load VAE list. The "
-             "sampler tensor is raw RGB at the output size, so Empty Chroma Radiance "
-             "Latent builds it, and the Empty Latent width and height are the "
+             "sampler tensor is raw RGB at the output size, so "
+             "EmptyChromaRadianceLatentImage builds it, and the Empty Latent "
+             "width and height are the "
              "decoded image size, not eight times smaller. topology=auto runs it on "
              "one Spark and splits it across the pair once a cluster.toml is "
              "configured; at 2.36 MP it lands on uly2, which this family's 30 "
              "attention heads tile and uly4 does not. Below 1.2 MP no zimage row "
-             "applies, and auto takes the generic uly2 fallback instead. The "
-             "checkpoint carries the sampling shift the official Z-Image graphs "
-             "patch in, so this graph needs no model sampling node and has no shift "
+             "applies, and auto takes the generic uly2 fallback instead. "
+             "ComfyUI's class for this model sets the sampling shift the official Z-Image "
+             "graphs patch in, 3.0, so this graph needs no model sampling node and has no shift "
              "widget. " + GATE +
              " Expects zeta-chroma-base-x0-pixel-no-dino.safetensors in "
              "models/diffusion_models and qwen_3_4b.safetensors in "
@@ -5003,9 +5159,7 @@ TEMPLATES = {
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Microsoft Lens text to image at 1344x1344, 20 steps at cfg 5.0 with "
              "euler and the simple scheduler. The cfg is real, so the negative "
-             "encode is a live unconditional pass, and it must not be empty: the "
-             "Lens tokenizer gives an empty string zero tokens, and the "
-             "unconditional then fails. The latent is the Flux 2 "
+             "encode is a live unconditional pass. The latent is the Flux 2 "
              "layout, 128 channels at /16 spatial, which only Empty Flux 2 Latent "
              "builds. The topology is pinned to uly2, the scope this row measured: "
              "on 2026-07-28 uly2 matched the DP2 reference at NRMS 0.060 to 0.061 "
@@ -5037,11 +5191,8 @@ TEMPLATES = {
                                  "atmosphere"},
              "wire": {"clip": ("clip", 0)}},
             # Lens is not CFG distilled: cfg 5.0 runs a real unconditional pass.
-            # The negative must not be empty: the Lens tokenizer emits zero
-            # tokens for an empty string (no BOS floor), and the evaluated
-            # unconditional then dies reshaping a 0-element tensor (measured
-            # 2026-08-21). The row's uly2 evidence ran an asymmetric negative,
-            # so the length mismatch is covered (docs/MODELS.md Lens row).
+            # The row's uly2 evidence ran a negative of another length than
+            # the prompt, as this one is (docs/MODELS.md, Lens row).
             {"key": "neg", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text": "blurry, low quality"},
              "wire": {"clip": ("clip", 0)}},
@@ -5068,20 +5219,23 @@ TEMPLATES = {
                          "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "OmniGen2 text to image at 1024x1024, 20 steps at cfg 5.0 with euler "
-             "and the simple scheduler, and no shift node because the 2.6 sampling "
-             "shift ships inside the checkpoint. The stock ComfyUI graph reaches "
+             "and the simple scheduler, and no shift node because ComfyUI's class for this "
+             "model sets the 2.6 sampling shift. The stock ComfyUI graph reaches "
              "these same numbers through a Dual CFG Guider whose second scale is "
              "reference image guidance, which does nothing without a reference "
              "image, so plain cfg 5.0 here is the same arithmetic and drops no "
              "value. Ulysses cannot split this family's 21 query heads, so ring is "
-             "the only sequence-parallel topology: topology=auto picks ring2 at "
-             "every resolution once a cluster.toml is configured, and one Spark runs "
-             "the same graph unsharded. Ring2 shards one joined stream of text and "
-             "image tokens and refuses an odd total, so both shipped prompts carry "
-             "an even token count at 1024x1024. Change either prompt by one token "
-             "and the render stops with a typed refusal naming the joined-token "
-             "stream (docs/TROUBLESHOOTING.md #77): add or drop one short word to "
-             "restore the count, or run topology=single. " +
+             "the only sequence-parallel topology: topology=auto picks ring2 for "
+             "this graph once a cluster.toml is configured, and one Spark runs it "
+             "unsharded. Ring2 shards one joined stream of text and image tokens "
+             "and needs an even total for each prompt, which both shipped prompts "
+             "have at 1024x1024. Where a prompt of yours makes an odd total, auto "
+             "takes cfg2 for this fp16 file below 1.2 MP (auto table row 81) when the "
+             "prompt and the negative encode to different text rows; cfg2 runs each "
+             "prompt whole on one Spark. " + CFG2_PLAIN_PAIRS +
+             "Any other odd total is refused "
+             "(docs/TROUBLESHOOTING.md #77): set topology=cfg2, or at cfg 1.0 render "
+             "on one GPU with topology=single, mode=local and gpus_per_host=1. " +
              GATE + " Expects omnigen2_fp16.safetensors in "
              "models/diffusion_models, qwen_2.5_vl_fp16.safetensors in "
              "models/text_encoders, and ae.safetensors in models/vae. " + DERIVED},
@@ -5091,8 +5245,8 @@ TEMPLATES = {
             {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
              "widgets": {"clip_name": "qwen_2.5_vl_fp16.safetensors",
                          "type": "omnigen2"}},
-            # Both prompts are even-length: the ring2 forward joins text and
-            # image tokens into one stream and shard_seq refuses an odd total
+            # Both prompts are even-length, which keeps auto on ring2: its forward
+            # joins text and image tokens into one stream and refuses an odd total
             # (adapters/omnigen2.py, docs/TROUBLESHOOTING.md #77). 58 and 44 tokens
             # through the Omnigen2 tokenizer wrapper, 4096 image tokens at
             # 1024x1024, so both joined lengths are even.
@@ -5102,8 +5256,8 @@ TEMPLATES = {
                                  "regal pose, detailed fur, ornate crown, "
                                  "dramatic lighting."},
              "wire": {"clip": ("clip", 0)}},
-            # An empty negative is 25 tokens of chat template, which is odd and
-            # refuses under ring2, so this family always ships real negative text.
+            # An empty negative is 25 tokens of chat template. That is odd, so auto
+            # would take cfg2; real negative text keeps the shipped graph on ring2.
             {"key": "neg", "type": "CLIPTextEncode", "pos": (1, 3),
              "widgets": {"text": "blurry, low quality, distorted, ugly, bad "
                                  "anatomy, deformed, poorly drawn."},
@@ -5134,9 +5288,9 @@ TEMPLATES = {
              "simple scheduler. Anima base is an untuned base model, so the positive "
              "prompt opens with the quality tag prefix the model card recommends and the "
              "negative carries the card's own list; a render without them looks "
-             "flat. The CLIP loader type stays on stable_diffusion because ComfyUI "
+             "flat. The Load CLIP type stays on stable_diffusion because ComfyUI "
              "picks this family from the detected Qwen3 0.6B encoder and lists no "
-             "anima entry, and the sampling shift of 3.0 is stored in the checkpoint, so "
+             "anima entry, and ComfyUI's class for this model sets the sampling shift, 3.0, so "
              "no model sampling node belongs in this graph. topology=auto runs it on one "
              "Spark and splits it across the pair once a cluster.toml is configured. "
              "Under an FSDP preset the llm_adapter, which ComfyUI runs before the "
@@ -5206,17 +5360,21 @@ TEMPLATES = {
              "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
             {"key": "note", "type": "Note", "pos": (0, 1), "note":
              "Boogu text to image at 1024x1024 through the base checkpoint: 25 steps "
-             "at cfg 4.0, euler on the simple schedule, and no shift node because the "
-             "3.16 sampling shift ships inside the checkpoint. Adding one here would "
-             "not restate that value: Model Sampling SD3 takes the multiplier at its "
+             "at cfg 4.0, euler on the simple schedule, and no shift node because "
+             "ComfyUI's class for this model sets the 3.16 sampling shift. Adding one here would "
+             "not restate that value: Model Sampling SD3 (DGX Monarch) takes the "
+             "multiplier at its "
              "1000 default and this family declares 1.0, so the patch would hand the "
              "DiT a timestep a thousand times too large and render noise. The node "
              "therefore refuses here (docs/TROUBLESHOOTING.md #128). The negative is "
              "an empty text encode on purpose, because Boogu turns an empty prompt "
              "into its own drop-prompt unconditional, and at cfg 4.0 that pass "
              "reaches the pixels. On a configured pair auto picks cfg2 for an fp8 checkpoint "
-             "below 1.2 MP (auto table row 79), which covers this 1024x1024 canvas, "
-             "and uly2 elsewhere. cfg2 takes two prompts of different lengths by "
+             "below 1.2 MP (auto table row 79), which covers this 1024x1024 "
+             "canvas, when the prompt and the negative encode to different text "
+             "rows, as the shipped ones do; an equal pair takes uly2, as every "
+             "canvas from 1.2 MP up and every other precision does. " + CFG2_KEPT_PAIRS + CFG2_PLAIN_PAIRS +
+             "cfg2 takes two prompts of different lengths by "
              "sending one to each rank; Campaign K (2026-10-14) read this graph's "
              "unequal pair that way bit-identical to one GPU. "
              "Under uly2 the conditional and unconditional text streams are sharded "
@@ -5278,16 +5436,19 @@ TEMPLATES = {
              "PixelDiT text to image at 1024x1024, 30 steps at cfg 4.0 with er_sde "
              "and the simple scheduler. This family denoises pixels instead of a "
              "compressed latent, so the sampler tensor is raw RGB at the output "
-             "size: Empty Chroma Radiance Latent builds it, the VAE loader is set "
+             "size: EmptyChromaRadianceLatentImage builds it, Load VAE is "
+             "set "
              "to the built-in pixel_space pass-through, which needs no VAE file, "
-             "and the sampling shift, 4.0 at 1024, is stored in the checkpoint, so "
-             "no model sampling node belongs here. topology=auto resolves to uly2, "
-             "the scope the hardware evidence covers: on 2026-08-11 uly2 and ring2 "
+             "and ComfyUI's class for this model sets the sampling shift, 4.0, the value for 1024, so "
+             "no model sampling node belongs here. topology=auto resolves to "
+             "uly2: on 2026-08-11 uly2 and ring2 "
              "each matched a dp2 reference exactly across a 20-step 1024 render at "
-             "cfg 4.0. cfg2 never applies because the text context is a fixed 300 "
-             "tokens, and FSDP stays unclaimed. That acceptance ran euler at 20 "
-             "steps; the 30-step er_sde recipe here is the vendor default, with a "
-             "seed-driven noise sampler every rank shares. " + GATE +
+             "cfg 4.0. Those runs used euler at 20 steps; the 30-step er_sde "
+             "recipe here is the vendor default, with a seed-driven noise sampler "
+             "every rank shares. cfg2 refuses on this family, because BF16 read "
+             "1-step NRMS 0.206 on it, over the 0.10 limit. FSDP output matched "
+             "the resident output in its recorded comparison "
+             "(docs/VALIDATION.md). " + GATE +
              " Expects pixeldit_1300m_1024px_bf16.safetensors in "
              "models/diffusion_models and gemma_2_2b_it_elm_bf16.safetensors in "
              "models/text_encoders, with gemma_2_2b_it_elm_fp8_scaled.safetensors "
@@ -5353,16 +5514,18 @@ TEMPLATES = {
              "PiD pixel upscale: one 1024 source image redrawn at 4096x4096 in 4 "
              "distilled steps at cfg 1.0, with lcm and simple. topology=auto runs it "
              "on one Spark and resolves to uly2 across a configured pair, the "
-             "topology the PiD leg was measured at; cfg-parallel never applies to "
-             "this family because the text context is a fixed 300 tokens. Point Load "
+             "topology the PiD leg was measured at; cfg2 refuses on this family, "
+             "because PixelDiT BF16 read 1-step NRMS 0.206 on it, over the 0.10 "
+             "limit. Point Load "
              "Image at your own picture and rewrite the prompt to describe it, "
              "because the shipped filename and caption are placeholders; the chain "
-             "after it scales to 1024x1024, encodes through the Flux 1 VAE, and lets "
+             "after it scales it to 1024x1024, cropping a picture that is not "
+             "square from the centre, encodes through the Flux 1 VAE, and lets "
              "PiD Conditioning attach that 16-channel latent with degrade_sigma 0. "
              "Keep cfg at 1.0: the negative is a Conditioning Zero Out of the raw "
              "text encode, so it carries no source latent, and comfy skips the "
              "unconditional pass only at exactly 1.0, so a higher cfg stops the "
-             "render with 'PiD requires lq_latent'. The sampler latent is raw RGB at the "
+             "render with an error that says 'requires lq_latent'. The sampler latent is raw RGB at the "
              "full output size, a 65536-token patch stream at 4096x4096, so budget "
              "memory for it. " + GATE + " Expects "
              "pid_flux1_1024_to_4096_4step_bf16.safetensors in "
@@ -5473,7 +5636,7 @@ def _kroma_template(*, int8: bool = False, upscale: bool = False) -> dict:
             "4 steps and denoise 0.2, keeping CFG 1.0 and Euler/simple. This "
             "adapts the vendor's W8A8 sample recipe to BF16. Both BF16 stages "
             "matched the documented stock reference. The default final image "
-            "is 2048x2048. Keep this upscale graph at batch 1: native VAEEncode "
+            "is 2048x2048. Keep this upscale graph at batch 1: native VAE Encode "
             "treats this VAE's IMAGE batch as video frames; two images become "
             "one latent batch item, so dp2+fsdp refuses refinement. Raising the "
             "initial batch widget does not enable independent DP2 refinement. "
@@ -5570,10 +5733,13 @@ def _mage_flow_template(*, edit: bool, turbo: bool) -> dict:
         note += "Start at 1024x1024; dimensions must be multiples of 16. "
     evidence_scope = "one-reference Edit" if edit else "quality/Turbo T2I"
     note += (f"Expects {artifact}, mage_qwen3vl_4b_bf16.safetensors (CLIP type mage), "
-             "and mage_flow_vae_bf16.safetensors from Comfy-Org/Mage-Flow. "
+             "and mage_flow_vae_bf16.safetensors from Comfy-Org/Mage-Flow. That "
+             "repository names the encoder qwen3vl_4b_bf16.safetensors; save it "
+             "under the name above. "
              "When you change quantization, pick the matching quality, edit or "
              "Turbo file. "
-             f"See docs/MODELS.md for the named {evidence_scope} controls. The only FSDP "
+             f"See docs/VALIDATION.md, under Mage Flow, for the named {evidence_scope} "
+             "controls. The only FSDP "
              "first-use proof is Base T2I BF16, one step, with no LoRA; other flavors and "
              "quantized FSDP remain unmeasured. Other precision, multi-reference, "
              "LoRA-backed slab, and topology cases remain limited to their own records. "
@@ -5665,14 +5831,16 @@ FLUX3_LICENSE = (
     "read its terms before commercial use. The Qwen3-VL encoder is Apache-2.0.")
 
 
-# What the 2026-10-15 hardware tests showed for the shipped graphs, keyed by edit.
+# What the hardware tests of 2026-10-15 and 16 showed, keyed by edit.
 FLUX3_HW_TESTS = {
     False: ("In the 2026-10-15 hardware tests, uly2 renders of this graph "
             "matched stock ComfyUI on one GPU exactly; see "
             "docs/VALIDATION.md#evidence-flux-3-klein for the scope. "),
     True: ("In the 2026-10-15 hardware tests, uly2 edits with one reference "
            "stayed within the 0.10 one-step NRMS floor against stock ComfyUI "
-           "on one GPU but were not identical; see "
+           "on one GPU but were not identical. After the fused-norm parity "
+           "change, which this release holds, the edits tested on 2026-10-16, "
+           "in BF16 at one step, matched stock; see "
            "docs/VALIDATION.md#evidence-flux-3-klein for the scope. "),
 }
 
@@ -5745,7 +5913,8 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
             "image grid, and an odd grid pads the image rows; a later "
             "reference can make the joint stream odd. Either pad renders on "
             "uly2 and single, and padded ring or hybrid refuses unless waived, "
-            "so run edits on uly2 or single. ")
+            "so run edits on uly2, or on single with mode=local and "
+            "gpus_per_host=1. ")
         note += ("Conditioning Zero Out supplies the negative and carries the "
                  "references, as in the vendor graph; CFG 1 never evaluates it. "
                  if not base else
@@ -5772,12 +5941,17 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "dgx-monarch's driver memory estimate like every text encoder the graph "
         "runs, at 1.15 times its size; a loader that feeds only the side a "
         "switch does not select is not priced, and the room Generate Text takes "
-        "while it writes is not priced apart. The stock Flux3 "
-        "Layout Prompt node turns bounding boxes into prompt text. Either can "
+        "while it writes is not priced apart. The stock FLUX 3 Image Layout "
+        "Prompt node turns bounding boxes into prompt text. Either can "
         "feed CLIP Text Encode with no change to this graph. "
         "The INT8 ConvRot files pin an approximate attention kernel: a world "
-        "of one GPU renders with it as stock ComfyUI does and asks nothing, cfg2 and dp2 "
-        "ask for the Sol-Attn waiver, and uly2 drops the pin. "
+        "of one GPU renders with it as stock ComfyUI does and asks nothing, "
+        + ("cfg2 asks for the Sol-Attn waiver, dp2 refuses this graph's batch "
+           "of 1 and asks for the waiver at a batch of 2, " if base else
+           "dp2 refuses this graph's batch of 1 and asks for the Sol-Attn "
+           "waiver at a batch of 2, cfg2 asks for the waiver and then refuses, "
+           "as it does with any file, because CFG 1 gives it nothing to split, ")
+        + "and uly2 drops the pin. "
         "This graph uses the BF16 files, which ask nothing. Auto picks Ulysses "
         "on a configured pair. " + FLUX3_HW_TESTS[edit]
         + f"Expects {artifact} in models/diffusion_models, "
@@ -5785,7 +5959,7 @@ def _flux3_template(*, base: bool, edit: bool) -> dict:
         "and flux2-vae.safetensors in models/vae; the vendor's "
         "vae/flux2-vae.safetensors holds the same weights in another key "
         "layout. " + FLUX3_RENAMED[base]
-        + "Needs ComfyUI 0.41.0 or newer on the driver and every "
+        + "Needs ComfyUI 0.45.0 or newer on the driver and every "
         "Worker. " + FLUX3_LICENSE + " " + GATE + " " + DERIVED)
     nodes = [
         {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
@@ -5981,10 +6155,9 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
             "math, so a render can differ from the card's unmerged diffusers run. "
             "It bakes the weight stock ComfyUI's default loader computes when it "
             "applies the LoRA as each weight is cast (docs/TROUBLESHOOTING.md "
-            "#145), not yet measured against stock on this family: in the "
-            "2026-10-21 tests the classic bake of earlier releases matched stock's "
-            "merge on every patched weight, and at strength 1.0 its render landed "
-            "0.0489 to 0.0635 one-step NRMS from stock's default render. ")
+            "#145): on 2026-12-27 all 8 steps with the DMD2 LoRA at 1.0 were bytes "
+            "equal to ComfyUI's own nodes, on uly2 and on one GPU. The DMD LoRA and "
+            "other strengths were not read again. ")
     else:
         note = (
             f"{title}{' layout' if layout else ''} text to image: 1024x1024, Euler "
@@ -6055,9 +6228,10 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
         }[checkpoint]
     note += (
         "Comfy-Org's own MOSS-Image graphs can rewrite a short request into a full "
-        "caption with Text Generate on this same encoder; that step runs on the "
+        "caption with Generate Text on this same encoder; that step runs on "
+        "the "
         "driver, where dgx-monarch's driver estimate already prices the encoder "
-        "but not the room Text Generate takes while it writes. ")
+        "but not the room Generate Text takes while it writes. ")
     if turbo:
         note += (
             "The INT8 ConvRot DiT files cannot be used on this graph, which "
@@ -6067,7 +6241,9 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
         note += (
             "The INT8 ConvRot DiT files pin an approximate attention kernel on "
             "all 42 blocks: a world of one GPU renders with it as stock ComfyUI does and asks "
-            "nothing, cfg2 and dp2 ask for the Sol-Attn waiver, and uly2 drops the "
+            "nothing, cfg2 refuses while Skip Layer Guidance is on and asks for the "
+            "Sol-Attn waiver without it, dp2 refuses this graph's "
+            "batch of 1 and asks for the waiver at a batch of 2, and uly2 drops the "
             "pin. On uly2 they exactly match one GPU running the "
             "same file without its pins: the 2026-10-21 tests measured 0.027 to "
             "0.036 one-step NRMS before that day's INT8 fix and an exact match "
@@ -6088,7 +6264,7 @@ def _moss_note(*, checkpoint: str, turbo: bool, layout: bool) -> str:
         "flux2-vae.safetensors other FLUX graphs use is a different decoder, and "
         "the file of that name in Comfy-Org's MOSS-Image repository holds other "
         f"bytes again, so never copy it over yours. {MOSS_ENCODER_INT8} is a "
-        "smaller drop-in encoder. Needs ComfyUI 0.42.0 or newer on the driver and "
+        "smaller drop-in encoder. Needs ComfyUI 0.45.0 or newer on the driver and "
         "every Worker. " + MOSS_LICENSE + " " + GATE + " " + DERIVED)
     return note
 
@@ -6180,7 +6356,8 @@ TEMPLATES["dgx-monarch-kromoss-t2i-turbo"] = _moss_template(checkpoint="kromoss"
 
 # p-h3-image (PrunaAI, on MiniMax H3; ComfyUI #17506). ComfyUI builds the DiT
 # as MiniMaxH3, so the H3 adapter runs it. The graph follows the vendor's own
-# text-to-image workflow (PrunaAI/P-H3-Image-Comfy, workflows/): the bf16 files,
+# text-to-image workflow (PrunaAI/P-H3-Image-Comfy, workflows/): the bf16 files
+# beside the W4A8 upsampler (one Spark does not hold them beside the BF16 one),
 # ModelSamplingMiniMaxH3 at 1.0 and 1.0, the 8-step sigma grid on Manual Sigmas,
 # euler through a Basic Guider at CFG 1, and the prompt upsampler on Generate
 # Text behind an If/Else switch. The canvas is the vendor's 8 MP square.
@@ -6193,7 +6370,7 @@ P_H3_ENCODER = {"bf16": "p-h3-image_text_encoder_bf16.safetensors",
 # The VAE ships in bf16 and INT8 ConvRot only.
 P_H3_VAE = {"bf16": "p-h3-image_vae_bf16.safetensors",
             "int8": "p-h3-image_vae_int8_convrot.safetensors"}
-P_H3_UPSAMPLER = "p-h3-image_prompt_upsampler_bf16.safetensors"
+P_H3_UPSAMPLER = "p-h3-image_prompt_upsampler_w4a8.safetensors"
 P_H3_SIGMAS = ("1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, "
                "0.528718, 0.0")
 # The upsampler reads two lines: the canvas shape, then a short request.
@@ -6206,26 +6383,36 @@ P_H3_REQUEST = ("Aspect ratio: 1:1\nRequest: a weathered fishing boat pulled up 
 def _p_h3_image_note() -> str:
     return (
         "p-h3-image text to image at 2912x2912 (8 MP) in 8 steps on the bf16 DiT, text "
-        "encoder and VAE. ComfyUI builds this DiT as MiniMax H3, so it runs on the "
+        "encoder and VAE and the W4A8 prompt upsampler. ComfyUI builds this DiT as MiniMax H3, so it runs on the "
         "MiniMax H3 adapter: auto asks for sequence-parallel on a configured pair and "
         "single on one box, and at CFG 1 through Basic Guider (DGX Monarch) cfg-parallel "
         "has nothing to split. Write a short request after Request: in the request box "
         "and keep the Aspect ratio: line equal to the canvas. Generate Text runs the "
         "prompt upsampler on the driver and turns the request into the full prompt that "
         "Preview as Text shows. The vendor says the model renders full prompts much "
-        "better than short ones, so keep the upsampler on. The If/Else switch set to false "
+        "better than short ones, so keep the upsampler on. The If/Else Switch set to false "
         "sends the box to the model as it is, both lines included, so then keep only the "
         "request text in the box. ModelSamplingMiniMaxH3 (DGX Monarch) sets both "
         "MiniMax H3 shifts to 1.0, as the vendor's workflows do; without it the Workers "
         "would sample at H3's defaults, 12.0 and 3.0, so a one-frame latent with no "
         "shift node refuses (docs/TROUBLESHOOTING.md #144). The sigmas are the vendor's "
-        "8-step grid, typed into Manual Sigmas; more steps do not help. Other 8 MP "
+        "8-step grid, typed into ManualSigmas; more steps do not help. Other "
+        "8 MP "
         "sizes: 3360x2496 for 4:3, 3552x2368 for 3:2 and 3872x2176 for 16:9, sides "
         "swapped for portrait, with the Aspect ratio: line to match. For an edit, wire "
         "images to p-h3-image Conditioning: image_1 is the image to edit and the rest "
         "are references; on hardware an edit on uly2 matched the same edit on one rank, "
-        "and no edit has been compared with stock yet. The driver holds the text "
-        "encoder, the upsampler and the VAE beside a 37.7 GiB DiT. " + GATE + " "
+        "and no edit has been compared with stock yet. The driver holds the text encoder, "
+        "the upsampler and the VAE beside a 37.7 GiB DiT, so this graph names the W4A8 "
+        "upsampler: with it the graph rendered on one DGX Spark on 2026-11-05. With the "
+        "BF16 one, p-h3-image_prompt_upsampler_bf16.safetensors, the loader refused there "
+        "before anything loaded. Choose the BF16 upsampler if you take the slab card: "
+        "click Load with slab residency on the refusal's card and queue again. On a pair, "
+        "topology uly2+fsdp on the Init node also makes the room; its first render runs a "
+        "clean-reload proof before it samples. If a Spark with less free memory refuses "
+        "this graph as well, the refusal names what fits: that card, "
+        + P_H3_DIT["w4a8"] + " in Load Diffusion Model (DGX Monarch), or the If/Else "
+        "Switch set to false, which leaves the upsampler unloaded. " + GATE + " "
         "Expects " + P_H3_DIT["bf16"] + " in models/diffusion_models, "
         + P_H3_ENCODER["bf16"] + " and " + P_H3_UPSAMPLER + " in models/text_encoders, "
         "and " + P_H3_VAE["bf16"] + " in models/vae. " + DERIVED)
@@ -6299,7 +6486,10 @@ TEMPLATES["dgx-monarch-p-h3-image"] = _p_h3_image_template()
 # expander chain as ComfyUI wires it: Replace Text puts the request into a
 # task prompt, Generate Text runs the W4A8 expander,
 # Extract Text reads the caption out, and an If/Else switch
-# picks the caption or the request. Eight things differ, each on purpose.
+# picks the caption or the request. Nine things differ, each on purpose.
+# Both graphs render at about 4 MP, this project's choice (H3I_CANVAS):
+# ComfyUI's templates did so in 0.11.105, which ComfyUI 0.45.0 pins, and take
+# 16 MP in 0.11.145, which ComfyUI 0.50.0 pins.
 # Generate Text runs with this project's settings (H3I_DECODING, H3I_GENERATE),
 # where ComfyUI's templates reason at up to 8192 or 8196 tokens.
 # The task prompt and system prompt boxes of the two shipped graphs hold this
@@ -6435,6 +6625,8 @@ H3I_PROBE_SECONDS = {"t2i": 7, "edit": 13}
 H3I_SIZES = ("ComfyUI's template notes say the model works from about 4 MP to 20 MP "
              "and best near 16 MP: 4096x4096, 4736x3552, 5024x3360, 5472x3072 or "
              "6272x2688, sides swapped for portrait.")
+H3I_CANVAS = ("4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 "
+              "and 16 MP in 0.50.0, so its times do not compare. ")
 
 
 def _minimax_h3_image_record(*, edit: bool) -> str:
@@ -6457,10 +6649,10 @@ def _minimax_h3_image_note(*, edit: bool) -> str:
         head = (
             "MiniMax-H3-Image edit of one picture, at about 4 MP in 6 steps, on the "
             "INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's "
-            "own template loads. Load your picture in Load Image. The two Resize "
-            "Image/Mask nodes bring it to 4 MP and then to a multiple of 32, as in "
-            "ComfyUI's template, and Get Image Size hands that size to MiniMax H3 "
-            "Image Conditioning, so the render keeps the picture's shape. The "
+            "own template loads. Load your picture in Load Image. Two Resize "
+            "Image/Mask nodes bring it to 4 MP, then to a multiple of 32, "
+            "and Get Image Size hands that size to MiniMax H3 "
+            "Image Conditioning, so the render keeps its shape. " + H3I_CANVAS + "The "
             "conditioning node shows the picture to the text encoder and, through "
             "the VAE, hands it to the DiT as a reference; call it <Picture 1> in the "
             "request. For more pictures, add a Load Image and the two resize nodes "
@@ -6473,7 +6665,7 @@ def _minimax_h3_image_note(*, edit: bool) -> str:
         head = (
             "MiniMax-H3-Image text to image at 2048x2048 (4 MP) in 6 steps, on the "
             "INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's "
-            "own template loads. Set width and height on MiniMax H3 Image "
+            "own template loads. " + H3I_CANVAS + "Set width and height on MiniMax H3 Image "
             "Conditioning in multiples of 32. " + H3I_SIZES + " ")
     upstream = (
         "ComfyUI's edit template ships its switch true, through a Boolean box, "
@@ -6598,9 +6790,9 @@ def _minimax_h3_image_template(*, edit: bool = False, grid: bool = False) -> dic
         nodes.extend([
             {"key": "image", "type": "LoadImage", "pos": (0, 5),
              "widgets": {"image": "reference.png", "upload": "image"}},
-            # Upstream's two nodes, in upstream's order and with its values:
-            # area scaling to 4 MP, then to a multiple of 32. Each resize_type
-            # reveals one child widget (DYNAMIC_WIDGETS).
+            # Upstream's two nodes, in upstream's order: area scaling to 4 MP
+            # (H3I_CANVAS; upstream takes 16 since), then to a multiple of 32.
+            # Each resize_type reveals one child widget (DYNAMIC_WIDGETS).
             {"key": "scale", "type": "ResizeImageMaskNode", "pos": (1, 5),
              "widgets": {"resize_type": "scale total pixels",
                          "resize_type.megapixels": 4.0, "scale_method": "area"},
@@ -6759,8 +6951,8 @@ def _minimax_mp4_spec() -> dict:
         out = dict(node)
         if node["key"] == "note":
             out["note"] = node["note"].removesuffix(H3_SEPARATE_OUTPUTS) + (
-                " Saves one MP4 with H.264 video and AAC audio through native "
-                "CreateVideo and SaveVideo. Export stays at the model's 24 fps; "
+                " Saves one MP4 with H.264 video and AAC audio through ComfyUI's "
+                "Create Video and Save Video. Export stays at the model's 24 fps; "
                 "changing it changes video timing without retiming the soundtrack. "
                 "Use the separate-output MiniMax H3 template for PNG frames and FLAC audio."
             )
@@ -6794,23 +6986,29 @@ def _wan_animate2_quality_spec() -> dict:
             out["wire"] = dict(node["wire"])
         if node["key"] == "note":
             out["note"] = (
-                "Wan-Animate 2 Base quality motion transfer: one 81-frame chunk, with "
-                "a portrait 480x832 ImageScale (Upscale Image) by default. The 832x480 "
-                "landscape canvas of the current upstream blueprint stays available: "
-                "set the visible scale to 832x480 and use landscape source media. This "
+                "Wan-Animate 2 Base quality motion transfer: one 81-frame chunk, "
+                "with a portrait 480x832 Upscale Image node by default. For a "
+                "landscape canvas set that node to 832x480 and use landscape source "
+                "media. This "
                 "is the unaccelerated upstream Base configuration, not the separate "
                 "six-step Comfy LightX2V workflow: no LoRA, Euler/simple, 20 steps, CFG "
                 "1.0, and the serialized DGX SD3 shift 5.0. Upstream's "
                 "sample_guide_scale 0 disables CFG and keeps the conditional "
                 "prediction, while Comfy CFG 0 selects the unconditional one, so CFG 1 "
-                "is the matching conditional-only value. The raw driving video and "
-                "reference image reach native Animate2 conditioning with both CLIP "
-                "Vision encodes and separate appearance and pose prompts. The node "
-                "resizes driving frames spatially, and the export uses the loaded "
-                "driving video's FPS, so playback speed matches. To continue, duplicate "
-                "this tail, wire the decoded frames to continue_motion and the prior "
-                "video_frame_offset output to the next conditioner, then remove the next "
-                "chunk's trim_image overlap before joining the chunks. Native MODEL "
+                "is the matching conditional-only value. The raw driving video, "
+                "resized to this canvas by Upscale Image, and the reference image "
+                "reach "
+                "native Animate2 conditioning with both CLIP Vision encodes and "
+                "separate appearance and pose prompts. A clip of another shape is "
+                "cropped from the centre. The export uses the loaded "
+                "driving video's FPS, so playback speed matches. For a longer clip, "
+                "copy WanAnimate2ToVideo, the KSampler, Trim Video Latent and VAE "
+                "Decode with their links, wire this chunk's decoded frames to the "
+                "copy's continue_motion and this chunk's video_frame_offset output "
+                "to the copy's input, take the doubled first frame off the copy's "
+                "frames with Get Image from Batch (batch_index 1, length 4096), and "
+                "join the parts with Batch Images before the one Create Video. "
+                "Native MODEL "
                 "cache and patch nodes cannot take DGXM_MODEL, so cache stays off. See "
                 "docs/MODELS.md for the measured Base and Distilled BF16 recipes and the "
                 "accelerated INT8+LightX2V six-step recipe. Unlisted settings, broader "
@@ -6858,7 +7056,9 @@ def _wan_animate2_memory_saver_spec() -> dict:
                 "which frees the DiT and LoRA memory and keeps the persistent Worker "
                 "services and the driver VAE. Every later render reloads the model, so "
                 "use this template only when lower memory use matters more than warm "
-                "successive renders. A failed reset blocks decode. The reference "
+                "successive renders. A failed reset blocks decode. At cfg 1.0 "
+                "ComfyUI does not evaluate the negative prompt, so its text changes "
+                "nothing. The reference "
                 "prompt, pose prompt, both CLIP Vision encodes, driving-video FPS and "
                 "native Animate2 conditioning match the standard template. Native "
                 "MODEL cache and patch nodes cannot take DGXM_MODEL, so cache stays "
@@ -6908,7 +7108,9 @@ def _wan_animate2_bf16_warm_spec() -> dict:
             out["note"] = (
                 "Wan-Animate 2 BF16 warm motion transfer: one 81-frame chunk at portrait "
                 "480x832 by default. This accelerated BF16+LightX2V recipe uses LCM, six "
-                "steps, CFG 1.0, and the serialized DGX SD3 shift 5.0. Before native VAE "
+                "steps, CFG 1.0, and the serialized DGX SD3 shift 5.0. At cfg 1.0 "
+                "ComfyUI does not evaluate the negative prompt, so its text changes "
+                "nothing. Before native VAE "
                 "decode, a soft cleanup clears unused worker allocator buffers and "
                 "driver caches and keeps the actors and model weights resident for warm "
                 "successive renders. The template uses ordinary weight and LoRA "
@@ -6986,7 +7188,8 @@ for _name, _sentence in ENHANCER_LEFT_OUT.items():
 # positive prompt, the negative prompt, the seed, the image size, steps, cfg,
 # sampler and scheduler, the denoise or strength of an upscale, the input
 # image, video or audio, the LoRA strength, and the model file. These roles
-# name that order.
+# name that order. A graph that samples at CFG 1 lists no negative prompt,
+# because the sampler drops that pass there; only a cfg_pp sampler keeps it.
 APP_MODE_ROLES = ("prompt", "negative", "seed", "size", "steps", "cfg", "sampler",
                   "strength", "media", "lora", "model")
 # These nodes stay under All inputs: the Init settings, the skip layer node and
@@ -7066,8 +7269,8 @@ _KS = _stage("ks")
 _LORA = {"lora": ("lora.strength_model",)}
 _IMAGE = {"media": ("image.image",)}
 _REFERENCE = {"media": ("reference.image",)}
-# The common graph. A Conditioning Zero Out negative has no text to edit, so
-# the second form lists no negative.
+# The common graph. A Conditioning Zero Out negative has no text to edit and
+# CFG 1 never reads one, so the second form lists no negative.
 _T2I = (_PROMPT, _NEGATIVE, _LATENT, _KS, _UNET)
 _T2I_ZERO = (_PROMPT, _LATENT, _KS, _UNET)
 # Flux 1 and Flux 2 are guidance distilled: cfg stays at 1.0 and the Flux
@@ -7080,25 +7283,32 @@ _CUSTOM = {"seed": ("noise.noise_seed",), "cfg": ("guider.cfg",),
 # The Wan 2.2 and Bernini-R experts split one schedule over two stages, and
 # only the high-noise stage adds noise. Both stages list their steps, cfg,
 # sampler and scheduler, side by side, because the two must change together.
-_EXPERTS = (_stage("ks_high", seed="noise_seed"), _stage("ks_low", seed=None))
+# The step where the first stage ends and the second begins stands beside the
+# step counts: with new counts and the old split, the low-noise stage gets the
+# wrong share of the steps, or none.
+_EXPERTS = (_stage("ks_high", seed="noise_seed"), _stage("ks_low", seed=None),
+            {"steps": ("ks_high.end_at_step", "ks_low.start_at_step")})
+# The Wan 2.2 graphs write the last step as a number, which follows the count.
+_LAST_STEP = {"steps": ("ks_low.end_at_step",)}
 # A graph with frames and a soundtrack shows both files.
 _AV_OUTPUTS = ("simg", "saud")
 # The size appears twice in this graph, on the conditioning node and on the
 # empty latent, and the two must agree, so both pairs are listed.
-_MINIMAX_H3 = ({"prompt": ("cond.prompt",)}, _NEGATIVE,
+_MINIMAX_H3 = ({"prompt": ("cond.prompt",)},
                {"size": ("cond.width", "cond.height", "latent.width", "latent.height")},
                _KS, _UNET)
 # The Kandinsky 5 encode node takes the prompt once per encoder.
 _KANDINSKY5 = ({"prompt": ("pos.clip_l", "pos.qwen25_7b"),
                 "negative": ("neg.clip_l", "neg.qwen25_7b")}, _LATENT, _KS, _UNET)
-# These encode nodes hold the prompt, the negative and the size.
-_QWEN_IMAGE21 = ({"prompt": ("cond.prompt",), "negative": ("cond.negative_prompt",),
-                  "size": ("cond.resolution",)}, _KS, _UNET)
-_MAGE_FLOW = ({"prompt": ("cond.prompt",), "negative": ("cond.negative_prompt",),
-               "size": ("cond.width", "cond.height")}, _KS, _UNET)
+# These encode nodes hold the prompt, the negative and the size. The Qwen Image
+# 2.1 and the Mage-Flow Turbo graphs sample at CFG 1.
+_QWEN_IMAGE21 = ({"prompt": ("cond.prompt",), "size": ("cond.resolution",)}, _KS, _UNET)
+_MAGE_FLOW_TURBO = ({"prompt": ("cond.prompt",),
+                     "size": ("cond.width", "cond.height")}, _KS, _UNET)
+_MAGE_FLOW = ({"negative": ("cond.negative_prompt",)}, *_MAGE_FLOW_TURBO)
 # The pose prompt is a second positive prompt. The visible scale sets the
 # canvas, and Get Image Size passes it to the Animate2 node.
-_WAN_ANIMATE2 = ({"prompt": ("pos.text", "pose.text")}, _NEGATIVE,
+_WAN_ANIMATE2 = ({"prompt": ("pos.text", "pose.text")},
                  {"size": ("driving_scale.width", "driving_scale.height")}, _KS,
                  {"media": ("reference.image", "driving.file")}, _UNET)
 
@@ -7133,15 +7343,16 @@ APP_MODE = {
     "dgx-monarch-wan-animate2-base-quality": _layout(*_WAN_ANIMATE2),
     "dgx-monarch-wan-animate2-memory-saver": _layout(*_WAN_ANIMATE2, _LORA),
     "dgx-monarch-wan-animate2-bfloat16-warm": _layout(*_WAN_ANIMATE2, _LORA),
-    "dgx-monarch-wan22-t2v": _layout(_PROMPT, _NEGATIVE, _LATENT, *_EXPERTS,
+    "dgx-monarch-wan22-t2v": _layout(_PROMPT, _NEGATIVE, _LATENT, *_EXPERTS, _LAST_STEP,
                                      {"model": ("high.unet_name", "low.unet_name")}),
     "dgx-monarch-wan22-i2v": _layout(
         _PROMPT, _NEGATIVE, {"size": ("cond.width", "cond.height")}, *_EXPERTS,
-        _IMAGE, {"model": ("unet_high.unet_name", "unet_low.unet_name")}),
+        _LAST_STEP, _IMAGE, {"model": ("unet_high.unet_name", "unet_low.unet_name")}),
     "dgx-monarch-wan22-ti2v": _layout(*_T2I),
-    # The scale sets the canvas the source frames are encoded at.
+    # The scale sets the canvas the source frames are encoded at. The model
+    # starts from the encoded frames and discards the sampler's noise.
     "dgx-monarch-wan-flowrvs": _layout(_PROMPT, {"size": ("scale.width", "scale.height")},
-                                       _KS, {"media": ("video.file",)}, _UNET),
+                                       _stage("ks", seed=None), {"media": ("video.file",)}, _UNET),
     "dgx-monarch-wan-bernini": _layout(
         _PROMPT, _NEGATIVE, {"size": ("cond.width", "cond.height")}, *_EXPERTS,
         {"model": ("high.unet_name", "low.unet_name")}),
@@ -7159,21 +7370,18 @@ APP_MODE = {
         {"size": ("gvid.width", "gvid.height", "lvid.width", "lvid.height")},
         _stage("gks"), _stage("lks"), {"media": ("image.image", "audio.audio")},
         {"model": ("gunet.unet_name", "lunet.unet_name")}),
-    "dgx-monarch-ltx-t2v": _layout(_PROMPT, _NEGATIVE, _LATENT, _CUSTOM, _UNET),
-    "dgx-monarch-ltx-i2v-av": _layout(_PROMPT, _NEGATIVE,
-                                      {"size": ("i2v.width", "i2v.height")}, _CUSTOM,
-                                      _IMAGE, _UNET, outputs=_AV_OUTPUTS),
-    "dgx-monarch-ltx25-t2v": _layout(_PROMPT, _NEGATIVE,
-                                     {"size": ("vlatent.width", "vlatent.height")},
+    "dgx-monarch-ltx-t2v": _layout(_PROMPT, _LATENT, _CUSTOM, _UNET),
+    "dgx-monarch-ltx-i2v-av": _layout(_PROMPT, {"size": ("i2v.width", "i2v.height")},
+                                      _CUSTOM, _IMAGE, _UNET, outputs=_AV_OUTPUTS),
+    "dgx-monarch-ltx25-t2v": _layout(_PROMPT, {"size": ("vlatent.width", "vlatent.height")},
                                      _CUSTOM, _UNET, outputs=_AV_OUTPUTS),
-    "dgx-monarch-ltx25-i2v": _layout(_PROMPT, _NEGATIVE,
-                                     {"size": ("i2v.width", "i2v.height")}, _CUSTOM,
-                                     _IMAGE, _UNET, outputs=_AV_OUTPUTS),
+    "dgx-monarch-ltx25-i2v": _layout(_PROMPT, {"size": ("i2v.width", "i2v.height")},
+                                     _CUSTOM, _IMAGE, _UNET, outputs=_AV_OUTPUTS),
     "dgx-monarch-ltx25-i2v-guide": _layout(
-        _PROMPT, _NEGATIVE, {"size": ("vlatent.width", "vlatent.height")}, _CUSTOM,
-        _IMAGE, _UNET, outputs=_AV_OUTPUTS),
+        _PROMPT, {"size": ("vlatent.width", "vlatent.height")}, _CUSTOM, _IMAGE, _UNET,
+        outputs=_AV_OUTPUTS),
     "dgx-monarch-ltx25-flf2v": _layout(
-        _PROMPT, _NEGATIVE, {"size": ("vlatent.width", "vlatent.height")}, _CUSTOM,
+        _PROMPT, {"size": ("vlatent.width", "vlatent.height")}, _CUSTOM,
         {"media": ("first.image", "last.image")}, _UNET, outputs=_AV_OUTPUTS),
     "dgx-monarch-hunyuan-image": _layout(*_T2I_ZERO),
     "dgx-monarch-hunyuan-video": _layout(*_T2I),
@@ -7223,10 +7431,10 @@ APP_MODE = {
     "dgx-monarch-kroma-t2i-upscale": _layout(*_T2I_ZERO, _stage("refine"),
                                              {"strength": ("refine.denoise",)}),
     "dgx-monarch-mage-flow-t2i": _layout(*_MAGE_FLOW),
-    "dgx-monarch-mage-flow-t2i-turbo": _layout(*_MAGE_FLOW),
+    "dgx-monarch-mage-flow-t2i-turbo": _layout(*_MAGE_FLOW_TURBO),
     "dgx-monarch-mage-flow-edit": _layout(*_MAGE_FLOW, _REFERENCE),
-    "dgx-monarch-mage-flow-edit-turbo": _layout(*_MAGE_FLOW, _REFERENCE),
-    "dgx-monarch-flux3-klein-t2i": _layout(*_T2I),
+    "dgx-monarch-mage-flow-edit-turbo": _layout(*_MAGE_FLOW_TURBO, _REFERENCE),
+    "dgx-monarch-flux3-klein-t2i": _layout(*_T2I_ZERO),
     "dgx-monarch-flux3-klein-base-t2i": _layout(*_T2I),
     # An edit takes its size from the reference, so it lists none.
     "dgx-monarch-flux3-klein-edit": _layout(_PROMPT, _KS, _REFERENCE, _UNET),
@@ -7276,7 +7484,7 @@ TEST_LORA_STRENGTH = 0.8
 # These two count 44 tokens each under comfy's chroma tokenizer (PixArt T5: no
 # start token, one end token, no padding, so the stream is the tokenizer's own
 # length), so they divide on every topology. The shipped pair counts 100 and
-# 28: even too, but unequal, so it takes the cfg2 pad-and-mask path this equal
+# 28: even too, but unequal, so it takes the cfg2 pad-and-trim path this equal
 # pair skips. tools/count_t5_tokens.py counts either set.
 CHROMA_EVEN_POSITIVE = (
     "A close-up photograph of a tiger's eye, speckled amber iris ringed by "
@@ -7288,8 +7496,8 @@ CHROMA_EVEN_NEGATIVE = (
     "lighting, banding, heavy film grain")
 
 # These are the synthetic inputs benchmark/sweep/media.py writes into comfy's
-# input folder. A shipped template names demo media instead, which most installs
-# lack.
+# input folder. A shipped template names demo media instead, which
+# src/dgx_monarch/demo_inputs.py copies there.
 TEST_IMAGE = "dgxm_test_portrait.png"
 TEST_IMAGE_MASK = "dgxm_test_portrait_mask.png"
 TEST_SCAIL2_IMAGE_MASK = "dgxm_test_scail2_mask.png"
@@ -7443,8 +7651,9 @@ def _minimax_h3_image_grid_spec() -> dict:
     base = "dgx-monarch-minimax-h3-image-t2i"
     spec = _minimax_h3_image_template(grid=True)
     purpose = (
-        "Sampler Custom (DGX Monarch) walks the checkpoint's own sigma grid, typed "
-        "into Manual Sigmas, where the shipped graph's KSampler lands within a "
+        "Sampler Custom (DGX Monarch) walks the checkpoint's own sigma grid, "
+        "typed into ManualSigmas, where the shipped graph's KSampler lands "
+        "within a "
         "thousandth of it; euler through Basic Guider (DGX Monarch) at CFG 1. Where "
         "the first-use gate renders, it proves this graph with its own first two steps, 1.0 to "
         "0.9675 to 0.8875, each on one head block as in the render, where the "
@@ -7462,9 +7671,10 @@ TESTING_TEMPLATES = {
         "dgx-monarch-chroma-t2i", "Chroma even prompt pair",
         "Both prompts count 44 tokens: an even count the sequence-parallel "
         "shard divides with no pad row, and an equal pair the cfg path needs "
-        "no mask for, so this graph reaches uly2 and uly2+fsdp with neither. "
+        "no pad for, so this graph reaches uly2 and uly2+fsdp with neither. "
         "The shipped pair is even as well, "
-        "at 100 and 28, but unequal, so cfg2 pads and masks it.",
+        "at 100 and 28, but unequal, so cfg2 pads the shorter side and each "
+        "Worker trims that pad before the model runs.",
         widgets={"pos": {"text": CHROMA_EVEN_POSITIVE},
                  "neg": {"text": CHROMA_EVEN_NEGATIVE}}),
     "dgx-monarch-test-wandancer": _testing_spec(
@@ -7473,11 +7683,6 @@ TESTING_TEMPLATES = {
         "a high frame rate over one segment.",
         widgets={"image": {"image": TEST_IMAGE},
                  "audio": {"audio": TEST_AUDIO}}),
-    "dgx-monarch-test-wan-animate2-int8": _testing_spec(
-        "dgx-monarch-wan-animate2", "Wan-Animate 2 int8-convrot",
-        "Exercises the vendor's native int8-convrot Base artifact; the stock "
-        "conditioning and Base LoRA remain unchanged.",
-        widgets={"unet": {"unet_name": "wan_animate_2_int8_convrot.safetensors"}}),
     "dgx-monarch-test-wan-animate2-distilled-int8": _testing_spec(
         "dgx-monarch-wan-animate2-distilled", "Wan-Animate 2 Distilled int8-convrot",
         "Exercises the vendor's native int8-convrot Distilled artifact with its "
@@ -7551,7 +7756,8 @@ TESTING_TEMPLATES = {
     # express: each is its family's shipped graph plus the nodes that leg needs.
     "dgx-monarch-test-ltx25-guide-mask": _testing_spec(
         "dgx-monarch-ltx25-i2v-guide", "LTX 2.5 guide with a spatial mask",
-        "This graph puts a mask on Add Guide, so the guide frame steers only "
+        "This graph puts a mask on LTXVAddGuide, so the guide frame steers "
+        "only "
         "part of the picture. The second Load Image names the mask picture and Convert "
         "Image to Mask reads its red channel: white keeps the guide, black "
         "lets the model invent. A mask, or any strength under 1.0, turns on "
@@ -7594,8 +7800,11 @@ TESTING_TEMPLATES = {
         "The shape the official template ships and the base graph leaves out: "
         "sample at half the canvas, double the video latent with the spatial "
         "upscaler, then sample three more steps at the full canvas. The 22B "
-        "DiT runs twice, so the render costs about twice the base and recovers "
-        "the detail the base gives up. Separate AV Latent splits the packed "
+        "DiT runs twice, but its first pass has a quarter of the base "
+        "graph's rows, so the render costs less than the base: "
+        "docs/BENCHMARKS.md reads 80.1 s on one GPU and 68.1 s on the pair, "
+        "against 102.3 and 80.1 for the base graph. Separate AV Latent "
+        "splits the packed "
         "pair, because the upscaler takes a plain video latent; the audio half "
         "skips the upscaler and re-enters stage 2 beside the upscaled video, "
         "which re-noises and re-samples both. Stage 2 runs the shorter "
@@ -7649,8 +7858,9 @@ TESTING_TEMPLATES = {
     "dgx-monarch-test-minimax-h3-guides": _testing_spec(
         "dgx-monarch-minimax-h3-guide",
         "MiniMax H3 with two guides in sequence",
-        "A second Add Guide reads the first one's positive output, so two "
-        "stills anchor at two frames at once. Add Guide appends to the "
+        "A second Add Guide for MiniMax H3 reads the first one's positive "
+        "output, so two "
+        "stills anchor at two frames at once. The node appends to the "
         "keyframe list already on the conditioning, so a third would hold "
         "three, and each guide needs its own Load Image and its own "
         "frame_idx. 41 and 82 are 1.7 s and 3.4 s into a 124 frame clip at 24 "
@@ -7701,8 +7911,10 @@ TESTING_TEMPLATES = {
         "ComfyUI's own p-h3-image route: the vendor's LoRA at strength 1.0 on "
         "MiniMax H3's pruned INT8 ConvRot FL2VA DiT, with the INT8 ConvRot text "
         "encoder and VAE, and the upsampler switched off. Load LoRA (DGX Monarch) "
-        "bakes the LoRA into the weights, where ComfyUI's template applies it at "
-        "cast time, so this cell is the one that says how far apart the two are. "
+        "bakes the LoRA into the weights, and ComfyUI's template applies it "
+        "at cast time; the bake computes the same weight, and "
+        "docs/VALIDATION.md records the two pixel-identical at one step and "
+        "at 8. "
         "Map the slot to p-h3-image_lora_bf16.safetensors. The slot holds 1.0, the "
         "strength ComfyUI's template uses, and the sweep keeps it.",
         widgets={"unet": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
@@ -7720,8 +7932,10 @@ TESTING_TEMPLATES = {
         "The vendor's file recipe without the prompt upsampler: the "
         "step-distilled INT8 ConvRot DiT and the INT8 ConvRot text encoder. The "
         "DiT pins comfy-kitchen's INT8 attention on 33 blocks, so a world of one GPU renders "
-        "with it as stock ComfyUI does and asks nothing, cfg2 and dp2 ask for the "
-        "Sol-Attn waiver, and uly2 drops the pins. The text "
+        "with it as stock ComfyUI does and asks nothing, dp2 refuses this "
+        "graph's batch of 1 and asks for the Sol-Attn waiver at a batch of 2, "
+        "cfg2 asks for the waiver and then refuses because CFG 1 gives it "
+        "nothing to split, and uly2 drops the pins. The text "
         "encoder stores INT8 weights and ComfyUI runs its matmuls at full "
         "precision.",
         widgets={"unet": {"unet_name": "flux3_image_klein_sd_int8_convrot.safetensors"},
@@ -7784,8 +7998,9 @@ TESTING_TEMPLATES = {
         "dgx-monarch-moss-image-t2i", "MOSS-Image INT8 ConvRot",
         "The vendor's INT8 ConvRot DiT and INT8 ConvRot text encoder. The DiT "
         "pins comfy-kitchen's INT8 attention on all 42 blocks, so a world of one GPU renders "
-        "with it as stock ComfyUI does and asks nothing, dp2 asks for the "
-        "Sol-Attn waiver, cfg2 refuses first because the skip is on, "
+        "with it as stock ComfyUI does and asks nothing, dp2 refuses this "
+        "graph's batch of 1 and asks for the Sol-Attn waiver at a batch of 2, "
+        "cfg2 refuses first because the skip is on, "
         "and uly2 drops the pins. ComfyUI runs these files through "
         "comfy-kitchen's fused SiTU input activation, which needs comfy-kitchen "
         "0.2.39 or newer." + MOSS_TEST_SIMPLE_NOTE,
@@ -7857,9 +8072,10 @@ TESTING_TEMPLATES = {
         "while handing back a fresh 32 channel canvas of zeros for the "
         "refiner to fill. noise_augmentation says how much noise the refiner "
         "is told the input carries, and 0.10 is the node default. 4 steps at "
-        "cfg 1.0. Both checkpoints take the mesh from the same Init, so the "
-        "pair holds two 17B class models at once and the capacity preflight "
-        "prices both. Adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors in "
+        "cfg 1.0. Both checkpoints use the Worker's one cond slot, so they "
+        "swap: each stage loads its own file, the second load drops the "
+        "first, and a queue that starts with the base model again reloads "
+        "it. Adds hunyuanimage2.1_refiner_fp8_e4m3fn.safetensors in "
         "models/diffusion_models and "
         "hunyuan_image_refiner_vae_fp16.safetensors in models/vae.",
         widgets={"save": {"filename_prefix":

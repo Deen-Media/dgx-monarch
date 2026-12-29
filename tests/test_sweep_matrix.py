@@ -759,6 +759,20 @@ def test_a_lora_patching_an_fp32_stored_weight_labels_class_p_under_fsdp(tmp_pat
     assert (low_rss_off["label"], low_rss_off["basis"]) == ("refuse:P", "guard")
 
 
+@pytest.mark.parametrize("lora", ["absent", "loha"])
+def test_a_lora_whose_patches_cannot_be_told_has_no_count_of_them(tmp_path, lora):
+    config = _rig(tmp_path)
+    checkpoint = config["model_dir"] / "krea2_raw_bf16.safetensors"
+    save_file({"tproj.1.weight": torch.zeros(2, 2, dtype=torch.float32)}, str(checkpoint))
+    if lora == "loha":
+        loras = config["comfy_dir"] / "models" / "loras"
+        loras.mkdir(parents=True, exist_ok=True)
+        save_file({f"diffusion_model.tproj.1.hada_{part}": torch.zeros(2, 2) for part in ("w1_a", "w1_b", "w2_a", "w2_b")},
+                  str(loras / "loha.safetensors"))
+    # None, not 0: a 0 in the cell would say that the LoRA was read and patches no such weight.
+    assert matrix.fp32_patched_count(checkpoint, config, [f"{lora}.safetensors"]) is None
+
+
 def test_an_fp32_patch_on_a_family_not_measured_to_cast_still_renders(tmp_path):
     # Whether comfy casts a stored fp32 weight is family model code; only a
     # family measured to cast (krea2) takes the header label.
@@ -973,6 +987,56 @@ def _auto_fp8(cells: list[dict], stem: str) -> list[tuple[int, str]]:
                   and cell["preset"] == "auto" and cell["session"] == "cluster"
                   and not cell["levers"] and "fp8" in cell["artifact_quant"]
                   and cell["label"] == "render")
+
+
+def test_an_unequal_pair_on_a_pixel_grid_refuses_every_cfg_split(tmp_path):
+    # Chroma pads the shorter prompt and masks it, and the mask has no latent
+    # grid to land on where the model samples pixels. The Worker refuses that
+    # pair on cfg2 and auto passes over the cfg rows, so the sweep says both.
+    config = _rig(tmp_path)
+    for stem, node, negative in (("pixels", "EmptyChromaRadianceLatentImage", "y" * 28),
+                                 ("alike", "EmptyChromaRadianceLatentImage", "y" * 100),
+                                 ("latents", "EmptySD3LatentImage", "y" * 28)):
+        _prompt_template(config, stem, "chroma", "chroma_bf16.safetensors", "x" * 100, negative)
+        path = config["out_dir"] / "graphs" / f"{stem}.json"
+        graph = json.loads(path.read_text())
+        graph["3"]["class_type"] = node
+        path.write_text(json.dumps(graph))
+    cells, _pruned, _unmatched = matrix.build_cells(config, count_tokens=_characters)
+    refused = _pick(cells, "pixels", "cfg2")
+    assert (refused["label"], refused["basis"], refused["waiver"]) == ("refuse:P", "guard", False)
+    assert _pick(cells, "alike", "cfg2")["label"] == "render"
+    assert _pick(cells, "latents", "cfg2")["label"] == "render"
+    assert (_pick(cells, "pixels", "auto")["label"], _pick(cells, "pixels", "auto")["resolved_cfg"]) == ("render", 1)
+    # The same prompts and size on a latent grid take the family's cfg row.
+    assert _pick(cells, "latents", "auto")["resolved_cfg"] == 2
+
+
+def test_a_toggle_that_repeats_the_rows_value_makes_no_second_cell(tmp_path):
+    # Both cells had one id, so both stayed, the render ran twice and the count
+    # of the collapse said nothing of it.
+    plain, _pruned, _unmatched = matrix.build_cells(_rig(tmp_path / "plain"))
+    config = _rig(tmp_path / "toggled")
+    config["toggles"] = {"auto_gate": ["first_use"]}
+    cells, pruned, _unmatched = matrix.build_cells(config)
+    ids = [cell["id"] for cell in cells]
+    assert len(ids) == len(set(ids)) and sorted(ids) == sorted(cell["id"] for cell in plain)
+    assert any("a toggle repeats the value the row already has" in line for line in pruned)
+
+
+def test_a_sol_cell_is_compared_with_a_kernel_its_template_runs(tmp_path):
+    # Its reference was the first image kernel, which a video row samples out:
+    # the reference never rendered and no sol number was ever written.
+    config = _rig(tmp_path)
+    config.update(image_attention=["TORCH_CUDNN", "TORCH_FLASH"], video_attention=["TORCH_FLASH"],
+                  sol_families=["minimax_h3"])
+    cells, _pruned, _unmatched = matrix.build_cells(config)
+    by_id = {cell["id"]: cell for cell in cells}
+    asked = [by_id[cell["reference"]["cell"]] for cell in cells
+             if cell["template"] == "h3" and cell["attention"].startswith("SOL")
+             and cell["reference"].get("cell")]
+    assert asked
+    assert {(cell["attention"], cell["sampled_out"]) for cell in asked} == {("TORCH_FLASH", False)}
 
 
 def test_a_cfg_pp_auto_cell_resolves_the_cfg_row_the_tagged_render_takes(tmp_path):
@@ -1585,7 +1649,7 @@ def test_a_prompt_token_count_decides_the_sequence_parallel_label(
     assert _pick(cells, "fluxodd", "ring2")["label"] == "refuse:P"
     even = _pick(cells, "fluxeven", "uly2")
     assert (even["label"], even["basis"]) == ("render", "token-count")
-    # cfg2 pads and masks on this family, so the count decides nothing there.
+    # cfg2 pads and trims on this family, so the count decides nothing there.
     assert _pick(cells, "fluxodd", "cfg2")["label"] == "render"
 
 
@@ -2303,11 +2367,10 @@ def _ig4(cells: list[dict], preset: str) -> list[dict]:
 
 
 def test_a_kernel_that_cannot_carry_the_head_dimension_gives_way_to_flash(tmp_path):
-    """Seven Ideogram4 runs crashed inside the ring on TORCH_CUDNN and SAGE_AUTO
-    (docs/VALIDATION.md, 2026-09-04). Every sharded cell
-    resolves to the kernel that carries head dimension 256 and collapses onto
-    it. cfg2 installs no sharded attention and keeps the kernel it names, and
-    both tested cfg2 runs completed with their selected kernels."""
+    """cuDNN and sage carry no head dimension of 256, Ideogram4's own
+    (docs/TROUBLESHOOTING.md #98). Every sharded cell resolves to the kernel
+    that does and collapses onto it. cfg2 installs no sharded attention and
+    keeps the kernel it names."""
     cells, pruned, _unmatched = matrix.build_cells(_ideogram_rig(tmp_path))
     for preset in ("auto", "uly2", "ring2", "uly2+fsdp"):
         sharded = _ig4(cells, preset)
@@ -2521,7 +2584,7 @@ def test_a_pinned_checkpoint_refuses_class_k_wherever_its_pins_run_off_one_gpu(t
 
 def test_a_pinned_checkpoint_renders_under_sequence_parallelism_at_the_waived_bar(tmp_path):
     """uly2 and ring2 drop the pins and run exact attention, while the one-GPU
-    reference renders only under the waiver, on the pinned kernel. The two
+    reference renders the pinned kernel, as stock does and with no waiver. The two
     differ however exact the cell is, so its number is measured and never
     scored."""
     cells, _pruned, _unmatched = matrix.build_cells(_pinned_int8(tmp_path))
@@ -2533,7 +2596,7 @@ def test_a_pinned_checkpoint_renders_under_sequence_parallelism_at_the_waived_ba
         assert cell["reference"] == {"kind": "cell", "cell": local["id"],
                                      "bar": matrix.WAIVED_BAR, "probe_steps": 1}, preset
     # Every cell scored against that reference takes the bar: cfg2 and dp2
-    # render the pinned kernel under the waiver on both sides, and the auto
+    # render the pinned kernel too, under the waiver the reference needs none of, and the auto
     # cell takes the label and bar of the preset it resolves to (uly2 here).
     for preset in ("cfg2", "dp2", "auto"):
         assert _pick(cells, "pinned", preset)["reference"]["bar"] == matrix.WAIVED_BAR, preset
@@ -3131,14 +3194,13 @@ def test_older_comfy_still_prunes_a_non_object_entry_after_skipped_spark(tmp_pat
 def test_spark_matrix_matches_real_stock_comfy_loader_when_available(tmp_path):
     """Compare matrix pruning, labels, refusals and bars directly against the real ComfyUI loader."""
     from checkout_dir_helpers import optional_comfy_dir
+    from comfy_version_helpers import fail_if_supported, stock_module
     from dgx_monarch import attention_pins
     from module_location_helpers import from_checkout
 
     comfy_dir = optional_comfy_dir(default=None)
     if comfy_dir is None:
         pytest.skip("no COMFYUI_DIR/COMFY_DIR set for stock loader comparison")
-    if not (comfy_dir / "comfy" / "ldm" / "modules" / "attention.py").is_file():
-        pytest.skip("configured ComfyUI directory lacks comfy/ldm/modules/attention.py")
 
     def is_comfy_module(name: str) -> bool:
         return name in ("folder_paths", "comfy") or name.startswith(("comfy.", "comfy_"))
@@ -3155,11 +3217,11 @@ def test_spark_matrix_matches_real_stock_comfy_loader_when_available(tmp_path):
         try:
             options = pytest.importorskip("comfy.options")
             options.enable_args_parsing()
-            stock_attention = pytest.importorskip("comfy.ldm.modules.attention")
+            stock_attention = stock_module("comfy.ldm.modules.attention")
         finally:
             sys.argv = original_argv
         if not hasattr(stock_attention, "ComfyAttention"):
-            pytest.skip("configured ComfyUI lacks ComfyAttention")
+            fail_if_supported(stock_attention, "ComfyAttention")
 
         stock_has_spark = attention_pins.comfy_supports_spark(comfy_dir)
         assert stock_has_spark in (True, False)

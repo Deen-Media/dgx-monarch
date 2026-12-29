@@ -362,8 +362,8 @@ keeps reconnecting that long (checked on the pair for outages of 15 to 150 s;
 longer ones on CPU only). A sampler render after both services restarted now
 attaches again within that render, with no Reset click, and a pipelined or
 Identity Gate render refuses once with "queue again", after which the next
-render attaches (checked on the pair for a sampler and a pipelined render, on
-CPU only for Identity Gate). A box that was down longer than a
+render attaches (checked on the pair for all three). A box that was down longer
+than a
 day leaves the driver's channel to it closed. A dead actor process retires the
 whole attached mesh, and its error names the endpoint and host
 ([TROUBLESHOOTING.md #4](TROUBLESHOOTING.md#4-supervisionerror--process-exited-with-non-zero-code)). A worker exception is different: it comes back to the

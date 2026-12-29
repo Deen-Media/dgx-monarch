@@ -108,6 +108,7 @@ def liveness(
     actors = [proc for proc in actors if proc not in foreign]
     marked = sum(1 for proc in actors if proc.strictly_marked)
     actor_pids = {proc.pid for proc in actors}
+    placed = actor_pids | {proc.pid for proc in foreign}
 
     excluded = {self_pid, 1, 0, *pi.ancestry(self_pid, proc_root)}
     zombies = unreadable = 0
@@ -135,7 +136,7 @@ def liveness(
             ours = empty or (info is not None and info.marked)
             if group == "gone":
                 zombies += int(ours)
-            elif ours and pid not in actor_pids:
+            elif ours and pid not in placed:
                 # A leader that exited while its other threads run and that no
                 # thread's entry identifies, or a group that will not read: it
                 # may still hold every page, so the host answers unknown, never gone.
@@ -148,7 +149,7 @@ def liveness(
 
     ledger = actor_ledger.read_ledger(ledger_file, proc_root=proc_root)
     rows_alive = [row["pid"] for row in ledger.get("actors") or []
-                  if pi.alive_and_not_zombie(row["pid"], row["starttime"], proc_root)]
+                  if pi.alive(row["pid"], row["starttime"], proc_root)]
     written = float(ledger.get("written_at") or 0.0)
     loop = ledger.get("loop")
     loop_alive: bool | None = None
@@ -157,7 +158,7 @@ def liveness(
         loop_pid = actor_ledger.ledger_int(loop.get("pid") or 0)
         loop_start = actor_ledger.ledger_int(loop.get("starttime") or 0)
         if loop_pid is not None and loop_start is not None:
-            loop_alive = pi.alive_and_not_zombie(loop_pid, loop_start, proc_root)
+            loop_alive = pi.alive(loop_pid, loop_start, proc_root)
             named = loop_alive and boot and loop_start > 0 and worker_proc_id.derive(boot, loop_pid, loop_start)[:12]
             loops = loops if not loop_alive or named in (loops or ()) else None  # a live loop argv missed
     return {

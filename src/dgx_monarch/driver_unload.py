@@ -109,8 +109,8 @@ class Unloaded:
     def readings(self) -> str:
         """What the unload removed and the two readings, as one clause.
 
-        With no model named, only the allocator's cached blocks went back
-        (``release_cache``): the driver's ComfyUI keeps more of them since its
+        With no model named, only the allocator's cached blocks went back: the
+        driver's ComfyUI keeps more of them since its
         free-memory reading follows MemAvailable (``driver_uma_memory.py``).
         """
         if not self.names:
@@ -365,6 +365,7 @@ def _first_refusal(steps: Sequence[Callable[[], object]], start: int,
                    ) -> tuple[int, Exception] | None:
     """Run ``steps`` from ``start``; the index and refusal of the first that refuses."""
     for index in range(start, len(steps)):
+        swap_credit.next_price()
         try:
             steps[index]()
         except Exception as refused:
@@ -429,7 +430,7 @@ def check_with_unload(steps: Sequence[Callable[[], object]], *, handle: Any = No
             _after_refusal(steps, *again, handle, subject, is_refusal)
             return applied.used
         except Exception as exc:
-            if not is_refusal(exc) or not applied.used:
+            if not is_refusal(exc) or not applied.in_figures:
                 raise
             raw = mesh_safety.mem_available_bytes()
             read = "" if raw is None else f" The box itself read {raw / 2**30:.1f} GiB of MemAvailable."

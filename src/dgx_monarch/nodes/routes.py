@@ -71,9 +71,9 @@ _TELEMETRY_CACHE_LOCK = threading.Lock()
 # _workers()); 30 s leaves room for host_stats(), the ledger scan and
 # nvidia-smi in _telemetry_uncached() without hanging a poller.
 _TELEMETRY_TIMEOUT_S = 30.0
-# POST /dgxm/recycle: recycle_detailed() bounds the sequential group teardown
-# and ProcMesh stop at 180 s. The other 80 s keep this HTTP deadline from
-# racing a slow but legitimate internal resolution. Studio reads the same value.
+# POST /dgxm/recycle: a reset's own waits end within mesh_recycle.deadline_s,
+# 240 s at most. The rest keeps this HTTP deadline from racing a slow but
+# legitimate internal resolution. Studio reads the same value.
 _RECYCLE_TIMEOUT_S = RECYCLE_HTTP_DEADLINE_S
 _RECYCLE_MIN_INTERVAL_S = 1.0
 _RECYCLE_RATE_LOCK = threading.Lock()

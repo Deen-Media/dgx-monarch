@@ -48,6 +48,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import IDEOGRAM46_RELEASE, skip_or_fail, stock_module
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.pixeldit import Ideogram4Adapter
@@ -122,7 +123,7 @@ def comfy_ideogram4():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            ideogram = pytest.importorskip("comfy.ldm.ideogram4.model")
+            ideogram = stock_module("comfy.ldm.ideogram4.model")
         finally:
             sys.argv[:] = argv_before
         torch.set_num_threads(1)
@@ -561,7 +562,8 @@ CASES46 = [
 
 def _require_46(ideogram) -> None:
     if not hasattr(ideogram, "ASSISTANT_PROMPT_TOKENS"):
-        pytest.skip("this ComfyUI predates Ideogram 4.6 (7f20a415); the tests above cover its form")
+        # The tests above cover the form of an older ComfyUI.
+        skip_or_fail(ideogram, "Ideogram 4.6 (ASSISTANT_PROMPT_TOKENS)", IDEOGRAM46_RELEASE)
 
 
 def _model46(ops, ideogram):
@@ -806,7 +808,9 @@ def test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block(
     monkeypatch, comfy_ideogram4
 ):
     """On every tree each rank's block loop makes the prefetch calls the
-    tree's own loop makes, and hands each block the block_index it hands."""
+    tree's own loop makes. With the 4.6 form it hands each block its index as
+    block_index, which the tree's own loop does since ComfyUI 0.49.0; before that
+    ComfyUI hands none, and with the older form neither do the ranks."""
     ops, ideogram = comfy_ideogram4
     model = _model(ops, ideogram)
     x, timesteps, context = _inputs(5, (2, 4), 1)
@@ -814,8 +818,13 @@ def test_the_layer_loop_pops_stocks_prefetch_queue_and_names_each_block(
     sharded = _loop_calls(monkeypatch, model, lambda: _sharded46(
         monkeypatch, model, x, timesteps, context, None))
     (stock_calls,) = stock.values()
-    assert [call for call in stock_calls if call[0] == "block"]
-    assert len(sharded) == WORLD and all(calls == stock_calls for calls in sharded.values())
+    given = [call[1] for call in stock_calls if call[0] == "block"]
+    layers = list(range(len(model.layers)))
+    assert given in (layers, [None] * len(layers))
+    numbers = iter(layers)
+    named = ([("block", next(numbers)) if call[0] == "block" else call for call in stock_calls]
+             if hasattr(ideogram, "ASSISTANT_PROMPT_TOKENS") else stock_calls)
+    assert len(sharded) == WORLD and all(calls == named for calls in sharded.values())
 
 
 def test_ideogram4_on_the_new_tree_ignores_references_as_stock_does(monkeypatch, comfy_ideogram4):

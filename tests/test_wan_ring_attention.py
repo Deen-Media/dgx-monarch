@@ -214,16 +214,12 @@ def _install_runtime(monkeypatch, **overrides):
         state["p2p_batches"].append(operations)
         remote_k = state["remote_k"]
         remote_v = state["remote_v"]
-        operations[1].tensor.copy_(
-            operations[0].tensor
-            if remote_k is None
-            else remote_k[batch_index : batch_index + 1]
-        )
-        operations[3].tensor.copy_(
-            operations[2].tensor
-            if remote_v is None
-            else remote_v[batch_index : batch_index + 1]
-        )
+        # The transport fills what is received and reads what is sent, K before V.
+        sent = [operation.tensor for operation in operations if operation.op is torch.distributed.isend]
+        received = [operation.tensor for operation in operations if operation.op is torch.distributed.irecv]
+        assert len(sent) == len(received) == 2
+        for own, peer, remote in zip(sent, received, (remote_k, remote_v), strict=True):
+            peer.copy_(own if remote is None else remote[batch_index : batch_index + 1])
         if state["p2p_requests"] is not None:
             return state["p2p_requests"]
         if state["coalesced_p2p"]:
@@ -519,7 +515,9 @@ def test_full_kv_materialization_uses_sequence_rank_order(monkeypatch, rank):
     assert torch.equal(full_v, expected_v)
     assert len(state["p2p_batches"]) == 1
     operations = state["p2p_batches"][0]
-    assert len(operations) == 4
+    assert [operation.op for operation in operations] == [
+        torch.distributed.isend, torch.distributed.irecv] * 2
+    assert torch.equal(operations[0].tensor, local_k) and torch.equal(operations[2].tensor, local_v)
     assert all(operation.group is state["ring_group"] for operation in operations)
     expected_peer = state["ring_global_ranks"][1 - rank]
     assert all(operation.peer == expected_peer for operation in operations)

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
@@ -25,12 +25,12 @@ from .driver_service import _others_can_write
 
 PYTHONPATH_SET = "PYTHONPATH is set in this shell, so the service would import whatever it names; unset it, then run dgxm studio up again."
 UNIT_PATH_OWNER = "The service would run code from a path that another account can change; fix the owner or mode of:"
-UNIT_DIR_UNSAFE = "~/.config/systemd/user must be a directory you own that no other account can write."
+UNIT_DIR_UNSAFE = "The folder of the systemd user units must be a directory you own that no other account can write:"
 UNIT_PATH_CHARS = "The service cannot hold a path that contains '$', a newline, or a ':' inside a PYTHONPATH entry:"
 # Filled at refusal time; the first is followed by the companion's install hint.
-EXTRA_NOT_INSTALLED = "The studio extra is not installed for {interpreter}."
+EXTRA_NOT_INSTALLED = "The interpreter {interpreter} does not have the studio extra."
 SPLIT_DEPENDENCIES = ("Studio's dependencies must be in one site-packages directory: "
-                      "aiohttp in {aiohttp}, Pillow in {pillow}.")
+                      "aiohttp in {aiohttp}, Pillow in {pillow}")
 
 # The only unit words that keep a systemd specifier; every other word is quoted.
 SPECIFIER_WORDS = frozenset({"HOME=%h", "USER=%u", "LOGNAME=%u", "XDG_RUNTIME_DIR=%t"})
@@ -81,10 +81,33 @@ def _package_directory(name: str) -> Path | None:
     return Path(spec.origin).absolute().parent if spec.origin else None
 
 
+def _entries(path: Path) -> Iterator[Path]:
+    """Every entry the kernel reads on the way to ``path``, each link's target and its folders included.
+
+    The caller must stat each entry before it takes the next: a link that leads nowhere or round
+    in a circle fails there, so this walk needs no limit of its own.
+    """
+    here, left = Path("/"), list(reversed(path.parts[1:]))
+    yield here
+    while left:
+        part = left.pop()
+        if part == "..":  # only a link's target can hold one, and what stands before it is resolved
+            here = here.parent
+            continue
+        entry = here / part
+        yield entry
+        if os.path.islink(entry):
+            target = Path(os.readlink(entry))
+            left.extend(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+            here = Path("/") if target.is_absolute() else here
+        else:
+            here = entry
+
+
 def _owner_problem(path: Path) -> Path | None:
-    """The first entry from ``/`` down to ``path`` that another account can change."""
+    """The first entry on the way to ``path`` that another account can change, no link hiding one."""
     uid = os.geteuid()
-    for entry in [*reversed(path.parents), path]:
+    for entry in _entries(path):
         try:
             info = _stat(entry)
         except OSError:
@@ -94,24 +117,12 @@ def _owner_problem(path: Path) -> Path | None:
     return None
 
 
-def _owner_paths(runtime: UnitRuntime) -> list[Path]:
-    """Each path as the unit names it and as it resolves, so a link cannot hide a parent."""
-    paths: list[Path] = []
-    for path in (runtime.interpreter, runtime.source, runtime.dependencies):
-        paths.append(path)
-        try:
-            paths.append(path.resolve())
-        except (OSError, RuntimeError):
-            raise SystemExit(f"{UNIT_PATH_OWNER} {printable(str(path))}") from None
-    return list(dict.fromkeys(paths))
-
-
 def check_runtime(runtime: UnitRuntime) -> None:
-    """The character rule for every path, then the owner rule for each and its parents."""
+    """The character rule for every path, then the owner rule for each entry on the way to it."""
     check_path_chars(str(runtime.interpreter))
     for entry in (runtime.source, runtime.dependencies):
         check_path_chars(str(entry), pythonpath_entry=True)
-    for path in _owner_paths(runtime):
+    for path in dict.fromkeys((runtime.interpreter, runtime.source, runtime.dependencies)):
         problem = _owner_problem(path)
         if problem is not None:
             raise SystemExit(f"{UNIT_PATH_OWNER} {printable(str(problem))}")
@@ -144,17 +155,17 @@ def check_unit_directory(path: Path, *, create: bool) -> None:
         try:
             make_private_directories(path)
         except OSError as exc:
-            raise SystemExit(UNIT_DIR_UNSAFE) from exc
+            raise SystemExit(f"{UNIT_DIR_UNSAFE} {path}") from exc
     try:
         info = os.lstat(path)
     except FileNotFoundError:
         if create:
-            raise SystemExit(UNIT_DIR_UNSAFE) from None
+            raise SystemExit(f"{UNIT_DIR_UNSAFE} {path}") from None
         return
     except OSError as exc:
-        raise SystemExit(UNIT_DIR_UNSAFE) from exc
+        raise SystemExit(f"{UNIT_DIR_UNSAFE} {path}") from exc
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or _others_can_write(info, path):
-        raise SystemExit(UNIT_DIR_UNSAFE)
+        raise SystemExit(f"{UNIT_DIR_UNSAFE} {path}")
 
 
 def unit_environment(runtime: UnitRuntime) -> list[str]:

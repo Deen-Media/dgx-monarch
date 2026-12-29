@@ -11,7 +11,7 @@ liveness proof, and the timeout Monarch can end that stop with was read as one
 with no death behind it, which nothing but a ComfyUI restart lifted.
 
 The evidence here is the render's own: every loop's id against the id this
-driver dialed (restart_reattach.read_moves), read before any lock with
+fleet dialed (restart_reattach.read_moves), read before any lock with
 ``PRECHECK_PROBE_S`` per host. Only "every loop serves a new id" counts. Some
 loops moved, none moved, or an id that could not be read records nothing, so
 an unknown is never read as a death. The death report it writes lets the stop
@@ -40,13 +40,13 @@ REPORT_PREFIX = "worker restart: "
 
 
 def read(handle: Any) -> Any:
-    """Every loop's id against the id this driver dialed, or None without hosts or at exit."""
+    """Every loop's id against the id this fleet dialed, or None without hosts or at exit."""
     config = getattr(handle, "config", None)
     if not getattr(config, "hosts", None) or driver_exit.exiting():
         return None
     from . import restart_reattach
 
-    moves = restart_reattach.read_moves(config, timeout=restart_reattach.PRECHECK_PROBE_S)
+    moves = restart_reattach.read_moves(config, timeout=restart_reattach.PRECHECK_PROBE_S, handle=handle)
     log.info("restart evidence verdict=%s moved=%s kept=%s unknown=%d", moves.verdict,
              ",".join(moves.moved) or "none", ",".join(moves.kept) or "none", len(moves.unknown))
     return moves
@@ -89,7 +89,7 @@ def retag(handle: Any) -> bool:
     if mesh_teardown.block_cause(handle) != deliberate:
         return False
     hosts = tuple(getattr(getattr(handle, "config", None), "hosts", None) or ())
-    if not hosts or any(mesh_attach.last_dialed(host.address) is None for host in hosts):
+    if not hosts or any(mesh_attach.dialed_by(handle, host.address) is None for host in hosts):
         return False
     moves: Any
     taken, moves = getattr(handle, "_loop_ids_read", None) or (float("-inf"), None)

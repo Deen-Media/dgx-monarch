@@ -11,7 +11,6 @@ from . import actor_sweep
 from .lifecycle_generation import (
     UNIT_STOP_TIMEOUT_S,
     invalidate_generation_shell,
-    require_generation_shell,
     settle_generation_shell,
     start_generation_shell,
     systemd_generation_invalidator,
@@ -34,6 +33,7 @@ from .lifecycle_systemd import (
     unit_ownership_probe,
     unit_refusal,
 )
+from .lifecycle_unit_proof import own_update_guard_shell, own_update_look_again_shell
 from .loop_lookup import (
     CLEARED_FAILED_UNIT,
     FOREIGN_ACCOUNT_LOOP,
@@ -88,6 +88,20 @@ def clear_failed_unit_shell(unit_name: str) -> str:
   fi"""
 
 
+def foreign_loop_check_shell(pattern: str) -> str:
+    """Refuse where another account's loop holds the address, or where the lookup cannot say so."""
+    return loop_lookup_shell() + f"""
+if dgxm_foreign_loop {shlex.quote(pattern)} >/dev/null; then
+  echo "FOREIGN_LOOP_PID $DGXM_FOREIGN_PID"
+  echo {FOREIGN_ACCOUNT_LOOP}
+  exit 1
+elif [ $? -ne 1 ]; then
+  echo {LOOKUP_UNKNOWN}
+  exit 75
+fi
+"""
+
+
 def start_checks_shell(pattern: str, unit_name: str, *, replaces_unit: bool = False) -> str:
     """Everything a start refuses on, checked before it changes anything.
 
@@ -101,15 +115,7 @@ def start_checks_shell(pattern: str, unit_name: str, *, replaces_unit: bool = Fa
     the manager could not load it: the install writes a new one.
     """
     quoted = shlex.quote(pattern)
-    return loop_lookup_shell() + f"""
-if dgxm_foreign_loop {quoted} >/dev/null; then
-  echo "FOREIGN_LOOP_PID $DGXM_FOREIGN_PID"
-  echo {FOREIGN_ACCOUNT_LOOP}
-  exit 1
-elif [ $? -ne 1 ]; then
-  echo {LOOKUP_UNKNOWN}
-  exit 75
-fi
+    return foreign_loop_check_shell(pattern) + f"""\
 dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; exit 75; }}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ] || [ -L "$UNIT" ]; then
@@ -263,9 +269,10 @@ def build_stop_script(
     guard = (
         invalidate_generation_shell()
         if required_generation is None
-        else require_generation_shell(required_generation, pattern)
+        else own_update_guard_shell(required_generation, pattern, unit_name)
     )
-    settled = "" if required_generation is None else settle_generation_shell()
+    look_again, settled = ("", "") if required_generation is None else (
+        own_update_look_again_shell(), settle_generation_shell())
     quoted = shlex.quote(pattern)
     # Before any change, the unit stopped by name must be one dgx-monarch wrote
     # (any release's marker or token), and the one the manager runs.
@@ -289,6 +296,7 @@ dgxm_loop_pids {quoted} >/dev/null || [ $? -eq 1 ] || {{ echo {LOOKUP_UNKNOWN}; 
 {actor_sweep.actors_before_stop_script(config, host)}
 UNIT="$HOME/.config/systemd/user/{unit_name}"
 if [ -f "$UNIT" ]; then
+  {look_again}
   if ! systemctl --user stop {unit_name}; then
     echo FAILED_SYSTEMD_STOP
     exit 1

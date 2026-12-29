@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 import threading
 from copy import deepcopy
 from pathlib import Path
@@ -11,6 +13,7 @@ import pytest
 
 from dgx_monarch.studio import jobs as jobs_module
 from dgx_monarch.studio.contracts import digest
+from dgx_monarch.studio.embedded_workflow import ran_workflow
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.store import Store
 from dgx_monarch.studio.workflows import compile_workflow, inspect_workflow
@@ -78,8 +81,9 @@ def dispatched(store, graph, *, edits=None, schema=SCHEMA, **draft):
 
 
 def layout(graph):
-    """A graph without its widget values."""
-    return {**graph, "nodes": [{key: value for key, value in node.items() if key != "widgets_values"}
+    """A graph without its widget values, as a list or by name."""
+    return {**graph, "nodes": [{key: value for key, value in node.items()
+                                if key not in {"widgets_values", "dgxm_widgets", "widgets_values_named"}}
                                for node in graph["nodes"]]}
 
 
@@ -97,6 +101,85 @@ def test_a_packaged_workflow_stays_the_workflow_of_its_files_with_the_seeds_that
             assert carried == graphs[name], name
         assert layout(carried) == layout(graphs[name]), name
         assert compile_workflow(carried, schema) == body["prompt"], name
+
+
+# Opens each saved node as ComfyUI's page does: the list goes into the widgets by
+# position, and then this pack's extension runs on the node.
+OPENER = r"""
+import { readFileSync } from 'node:fs';
+await import('./widgets.js');
+const types = {};
+const { classes, nodes } = JSON.parse(readFileSync('case.json', 'utf8'));
+for (const nodeData of classes) {
+    types[nodeData.name] = class { onConfigure() {} };
+    globalThis.extension.beforeRegisterNodeDef(types[nodeData.name], nodeData);
+}
+console.log(JSON.stringify(nodes.map(({ saved, names }) => {
+    const node = Object.assign(new types[saved.type](), { type: saved.type, id: saved.id });
+    node.widgets = names.map((name, index) => ({ name, value: saved.widgets_values[index], options: {} }));
+    node.onConfigure(saved);
+    return Object.fromEntries(node.widgets.map((widget) => [widget.name, widget.value]));
+})));
+"""
+
+
+def opened(tmp_path, nodes, schema):
+    """What the page shows for each (saved node, its widget names in order), by the shipped extension."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required to run the shipped extension")
+    source = (ROOT / "web/js/dgx_monarch_widgets.js").read_text()
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "widgets.js").write_text(source.replace('"../../scripts/app.js"', '"./app.js"'))
+    (tmp_path / "app.js").write_text("export const app = { registerExtension(e) { globalThis.extension = e; } };\n")
+    (tmp_path / "opener.js").write_text(OPENER)
+    classes = [{**schema[name], "name": name, "category": "DGX Monarch" if name.startswith("DGXMonarch") else "stock"}
+               for name in sorted({saved["type"] for saved, _names in nodes})]
+    (tmp_path / "case.json").write_text(json.dumps({
+        "classes": classes, "nodes": [{"saved": saved, "names": names} for saved, names in nodes]}))
+    result = subprocess.run([node, "opener.js"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def another(row):
+    """A valid value for this field that is not the one it holds."""
+    value, field = row["value"], row["schema"]
+    if field["type"] == "COMBO":
+        return next((choice for choice in field["choices"] if choice != value), value)
+    if field["type"] == "BOOLEAN":
+        return not value
+    if field["type"] in {"INT", "FLOAT"}:
+        step = field.get("step") or 1
+        return value + step if value + step <= field.get("max", 2**32) else value - step
+    return f"{value} edited"
+
+
+def test_every_packaged_workflow_opens_in_comfyui_with_the_settings_that_ran(tmp_path):
+    """This pack's extension puts its nodes' values back by name, over the list that Studio wrote."""
+    schema = json.loads((ROOT / "tests/fixtures/studio/object_info_bundled.json").read_text())
+    rows = json.loads((ROOT / "src/dgx_monarch/studio/data/workflows.json").read_text())["workflows"]
+    cases, changed = [], set()
+    for row in rows:
+        graph = row["workflow"]
+        named = {str(node["id"]): list(node["dgxm_widgets"]) for node in graph["nodes"] if "dgxm_widgets" in node}
+        edits = {}
+        for field in inspect_workflow(graph, schema)["bindings"]:
+            if field["resolved"] and field["node_id"] in named and field["value"] is not None:
+                edits[field["id"]] = another(field)
+                if edits[field["id"]] != field["value"]:
+                    changed.add(field["input_name"])
+        prompt = compile_workflow(graph, schema, edits)
+        carried = ran_workflow({"workflow": graph, "prompt": prompt, "effective": {"values": edits}}, schema)
+        assert carried is not None, row["name"]
+        cases += [(row["name"], node, named[str(node["id"])], prompt[str(node["id"])]["inputs"])
+                  for node in carried["nodes"] if str(node["id"]) in named and str(node["id"]) in prompt]
+    assert {"seed", "noise_seed", "steps", "cfg", "unet_name", "lora_name"} <= changed
+    shown = opened(tmp_path, [(node, names) for _name, node, names, _inputs in cases], schema)
+    for (name, node, _names, inputs), widgets in zip(cases, shown, strict=True):
+        ran = {key: value for key, value in inputs.items() if not isinstance(value, list)}
+        assert {key: widgets[key] for key in ran if key in widgets} == ran, (name, node["type"], node["id"])
+        assert set(ran) <= set(widgets), (name, node["type"], node["id"])
 
 
 @pytest.mark.parametrize(("draft", "text"), [
@@ -213,6 +296,38 @@ def outer(graph):
 
 def inner(graph):
     return graph["definitions"]["subgraphs"][0]["nodes"]
+
+
+BY_NAME = {"text": "as drawn", "seed": 5, "control_after_generate": "randomize", "scale": 5}
+
+
+@pytest.mark.parametrize("copy", ["dgxm_widgets", "widgets_values_named"])
+@pytest.mark.parametrize("saved", [BY_NAME, {"text": "as drawn"}], ids=["whole", "without-the-seed"])
+def test_a_nodes_values_by_name_follow_its_list(store, copy, saved):
+    """Also inside a subgraph, and for a name the copy lacks: the page would show that widget's default."""
+    root = {"nodes": [{"id": 1, "type": "Render", "widgets_values": ["as drawn", 5, "randomize", 5], copy: saved}],
+            "links": []}
+    inside = seeds_outside([], inside=5)
+    inner(inside)[0][copy] = saved
+    for graph, nodes in ((root, outer), (inside, inner)):
+        body = dispatched(store, graph, seed_policy="random")
+        [ran] = body["prompt"].values()
+        [node] = nodes(body["extra_data"]["extra_pnginfo"]["workflow"])
+        assert node["widgets_values"][1] == ran["inputs"]["seed"] != 5
+        assert node[copy] == {**saved, **ran["inputs"]}
+        assert nodes(graph)[0][copy] == saved
+
+
+@pytest.mark.parametrize(("graph", "changed", "kept"), [
+    (seeds_from_primitives(1), 1, 0), (seeds_outside([5, 5], [5, 5]), 0, None)], ids=["primitive", "instance"])
+def test_a_page_reads_the_list_where_only_it_knows_the_names(store, graph, changed, kept):
+    for node in outer(graph)[:2]:
+        node["widgets_values_named"] = {"value": 5}
+    nodes = outer(dispatched(store, graph, seed_policy="random")["extra_data"]["extra_pnginfo"]["workflow"])
+    assert nodes[changed]["widgets_values"] != outer(graph)[changed]["widgets_values"]
+    assert "widgets_values_named" not in nodes[changed]
+    if kept is not None:
+        assert nodes[kept] == outer(graph)[kept]
 
 
 @pytest.mark.parametrize(("graph", "places"), [

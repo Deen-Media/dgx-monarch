@@ -2,7 +2,7 @@
   import type { Draft } from '../model';
   import { restoreDraft } from '../model';
   import { exportJSON } from '../files';
-  import { readDraftJSON } from '../exactJson';
+  import { readExactFile } from '../exactJson';
   import { checkImportFile, checkRequestBody, requestLimit } from '../api';
   import type { Capabilities, ReportError } from '../contracts';
   let {
@@ -34,14 +34,14 @@
       fail(error);
     }
   }
-  /** Load a draft file; one whose whole number the draft would change is refused by name. */
+  /** Load a draft file with every digit the export wrote; a number no browser can hold is refused by name. */
   async function importDraftFile(input: { files: ArrayLike<File> | null; value: string }) {
     try {
       const file = input.files?.[0];
       if (!file) return;
       const limit = requestLimit(capabilities);
       checkImportFile(file.size, limit, 'Draft file');
-      const imported = restoreDraft(readDraftJSON(await file.text(), 'Draft file'));
+      const imported = restoreDraft(readExactFile(await file.text()));
       checkRequestBody({ workflow: imported.workflow }, limit, 'The draft workflow');
       await onimport(imported);
     } catch (error) {
@@ -77,8 +77,8 @@
         ><input type="checkbox" bind:checked={showTelemetry} /> Spark telemetry panel</label
       ><label class="check-line"
         ><input type="checkbox" bind:checked={showConsole} /> Event console</label
-      ><button onclick={exportDraft}>Export recoverable draft</button
-      ><label class="button import-label"
+      ><button onclick={exportDraft}>Export recoverable draft</button><label
+        class="button import-label"
         >Import draft<input
           type="file"
           accept=".json"

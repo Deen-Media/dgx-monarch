@@ -35,7 +35,7 @@ def fetch_last(candidates: tuple[str, ...] | None = None) -> tuple[bool, Mapping
     newest: Mapping[str, Any] | None = None
     for candidate in probes:
         try:
-            with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry", timeout=_TIMEOUT_S) as response:
+            with loopback_http.urlopen(loopback_http.api_url(candidate, "/dgxm/telemetry"), timeout=_TIMEOUT_S) as response:
                 payload = json.load(response)
         except Exception:
             continue
@@ -54,7 +54,8 @@ def verdict(setting: str, answered: bool, record: Mapping[str, Any] | None) -> t
     if not answered:
         return OK, NAME, "auto; no local driver answered, so the last decode is unobserved"
     if record is None:
-        return OK, NAME, "auto; the driver has made no stock VAE decode since it started"
+        return OK, NAME, ("auto; the driver has reported no stock VAE decode; it reports them once an "
+                          "Init node has run with this setting")
     family = record.get("family", "unknown")
     if record.get("failures"):
         failures = list(record.get("failures") or [])

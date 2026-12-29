@@ -124,6 +124,7 @@ def driver(packs):
         if wanted[name] != plain[name]:
             setattr(args, name, wanted[name])
     management.EXTRA_RESERVED_VRAM = int(args.reserve_vram * 1024**3)
+    management.DISABLE_PINNED_MEMORY = args.disable_pinned_memory
 
     assert ensure_prompt_server_stub()  # ComfyUI's server for the packs' routes, which main.py starts
     loaded = [asyncio.run(nodes.load_custom_node(str(packs / name), module_parent="custom_nodes")) for name in PACKS]

@@ -7,7 +7,6 @@ returned until its dtype, shape, byte range and the complete file layout pass.
 from __future__ import annotations
 
 import json
-import math
 import os
 import stat
 import struct
@@ -143,6 +142,22 @@ def _is_uint(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _bits_within(shape: list[int], dtype_bits: int, limit: int) -> int | None:
+    """The bits a tensor of ``shape`` takes, or None where they pass ``limit``.
+
+    It stops there, because the product of a damaged shape can have millions of
+    digits, which Python neither computes quickly nor prints.
+    """
+    if 0 in shape:
+        return 0
+    bits = dtype_bits
+    for dimension in shape:
+        bits *= dimension
+        if bits > limit:
+            return None
+    return bits
+
+
 def _read_exact(fd: int, offset: int, length: int) -> bytes:
     chunks: list[bytes] = []
     remaining = length
@@ -212,9 +227,10 @@ def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
             )
         try:
             header = json.loads(raw, object_pairs_hook=_json_object)
-        except SafetensorsHeaderError:
-            raise
-        except (TypeError, ValueError, UnicodeDecodeError) as exc:
+        except SafetensorsHeaderError as exc:
+            raise SafetensorsHeaderError(refusal(RefusalClass.PHYSICS, (
+                f"{display}: {exc} in the safetensors header. Use another copy of the checkpoint instead"))) from exc
+        except (TypeError, ValueError, UnicodeDecodeError, RecursionError) as exc:  # the last: nested too deep
             raise SafetensorsHeaderError(
                 f"{display}: could not parse safetensors JSON header ({exc})"
             ) from exc
@@ -295,7 +311,11 @@ def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
             # stock-loader fallback.
             unsupported_dtypes.append((name, dtype))
         else:
-            expected_bits = math.prod(shape) * dtype_bits
+            expected_bits = _bits_within(shape, dtype_bits, 8 * max(before.st_size, end - begin))
+            if expected_bits is None:
+                raise SafetensorsHeaderError(refusal(RefusalClass.PHYSICS, (
+                    f"{display}: tensor {name!r} byte range is {end - begin}, but "
+                    "dtype/shape require more bytes than the file has. Use another copy of the checkpoint instead")))
             if expected_bits % 8:
                 raise SafetensorsHeaderError(
                     f"{display}: packed tensor {name!r} has a non-byte-aligned shape"
@@ -360,3 +380,17 @@ def read_safetensors_header(path: str | os.PathLike[str]) -> SafetensorsHeader:
         file_mtime_ns=before.st_mtime_ns,
         file_ctime_ns=before.st_ctime_ns,
     )
+
+
+def slab_can_wrap(path: str) -> bool:
+    """Whether the zero-copy slab loader can wrap every dtype this safetensors file stores.
+
+    A header nobody can read is no such answer: the load itself then says what is wrong.
+    """
+    try:
+        read_safetensors_header(path)
+    except UnsupportedSafetensorsDtypeError:
+        return False
+    except (SafetensorsHeaderError, OSError):
+        pass
+    return True

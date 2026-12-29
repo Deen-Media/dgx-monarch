@@ -25,6 +25,7 @@ from dgx_monarch.actor.sampling import equalize_cond_lengths
 from dgx_monarch.adapters import cfg_pad_rows
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.cfg_parallel import _take_slice
+from dgx_monarch.adapters.flux_family import ChromaAdapter
 from dgx_monarch.adapters.kandinsky5 import Kandinsky5Adapter
 from dgx_monarch.adapters.krea2 import Krea2Adapter
 from dgx_monarch.adapters.lens import LensAdapter
@@ -215,8 +216,65 @@ def test_a_ragged_batch_keeps_its_residual_rows_masked(adapter_cls):
 
 def test_zimage_refuses_a_ragged_batch_it_cannot_mask():
     model = _bound(ZImageAdapter)
-    with pytest.raises(UnsupportedModelError, match="maskless"):
+    with pytest.raises(UnsupportedModelError, match="more than one real text length") as caught:
         _call(model, ZImageAdapter, torch.randn(2, 10, 16), [7, 5])
+    assert parse_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
+
+
+def _joined_call(adapter, prompts, negatives):
+    """The one call ComfyUI makes of both sides after the Worker's pad: text and inputs."""
+    sides = equalize_cond_lengths(
+        adapter, *([[torch.randn(1, rows, 16), {}] for rows in side] for side in (prompts, negatives)),
+        torch.zeros(1, 16, 8, 8))
+    cfg_pad_rows.record_render(None)
+    entries = [entry for side in sides for entry in side]
+    if adapter.cfg_cond_padding == "pad+mask":
+        extras = {"attention_mask": torch.cat([entry[1]["attention_mask"] for entry in entries])}
+    else:
+        extras = {KEY: torch.cat([entry[1]["model_conds"][KEY].cond for entry in entries])}
+    return torch.cat([entry[0] for entry in entries]), extras
+
+
+def _what_a_rank_does(monkeypatch, adapter_cls, rank, prompts, negatives):
+    """The refusal of one cfg rank that runs its half of the joined call, or "gathers"."""
+    from dgx_monarch.adapters import cfg_parallel
+
+    monkeypatch.setattr(cfg_parallel, "cfg_world", lambda: 2)
+    monkeypatch.setattr(cfg_parallel, "cfg_rank", lambda: rank)
+    monkeypatch.setattr(cfg_parallel, "_all_gather_cfg", lambda _local: "gathers")
+    adapter, model = adapter_cls(), _bound(adapter_cls)
+
+    class _Executor:
+        class_obj, original = model, model._forward
+
+        def __call__(self, *args, **kwargs):
+            return model._forward(*args, **kwargs)
+
+    context, extras = _joined_call(adapter, prompts, negatives)
+    count = len(prompts) + len(negatives)
+    fourth = context.shape[1] if adapter_cls is ZImageAdapter else torch.zeros(count)
+    labels = {"cond_or_uncond": [0] * len(prompts) + [1] * len(negatives)}
+    try:
+        return cfg_parallel.make_cfg_parallel_wrapper(adapter)(
+            _Executor(), torch.zeros(count, 1, 2, 2), torch.zeros(count), context, fourth,
+            transformer_options=labels, **extras)
+    except UnsupportedModelError as exc:
+        return str(exc)
+
+
+@pytest.mark.parametrize("adapter_cls", [Kandinsky5Adapter, ZImageAdapter, ChromaAdapter])
+def test_a_call_that_gives_one_rank_two_lengths_refuses_on_both(comfy_conds, monkeypatch, adapter_cls):
+    """Two prompts of 40 and 60 rows against two negatives of 50: the Worker pads all four to
+    one length and ComfyUI joins them. The rank of the negatives could cut its half, and
+    would then wait at the cfg gather for the rank that cannot."""
+    def ranks(prompts, negatives):
+        return [_what_a_rank_does(monkeypatch, adapter_cls, rank, prompts, negatives) for rank in (0, 1)]
+
+    first, second = ranks((40, 60), (50, 50))
+    assert first == second != "gathers"
+    assert "more than one real text length" in first
+    assert parse_refusal_tag(first).refusal_class is RefusalClass.PHYSICS
+    assert ranks((40, 40), (50, 50)) == ranks((40,), (50,)) == ["gathers"] * 2
 
 
 def test_kandinsky5_trims_by_the_stamp():
@@ -247,7 +305,7 @@ def test_kandinsky5_trims_by_the_stamp():
     assert seen["stock"] is model
     assert torch.equal(seen["context"], zeroed) and seen["text_rope_rows"] == 6
     assert KEY not in seen["kwargs"]
-    with pytest.raises(UnsupportedModelError, match="maskless"):
+    with pytest.raises(UnsupportedModelError, match="more than one real text length"):
         model._forward(torch.zeros(2, 1, 1, 2, 2), torch.zeros(2), torch.randn(2, 10, 16),
                        torch.zeros(2, 4), **{KEY: torch.tensor([7, 5])})
 

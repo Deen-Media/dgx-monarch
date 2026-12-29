@@ -127,11 +127,11 @@
       <dd>
         {#each summary.texts as entry}<p class="muted">{entry.label}</p>
           <p class="review-text">{entry.text || '(empty)'}</p>
+          {#if entry.note}<p class="muted">{entry.note}</p>{/if}
           {#if entry.draft !== undefined}<p class="muted">Your draft text before review:</p>
             <p class="review-text">{entry.draft || '(empty)'}</p>{/if}
         {:else}<p class="muted">No text input.</p>{/each}
         {#if summary.styles}<p class="muted">{summary.styles}</p>{/if}
-        {#if summary.asTyped}<p class="muted">{summary.asTyped}</p>{/if}
       </dd>
       <dt>Topology</dt>
       <dd>

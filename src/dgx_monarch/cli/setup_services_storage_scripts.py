@@ -7,8 +7,10 @@ import shlex
 
 from . import private_group
 from .lifecycle_lock import lifecycle_lock_source
+from .setup_process_inspection import enablement_reader_source
 from .setup_services_generation import generation_reader_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
+from .setup_services_report import refusal_source
 
 _TOKEN = re.compile(r"s-[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -45,10 +47,12 @@ def build_reserve_script(python_bin: str, token: str, ordinal: int, digest: str)
 "$PYBIN" -I -S -B - {leaf!r} {token!r} {ordinal} {digest!r} <<'PY'
 import atexit,fcntl,json,os,pathlib,stat,sys
 {private_group.SOURCE}
+{refusal_source()}
 leaf,token,ordinal,digest=sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4]
 home=pathlib.Path.home(); created=[]; owned=[]; committed=False
 hi=home.stat()
-if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or others_can_write(hi,str(home)): raise SystemExit(20)
+if home.is_symlink() or not home.is_dir() or hi.st_uid!=os.geteuid() or others_can_write(hi,str(home)):
+ refuse(20,'folder',f'{{stat.S_IMODE(hi.st_mode):04o}} {{home}}')
 # The Worker's lock folders stay strictly private: the unit's own helper checks them so.
 strict={{home/'.local',home/'.local/state',home/'.local/state/dgx-monarch'}}
 def rollback():
@@ -66,7 +70,8 @@ def ensure(parent,name):
  except FileExistsError: pass
  info=path.lstat()
  if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid()
-     or (info.st_mode&0o022 if path in strict else others_can_write(info,str(path)))): raise SystemExit(21)
+     or (info.st_mode&0o022 if path in strict else others_can_write(info,str(path)))):
+  refuse(21,'folder',f'{{stat.S_IMODE(info.st_mode):04o}} {{path}}')
  if fresh:
   created.append({{'path':str(path.relative_to(home)),'dev':info.st_dev,'ino':info.st_ino}})
   owned.append((path,info.st_dev,info.st_ino,'dir'))
@@ -157,7 +162,7 @@ try:
            and site.st_uid==os.geteuid() and data.get('site_dev')==site.st_dev and data.get('site_ino')==site.st_ino
            and isinstance(created,list) and all(isinstance(row,dict) and row.get('path') in allowed
            and type(row.get('dev')) is int and type(row.get('ino')) is int for row in created))
-except (OSError,ValueError): print('UNKNOWN'); raise SystemExit(0)
+except (OSError,RuntimeError,ValueError): print('UNKNOWN'); raise SystemExit(0)
 print('OWNED' if exact and reserved and complete else 'FOREIGN')
 PY
 """
@@ -173,6 +178,7 @@ def build_cleanup_script(python_bin: str, token: str, ordinal: int, digest: str)
     return f"""{_pybin(python_bin)}
 "$PYBIN" -I -S -B - {relative!r} {token!r} {ordinal} {digest!r} <<'PY'
 import fcntl,hashlib,importlib.machinery,json,os,pathlib,shutil,stat,subprocess,sys,time
+{enablement_reader_source()}
 {reader}
 {source_validator}
 {lifecycle_lock}
@@ -184,7 +190,7 @@ allowed={{'.local','.local/share','.local/share/dgx-monarch','.local/share/dgx-m
  '.config','.config/systemd','.config/systemd/user','.config/systemd/user/default.target.wants','.local/state',
  '.local/state/dgx-monarch','.local/state/dgx-monarch/setup'}}
 def service(prop):
- try: row=subprocess.run(['systemctl','--user','show','dgxm-worker.service',f'--property={{prop}}','--no-pager'],capture_output=True,text=True,timeout=10)
+ try: row=subprocess.run(['systemctl','--user','show','dgxm-worker.service',f'--property={{prop}}','--no-pager'],capture_output=True,text=True,errors='replace',timeout=10)
  except (OSError,subprocess.TimeoutExpired): return None
  if row.returncode!=0: return None
  values=dict(line.partition('=')[::2] for line in row.stdout.splitlines() if '=' in line)
@@ -269,9 +275,9 @@ try:
  globalfd=acquire_lifecycle_lock(home,True); generationfd=acquire_generation_fence()
 except (BlockingIOError,OSError,RuntimeError): print('UNKNOWN'); raise SystemExit(0)
 if generationfd is None: print('UNKNOWN'); raise SystemExit(0)
-try: enabled=subprocess.run(['systemctl','--user','is-enabled','dgxm-worker.service'],capture_output=True,text=True,timeout=10)
+try: enabled=subprocess.run(['systemctl','--user','is-enabled','dgxm-worker.service'],capture_output=True,text=True,errors='replace',timeout=10)
 except (OSError,subprocess.TimeoutExpired): enabled=None
-disabled=bool(enabled and ((enabled.returncode==1 and enabled.stdout.strip() in ('disabled','not-found')) or (enabled.returncode==4 and enabled.stdout.strip()=='not-found')))
+disabled=bool(enabled and unit_not_enabled(enabled))
 stop_intent=txn/'stop-intent.json'; intent=None; intent_info=None; intent_identity=None
 if os.path.lexists(stop_intent):
  try:

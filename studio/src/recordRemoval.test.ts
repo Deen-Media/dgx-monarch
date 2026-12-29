@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { ApiError } from './api.ts';
 import type { StoredRecord } from './contracts.ts';
 import { emptyDraft } from './model.ts';
+import { CATALOG_RETRY_MS } from './projectCatalog.ts';
 import { componentLogic, flushSync, markupExpression } from './componentLogic.js';
 import { renderComponent } from './renderHarness.js';
 
@@ -184,6 +185,53 @@ test('a chosen project that is gone stays on screen, so it can be taken out', as
       await readFile(new URL(view, import.meta.url), 'utf8'),
       /<ProjectMembership\s[^>]*\bheld\b/,
     );
+});
+
+test('a project list that failed to load is read again, at growing pauses and then on request', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const turns = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    flushSync();
+  };
+  let reads = 0,
+    down = true;
+  const client = {
+    request: async () => {
+      reads++;
+      if (down) throw new Error('no answer');
+      return { records: [row('mine')], next_offset: null };
+    },
+  };
+  const props = { client, snapshot: snapshotOf([row('mine')], 1), onchange: () => {} };
+  const select = await componentLogic(
+    './components/ProjectSelect.svelte',
+    { ...props, value: 'mine' },
+    { shown: 'unlisted', again: 'asked++', reason: 'error' },
+  );
+  await turns();
+  assert.equal(reads, 1);
+  for (const [index, pause] of CATALOG_RETRY_MS.entries()) {
+    t.mock.timers.tick(pause - 1);
+    await turns();
+    assert.equal(reads, index + 1, 'not before its pause');
+    t.mock.timers.tick(1);
+    await turns();
+    assert.equal(reads, index + 2);
+  }
+  assert.match(String(select.reason()), /no answer/);
+  t.mock.timers.tick(3_600_000);
+  await turns();
+  assert.equal(
+    reads,
+    CATALOG_RETRY_MS.length + 1,
+    'a driver that stays away is not asked for ever',
+  );
+  down = false;
+  select.again();
+  flushSync();
+  await turns();
+  assert.equal(select.shown(), '');
+  assert.equal(select.reason(), '');
 });
 
 test('only a project list that was read says that a chosen project is gone', async () => {

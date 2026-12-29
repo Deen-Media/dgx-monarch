@@ -47,10 +47,12 @@
 # ksampler route sets no guidance on the conditioning, so every leg here runs at
 # the stock 3.5 the model's extra_conds falls back to.
 #
-# The sanity check. The divisible-stream uly2 readings in the per-model
-# evidence of docs/VALIDATION.md are what each companion re-reads: flux 1 dev
-# 0.008, flux 1 schnell 0.048, flux2 0.017 (this run; 0.016 on the 2026-08-21
-# build), longcat 0.097.
+# What to expect today. Since stock key order was restored in the double blocks
+# every leg here reads 0.0, companions and padded legs alike (the last lines of
+# this header; docs/VALIDATION.md says the same of Flux 1 Dev, Flux2 and
+# LongCat-Image). Before that, divisible uly2 readings were flux 1 dev 0.008,
+# flux2 0.016 to 0.017 and longcat 0.097, so a figure of that size is a step
+# back now. Flux 1 Schnell's 0.048 still stands there; it has no leg here.
 #
 # The result, 2026-09-09. Run on the pair in cluster mode with the driver
 # stopped, 1-step NRMS against each leg's own dp2 reference:
@@ -62,8 +64,8 @@
 # 20-step render is for visual inspection only. Flux 1 Schnell has no leg
 # here, so a padded render on that checkpoint stays unmeasured. On 2026-10-06,
 # with stock key order restored in the double blocks, all eight scored legs
-# read 0.0, identical to their dp2 references (docs/VALIDATION.md, flux-family
-# key order record).
+# read 0.0, identical to their dp2 references (docs/VALIDATION.md, Flux 1 Dev,
+# Flux2 and LongCat-Image).
 
 [defaults]
 steps = 1
