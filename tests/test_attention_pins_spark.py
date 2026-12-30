@@ -2,9 +2,9 @@
 
 ComfyUI binds spark through Sol's function with ``spark_topk_ratio``, the
 share of key blocks it keeps, so the pack names it by that keyword and records
-the share it reads at the pin. No waiver covers it yet: the Sol-Attn waiver's
-key does not tell kernels or their parameters apart. Canary seam 39 holds the
-binding and the reading against the real tree.
+the share it reads at the pin. No waiver covers it yet: spark has no card, risk
+framing, rank agreement, stamp or use evidence (``attention_pins.UNWAIVABLE_KERNELS``).
+Canary seam 39 holds the binding and the reading against the real tree.
 """
 from __future__ import annotations
 
@@ -165,9 +165,11 @@ def test_a_live_spark_module_whose_share_differs_from_the_scan_counts_as_a_lora_
     ({"attention": SPARK}, False), ({"attention": SPARK, "keep_percent": 99.5}, False),
     ({"attention": SPARK, "keep_percent": 0}, True), ({"attention": SPARK, "keep_percent": 100}, True),
     ({"attention": SPARK, "keep_percent": "20"}, True),
+    ({"attention": SPARK, "keep_percent": True}, False), ({"attention": SPARK, "keep_percent": False}, True),
 ])
 def test_the_sweep_predicts_comfyuis_spark_load(entry, fails):
-    """ComfyUI raises at load unless 0 < keep_percent < 100, and on a share that is not a number."""
+    """ComfyUI raises at load unless 0 < keep_percent < 100, and on a share that is not a number.
+    Its comparison reads a JSON true as 1 and a false as 0."""
     repo = str(__import__("pathlib").Path(__file__).resolve().parents[1])
     if repo not in sys.path:
         sys.path.insert(0, repo)
@@ -239,12 +241,13 @@ def test_older_vs_supporting_spark_configs_at_all_shares(share, with_sol):
     else:
         assert old_pin is None
 
-    # Supporting ComfyUI (0.48+): rejects endpoints/out-of-range/non-numeric, binds 30.
-    valid_share = (share == 30)
+    # Supporting ComfyUI (0.48+): rejects endpoints, out-of-range shares and text; binds 30, and
+    # true at one percent. Until the model is loaded the driver reads a true as a pin of unknown share.
+    valid_share = share in (30, True)
     assert matrix._comfy_load_fails(cfg, binds_spark=True) is (not valid_share)
     if valid_share:
         assert attention_pins.block_pin(header, binds_spark=True) == attention_pins.BlockPin(
-            SPARK, bound=False, keep=30.0)
+            SPARK, bound=False, keep=None if share is True else 30.0)
 
     # Unavailable target evidence: load prediction fails closed on any config reaching spark.
     assert matrix._comfy_load_fails(cfg, binds_spark=None) is True

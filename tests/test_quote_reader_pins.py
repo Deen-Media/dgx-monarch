@@ -242,7 +242,7 @@ def _sample(box, binding):
 
 
 def _dispatch(box, request):
-    with dual_bake_use.sample(box.worker, request, deepcopy(box.artifacts), dispatch=True) as use:
+    with dual_bake_use.sample(box.worker, request, deepcopy(box.artifacts)) as use:
         for slot, field in (("cond", "model"), ("uncond", "uncond_model")):
             spec = request[field]
             with use.slot_load(slot):
@@ -346,7 +346,7 @@ def test_returned_answer_keeps_no_owner_and_cannot_resurrect_a_removed_reader(
         sample = _sample(box, question[wire.BINDING])
         assert box.worker._dual_bake.current.quoted
         with pytest.raises(ArtifactBindingError):
-            with dual_bake_use.sample(box.worker, sample, deepcopy(box.artifacts), dispatch=True):
+            with dual_bake_use.sample(box.worker, sample, deepcopy(box.artifacts)):
                 pytest.fail("the admitted reader is gone")
         assert box.worker._dual_bake.current is None
     else:

@@ -17,6 +17,7 @@ import {
   type EditOffer,
 } from './editHandoff.ts';
 import { reuseNotice } from './artifactDraft.ts';
+import { leaveSession } from './sessionScope.ts';
 import { emptyDraft, type Binding, type Draft } from './model.ts';
 import type { Artifact, WorkflowEntry } from './contracts.ts';
 
@@ -394,7 +395,7 @@ test('the output lands on the image input the App Mode layout lists first, never
   assert.equal(editTarget(prompt, [binding], output as never), null);
 });
 
-test('a refused copy, or a workflow changed while copying, leaves the draft unchanged', async () => {
+test('a refused copy, or a workflow or session changed while copying, leaves the draft unchanged', async () => {
   const draft = loaded('flux3-klein-base-edit');
   const refused = harness({
     draft,
@@ -410,17 +411,16 @@ test('a refused copy, or a workflow changed while copying, leaves the draft unch
   assert.deepEqual([refused.imports, refused.views, refused.notices], [[], [], []]);
   assert.equal(refused.state.draft, draft);
 
-  const changed = harness({
-    draft,
-    info: recorded,
-    assets: (state) => {
-      state.draft = loaded('flux3-klein-edit');
-      return RECEIPT;
-    },
-  });
-  await changed.send(output);
-  assert.match(changed.errors[0], /copied as studio\/copy\.png, but the draft's workflow changed/);
-  assert.deepEqual(changed.imports, []);
+  const swap = (state: { draft: Draft }) => void (state.draft = loaded('flux3-klein-edit'));
+  for (const [during, message] of [
+    [swap, /copied as studio\/copy\.png, but the draft's workflow changed/],
+    [leaveSession, /session ended .* the draft is unchanged/],
+  ] as const) {
+    const changed = harness({ draft, info: recorded, assets: (s) => (during(s), RECEIPT) });
+    await changed.send(output);
+    assert.match(changed.errors[0], message);
+    assert.deepEqual([changed.imports, changed.notices], [[], []]);
+  }
 });
 
 test('an uploaded input binds as it is, with no copy', async () => {

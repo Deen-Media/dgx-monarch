@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from copy import deepcopy
 
@@ -26,6 +27,22 @@ def store(tmp_path):
     value = Store(tmp_path / "state")
     yield value
     value.close()
+
+
+def test_the_file_of_another_schema_is_refused_before_anything_is_written(tmp_path):
+    """Its own tables may lack a column this version's indexes name, and the matching companion still opens it."""
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    path = state / "studio.sqlite3"
+    with contextlib.closing(sqlite3.connect(path)) as database, database:
+        database.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        database.execute("INSERT INTO meta VALUES ('schema','2')")
+        database.execute("CREATE TABLE objects (id TEXT, body TEXT)")
+    path.chmod(0o600)
+    before = path.read_bytes()
+    with pytest.raises(StudioError, match="Unsupported storage schema"):
+        Store(state)
+    assert path.read_bytes() == before
 
 
 def stored_text(store, *kinds):

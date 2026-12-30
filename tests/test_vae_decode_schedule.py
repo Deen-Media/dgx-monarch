@@ -238,9 +238,11 @@ def test_a_failed_rank_returns_its_reserved_bytes():
 def test_with_no_units_left_the_waiting_rank_stops():
     board = UnitBoard(3, unit_bytes=[10] * 3, budget_bytes=10)
     assert board.claim(1) == 1
+    board.deliver(1, 1, "one")
     for unit in range(3):
         board.take(unit, max_wait_s=0.1)
-    assert board.wait_for_room(1) is False
+    # The rank answered in time, so it is still in the decode: only the board without work stops it.
+    assert not board.stats.failures and board.wait_for_room(1) is False
 
 
 def test_two_ranks_under_a_budget_never_hold_more_than_it():

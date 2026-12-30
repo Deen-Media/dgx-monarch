@@ -92,8 +92,21 @@ def test_guard_real_attention_mask():
 
 
 def test_guard_mask_plus_byt5():
-    with pytest.raises(UnsupportedModelError, match="byt5"):
+    """ComfyUI cannot run the two together on one GPU either, so no topology is named as a way out."""
+    with pytest.raises(UnsupportedModelError, match="byt5") as caught:
         _call(_bound(byt5=True), txt_mask=torch.ones(1, 3), txt_byt5=torch.zeros(1, 5, 8))
+    assert "cfg2" not in str(caught.value) and "gpus_per_host" not in str(caught.value)
+    assert "Use a prompt without quotation marks, or take out the node that adds the mask" in str(caught.value)
+
+
+@pytest.mark.parametrize("byt5", [False, True])
+def test_guard_mask_plus_the_images_vision_tokens(byt5):
+    """ComfyUI cannot run a text mask beside the vision tokens on one GPU, so no topology is named as a way out."""
+    over = {"txt_byt5": torch.zeros(1, 5, 8)} if byt5 else {}
+    with pytest.raises(UnsupportedModelError, match="CLIP vision tokens") as caught:
+        _call(_bound(byt5=byt5), txt_mask=torch.ones(1, 3), clip_fea=torch.zeros(1, 4, 8), **over)
+    assert "cfg2" not in str(caught.value) and "gpus_per_host" not in str(caught.value)
+    assert "Take out the node that adds the mask, or use the text without the image instead" in str(caught.value)
 
 
 def test_guard_byt5_without_mask_does_not_reject():

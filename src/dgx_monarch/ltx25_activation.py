@@ -18,7 +18,7 @@ runtime-heavy dependencies.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
@@ -43,7 +43,7 @@ from .ltx25_degree import (
     shares_render,
     sp_degree_for_mesh,  # noqa: F401  (loader_graph pairs it with the charge below)
 )
-from .ltx25_noise_mask import Mask, masked_canvases, unplaced_mask_clauses, video_only_checkpoint
+from .ltx25_noise_mask import Mask, guide_reduction, masked_canvases, unplaced_mask_clauses, video_only_checkpoint
 from .ltx25_noise_mask import link_target as _link_target
 
 # Latent grid, from comfy's latent_formats.LTXV and EmptyLTXVLatentVideo.
@@ -62,8 +62,8 @@ LTX_AUDIO_CANVAS_CLASSES: Final[tuple[str, ...]] = ("LTXVEmptyLatentAudio",)
 # A guide appends rows the canvas node never declared. LTXV Add Guide always
 # appends rather than replacing (comfy nodes_lt.py LTXVAddGuide.append_keyframe)
 # and encodes the guide at the canvas latent resolution (LTXVAddGuide.encode),
-# so a guide costs whole grids of the canvas it attaches to: 510 rows per latent
-# frame at 960x544, 880 at 1280x704.
+# so a guide costs whole grids of its canvas: 510 rows per latent frame at 960x544, 880 at
+# 1280x704, less by the square of the factor for one that an IC-LoRA asks for smaller.
 LTX_GUIDE_CLASSES: Final[tuple[str, ...]] = ("LTXVAddGuide",)
 # These append frames too, as many as an interval, a list or another latent says. Named, not priced.
 LTX_UNPRICED_FRAME_CLASSES: Final[tuple[str, ...]] = (
@@ -94,6 +94,7 @@ class LTXRows:
     frame_rows: int = 0
     guides: int = 0
     guide_video: int = 0
+    guide_frames: int = 0
     unattributed_guides: int = 0
     masked: int = 0
     even_mask: bool = False
@@ -362,26 +363,29 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
     # charging a guess would price a canvas it never touched.
     lone_canvas = next(iter(canvases)) if len(canvases) == 1 else None
 
-    def guide_frames(link: str | int) -> int:
-        return latent_frames(guide_pixel_frames(prompt, prompt.get(link)))
+    def charge(links: Sequence[str | int], canvas: str | int) -> tuple[int, int, int]:
+        clips = [(latent_frames(pixels := guide_pixel_frames(prompt, prompt.get(link))),
+                  guide_reduction(prompt, prompt.get(link)) if pixels > 1 else 1)  # one frame may stand for a clip
+                 for link in links]
+        rows = sum(frames * canvases[canvas][3] // smaller ** 2 for frames, smaller in clips)
+        return len(links), rows, sum(frames for frames, _smaller in clips)
 
-    charged: dict[str | int, tuple[int, int]] = {}   # per canvas: (guides, latent frames)
-    loose = (0, 0)                                   # guides off any chain, on the lone canvas
+    none = (0, 0, 0)
+    charged: dict[str | int, tuple[int, int, int]] = {}   # per canvas: (guides, rows, latent frames)
+    loose: list[str | int] = []                           # guides off any chain, on the lone canvas
     unattributed = 0
     for guide_id in guide_ids:
         canvas_id, chain = guide_chain(prompt, guide_id)
         if canvas_id is None and lone_canvas is not None:
-            loose = (loose[0] + 1, loose[1] + guide_frames(guide_id))
+            loose.append(guide_id)
         elif canvas_id is None or canvas_id not in canvases:
             unattributed += 1
         else:
-            tally = (len(chain), sum(guide_frames(link) for link in chain))
-            held = charged.get(canvas_id, (0, 0))
-            if (tally[1], tally[0]) > (held[1], held[0]):
-                charged[canvas_id] = tally
-    if loose[0] and lone_canvas is not None:
-        held = charged.get(lone_canvas, (0, 0))
-        charged[lone_canvas] = (held[0] + loose[0], held[1] + loose[1])
+            held = charged.get(canvas_id, none)
+            charged[canvas_id] = max(held, charge(chain, canvas_id), key=lambda sums: (sums[1], sums[0]))
+    if loose and lone_canvas is not None:
+        held, more = charged.get(lone_canvas, none), charge(loose, lone_canvas)
+        charged[lone_canvas] = (held[0] + more[0], held[1] + more[1], held[2] + more[2])
 
     grids = {key: grid for key, (_batch, _clip, _latent_t, grid) in canvases.items()}
     masks, unplaced = masked_canvases(prompt, grids, video_only=video_only)
@@ -393,18 +397,16 @@ def rows_from_prompt_graph(prompt: Any, sp_degree: int = 1, *,
                           unplaced_masks=unplaced, unread_cfg=unread_cfg, unpriced_frames=unpriced,
                           resolved=True, degree=sp_degree)
     # Each canvas at one clip, then each sampler that holds two, whose latent has no audio.
-    renders = [(key, *charged.get(key, (0, 0)), masks.get(key, Mask.NONE), best_audio, 1) for key in canvases]
-    renders += [(pair.canvas, len(pair.guides), sum(map(guide_frames, pair.guides)), pair.mask, 0, 2)
-                for pair in pairs]
-    for canvas_id, count, frames, mask, audio, clips in renders:
+    renders = [(key, *charged.get(key, none), masks.get(key, Mask.NONE), best_audio, 1) for key in canvases]
+    renders += [(pair.canvas, *charge(pair.guides, pair.canvas), pair.mask, 0, 2) for pair in pairs]
+    for canvas_id, count, guide_video, guide_frames, mask, audio, clips in renders:
         batch, clip, latent_t, grid = canvases[canvas_id]
         # Batch stays out of the guide charge: a guide appends a batch-1 latent
         # and comfy's concatenate rejects any wider canvas.
-        guide_video = frames * grid
         dp, degree = rank_split(batch, sp_degree, audio)
         canvas = replace(
             base, video=clips * (batch // dp * clip + guide_video), audio=audio,
-            latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video,
+            latent_t=latent_t, frame_rows=grid, guides=count, guide_video=guide_video, guide_frames=guide_frames,
             masked=clip + guide_video if mask is Mask.UNEVEN else 0, even_mask=mask is Mask.EVEN,
             pair=clips > 1, degree=degree, dp=dp)
         # By price, not by rows: two batches of one graph can split differently.
@@ -448,9 +450,8 @@ def _extras_clause(rows: LTXRows) -> str:
         parts.append(f"{rows.unread_cfg} sampler(s) are priced at one clip, but this graph does not "
                      "show whether a rank holds a negative beside the prompt, which takes two")
     if rows.guides:
-        frames = rows.guide_video // rows.frame_rows if rows.frame_rows else 0
         parts.append(f"{rows.guides} guide(s) add {rows.guide_video * (2 if rows.pair else 1)} of those "
-                     f"video rows over {frames} latent frame(s), counting a "
+                     f"video rows over {rows.guide_frames} latent frame(s), counting a "
                      "clip whose source states no length as one frame")
     if rows.unattributed_guides:
         parts.append(f"{rows.unattributed_guides} further guide(s) reach no "

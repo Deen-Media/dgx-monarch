@@ -17,8 +17,8 @@ is priced at the node that makes it (docs/DESIGN.md section 5.9):
   plus this process's unallocated torch pool, after
   ``driver_unload.check_with_unload`` unloads what ComfyUI holds and trims the
   Workers' idle caches. The refusal that stands says which of them ran.
-- Priced: Add Guide (MiniMax H3) on its exact canvas and frame count; Reference
-  to Video (MiniMax H3)'s reference video; and the stock loader nodes in
+- Priced: Add Guide for MiniMax H3 on its exact canvas and frame count; MiniMax H3
+  Reference to Video's reference video; and the stock loader nodes in
   ``LOADER_CLASSES``, at the loader's charge for their inputs. Only these
   classes' node methods are wrapped, so other packs' loaders, ComfyUI's own
   reloads and every Worker path are out.
@@ -28,7 +28,7 @@ is priced at the node that makes it (docs/DESIGN.md section 5.9):
 ComfyUI runs a v3 node through ``EXECUTE_NORMALIZED`` from the class object in
 ``nodes.NODE_CLASS_MAPPINGS`` (``cls.execute`` on a per-run clone) and a v1 node
 through ``getattr(instance, FUNCTION)``, so a method replaced on those classes at
-this pack's import is what runs (canary seam 64); a class another pack registers
+this pack's import is what runs (canary seam 65); a class another pack registers
 over one of these names gets a WARNING. A Worker installs nothing, and
 ``DGXM_DISABLE_DRIVER_SPEND_PRICE=1`` turns it off, for diagnosis. It never
 raises anything but its refusal.
@@ -68,6 +68,8 @@ WORKER_ENV_MARKERS = ("HYPERACTOR_MESH_BOOTSTRAP_MODE",)
 GUARD = "driver_footprint_preflight"
 GUIDE_CLASS = "MiniMaxH3AddGuide"
 REFERENCE_CLASS = "MiniMaxH3ReferenceToVideo"
+# Their titles in ComfyUI, on the node and in the node search, for the refusals.
+TITLES = {GUIDE_CLASS: "Add Guide for MiniMax H3", REFERENCE_CLASS: "MiniMax H3 Reference to Video"}
 # The stock loader nodes whose inputs the loader charges as a text encoder or a
 # driver model; a CLIP Vision file is charged as an encoder, from its own folder
 # (``loader_graph._TE_FOLDERS``). Left out: DiffusersLoader (a folder, which the
@@ -154,9 +156,9 @@ def guide_frames(image_frames: int) -> int:
     return frames
 
 
-def running_graph(prompt_id: str | None) -> Mapping[str, Any] | None:
+def running_graph(prompt_id: str | None, node: str = "") -> Mapping[str, Any] | None:
     """The API-format graph of the prompt ComfyUI is running now, by its id; None where none is in hand."""
-    item = running_item(prompt_id)
+    item = running_item(prompt_id, node)
     return item[2] if item is not None and isinstance(item[2], Mapping) else None
 
 
@@ -251,7 +253,7 @@ def _price(name: str, spend_of: Callable[[Mapping[str, Any], str], Spend | None]
         if not _active():
             return
         prompt_id, node = _context()
-        graph = running_graph(prompt_id)
+        graph = running_graph(prompt_id, node)
         spend = None if prompt_id is None or graph is None else spend_of(graph, node)
         if spend is None or prompt_id is None or graph is None:
             return
@@ -322,7 +324,7 @@ def _guide_spend(arguments: Mapping[str, Any]) -> Callable[[Mapping[str, Any], s
             loaded, size = _vae_state(vae)
             return base + (0 if loaded or (dynamic and not was_loaded) else size)
 
-        return Spend(f"Add Guide (MiniMax H3) for {kind} at {width}x{height}", GUIDE_TERM, base, charge,
+        return Spend(f"{TITLES[GUIDE_CLASS]} with {kind} at {width}x{height}", GUIDE_TERM, base, charge,
                      "encoded", ENCODE_REMEDY, TROUBLESHOOTING_ENCODE)
     return spend_of
 
@@ -335,7 +337,7 @@ def _reference_spend(arguments: Mapping[str, Any]) -> Callable[[Mapping[str, Any
         if not (isinstance(videos, Mapping) and any(value is not None for value in videos.values())):
             return None
         figure = loader_graph.REF_VIDEO_ENCODE_BYTES
-        return Spend("Reference to Video (MiniMax H3) for its reference video", REFERENCE_TERM, figure,
+        return Spend(f"{TITLES[REFERENCE_CLASS]} with its reference video", REFERENCE_TERM, figure,
                      lambda: figure, "encoded", ENCODE_REMEDY, TROUBLESHOOTING_ENCODE)
     return spend_of
 

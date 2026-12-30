@@ -321,7 +321,7 @@ def test_two_prompts_in_turn_against_two_negatives_the_other_way_round(comfy, mo
 @pytest.mark.parametrize("sharded_weights", [False, True], ids=["cfg2", "cfg2+fsdp"])
 def test_references_on_one_side_keep_the_pad_that_lets_cfg2_run_them(comfy, monkeypatch, sharded_weights):
     """Three prompts a side of the same lengths, two of one side with a reference latent. ComfyUI
-    joins an entry with a reference to none without, so at their own lengths two of the calls
+    joins an entry with a reference to none without, so at their own lengths three of the calls
     would hold one entry, which cfg2 with sharded weights refuses."""
     patcher, x = pairs._patcher(comfy[:6], "QwenImage"), pairs._latent("QwenImage", 1)
     positive, negative = _combined((40, 40, 24), 1), _combined((40, 40, 24), 5)

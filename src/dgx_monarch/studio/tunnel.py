@@ -48,14 +48,17 @@ BROWSE = "Then browse: {address}"
 LINK_FOLLOWS = "Sign in with this link in that browser:"
 SIGN_IN_BY_OPEN = "Sign in with the link that dgxm studio open prints in an SSH session on the Studio host."
 SIGN_IN_BY_FORM = "Sign in by pasting the owner token that dgxm studio token --value prints on the Studio host."
+SIGN_IN_FROM_TERMINAL = ("A Studio runs here without a sign-in page this command can read, as one started in a "
+                         "terminal does: only that terminal shows its port and its sign-in link or token. If its "
+                         "port is not the one above, run this again with --port, then sign in with what it printed.")
 CONFIG_NOTE = "Note: {error}"
 
 
 @dataclass(frozen=True)
 class _Studio:
-    """What this computer's live Studio tells the tunnel: its port, where it listens, its link."""
+    """What this computer's live Studio tells the tunnel: its port (``None`` when unreadable), address and link."""
 
-    port: int
+    port: int | None
     target: str = "127.0.0.1"
     url: str | None = None
     management: bool = False
@@ -101,7 +104,7 @@ def run_tunnel(host: str | None, port: int | None, run: bool, config: Path | Non
 
     if port is not None:
         chosen, source = port, FROM_FLAG
-    elif local is not None:
+    elif local is not None and local.port is not None:
         chosen, source = local.port, FROM_STUDIO
     else:
         configured = _configured_port(config, stderr)
@@ -111,7 +114,9 @@ def run_tunnel(host: str | None, port: int | None, run: bool, config: Path | Non
     target = studio.target if studio is not None else "127.0.0.1"
 
     forward = sign_in.forward_line(destination, chosen, ssh_port=ssh_port, target=target)
-    if studio is not None and studio.management:
+    if local is not None and local.port is None:
+        sign_lines = [SIGN_IN_FROM_TERMINAL]
+    elif studio is not None and studio.management:
         sign_lines = [SIGN_IN_BY_FORM]
     elif studio is not None and studio.url is not None and terminal and not run:
         sign_lines = [LINK_FOLLOWS, "  " + studio.url]
@@ -161,9 +166,10 @@ def _local_studio() -> _Studio | None:
     line, and its sign-in page counts only when ``unit_state.wait_ready``
     finds it written after the main process started (asked once, never
     waited for). Without a running unit a companion counts as live only while
-    it holds the state directory's lock, and its page gives the port. Nothing
-    here starts or changes anything; a read that fails counts as no live
-    Studio, so the printed line never depends on it.
+    it holds the state directory's lock, and its page gives the port; one
+    started in a terminal over SSH writes no page, so it comes back with no
+    port. Nothing here starts or changes anything; any other read that fails
+    counts as no live Studio, so the printed line never depends on it.
     """
     text = unit.read_owned_unit()
     settings = unit.unit_settings(text) if text is not None else {}
@@ -189,7 +195,7 @@ def _local_studio() -> _Studio | None:
         # The probe refuses a state directory of the wrong shape, as open does;
         # here that only means no live Studio to read.
         return None
-    return _page(state) if held == "held" else None
+    return (_page(state) or _Studio(None)) if held == "held" else None
 
 
 def _state_directory(settings: Mapping[str, str]) -> Path | None:

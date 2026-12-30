@@ -34,7 +34,8 @@ from test_cfg2_control_pairs_comfy import _clean, comfy  # noqa: F401  (fixtures
 EARLY, LATE = {"start_percent": 0.0, "end_percent": 0.1}, {"start_percent": 0.1, "end_percent": 1.0}
 PLAIN: dict = {}
 # Chroma pads under a mask, the other three of toys.MODELS and Krea 2 pad and stamp their
-# rows, LongCat does not pad, and Boogu never does because ComfyUI joins no two caption lengths.
+# rows, LongCat does not pad, and Boogu and OmniGen2 never do because ComfyUI joins no two
+# caption lengths.
 MORE_MODELS = {
     "Krea2": ({"image_model": "krea2", "features": 32, "tdim": 32, "txtdim": pairs.TEXT_DIM // 3, "txtlayers": 3,
                "txtheads": 2, "txtkvheads": 2, "heads": 2, "kvheads": 2, "multiplier": 1, "layers": 2, "patch": 2,
@@ -43,7 +44,12 @@ MORE_MODELS = {
                "num_double_stream_layers": 1, "num_refiner_layers": 1, "num_attention_heads": 4, "num_kv_heads": 2,
                "multiple_of": 16, "axes_dim_rope": (2, 2, 4), "axes_lens": (64, 64, 64),
                "instruction_feat_dim": pairs.TEXT_DIM}, "boogu", (16, 6, 8)),
+    "Omnigen2": ({"image_model": "omnigen2", "patch_size": 2, "in_channels": 16, "hidden_size": 24, "num_layers": 2,
+                  "num_refiner_layers": 1, "num_attention_heads": 3, "num_kv_heads": 1, "multiple_of": 16,
+                  "axes_dim_rope": (2, 2, 4), "axes_lens": (64, 64, 64), "text_feat_dim": pairs.TEXT_DIM,
+                  "timestep_scale": 1000.0}, "omnigen2", (16, 6, 8)),
 }
+PER_COND_NAMES = ("Boogu", "Omnigen2")
 NAMES = [*sorted(toys.MODELS), "LongCatImage", *MORE_MODELS]
 # Prompts and negatives by their text rows and where they run.
 LISTS = {
@@ -89,21 +95,25 @@ def _hooks_as_a_render_starts_with_them(monkeypatch):
     monkeypatch.setattr(pairs, "_run", started)
 
 
+def _in_a_block(path):
+    return "blocks." in path or "_layers." in path or path.startswith("layers.")
+
+
 def _hook_lora(comfy, name, strength):  # noqa: F811
     """What Create Hook LoRA hands on: at strength 0 a group with no hook in it."""
     if not strength:
         return comfy[5].HookGroup()
     key, weight = next((path, module.weight) for path, module in
                        pairs._patcher(comfy[:6], name).model.named_modules()
-                       if isinstance(module, torch.nn.Linear) and "blocks." not in path and "_layers." not in path)
+                       if isinstance(module, torch.nn.Linear) and not _in_a_block(path))
     return comfy[5].create_hook_lora({f"{key}.diff": torch.ones_like(weight)}, strength, strength)
 
 
 def _sides(prompts, negatives, extras=(PLAIN, PLAIN), masked=False):
-    """Both sides as conditioning. Boogu's text encoder ships a mask, which ComfyUI counts."""
+    """Both sides as conditioning. The text encoders of PER_COND_NAMES ship a mask, which ComfyUI counts."""
     return [[entry for at, (rows, options) in enumerate(entries)
              for entry in pairs._prompt(rows, seed + at, **options, **extra,
-                                        **({"attention_mask": torch.ones(1, rows)} if masked else {}))]
+                                        **({"attention_mask": torch.ones(1, rows, dtype=torch.long)} if masked else {}))]
             for seed, entries, extra in ((1, prompts, extras[0]), (5, negatives, extras[1]))]
 
 
@@ -129,7 +139,7 @@ def _patchers(nvfp4, holds):
         made.model.memory_required = lambda shape, cond_shapes=None: shape[0]
         made.get_free_memory = lambda _device: holds * 1.5 + 0.5
         for path, module in made.model.diffusion_model.named_modules():
-            if nvfp4 and isinstance(module, torch.nn.Linear) and ("blocks." in path or "_layers." in path):
+            if nvfp4 and isinstance(module, torch.nn.Linear) and _in_a_block(path):
                 module.layout_type = "TensorCoreNVFP4Layout"
                 module.forward = types.MethodType(toys._follows_the_peak, module)
         return made
@@ -166,7 +176,7 @@ def test_auto_leaves_cfg2_only_where_the_worker_may_refuse(comfy, monkeypatch, n
     family = pairs.MODELS[name][1]
     answers, wrong = set(), {}
     for case, (prompts, negatives) in LISTS.items():
-        sides = _sides(prompts, negatives, masked=name == "Boogu")
+        sides = _sides(prompts, negatives, masked=name in PER_COND_NAMES)
         driver, worker = (_driver(family, sides, nvfp4, monkeypatch),
                           _worker(comfy, monkeypatch, name, sides, nvfp4))
         answers.add(worker)
@@ -202,14 +212,14 @@ def test_auto_reads_hooks_and_controlnets_as_the_worker_does(comfy, monkeypatch,
     wrong = {}
     for case in ("40 against 40", "40 against 24", "40+24 against 24", "40+24 against 40+24", "40+24 against 32",
                  "40+24 against 40+32", "24+24 against 24+24", "negatives in turn"):
-        sides = _sides(*LISTS[case], extras, masked=name == "Boogu")
+        sides = _sides(*LISTS[case], extras, masked=name in PER_COND_NAMES)
         driver, worker = (_driver(pairs.MODELS[name][1], sides, nvfp4, monkeypatch),
                           _worker(comfy, monkeypatch, name, sides, nvfp4))
         if driver != worker:
             wrong[case] = {"driver leaves": driver, "Worker refuses": worker}
         if len(sides[0]) == len(sides[1]) == 1:  # an ordinary pair stays on cfg2
             apart = on in ("the prompts", "two groups", "both sides, one at strength 0")
-            if name == "Boogu":  # whose texts of two lengths never share a call
+            if name in PER_COND_NAMES:  # whose texts of two lengths never share a call
                 apart = apart and case == "40 against 40"
             assert driver is apart, case
     assert not wrong
@@ -228,7 +238,7 @@ ORDINARY = {
 
 
 @pytest.mark.parametrize("nvfp4", [False, True], ids=["plain", "nvfp4"])
-@pytest.mark.parametrize("name", ["Chroma", "QwenImage", "Krea2", "Boogu", "LongCatImage"])
+@pytest.mark.parametrize("name", ["Chroma", "QwenImage", "Krea2", "Boogu", "Omnigen2", "LongCatImage"])
 def test_an_ordinary_pair_leaves_cfg2_only_for_an_area(comfy, monkeypatch, name, nvfp4):  # noqa: F811
     """One prompt and one negative, with an area, a mask or a range. ComfyUI gives the negative
     a second entry for the prompt's area, so an NVFP4 file can meet calls that no rank has whole.
@@ -240,12 +250,12 @@ def test_an_ordinary_pair_leaves_cfg2_only_for_an_area(comfy, monkeypatch, name,
     cases = list(ORDINARY.items())[:None if len(shape) == 3 else 5]
     for rows in ((40, 40), (40, 24)):
         for case, extras in cases:
-            sides = _sides([(rows[0], PLAIN)], [(rows[1], PLAIN)], extras, masked=name == "Boogu")
+            sides = _sides([(rows[0], PLAIN)], [(rows[1], PLAIN)], extras, masked=name in PER_COND_NAMES)
             added = 2 if "area" in case or "bounds" in case else 0
             driver, worker = (_driver(family, sides, nvfp4, monkeypatch, latent),
                               _worker(comfy, monkeypatch, name, sides, nvfp4, added))
             # Plain weights: Boogu and LongCat never join texts of two lengths.
-            one_call = "whole" in case and (rows == (40, 40) or name not in ("Boogu", "LongCatImage"))
+            one_call = "whole" in case and (rows == (40, 40) or name not in (*PER_COND_NAMES, "LongCatImage"))
             if driver != worker or (not nvfp4 and driver is not one_call):
                 wrong[case, rows] = {"driver leaves": driver, "Worker refuses": worker}
     assert not wrong
@@ -487,7 +497,7 @@ def test_a_range_over_the_whole_schedule_leaves_two_sides_alike(comfy, monkeypat
 def test_the_worker_runs_two_sides_that_differ_in_a_whole_range(comfy, monkeypatch, name, nvfp4):  # noqa: F811
     two = [(40, PLAIN), (24, PLAIN)]
     for ranges in ((WHOLE, None), (None, WHOLE)):
-        sides = _ranged(_sides(two, two, masked=name == "Boogu"), *ranges)
+        sides = _ranged(_sides(two, two, masked=name in PER_COND_NAMES), *ranges)
         assert not _driver(pairs.MODELS[name][1], sides, nvfp4, monkeypatch)
         assert not _worker(comfy, monkeypatch, name, sides, nvfp4)
 
@@ -497,4 +507,4 @@ def test_every_family_with_a_cfg2_row_is_held_here():
 
     rules = {pairs.MODELS[name][1]: cfg_list_rule_for(pairs.MODELS[name][1]) for name in NAMES}
     assert {rule.family for rule in AUTO_TABLE if rule.topology.get("cfg", 1) > 1} <= set(rules)
-    assert (rules["boogu"], cfg_list_rule_for("nobody")) == (PER_COND, "none")
+    assert (rules["boogu"], rules["omnigen2"], cfg_list_rule_for("nobody")) == (PER_COND, PER_COND, "none")

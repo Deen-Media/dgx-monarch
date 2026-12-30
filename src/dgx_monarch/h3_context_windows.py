@@ -1,6 +1,6 @@
 """The wire value, refusal reasons, window schedule and row count for MiniMax H3 context windows.
 
-ComfyUI's MiniMax H3 Context Windows node (#17425, in ComfyUI 0.44.0 or newer,
+ComfyUI's MiniMax H3 Context Windows node (#17425,
 comfy_extras/nodes_context_windows.py) samples a long clip as overlapping
 windows of the video latent's time axis. Stock ``calc_cond_batch`` hands each
 window to the model as one ordinary call on a shorter clip and blends the
@@ -290,14 +290,14 @@ def sequential_refusal_reason(wire: ContextWindowsWire | None, *,
     steps = wire["sequential_steps"]
     if not stock_takes_input:
         return (f"{NODE_NAME} asks for {steps} sequential steps, and this Worker's ComfyUI "
-                f"{STOCK_NODE} node has no sequential_steps input (ComfyUI master added it on "
-                "2026-12-06, after 0.47), so it would sample every step jointly. To keep the "
-                "sequential steps, update ComfyUI on every host.")
+                f"{STOCK_NODE} node has no sequential_steps input, so it would sample every "
+                "step jointly. To keep the sequential steps, update ComfyUI to 0.48.0 or newer "
+                "on every host.")
     return None
 
 
 STOCK_NODE_MISSING: Final = (
-    f"{NODE_NAME} needs ComfyUI's {STOCK_NODE} node, in ComfyUI 0.44.0 or newer, and this "
+    f"{NODE_NAME} needs ComfyUI's {STOCK_NODE} node, in ComfyUI 0.45.0 or newer, and this "
     "Worker's ComfyUI has none, so it would render the whole clip at once instead of the "
-    "windows the graph asks for. Update ComfyUI to 0.44.0 or newer on every host to keep the "
+    "windows the graph asks for. Update ComfyUI to 0.45.0 or newer on every host to keep the "
     "windows.")

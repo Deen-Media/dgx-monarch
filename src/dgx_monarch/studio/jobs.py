@@ -27,7 +27,7 @@ from .embedded_workflow import ran_workflow
 from .job_observations import model_identities, observation, prompt_ended, requested_topology
 from .library_values import optional_project_id, require_projects
 from .preview_drafts import prepare_preview
-from .reconcile import job_for_prompt, reconcile_cycle
+from .reconcile import job_for_prompt, observe_telemetry, reconcile_cycle
 from .runtime_observations import RuntimeObservations
 from .store import Store
 from .submission_guard import (
@@ -83,8 +83,8 @@ def _seed_inputs(prompt: dict[str, Any], schema: dict[str, Any]) -> dict[tuple[s
                 fed.setdefault(value[0], []).append(field)
             elif field is not None and type(value) is int:
                 found[node_id, name] = [field]
-    for source, readers in fed.items():
-        own = [(name, field) for name, field in integers[source].items() if field.get("control_after_generate")]
+    for source, readers in fed.items():  # A node that will not run may name a source that is not there.
+        own = [(name, field) for name, field in integers.get(source, {}).items() if field.get("control_after_generate")]
         if len(own) == 1 and all(field is not None for field in readers):
             name, field = own[0]
             if type(prompt[source]["inputs"].get(name)) is int:
@@ -329,16 +329,23 @@ class Jobs:
 
     def _refused(self, job: dict[str, Any], exc: StudioError) -> None:
         current = self.store.get("jobs", job["id"])
+        if exc.code == "driver_not_running" and current["state"] == "submitting":
+            # Nothing accepted the connection, so no driver has seen the prompt and it may be sent again.
+            self.store.update("jobs", job["id"], {
+                "state": "failed", "reconciliation": {"source": "not_sent"},
+                "error": {"code": exc.code, "message": "The driver was not running, so this prompt was never sent. "
+                                                       "Start the driver, then retry."}})
+            return
         status = getattr(exc, "upstream_status", None)
         if type(status) is int and 400 <= status <= 499:
             # ComfyUI validates before queueing, so a client error proves the
             # prompt was not queued; transport failures and 5xx may follow acceptance.
-            summary = node_error_summary(getattr(exc, "upstream_detail", None))
+            summary = node_error_summary(exc.upstream_detail, exc.upstream_omitted)
             self.store.update("jobs", job["id"], {
                 "state": "failed" if current["state"] == "submitting" else current["state"],
                 # Settled by the refusal itself: there is no driver history to look up.
                 "reconciliation": {"source": "driver_refusal"},
-                "error": {"code": "prompt_rejected", "status": status, "node_errors": summary,
+                "error": {"code": "prompt_rejected", "status": status, **summary,
                           "message": f"Driver refused the prompt before queueing it (HTTP {status})."}})
             return
         self.store.update("jobs", job["id"], {"state": "unknown" if current["state"] == "submitting" else current["state"],
@@ -353,25 +360,28 @@ class Jobs:
         errors = result.get("node_errors")
         if isinstance(errors, dict) and errors:
             # ComfyUI queued the outputs that validated and dropped the rest.
-            updates["driver_warnings"] = [{"code": "node_errors", "node_errors": node_error_summary(errors),
+            updates["driver_warnings"] = [{"code": "node_errors", **node_error_summary(errors),
                                            "message": "The driver queued this prompt without some outputs that failed validation."}]
         self.store.update("jobs", job["id"], updates)
 
-    async def reconcile(self) -> None:
+    async def reconcile(self, *, telemetry: bool = True) -> None:
+        """Settle the jobs, then read the telemetry; a cancel, which must reach the driver soon, leaves that out."""
         if time.monotonic() < self.observer_retry_at:
             return  # Backing off after an unexpected fault.
-        async with self.observation_lock:
-            try:
-                await reconcile_cycle(self)
-            except Exception as exc:  # Never end the observer; CancelledError still propagates.
-                self.observer_failures += 1
-                delay = self._backoff(self.observer_failures)
-                self.observer_retry_at = time.monotonic() + delay
-                code = fault_code(exc)
-                LOG.error("Studio reconciliation failed (%s); next attempt in %.0f s.", code, delay, exc_info=True)
-                self.degrade(code)
-                return
-            self.observer_failures, self.observer_retry_at = 0, 0.0
+        try:
+            async with self.observation_lock:
+                answered = await reconcile_cycle(self)
+            if answered and telemetry:
+                await observe_telemetry(self)
+        except Exception as exc:  # Never end the observer; CancelledError still propagates.
+            self.observer_failures += 1
+            delay = self._backoff(self.observer_failures)
+            self.observer_retry_at = time.monotonic() + delay
+            code = fault_code(exc)
+            LOG.error("Studio reconciliation failed (%s); next attempt in %.0f s.", code, delay, exc_info=True)
+            self.degrade(code)
+            return
+        self.observer_failures, self.observer_retry_at = 0, 0.0
 
     async def cancel(self, job_id: str, request: dict[str, Any]) -> dict[str, Any]:
         from .cancellation import cancel_job

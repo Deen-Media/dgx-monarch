@@ -3,7 +3,7 @@
 The joint sequence is [image, text] with the image first and the image
 temporal RoPE index equal to the text length Tmax. These tests pin the
 pure-logic invariants the adapter relies on: full-length id construction,
-identical token and rope sharding (never reindex), image-first head slicing,
+one sharding of tokens and rope in the forward (never reindex), image-first head slicing,
 and the typed attention-mask rejects (which fire before any comfy import,
 so plain fakes exercise the real bound forwards).
 """
@@ -56,19 +56,37 @@ def test_image_index_depends_on_full_text_length():
     assert not torch.equal(local_wrong[0, :2, 0], full[0, :2, 0])
 
 
-@pytest.mark.parametrize("tmax", [3, 4])  # odd and even text lengths
-def test_rope_shards_identically_to_tokens(sp, tmax):
-    # Tokens and rope rows are both full-length joint [image, text] tensors;
-    # the same pad+chunk keeps them aligned on every rank, whatever the parity
-    # of the text length (never reindex).
-    img, txt = _ids(200, 6), _ids(100, tmax)
-    joint_tokens = torch.cat((img, txt), dim=1)
-    joint_rope = torch.cat((img, txt), dim=1)
+class _FirstBlock(Exception):
+    """Raised by the first block with the token and rope rows the forward gave it."""
+
+
+@pytest.mark.parametrize("tmax", [3, 4])  # an odd joint stream, which is padded, and an even one
+def test_the_forward_gives_every_rank_the_rope_rows_of_its_own_tokens(sp, tmax):
+    # Each token carries the full-length (t, h, w) index of its place and the rope
+    # embedder hands the ids through, so on every rank the rows a block gets are equal
+    # when, and only when, tokens and rope took one pad and chunk (never reindex).
+    grid = torch.tensor([[tmax, h, w] for h in range(2) for w in range(3)]).view(1, 6, 3).float()
+    text = torch.tensor([[t, 0, 0] for t in range(tmax)]).view(1, tmax, 3).float()
+
+    class Block:
+        self_attention = _FakeAttention()
+
+        def __call__(self, hidden, rope, _temb):
+            raise _FirstBlock(hidden, rope)
+
+    model = types.SimpleNamespace(
+        layers=[Block()], patch_size=1, x_embedder=lambda _x: grid, text_proj=None, pos_embed=lambda ids: ids,
+        time_proj=lambda t: t, time_embedding=lambda t: t, adaLN_modulation=lambda _c: torch.zeros(1, 18))
+    ErnieAdapter().inject_usp(model, InjectionContext(topology_sp=2, usp_attention=None))
+    seen = []
     for rank in (0, 1):
         sp(2, rank)
-        tok_local, _ = base.shard_seq(joint_tokens)
-        rope_local, _ = base.shard_seq(joint_rope)
-        assert torch.equal(tok_local, rope_local)
+        with pytest.raises(_FirstBlock) as block:
+            model.forward(torch.zeros(1, 4, 2, 3), torch.zeros(1), text)
+        tokens, rope = block.value.args
+        assert torch.equal(tokens, rope)
+        seen.append(tokens)
+    assert torch.equal(torch.cat(seen, dim=1)[:, :6 + tmax], torch.cat((grid, text), dim=1))
 
 
 def test_gather_then_head_slice_recovers_image_tokens(sp):

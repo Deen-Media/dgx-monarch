@@ -22,7 +22,7 @@ from ..adapters.flux_views import VIEWS_METADATA_KEY
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..sampling_contract import latent_size_tags
-from . import pending_load_relief, residency_record
+from . import fsdp_load_price, pending_load_relief, residency_record
 from .latent_outputs import is_direct_nested_tensor
 from .reference_preflight import (  # noqa: F401  (reached through this module too)
     krea2_ref_preflight_summary,
@@ -221,7 +221,7 @@ def preflight_minimax_h3_topology(model: Any, topo: Any) -> None:
 
 def _driver_footprint_preflight_for_request(
     model: Any, request: dict, family: str, path: str, credit: bool = False, doubt: str = "",
-    fsdp_world: int = 0, cast_bytes: int | None = 0,
+    fsdp_world: int = 0, cast_bytes: int | None = 0, quant_kind: str = "",
 ) -> None:
     """Check a pending driver-host DiT load (docs/TROUBLESHOOTING.md #52).
 
@@ -256,9 +256,9 @@ def _driver_footprint_preflight_for_request(
             weight_bytes=driver_footprint.file_size_bytes(path),
             weights_resident=weights_resident,
             co_resident=box_names.driver_has_worker(mesh),
-            slab_weights=False if cast_bytes else residency_mode.pricing_value(worker_args),
-            cast_bytes=cast_bytes,
-            ref_pixels=pixels, ref_blocks=blocks, ref_frames=frames,
+            slab_weights=False if cast_bytes else fsdp_load_price.placed_as(
+                mesh, worker_args, quant_kind, residency_mode.pricing_value(worker_args)),
+            cast_bytes=cast_bytes, ref_pixels=pixels, ref_blocks=blocks, ref_frames=frames,
             reserve=driver_footprint.reserve_bytes(worker_args), fsdp_world=fsdp_world)
         if doubt and estimate.weight_bytes:
             estimate = replace(estimate, notes={**estimate.notes, "weights": doubt})
@@ -266,8 +266,8 @@ def _driver_footprint_preflight_for_request(
             estimate, unet_name=unet_name, profile=profile)
     except driver_footprint.DriverFootprintCapacityError:
         raise
-    except Exception:
-        return  # fail open: a broken estimator must never block a render
+    except Exception as exc:  # a broken estimator must never block a render
+        driver_footprint.unpriced("the render", getattr(model, "unet_name", "") or family, exc)
 
 
 def shard_world(model: Any, quant_kind: str) -> int:
@@ -362,18 +362,20 @@ def activation_footprint_preflight_for_request(
         path, samples, *latent_size_tags(latent))
     dp = data_parallel_degree(model, request, latent)
     shared = shared_render(model, request, latent, family=family, pending=pending, cast=cast)
+    here = h3_activation._co_resident_enough(getattr(model, "mesh", None))   # else nothing samples on this box
     # In order: after an unload the run restarts at the check that refused.
     steps = [
-        lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending, shared),
         lambda: _driver_footprint_preflight_for_request(
-            model, request, family, path, credit, doubt, fsdp_world, cast),
+            model, request, family, path, credit, doubt, fsdp_world, cast, quant_kind),
         lambda: h3_activation.preflight_h3_activation_for_request(
             model, request, latent, family=family, path=path, unet_name=unet_name,
             credit=credit, latent_shape=video_shape, doubt=doubt, fsdp_world=fsdp_world, cast_bytes=cast,
             worker_args=(mesh_worker_args(getattr(model, "mesh", None))
                          if family in (h3_activation.H3_FAMILY, h3_activation.H3_IMAGE_FAMILY) else None)),
     ]
-    if family in mesh_safety.REF_POSE_TOKEN_FAMILIES:
+    if here:
+        steps.insert(0, lambda: preflight_render_memory(path, unet_name, video_shape, dp, pending, shared))
+    if here and family in mesh_safety.REF_POSE_TOKEN_FAMILIES:
         steps.append(lambda: _ref_pose_activation_preflight(
             family, path, unet_name, request, rank_latent_shape(video_shape, dp), credit, cast))
     swapped = driver_unload.check_with_unload(

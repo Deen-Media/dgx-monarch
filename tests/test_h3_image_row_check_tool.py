@@ -116,7 +116,26 @@ def test_the_control_is_refused_on_one_rank_before_anything_is_loaded(tmp_path, 
     assert "--self-check needs --world 2 or more" in error
 
 
-def _stand_in_run(monkeypatch, **options):
+@pytest.mark.parametrize("input_scale", [None, 1.0])
+def test_a_file_whose_layers_scale_by_their_rows_gets_no_verdict(tmp_path, monkeypatch, capsys, input_scale):
+    """The Workers share such a layer's scale over the ranks, so the tool would call a correct render different."""
+    import torch
+
+    tool, out = _tool(), tmp_path / "record.json"
+    block = torch.nn.Module()
+    block.fc1 = torch.nn.Linear(2, 2)
+    block.fc1.layout_type, block.fc1.input_scale = "TensorCoreNVFP4Layout", input_scale
+    model = torch.nn.Module()
+    model.blocks = torch.nn.ModuleList([block])
+    monkeypatch.setattr(tool, "_comfy", lambda _path: None)
+    monkeypatch.setattr(tool, "_checkpoint_block", lambda _path, _device: (model, torch.bfloat16))
+    monkeypatch.setattr(tool, "run", lambda *_args, **_kwargs: {"all_equal": True})
+    code = tool.main(["--comfy", str(tmp_path), "--checkpoint", "dit.safetensors", "--out", str(out)])
+    assert (code, out.exists()) == ((3, False) if input_scale is None else (0, True))
+    assert ("no verdict for this file: fc1 are NVFP4" in capsys.readouterr().out) is (input_scale is None)
+
+
+def _stand_in_run(monkeypatch, *, chunk=None, mlp=lambda t: t, **options):
     """``run`` over a block whose calls keep each row as it is, on rows that are all ones."""
     import torch
 
@@ -129,12 +148,13 @@ def _stand_in_run(monkeypatch, **options):
     h3 = SimpleNamespace(
         PackedLayout=lambda text, *_shape: SimpleNamespace(
             seq_len=text, position_ids=torch.arange(text)),
-        rope_rotation_table=lambda angles, _dtype: angles.reshape(1, -1, 1))
+        rope_rotation_table=lambda angles, _dtype: angles.reshape(1, -1, 1),
+        **({} if chunk is None else {"MLP_CHUNK_TOKENS": chunk}))
     norm = SimpleNamespace(weight=torch.ones(4), eps=1e-6)
     attn = SimpleNamespace(heads=1, head_dim=4, q_norm=norm, k_norm=norm,
                            qkv_proj=lambda t: t.repeat(1, 3), out_proj=lambda t: t)
     model = SimpleNamespace(
-        hidden_size=4, blocks=[SimpleNamespace(attn=attn, mlp=lambda t: t)],
+        hidden_size=4, blocks=[SimpleNamespace(attn=attn, mlp=mlp)],
         parameters=lambda: iter([torch.ones(1)]), rope_freqs=lambda ids, _device: ids)
     return _tool().run(h3, model, torch.bfloat16, (2, 2), 7, **options)
 
@@ -154,6 +174,21 @@ def test_one_rank_still_runs_without_the_control(monkeypatch):
     record = _stand_in_run(monkeypatch, world=1)
     assert record["all_equal"] and record["local_rows"] == record["rows"] == 7
     assert {row["call"] for row in record["calls"]} == set(REAL_CALLS)
+
+
+@pytest.mark.parametrize(("chunk", "sizes"), [
+    (None, [7, 4, 4]), (7, [7, 4, 4]), (6, [4, 3, 4, 4]), (3, [4, 3, 2, 2, 2, 2])],
+    ids=["ComfyUI before 0.48.0", "at the limit", "only the stream is above it", "a rank's rows are above it too"])
+def test_the_mlp_runs_in_the_pieces_that_comfyuis_block_makes(monkeypatch, chunk, sizes):
+    seen = []
+
+    def mlp(rows):
+        seen.append(rows.shape[0])
+        return rows
+
+    record = _stand_in_run(monkeypatch, chunk=chunk, mlp=mlp, world=2)
+    assert seen == sizes
+    assert record["all_equal"] and record["mlp_chunk_rows"] == chunk
 
 
 def test_a_verdict_needs_a_comparison():

@@ -42,6 +42,10 @@ def test_all_ones_mask_keeps_full_length():
     assert _usp_text_trim(mask, 7) == 7
 
 
+def test_an_empty_prompt_has_nothing_to_trim():
+    assert _usp_text_trim(torch.zeros(1, 0, dtype=torch.long), 0) == 0
+
+
 def test_uniform_trailing_pad_trims_to_real_length():
     # Both entries hold 4 real rows of 7, so the trim is 4.
     mask = torch.ones(2, 7)

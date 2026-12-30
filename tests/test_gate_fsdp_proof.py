@@ -1,6 +1,7 @@
 """Driver-side validation for the FSDP clean-reload proof."""
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -575,12 +576,31 @@ def test_an_in_flight_capacity_refusal_is_recorded_and_named(
     assert retracted
 
 
+def test_an_untagged_capacity_refusal_does_not_log_a_denial_that_was_withdrawn(
+    monkeypatch, tmp_path, caplog,
+):
+    """The driver's own activation check raises an untagged refusal: the proof answers it and
+    withdraws its denial, and the line said that the combination stays denied."""
+    retracted = _capture_retractions(monkeypatch)
+    _handle, _ledger, model, _published = _ceremony(
+        monkeypatch, tmp_path, renders=[torch.zeros(1)],
+        cycle_error=StockLoadCapacityError("the reference and pose activation does not fit"))
+
+    with caplog.at_level(logging.ERROR), pytest.raises(FsdpGateProofError):
+        _run(model)
+
+    assert retracted
+    [line] = [record.getMessage() for record in caplog.records
+              if record.getMessage().startswith("FSDP clean-reload Gate")]
+    assert "the process-local denial was retracted" in line and "denying" not in line
+
+
 def test_an_abort_before_the_retest_transaction_writes_no_terminal_row(
     monkeypatch, tmp_path,
 ):
     """An abort inside the price, before the retest transaction opens, must
     write no terminal row, or it revokes an inherited PASS for a proof that
-    never started (the retest_opened comment in gather_ceremony_evidence)."""
+    never started (``retest.opened`` in gate_ceremony.gather_ceremony_evidence)."""
     handle, ledger, model, published = _ceremony(monkeypatch, tmp_path)
 
     def explode(*_args, **_kwargs):
@@ -741,8 +761,7 @@ def test_cleanup_still_unloads_a_live_fleet():
 def test_the_reload_is_repriced_after_the_baseline_render(monkeypatch):
     """The first price sees the host before the driver's text encoder lands;
     the second runs right before the reload cycle and stops in flight when the
-    memory is gone (hardware, 2026-08-26; figures in
-    gate_ceremony.gather_ceremony_evidence)."""
+    memory is gone (docs/TROUBLESHOOTING.md #88)."""
     def _host(rank, gib):
         return {"rank": rank, "host": {"mem_gib": {"MemAvailable": gib}}}
 

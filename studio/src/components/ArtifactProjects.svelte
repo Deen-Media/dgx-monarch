@@ -1,14 +1,21 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { loadRecordCatalog } from '../recordCatalog';
   import type { StudioClient } from '../api';
-  import type { Artifact, StoredRecord } from '../contracts';
+  import type { Artifact, ReportError, StoredRecord } from '../contracts';
   import ProjectMembership from './ProjectMembership.svelte';
   let {
     client,
     artifact,
     onsave,
-  }: { client: StudioClient; artifact: Artifact; onsave: (value: Artifact) => void } = $props();
+    fail,
+  }: {
+    client: StudioClient;
+    artifact: Artifact;
+    onsave: (value: Artifact) => void;
+    /** Told of a save that failed after this control was closed; on show, it says so itself. */
+    fail: ReportError;
+  } = $props();
   let projects = $state<StoredRecord[] | null>(null),
     selected = $state<string[]>([]),
     error = $state(''),
@@ -28,6 +35,10 @@
       .then((result) => (projects = result))
       .catch((cause) => (error = String(cause)));
   });
+  let departed = false;
+  onDestroy(() => {
+    departed = true;
+  });
   async function save() {
     busy = true;
     error = '';
@@ -40,7 +51,8 @@
         ),
       );
     } catch (cause) {
-      error = String(cause);
+      if (departed) fail(cause);
+      else error = String(cause);
     } finally {
       busy = false;
     }

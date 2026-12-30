@@ -270,8 +270,8 @@ def slab_load(path: str, *, handoff: list[Any] | None = None):
 
 def load_diffusion_model_slab(path: str, model_options: dict, loader,
                               unet_name: str | None = None, *,
-                              handoff: list[Any] | None = None):
-    """Load through the slab, or stock-load a dtype the slab cannot wrap."""
+                              handoff: list[Any] | None = None, before_unload: Any = None):
+    """Load through the slab, or stock-load a dtype it cannot wrap (``before_unload``: ``cleanup_failed_load``'s)."""
     from ..capacity_fit import stock_load_fit
     from ..mesh_safety import StockLoadCapacityError
     from ..refusal import RefusalClass, refusal
@@ -295,7 +295,7 @@ def load_diffusion_model_slab(path: str, model_options: dict, loader,
                 load_exc, UnsupportedSafetensorsDtypeError):
             base = None
             slab_lifetime.cleanup_failed_load(
-                owned_slab, load_exc, "slab model load")
+                owned_slab, load_exc, "slab model load", before_unload=before_unload)
             raise
         # A valid unsupported dtype is a capability miss; corruption is not.
         safe_call(
@@ -310,7 +310,7 @@ def load_diffusion_model_slab(path: str, model_options: dict, loader,
         fit = stock_load_fit(path, model_options)
         if fit.applies and not fit.fits:
             raise StockLoadCapacityError(refusal(
-                RefusalClass.CAPACITY, f"stock residency cannot load {unet_name or os.path.basename(path)}: the load needs "
+                RefusalClass.CAPACITY, f"stock residency cannot load {unet_name or os.path.basename(path)} here: the load needs "
                 f"{fit.required_gib} GiB ({fit.terms}) and only {fit.avail_gib} GiB of unified memory is "
                 "available. Slab residency cannot "
                 "help: the slab loader cannot represent this checkpoint's dtype, so it fell back to a stock load, "
@@ -325,7 +325,7 @@ def load_diffusion_model_slab(path: str, model_options: dict, loader,
         base.offload_device = mm.get_torch_device()
     except BaseException as pin_exc:
         base = None
-        slab_lifetime.cleanup_failed_load(slab, pin_exc, "slab offload-device pin")
+        slab_lifetime.cleanup_failed_load(slab, pin_exc, "slab offload-device pin", before_unload=before_unload)
         raise
     return base, slab, False
 

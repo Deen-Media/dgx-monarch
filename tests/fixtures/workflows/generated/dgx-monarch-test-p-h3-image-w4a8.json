@@ -246,7 +246,7 @@
     "Node name for S&R": "CLIPLoader"
    },
    "widgets_values": [
-    "p-h3-image_prompt_upsampler_bf16.safetensors",
+    "p-h3-image_prompt_upsampler_w4a8.safetensors",
     "minimax",
     "default"
    ]

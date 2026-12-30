@@ -1,9 +1,11 @@
 """Disclosure and durability contract for shared operator receipts."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import stat
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -63,6 +65,40 @@ def test_builder_is_versioned_deterministic_and_uses_injected_clocks():
     assert receipt.canonical_json(first).endswith("\n")
 
 
+def test_a_wall_clock_set_back_during_the_run_does_not_cost_the_receipt():
+    """The duration comes from the timer, both wall times stand as read, and the receipt says why they disagree."""
+    started = datetime(2026, 8, 9, 1, 2, 3, 4000, tzinfo=UTC)
+    builder = receipt.OperatorReceiptBuilder(
+        "update", clock=_Values(started, started - timedelta(hours=1)), timer=_Values(10.0, 11.25))
+    finished = builder.finish("succeeded", notes=("done",))
+    assert finished["duration_ms"] == 1250
+    assert finished["started_at"] == "2026-08-09T01:02:03.004000Z"
+    assert finished["finished_at"] == "2026-08-09T00:02:03.004000Z"
+    assert finished["notes"] == ["done", receipt.CLOCK_SET_BACK_NOTE]
+    assert "set back" in receipt.CLOCK_SET_BACK_NOTE and json.loads(receipt.canonical_json(finished)) == finished
+
+
+@pytest.mark.parametrize(("wall_s", "timer_s", "said"), [
+    (7200, 7200, False), (7199.5, 7200, False), (3600, 7200, True),  # set back by an hour within two hours
+    (9000, 7200, False),  # the timer stands still while the machine sleeps, so this shows nothing
+])
+def test_a_receipt_says_that_the_clock_was_set_back_whenever_the_two_disagree(wall_s, timer_s, said):
+    started = datetime(2026, 8, 9, 1, 2, 3, tzinfo=UTC)
+    builder = receipt.OperatorReceiptBuilder(
+        "setup", clock=_Values(started, started + timedelta(seconds=wall_s)), timer=_Values(10.0, 10.0 + timer_s))
+    finished = builder.finish("succeeded")
+    assert finished["duration_ms"] == timer_s * 1000
+    assert (receipt.CLOCK_SET_BACK_NOTE in finished["notes"]) is said
+
+
+def test_a_receipt_whose_end_precedes_its_start_needs_the_clock_note():
+    started = datetime(2026, 8, 9, 1, 2, 3, tzinfo=UTC)
+    finished = receipt.OperatorReceiptBuilder(
+        "setup", clock=_Values(started, started - timedelta(hours=1)), timer=_Values(1.0, 2.0)).finish("failed")
+    with pytest.raises(ValueError, match="precedes"):
+        receipt.validate_receipt({**finished, "notes": []})
+
+
 @pytest.mark.parametrize("operation", ["", "doctor-repair", "render", "setup\n"])
 def test_operation_vocabulary_is_closed(operation):
     with pytest.raises(ValueError, match="operation"):
@@ -106,6 +142,103 @@ def test_notes_redact_infrastructure_paths_commands_environment_and_secrets():
     ):
         assert leaked not in safe
     assert "redacted" in safe
+
+
+def _made_up_secrets() -> dict[str, str]:
+    """Credentials that no service issued, put together here so that no scanner takes the file for a leak."""
+    tail = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1"
+    return {"github": "gh" + "p_" + tail, "hugging_face": "h" + "f_" + tail, "gitlab": "gl" + "pat-" + tail,
+            "aws": "AK" + "IA" + "ABCDEFGH12345678", "aws_session": "AS" + "IA" + "ABCDEFGH12345678",
+            "slack": "xo" + "xb-" + "1234567890-" + tail, "sk": "s" + "k-" + tail, "opaque": tail}
+
+
+@pytest.mark.parametrize("line", [
+    "Authorization: Bearer {}", "authorization: token {} and more", "Authorization=Basic {}==",
+    "Proxy-Authorization: Basic {}==", "curl -H 'Authorization: Bearer {}' failed",
+    "headers {{'Authorization': 'Bearer {}', 'Accept': 'x'}} failed", '{{"authorization":"Bearer {}","a":1}}',
+    "[('Authorization', 'Custom {}')]", 'Authorization: Digest username="a", response="{}"',
+    "header Authorization: Bearer {}\nthe next line", "api_token={}", '{{"access_token": "{}"}}',
+])
+@pytest.mark.parametrize("kind", sorted(_made_up_secrets()))
+def test_a_credential_leaves_every_cleaner_whatever_its_scheme(line, kind):
+    """The value of an authorization header is all that follows the name, not only its first word."""
+    from dgx_monarch.cli.lifecycle_managed import stderr_tail
+    from dgx_monarch.studio.management_reports import safe_report
+    from dgx_monarch.studio.operation_receipts import cause, printed_lines
+
+    secret = _made_up_secrets()[kind]
+    text = line.format(secret)
+    shown = [receipt.sanitize_note(text), cause(RuntimeError(text)), stderr_tail(text.splitlines()[0]),
+             json.dumps(printed_lines(text.encode())), json.dumps(safe_report({"detail": text}))]
+    for cleaned in shown:
+        assert secret not in cleaned and "[secret redacted]" in cleaned
+    if "next line" in line:
+        assert "the next line" in shown[0]
+    if "Accept" in line:
+        assert "'Accept': 'x'} failed" in shown[0]
+
+
+@pytest.mark.parametrize("kind", sorted(set(_made_up_secrets()) - {"opaque"}))
+def test_a_token_of_a_known_form_goes_wherever_it_stands(kind):
+    secret = _made_up_secrets()[kind]
+    assert receipt.sanitize_note(f"the server refused {secret} just now") == (
+        "the server refused [secret redacted] just now")
+
+
+@pytest.mark.parametrize("wrap", [json.dumps, str, lambda row: json.dumps(json.dumps(row)), lambda row: repr(json.dumps(row))],
+                         ids=["json", "python", "json-in-json", "json-in-python"])
+@pytest.mark.parametrize(("key", "value"), [
+    ("token", "abc123"), ("password", "hunter2"), ("password", 'hun"ter2 and more'), ("api_key", "it's hunter2"),
+    ("host", "gx10-ab12"), ("hostname", "gx10-ab12"), ("address", "gx10-ab12:29500"),
+])
+def test_a_named_secret_or_host_goes_as_json_and_python_print_it(wrap, key, value):
+    text = wrap({key: value, "rank": 1})
+    for line in (text, text[:text.index(value[:2]) + len(value)]):  # whole, and cut off inside the value
+        safe = receipt.sanitize_note(line)
+        assert not any(part in safe for part in ("abc123", "hunter2", "ter2", "gx10", "more", "29500")), safe
+
+
+def test_the_cleaner_takes_every_credential_the_leak_check_knows():
+    """Two tables on purpose: the check of the tree must not take a word for a token, a receipt may lose one."""
+    path = Path(__file__).resolve().parents[1] / "tools" / "leak_check.py"
+    spec = importlib.util.spec_from_file_location("dgxm_leak_check_for_receipts", path)
+    leak_check = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = leak_check
+    try:
+        spec.loader.exec_module(leak_check)
+    finally:
+        del sys.modules[spec.name]
+    known = {rule.name: rule.pattern for rule in leak_check.RULES
+             if "credential" in rule.description or "access-key" in rule.description}
+    filler = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3Ab4Cd5Ef6Gh7Ij8Kl9Mn0"
+    samples = {
+        "github-token": ["gh" + kind + "_" + filler[:36] for kind in "pousr"] + ["gh" + "s_123456_" + ".".join([filler] * 3)],
+        "github-fine-grained-token": ["github" + "_pat_" + filler[:22] + "_" + filler[:59]],
+        "huggingface-token": ["h" + "f_" + filler[:34]],
+        "aws-access-key-id": ["AK" + "IA" + filler[:16].upper()],
+        "api-key": ["s" + "k-proj-" + filler, "s" + "k-" + filler],
+        "slack-token": ["xo" + "xb-1234567890-" + filler],
+    }
+    assert set(known) == set(samples)
+    for name, texts in samples.items():
+        for text in texts:
+            assert known[name].search(text.encode())
+            assert receipt.sanitize_note(f"refused {text} now") == "refused [secret redacted] now"
+
+
+def test_a_report_field_named_for_a_credential_hides_its_value():
+    from dgx_monarch.studio.management_reports import safe_report
+
+    assert safe_report({"api_token": "word", "Authorization": "word", "tokens": "word", "token": ""}) == {
+        "api_token": "[secret redacted]", "Authorization": "[secret redacted]", "tokens": "word", "token": ""}
+
+
+@pytest.mark.parametrize("text", [
+    "the request changed after residency authorization", "authorization fell back to stock", "tokens: 512",
+    "hf_transfer is not installed", "hf_hub_download failed", "Bearer of bad news",
+])
+def test_ordinary_words_about_credentials_stay(text):
+    assert receipt.sanitize_note(text) == text
 
 
 def test_notes_distinguish_dotted_identifiers_from_hosts_and_relative_paths():
@@ -355,6 +488,33 @@ def test_the_receipt_preflight_refuses_a_folder_it_cannot_create_in(tmp_path: Pa
     assert not (locked / "new").exists()
 
 
+@pytest.mark.parametrize("mode", [0o775, 0o757])
+@pytest.mark.parametrize("below", [1, 2])
+def test_a_folder_that_others_can_write_is_named_in_the_refusal(tmp_path: Path, mode, below):
+    """It said only that the chain was unsafe, and a receipt has many folders above it."""
+    from dgx_monarch.cli.receipt_preflight import check_receipt_destination
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    folder = shared.joinpath(*("receipts", "deeper")[:below])
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    if below == 2:
+        folder.parent.chmod(0o700)
+    shared.chmod(mode)
+    for check in (check_receipt_destination, lambda path: receipt.write_receipt(_built(), path)):
+        with pytest.raises(OSError) as raised:
+            check(folder / "update.json")
+        rule = (f"has mode {mode:04o}, so its group or others can write in it; "
+                "give the receipt a path that is not below that folder")
+        assert str(raised.value) == f"{shared} {rule}"
+        # For a surface that shows no path: it still says which folder.
+        assert raised.value.strerror == f"the folder {below + 1} levels above the receipt file {rule}"
+    assert stat.S_IMODE(shared.stat().st_mode) == mode and not list(folder.iterdir())
+    shared.chmod(0o1777)  # the sticky bit keeps others from replacing what is below, as in /tmp
+    assert receipt.write_receipt(_built(), folder / "update.json").exists()
+
+
 def test_the_receipt_preflight_refuses_another_users_folder(tmp_path: Path, monkeypatch):
     """The writer needs the receipt's own folder to be this user's; so does the check."""
     from dgx_monarch.cli import receipt_files
@@ -368,21 +528,28 @@ def test_the_receipt_preflight_refuses_another_users_folder(tmp_path: Path, monk
         check_receipt_destination(folder / "update.json")
 
 
-def test_the_preflight_refuses_an_ancestor_it_can_search_but_not_open(tmp_path: Path):
-    """Publication opens every folder of the path; an unreadable one refuses both, in the same words."""
+@pytest.mark.parametrize(("closed", "mode", "refused"), [
+    ("gate", 0o311, False), ("gate", 0o600, True), ("gate/receipts", 0o311, True)])
+def test_the_preflight_and_the_writer_need_the_same_of_each_folder(tmp_path: Path, closed, mode, refused):
+    """A folder on the way needs only the right to enter it; the receipt's own is flushed, which needs reading."""
     from dgx_monarch.cli.receipt_preflight import check_receipt_destination
 
     gate = tmp_path / "gate"
     (gate / "receipts").mkdir(parents=True, mode=0o700)
-    gate.chmod(0o311)
+    gate.chmod(0o700)  # parents=True gives it the umask's mode, and under 0002 the refusal would be about that
+    destination = gate / "receipts" / "update.json"
+    (tmp_path / closed).chmod(mode)
     try:
         for check in (check_receipt_destination, lambda path: receipt.write_receipt(_built(), path)):
-            with pytest.raises(OSError, match="cannot be opened") as raised:
-                check(gate / "receipts" / "update.json")
-            assert "symlink" not in str(raised.value)
+            if refused:
+                with pytest.raises(OSError, match="cannot be opened") as raised:
+                    check(destination)
+                assert "symlink" not in str(raised.value)
+            else:
+                check(destination)
     finally:
-        gate.chmod(0o700)
-    assert not (gate / "receipts" / "update.json").exists()
+        (tmp_path / closed).chmod(0o700)
+    assert destination.exists() is not refused
 
 
 def test_a_folder_without_hard_links_still_gets_its_receipt(tmp_path: Path, monkeypatch):
@@ -432,7 +599,7 @@ def test_a_folder_created_on_a_mount_without_permission_bits(tmp_path: Path, mon
         assert receipt.write_receipt(_built(), target) == target
         assert target.read_text(encoding="ascii") == receipt.canonical_json(_built())
     else:
-        with pytest.raises(OSError, match="unsafe"):
+        with pytest.raises(OSError, match="this filesystem made the receipt's new folder open to other accounts"):
             receipt.write_receipt(_built(), target)
 
 
@@ -677,3 +844,25 @@ def test_a_failed_close_on_a_missing_folder_never_closes_a_reused_descriptor(tmp
                 real_close(fd)
             except OSError:
                 pass  # closed twice, which the assertion above reports
+
+
+@pytest.mark.parametrize("name", ["model.safetensors", "pyproject.toml", "config.json"])
+def test_a_long_note_is_cut_between_two_words(name):
+    """A part of a file's name reads as a host's name, and the builder then refuses the note it cleaned itself."""
+    for before in range(200, 232):
+        safe = receipt.sanitize_note(f"{'answer ' * 40}"[:before] + f" {name} " + "answer " * 20)
+        assert safe.endswith(" [truncated]") and len(safe) <= 240
+        assert receipt.sanitize_note(safe) == safe
+    whole = receipt.sanitize_note("answer" * 60)
+    assert len(whole) <= 240 and receipt.sanitize_note(whole) == whole
+
+
+@pytest.mark.parametrize("name", ["aws_secret_access_key", "secret_key", "access_key", "accesskey", "passphrase",
+                                  "tls-key-passphrase", "signing_key", "encryption_key"])
+def test_a_key_is_a_secret_under_each_name_that_the_worker_environment_leaves_out(name):
+    value = "Ab1" * 8
+    for line in (f"{name}={value}", f'"{name}": "{value}"', f"{name}: {value}"):
+        assert value not in receipt.sanitize_note(f"the host said {line} there")
+    from dgx_monarch.cli.receipt_sanitize import names_secret
+
+    assert names_secret(name)

@@ -73,6 +73,11 @@
 .job-failure {
   color: #c7cdd6;
 }
+.job-warning,
+.job-reason.job-warning {
+  color: #f7ce74;
+  overflow-wrap: anywhere;
+}
 .consent-reason,
 .consent-panel,
 .consent-unavailable {
@@ -222,6 +227,7 @@
 /* A zoomed image narrower or shorter than the viewport stays centered, as in Fit, so a wheel step
    from Fit does not jump; the stage grows with a larger image, so panning reaches every edge. */
 .actual .media-stage {
+  flex-shrink: 0;
   width: max-content;
   height: max-content;
   min-width: 100%;
@@ -233,31 +239,58 @@
   max-height: none;
   zoom: var(--zoom);
 }
-.media-stage.side {
+/* In a comparison both media fill a box of the same size, so two outputs of one shape are always drawn at
+   one scale, whatever their pixel sizes. A single picture is never enlarged by Fit. */
+.media-stage.side,
+.media-stage.wipe {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template: 100% / 100%;
+}
+.media-stage.side {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
-.media-stage.side > img,
-.media-stage.side > video {
-  width: 100%;
-  max-height: 100%;
-}
 .comparison-media {
-  height: 100%;
   display: flex;
   justify-content: center;
   align-items: center;
+  width: 100%;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
+}
+/* The end lines are named because an absolutely placed child reaches to the far edge without them. */
+.media-stage.wipe > * {
+  grid-area: 1 / 1 / 2 / 2;
 }
 .media-stage.wipe .comparison-media {
   position: absolute;
   inset: 0;
 }
-.media-stage.wipe .comparison-media img {
+.media-stage:is(.side, .wipe) img,
+.media-stage:is(.side, .wipe) video {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+/* At a zoom, side by side draws each medium at its own pixels, and a wipe draws the second in the box of the first. */
+.actual .media-stage:is(.side, .wipe) {
+  grid-template: auto / auto;
+  place-content: center;
+}
+.actual .media-stage.side {
+  grid-template-columns: max-content max-content;
+  place-items: center;
+}
+.actual .media-stage.side .comparison-media,
+.actual .media-stage:is(.side, .wipe) :is(img, video) {
+  width: auto;
+  height: auto;
+}
+.actual .media-stage.wipe .comparison-media img {
+  width: 100%;
+  height: 100%;
+  zoom: 1;
 }
 .viewer-footer {
   display: flex;
@@ -448,9 +481,6 @@
   height: 5px;
   border-radius: 1px;
 }
-.telemetry-panel > small {
-  font-size: 9px;
-}
 .app-footer {
   display: flex;
   align-items: center;
@@ -479,12 +509,4 @@
   background: none;
   font-size: 11px;
   color: var(--muted);
-}
-
-.actual .media-stage.side {
-  grid-template-columns: max-content max-content;
-}
-.actual .media-stage.side > img,
-.actual .media-stage.side > video {
-  width: auto;
 }

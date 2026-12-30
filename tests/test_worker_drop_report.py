@@ -103,6 +103,16 @@ def test_the_reply_names_the_slot_the_apply_dropped(worker, last, resident, new)
     assert rig.store.current is None
 
 
+@pytest.mark.parametrize(("held", "named"), [(("current", "uncond"), ["cond", "uncond"]), (("uncond",), ["uncond"])])
+def test_the_reply_names_the_second_models_slot_too(worker, held, named):
+    rig = worker(AUTO, STOCK)
+    rig.store.current = None
+    for slot in held:
+        setattr(rig.store, slot, _resident())
+    assert _apply(rig, {"compile_dit": True}) == named
+    assert rig.store.current is None and rig.store.uncond is None
+
+
 @pytest.mark.parametrize(("last", "resident", "new"), [
     pytest.param(AUTO, STOCK, GATE_STOCK,
                  id="a stock resident adopted under the gate's stock policy"),
@@ -116,6 +126,65 @@ def test_the_reply_names_no_slot_the_worker_kept(worker, last, resident, new):
     held = rig.store.current
     assert _apply(rig, new) == []
     assert rig.store.current is held
+
+
+@pytest.mark.parametrize(("last", "new"), [
+    pytest.param(AUTO, {"compile_dit": True}, id="compile_dit"),
+    pytest.param(AUTO, {"family_override": "wan"}, id="the forced family"),
+    pytest.param(AUTO, {"fp8_matrix_mult": "on"}, id="the FP8 matmul setting"),
+    pytest.param(AUTO, {"shared_act_scale": False}, id="the shared activation scale"),
+    pytest.param({"slab_weights": False, "lora_low_rss": True}, GATE_STOCK, id="the LoRA mode"),
+])
+def test_the_apply_after_one_whose_drop_failed_drops_every_resident(worker, monkeypatch, last, new):
+    """The failed apply stored the new switches, so the next one sees no change of its own."""
+    rig = worker(last, UNBAKED_LORA)
+    rig.store.uncond = _resident(**UNBAKED_LORA)
+    drop, failures = rig.store._drop, [RuntimeError("discard failed")]
+
+    def fails_once(slot, everything=False):
+        if failures:
+            raise failures.pop()
+        drop(slot, everything)
+
+    monkeypatch.setattr(rig.store, "_drop", fails_once)
+    with pytest.raises(RuntimeError, match="discard failed"):
+        _apply(rig, new)
+    kept = [slot for slot in ("cond", "uncond") if rig.store._stored(slot) is not None]
+    assert "uncond" in kept
+
+    assert sorted(_apply(rig, new)) == kept
+    assert rig.store.current is None and rig.store.uncond is None
+    rig.store.current = held = _resident()
+    assert _apply(rig, new) == [] and rig.store.current is held  # the policy is settled now
+
+
+def test_an_unload_goes_on_to_the_other_slot_and_then_raises(worker, monkeypatch):
+    """A slot that will not go is no reason to keep the other one, built under the same old policy."""
+    rig = worker(AUTO, {})
+    drop = rig.store._drop
+
+    def uncond_fails(slot, everything=False):
+        if slot == "uncond":
+            raise RuntimeError("uncond stays")
+        drop(slot, everything)
+
+    rig.store.uncond = held = _resident()
+    monkeypatch.setattr(rig.store, "_drop", uncond_fails)
+    with pytest.raises(RuntimeError, match="uncond stays"):
+        _apply(rig, {"compile_dit": True})
+    assert rig.store.current is None and rig.store.uncond is held and rig.store.unload_owed
+
+    def both_fail(slot, everything=False):
+        raise RuntimeError(f"{slot} stays")
+
+    monkeypatch.setattr(rig.store, "_drop", both_fail)
+    with pytest.raises(RuntimeError, match="uncond stays") as raised:
+        rig.store.unload_all()
+    assert str(raised.value.__cause__) == "cond stays"
+    monkeypatch.setattr(rig.store, "_drop", drop)
+    rig.store.unload_all()  # any complete unload settles the debt, a teardown's too
+    rig.store.current = fresh = _resident()
+    assert _apply(rig, {"compile_dit": True}) == [] and rig.store.current is fresh
 
 
 def test_an_empty_store_reports_no_drop(worker):

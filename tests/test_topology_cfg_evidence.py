@@ -171,9 +171,11 @@ CHROMA_BAND = (("chroma", "bf16", 1.5, 19, 22), ("chroma", "int8", 1.5, 19, 22))
 
 def test_every_campaign_k_row_is_scoped_to_pairs_of_different_text_rows() -> None:
     # Krea2 row 15 and Qwen-Image row 68 joined on 2026-11-24 (the pair's
-    # equal-row legs); LongCat's row 28 predates the pair scoping.
-    scoped = {row for row, record in CFG2_EVIDENCE.items() if record.pairs != "any"}
+    # equal-row legs); LongCat's row 28 predates the pair scoping. OmniGen2's row 81
+    # names no kind, because every other pair of that family runs on its ring.
+    scoped = {row for row, record in CFG2_EVIDENCE.items() if record.pairs != "any"} - {81}
     assert scoped == {15, 19, 20, 68, 79}
+    assert (CFG2_EVIDENCE[81].pairs, CFG2_EVIDENCE[81].pair_quants) == ("unequal", ())
     assert {CFG2_EVIDENCE[row].pairs for row in scoped} == {"unequal"}
     # Every scope names its kinds, so a block-scaled or cast file, which no
     # record measured on a fallback, keeps every pair on cfg2.
@@ -183,6 +185,50 @@ def test_every_campaign_k_row_is_scoped_to_pairs_of_different_text_rows() -> Non
     for row in scoped:
         assert not CFG2_EVIDENCE[row].scopes_pairs(BLOCK_SCALED_FP8)
         assert not CFG2_EVIDENCE[row].scopes_pairs(CAST_FP8)
+
+
+# OmniGen2 runs on ring alone, and its forward takes no pad row, so ring2 refuses a prompt
+# whose joined stream is odd. Auto takes cfg2 there and nowhere else.
+
+def _omnigen2(quant="fp16", megapixels=1.05, world=2, **changed):
+    render = {"cfg_value": 5.0, "pair_differs": True, "undivided": True, **changed}
+    return choose_auto_topology("omnigen2", quant, megapixels, world, **render)
+
+
+def test_omnigen2_takes_cfg2_where_the_ring_would_refuse_the_render() -> None:
+    decision = _omnigen2()
+    assert decision.topology.describe() == "cfg2" and decision.rule.row == 81
+    assert not decision.sage
+    assert "add up to an odd number" in decision.reason
+    assert "one-step probe picture identical to one GPU" in decision.reason
+    assert _omnigen2(world=4, batch_size=2).topology.describe() == "cfg2+dp2"
+
+
+@pytest.mark.parametrize(("changed", "layout"), [
+    ({"undivided": False}, "ring2"),        # the ring shares every stream evenly
+    ({"cfg_value": 1.0}, "ring2"),          # one prompt, so nothing to split
+    ({"pair_differs": False}, "ring2"),     # one GPU may run the pair as one call
+    ({"quant": "bf16"}, "ring2"),           # not measured
+    ({"megapixels": 1.2}, "ring2"),         # not measured
+    ({"cfg_refused": True}, "ring2"),       # cfg2 would refuse as well
+    ({"world": 3}, "ring3"),                # cfg2 does not fit an odd world
+    ({"world": 4}, "ring4"),                # cfg2 would leave two GPUs without work
+])
+def test_omnigen2_keeps_its_ring_everywhere_else(changed, layout) -> None:
+    decision = _omnigen2(**changed)
+    assert decision.topology.describe() == layout and decision.rule.row == 80
+
+
+def test_the_undivided_tag_moves_no_other_family() -> None:
+    marked = {rule.row for rule in AUTO_TABLE if rule.undivided_only}
+    assert marked == {81}
+    for family in sorted({rule.family for rule in AUTO_TABLE} - {"omnigen2"}):
+        for quant in ("bf16", "fp8", "fp16"):
+            for differs in (False, True):
+                plain, tagged = (choose_auto_topology(
+                    family, quant, 1.05, 2, cfg_value=4.0, pair_differs=differs, undivided=undivided)
+                    for undivided in (False, True))
+                assert plain == tagged, (family, quant, differs)
 
 
 # Where an equal (untagged) pair lands, row by row and kind by kind: a pair

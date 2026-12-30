@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+import canary_sessions  # tests/canary, beside this script
 import monarch.actor as monarch_actor
 from monarch._src.actor.proc_mesh import get_active_proc_meshes
 from monarch.actor import (
@@ -280,4 +281,5 @@ def run() -> dict[str, object]:
 
 
 if __name__ == "__main__":
+    canary_sessions.arm_deadline(lambda: shutdown_context(host_timeout=10).get(timeout=15))
     Path(sys.argv[1]).write_text(json.dumps(run(), indent=2) + "\n")

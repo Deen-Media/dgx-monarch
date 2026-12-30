@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,20 @@ from .lifecycle_generation import (
     validate_generation,
 )
 from .lifecycle_lock import locked_script
-from .lifecycle_systemd import hardened_worker_unit, systemd_worker_unit
+from .lifecycle_managed import start_failure_detail, stderr_tail
+from .lifecycle_scripts import foreign_loop_check_shell, start_checks_shell, unit_refused
+from .lifecycle_systemd import (
+    MANAGER_VIEW_UNKNOWN,
+    MANAGER_VIEW_UNKNOWN_DETAIL,
+    UNIT_NAME,
+    hardened_worker_unit,
+    systemd_worker_unit,
+    unit_refusal,
+)
+from .loop_lookup import FOREIGN_ACCOUNT_LOOP, LOOKUP_UNKNOWN, LOOKUP_UNKNOWN_DETAIL
 from .systemd_unit import quote
 from .update_release_types import HostRunner
-from .update_types import Certainty
+from .update_types import Certainty, UpdatePreconditionError
 from .worker_health import _proc_listener_target
 
 
@@ -100,6 +111,63 @@ def recognized_unit(config: ClusterConfig, host: HostConfig, snapshot: dict[str,
         return False
     except (KeyError, TypeError, ValueError, UnicodeError):
         return False
+
+
+def require_own_address(config: ClusterConfig, host: HostConfig, run: HostRunner) -> None:
+    """Refuse, while nothing has changed, a host where another account's Worker loop holds the address.
+
+    A start refuses there too, but only after the update stopped every Worker. A host that
+    gives no answer passes: the next step of the staging needs one from it as well.
+    """
+    try:
+        result = run(config, host, foreign_loop_check_shell(lifecycle._loop_regex(host)), 30)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    _refuse_taken_address(host, result)
+
+
+def _refuse_taken_address(host: HostConfig, result: subprocess.CompletedProcess[str]) -> None:
+    lines = result.stdout.splitlines()
+    if FOREIGN_ACCOUNT_LOOP in lines:
+        print(start_failure_detail(host.name, result), file=sys.stderr)
+        raise UpdatePreconditionError(
+            "worker_address_taken",
+            "another account runs a Worker loop on the address of a host, named in the line above, so the new "
+            "release could not start there; no Worker was stopped")
+    if LOOKUP_UNKNOWN in lines:
+        print(f"    {host.name}: UNKNOWN ({LOOKUP_UNKNOWN_DETAIL})", file=sys.stderr)
+        raise UpdatePreconditionError(
+            "worker_address_unread",
+            "a host, named in the line above, could not say which Worker loops run there; no Worker was stopped")
+
+
+def require_start_checks(config: ClusterConfig, host: HostConfig, run: HostRunner) -> None:
+    """Right before the first stop, refuse a host where a start would refuse, as ``dgxm restart`` does.
+
+    The staging takes minutes and the question to the user as long as it takes, so its answers can be old.
+    A host that gives no answer refuses too: its Worker could not be stopped, and those before it would be.
+    """
+    script = locked_script(config.python_bin, start_checks_shell(lifecycle._loop_regex(host), UNIT_NAME))
+    try:
+        result = run(config, host, script, 30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        said = (f"no answer ({type(exc).__name__}); wait for any other Worker command there to end, or fix the "
+                "host or SSH fault")
+    else:
+        if result.returncode == 0:
+            return
+        _refuse_taken_address(host, result)
+        if unit_refused(result.stdout):
+            print(f"    {host.name}: {unit_refusal(result.stdout)}", file=sys.stderr)
+            raise UpdatePreconditionError(
+                "worker_start_refused",
+                "a Worker could not start again on a host, for the reason in the line above; no Worker was stopped")
+        said = (MANAGER_VIEW_UNKNOWN_DETAIL if MANAGER_VIEW_UNKNOWN in result.stdout.splitlines()
+                else f"exit {result.returncode} {stderr_tail(result.stderr)}".rstrip())
+    print(f"    {host.name}: UNKNOWN ({said})", file=sys.stderr)
+    raise UpdatePreconditionError(
+        "worker_start_unread",
+        "a host, named in the line above, could not say whether a Worker can start there; no Worker was stopped")
 
 
 def capture_installation(config: ClusterConfig, host: HostConfig, run: HostRunner) -> dict[str, Any] | None:

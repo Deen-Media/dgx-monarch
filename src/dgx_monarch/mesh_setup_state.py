@@ -122,8 +122,6 @@ def refuse_defunct(handle: Any, operation: str) -> None:
 class SetupTransitionBudget:
     """Independent phase caps; no caller-controlled teardown authority."""
 
-    # Large-resident measurement and final-head transition evidence:
-    # docs/VALIDATION.md, "Client lifecycle on worker loops".
     group_cleanup_s: float = 600.0
     rank_setup_s: float = 600.0
     rollback_cleanup_s: float = 600.0

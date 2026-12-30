@@ -39,6 +39,54 @@ def _expected_world(handle: Any, topo: Any) -> int | None:
     return val if type(val) is int and val >= 1 else None
 
 
+def _says_cancelled(row: Any) -> bool:
+    return isinstance(row, Mapping) and bool(row.get("cancelled"))
+
+
+def result_is_inline(result: Any) -> bool:
+    """Return True only for an inline message descriptor with no worker RDMA backing."""
+    if not isinstance(result, dict):
+        return False
+    latent = result.get("latent")
+    if not isinstance(latent, dict):
+        return False
+    return (
+        latent.get("kind") == "message"
+        and "tensor" in latent
+        and latent["tensor"] is not None
+        and "owner_token" not in latent
+        and "parts" not in latent
+        and "setup_generation" not in latent
+    )
+
+
+def every_worker_ended(results: Any, *, handle: Any, topo: Any, future: Any, render_id: str | None) -> bool:
+    """Whether every rank answered this render and none still holds a result the driver would fetch.
+
+    A cancelled render then ends its lease, and the fleet keeps its models. Beside data parallelism the
+    ranks stop on their own, so some may answer with a finished result and some with a cancel; each
+    cancel must be this render's own (``fleet_job_cancel``'s rule, with the rank and world it had here).
+    """
+    from . import mesh_setup
+
+    world = _expected_world(handle, topo)
+    if (world is None or not isinstance(results, list) or not isinstance(future, mesh_setup.SetupBoundFuture)
+            or future.handle is not handle):
+        return False
+    ranks = []
+    for row in results:
+        if _says_cancelled(row):
+            fits = (row["cancelled"] is True and row.get("latent") is None and render_id
+                    and row.get("render_id") == render_id and row.get("world") == world
+                    and row.get("setup_generation") == future.generation)
+        else:
+            fits = result_is_inline(row) or (isinstance(row, dict) and row.get("latent", row) is None)
+        if not fits or type(row.get("rank")) is not int:
+            return False
+        ranks.append(row["rank"])
+    return sorted(ranks) == list(range(world))
+
+
 def check_worker_cancel(
     results: Any,
     *,
@@ -46,6 +94,7 @@ def check_worker_cancel(
     topo: Any,
     future: Any,
     render_id: str | None,
+    alone: bool = False,
 ) -> tuple[bool, str | None]:
     """Verify unanimous per-rank affirmative cancellation replies for this render.
 
@@ -53,15 +102,16 @@ def check_worker_cancel(
     ``(True, message)`` only when every expected rank affirmatively answered
     ``cancelled=True`` for this exact render ID, world, and setup generation.
     Raises ``RuntimeError`` on partial, mixed, duplicate, or stale replies so
-    the caller abandons the lease safely.
+    the caller abandons the lease safely. ``alone`` is for a Fleet job, whose
+    Worker is set up as a world of its own: rank 0 of 1, whatever the mesh spans.
     """
     if not isinstance(results, list):
         return False, None
-    if not any(isinstance(row, Mapping) and row.get("cancelled") for row in results):
+    if not any(_says_cancelled(row) for row in results):
         return False, None
     from . import mesh_setup
 
-    expected_world = _expected_world(handle, topo)
+    expected_world = 1 if alone else _expected_world(handle, topo)
     if (not isinstance(future, mesh_setup.SetupBoundFuture)
             or future.handle is not handle
             or type(future.generation) is not int or future.generation < 0):
@@ -97,16 +147,32 @@ def check_worker_cancel(
 
 
 def worker_cancel_error(
-    results: Any, *, handle: Any, topo: Any, future: Any, render_id: str | None,
+    results: Any, *, handle: Any, topo: Any, future: Any, render_id: str | None, alone: bool = False,
 ) -> BaseException | None:
     """Return a RenderCancelledError on unanimous cancellation, else None."""
     ok, message = check_worker_cancel(
-        results, handle=handle, topo=topo, future=future, render_id=render_id)
+        results, handle=handle, topo=topo, future=future, render_id=render_id, alone=alone)
     if not ok:
         return None
     from .actor.sampling import RenderCancelledError
 
     return RenderCancelledError(message or "distributed render cancelled by the ComfyUI driver")
+
+
+def fleet_job_cancel(
+    handle: Any, future: Any, render_id: str | None, result: Any,
+) -> tuple[BaseException | None, bool]:
+    """The cancel one Fleet job answered, and whether it was clean and so ends the job's lease.
+
+    ``(None, False)`` for any other result. A reply that does not fit this job
+    is an error, and the caller abandons its lease.
+    """
+    try:
+        error = worker_cancel_error(
+            [result], handle=handle, topo=None, future=future, render_id=render_id, alone=True)
+    except RuntimeError as exc:
+        return exc, False
+    return error, error is not None
 
 
 def collect(

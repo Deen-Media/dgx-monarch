@@ -106,11 +106,15 @@ def test_layout_refuses_every_other_shape(layout, change):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'')
         rows.append(record(name, b''))
-    else:
+    elif change in ('extra_parent', 'site_reentry', 'absolute'):
+        # The asset's own hash and size: only the path is wrong.
         name = {'extra_parent': '../../../../tests/data/scotland_house.png',
                 'site_reentry': '../../../lib/python3.12/site-packages/tests/data/scotland_house.png',
-                'absolute': '/outside/scotland_house.png',
-                'embedded_parent': 'tests/../monarch/runtime.py',
+                'absolute': '/outside/tests/data/scotland_house.png'}[change]
+        own = next(row for row in rows if row[0] == '../../../tests/data/scotland_house.png')
+        rows.append([name, *own[1:]])
+    else:
+        name = {'embedded_parent': 'tests/../monarch/runtime.py',
                 'other_png': '../../../tests/data/other.png'}[change]
         rows.append(record(name, b''))
     write_records(info, rows)

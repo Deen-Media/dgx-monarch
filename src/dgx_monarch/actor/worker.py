@@ -30,8 +30,8 @@ from typing import Any
 # concurrent body on that loop until its first await. All _gpu_lock users are
 # concurrent endpoints: the start-order guarantee keeps FIFO lock acquisition in
 # message order. The slow lock-free reads (artifact_identity, capacity_quote,
-# status) are concurrent too and await their bodies on the I/O thread
-# (actor/worker_io.py), so they cannot block cancellation or the lease heartbeat.
+# dual_bake_prequote, status) are concurrent too and await their bodies on the I/O
+# thread (actor/worker_io.py), so they cannot block cancellation or the lease heartbeat.
 # Only short lock-free endpoints stay plain: renew_client_lease, cancel_sample,
 # and registry-only RDMA ACK. They may run before an earlier concurrent body
 # starts; _pending_cancels handles cancellation while queued.

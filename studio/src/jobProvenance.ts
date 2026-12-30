@@ -5,23 +5,11 @@ import { readExactJSON } from './exactJson.ts';
 /** Shown for an uploaded input: its record names no job, so there is nothing to ask for. */
 export const NO_JOB = 'An uploaded input has no job behind it, so no settings are recorded for it.';
 
-/** List and snapshot rows are summaries; provenance actions require the full source record. */
-export async function fullJob(client: StudioClient, id: string, candidate?: Job): Promise<Job> {
-  if (
-    candidate?.id === id &&
-    !candidate.summary &&
-    (candidate.submission?.workflow || candidate.submission?.prompt)
-  )
-    return candidate;
-  return checkedJob(await client.request<Job>(`/jobs/${encodeURIComponent(id)}`), id);
-}
-
 /**
  * The full record with every whole number above 2**53 - 1 exact, as a BigInt, for the actions
  * that write, load or compare its values: the gallery's copies and export, reuse and the
- * comparison's differences. It is the same request as fullJob's, token, timeout and refusals
- * included, read by readExactJSON. Other readers keep fullJob, whose plain numbers
- * JSON.stringify can write.
+ * comparison's differences. List and snapshot rows are summaries, so each action asks for the
+ * record.
  */
 export async function exactJob(client: StudioClient, id: string | null): Promise<Job> {
   if (!id) throw new Error(NO_JOB);

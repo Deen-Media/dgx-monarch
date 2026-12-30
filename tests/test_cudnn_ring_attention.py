@@ -104,8 +104,14 @@ def test_probe_rejects_small_lse_error_with_correct_output():
 
 
 def _fake_factory_modules(monkeypatch, *, selector_returns_processor=True, drop_processor=False):
-    class AttnType:
-        pass
+    try:
+        # The factory binds the plain merge into yunchang.ring. Imported here, that package reads
+        # the real kernels, and not the stand-in below, which would outlive the test in it.
+        import yunchang.ring  # noqa: F401
+        from yunchang.kernels import AttnType
+    except (ImportError, AttributeError):  # the second on torch 2.16 (adapters/ring_merge.py)
+        class AttnType:
+            pass
     class Xfuser:
         last = None
         def __init__(self, *, use_sync, attn_type, attn_processor):

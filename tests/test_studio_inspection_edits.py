@@ -92,8 +92,8 @@ async def companion(tmp_path, info):
     async def empty(_request):
         return web.json_response({})
 
-    driver.router.add_get("/object_info", object_info)
-    for route in ("/history", "/system_stats"):
+    driver.router.add_get("/api/object_info", object_info)
+    for route in ("/api/history", "/api/system_stats"):
         driver.router.add_get(route, empty)
     async with TestServer(driver) as upstream:
         store = Store(tmp_path / "state")

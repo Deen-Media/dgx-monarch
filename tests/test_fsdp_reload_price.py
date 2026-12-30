@@ -99,10 +99,11 @@ def test_worker_guard_enforces_the_shared_fsdp_host_floor(monkeypatch, tmp_path)
     "size_gib, avail_gib",
     [
         pytest.param(4, 47, id="plenty"),
-        pytest.param(4, 3, id="just-fits"),
-        pytest.param(4, 2, id="just-short"),
+        pytest.param(4, 7.5, id="just-fits"),
+        pytest.param(4, 7.25, id="just-short"),
         pytest.param(8, 47, id="fits-with-margin"),
-        pytest.param(8, 4, id="shortfall"),
+        pytest.param(8, 9.75, id="a larger file just fits"),
+        pytest.param(8, 9.5, id="a larger file just short"),
     ],
 )
 def test_the_price_refuses_exactly_what_the_worker_guard_refuses(
@@ -114,7 +115,7 @@ def test_the_price_refuses_exactly_what_the_worker_guard_refuses(
         handle.truncate(size_gib * GIB)
     monkeypatch.setattr(adapters_fsdp, "gpu_is_integrated", lambda: True)
     monkeypatch.setattr(
-        adapters_fsdp, "mem_available_bytes", lambda: avail_gib * GIB)
+        adapters_fsdp, "mem_available_bytes", lambda: int(avail_gib * GIB))
     guard_refused = False
     try:
         adapters_fsdp.fsdp_load_capacity_check(

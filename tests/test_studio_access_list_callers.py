@@ -248,3 +248,25 @@ def test_the_driver_interpreter_with_a_list_is_refused(tmp_path, monkeypatch, li
     except StudioError as exc:
         refusal = str(exc)
     assert (refusal == "Driver Python interpreter is not owner-controlled.") is listed
+
+
+@pytest.mark.parametrize("change", ["access list", "write bit", None])
+def test_the_interpreter_is_judged_again_right_before_the_update_child_starts(tmp_path, change):
+    """A list or a bit granted after the review changes nothing the review recorded: only this second look sees it."""
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    interpreter = _entry(venv / "python3", folder=False, listed=False)
+    interpreter.chmod(0o775)
+    reviewed = update_controller.binding({"config": {"executable": str(interpreter)}})
+    if change == "access list":
+        _grant_another_account_write(interpreter)
+    elif change:
+        interpreter.chmod(0o777)
+    prepared = {"executable": str(interpreter), "controller": reviewed, "path": str(tmp_path / "no-controller")}
+    if change:
+        with pytest.raises(StudioError, match="owner-controlled") as refused:
+            update_controller.run(prepared)
+        assert refused.value.code == "update_interpreter"
+    else:
+        with pytest.raises(FileNotFoundError, match="no-controller"):  # past the checks, at the child's own folder
+            update_controller.run(prepared)

@@ -9,11 +9,20 @@ const client = new URL('../node_modules/svelte/src/index-client.js', import.meta
 /** @param {string} source */
 const moduleURL = (source) =>
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-// Lifecycle calls need a mounted component; here a mount runs at once and nothing is destroyed.
+const effects = new URL(
+  '../node_modules/svelte/src/internal/client/reactivity/effects.js',
+  import.meta.url,
+).href;
+// Lifecycle calls need a mounted component; here a mount runs at once, and `stop` leaves the
+// component: it runs what a mount returned and what onDestroy was given.
 const lifecycle = moduleURL(
   `export * from ${JSON.stringify(client)};
-export const onMount = (run) => void run();
-export const onDestroy = () => {};`,
+import { teardown } from ${JSON.stringify(effects)};
+export const onDestroy = (run) => void teardown(run);
+export const onMount = (run) => {
+  const stop = run();
+  if (typeof stop === 'function') teardown(stop);
+};`,
 );
 /** @type {{ flushSync: (run?: () => void) => void }} */
 const { flushSync } = await import(client);

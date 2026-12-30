@@ -29,7 +29,7 @@ def test_auto_without_a_driver_or_a_decode():
     assert vae_decode_row.verdict("auto", False, None)[2] == (
         "auto; no local driver answered, so the last decode is unobserved")
     assert vae_decode_row.verdict("auto", True, None)[2] == (
-        "auto; the driver has made no stock VAE decode since it started")
+        "auto; the driver has reported no stock VAE decode; it reports them once an Init node has run with this setting")
 
 
 def test_auto_reports_the_last_decode():

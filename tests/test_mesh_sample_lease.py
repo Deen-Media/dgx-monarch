@@ -1049,6 +1049,10 @@ def test_lost_read_token_retries_cleanup_helper_entry(monkeypatch):
 
 
 def test_read_authority_retries_every_executable_cleanup_line():
+    """An interrupt at any line of the two cleanups gives the token back, the lines
+    that take the error of an interrupted cleanup included. A bare ``try:`` is left
+    out: it runs no instruction that an interrupt can stop."""
+    import dis
     import inspect
     import sys
 
@@ -1057,50 +1061,65 @@ def test_read_authority_retries_every_executable_cleanup_line():
 
     generator = mesh_setup.SetupBoundFuture.read_authority.__wrapped__
     source, start = inspect.getsourcelines(generator)
-    cleanup_start = next(
+    calls_at = [start + offset for offset, line in enumerate(source)
+                if "self._capture_end_read(token)" in line]
+    after_both = next(
         start + offset for offset, line in enumerate(source)
-        if "self._capture_end_read(token)" in line
+        if "strongest, cause = primary, None" in line
     )
-    cleanup_end = next(
-        start + offset for offset, line in reversed(list(enumerate(source)))
-        if "self._capture_end_read(token)" in line
-    )
-    executable = set(lines_of(generator.__code__))
-    targets = [cleanup_start, cleanup_end]
-    assert cleanup_start != cleanup_end
-    assert all(target in executable for target in targets)
+    cleanup = {step.positions.lineno for step in dis.get_instructions(generator.__code__)
+               if step.opname != "NOP" and step.positions and step.positions.lineno
+               and calls_at[0] <= step.positions.lineno < after_both}
 
-    for target in targets:
+    def leave(failing_call=None, target=None):
+        """Leave one authority; the cleanup lines that ran, up to an interrupt at ``target``."""
         handle, _old, _new = _handle(_Workers([]))
         token = mesh_setup.current_setup_token(handle)
         submission = _dispatch_sample(
             handle, lambda: _Future(_ValueMesh([])), setup_token=token)
-        triggered = False
+        capture, calls, ran = submission._capture_end_read, [], []
 
-        def interrupt_cleanup(frame, event, _arg, target_line=target):
-            nonlocal triggered
-            if (event == "line"
-                    and frame.f_code is generator.__code__
-                    and frame.f_lineno == target_line):
-                triggered = True
-                raise StopNow("read authority cleanup interrupted")
-            return interrupt_cleanup
+        def capture_or_fail(read_token):
+            calls.append(read_token)
+            if len(calls) == failing_call:
+                raise StopNow("the cleanup call was interrupted")
+            return capture(read_token)
 
+        def trace(frame, event, _arg):
+            if (event == "line" and frame.f_code is generator.__code__
+                    and frame.f_lineno in cleanup):
+                ran.append(frame.f_lineno)
+                if frame.f_lineno == target:
+                    raise StopNow("read authority cleanup interrupted")
+            return trace
+
+        submission._capture_end_read = capture_or_fail
         authority = submission.read_authority()
         authority.__enter__()
         submission.abandon()
-        sys.settrace(interrupt_cleanup)
-        with pytest.raises(StopNow):
-            try:
-                authority.__exit__(None, None, None)
-            finally:
-                sys.settrace(None)
+        stopped = False
+        sys.settrace(trace)
+        try:
+            authority.__exit__(None, None, None)
+        except StopNow:
+            stopped = True
+        finally:
+            sys.settrace(None)
 
-        assert triggered is True
+        assert stopped is (failing_call is not None or target is not None)
         assert submission.readers == 0
         assert submission.state == "abandoned"
         assert handle.sample_leases == {}
         assert handle.abandoned_sample_leases == {token.generation: 1}
+        return ran
+
+    reached = {failing: leave(failing) for failing in (None, 1, 2)}
+    assert set().union(*reached.values()) == cleanup
+    for failing, lines in reached.items():
+        for target in dict.fromkeys(lines):
+            if failing == 1 and target in calls_at:
+                continue  # neither of the two calls would run: nothing is left to give it back
+            assert leave(failing, target)[-1] == target
 
 
 def test_read_authority_preserves_body_failure_when_cleanup_also_fails(
@@ -1575,7 +1594,7 @@ def test_a_deferred_deliberate_eviction_resumes_through_its_own_route(monkeypatc
     Resumed through the supervision classifier, it would leave the handle
     defunct with no outcome, and every later attach and recycle would refuse
     until ComfyUI restarts. resume_deferred_supervision in
-    mesh_lease_retirement.py says why (CHANGELOG.md, 2026-08-25).
+    mesh_lease_retirement.py says why.
     """
     from dgx_monarch import mesh_helpers, mesh_safety
 

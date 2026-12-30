@@ -607,7 +607,8 @@ def test_the_dtype_fallback_takes_the_ladder_price_not_the_bare_file_size(
 
     A wall that charged the file alone would pass every load between 1.0x and
     2.1x the file, a band that includes both recorded kills (1.27x on 2026-08-12
-    and 1.694x on 2026-09-02; docs/VALIDATION.md, the 2026-09-02 stock-load section).
+    and 1.694x on 2026-09-02; the readings stand above ``STOCK_PLACEMENT_RATIO`` in
+    capacity_fit.py).
     """
     from dgx_monarch import capacity_fit
     from dgx_monarch.capacity_fit import StockFit

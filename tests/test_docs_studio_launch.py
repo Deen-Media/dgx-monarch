@@ -6,8 +6,8 @@ into TROUBLESHOOTING names its heading's anchor, the driver unit STUDIO.md
 shows passes the driver adapter's own command and endpoint checks, the tunnel
 lines STUDIO.md shows are the ones the code prints, and INSTALL states the
 deploy order for the ``[studio]`` table. Constants are read from the source
-with ``ast``, and the two Studio modules a test calls are imported inside
-it, so this file imports no aiohttp.
+with ``ast``, and the Studio modules a test calls are imported inside it, none
+of which imports aiohttp, so this file does not either.
 """
 from __future__ import annotations
 
@@ -144,6 +144,14 @@ def test_the_entry_quotes_each_constant_it_names(title):
     assert not missing, f"quote these constants byte for byte as `- ` bullets: {missing}"
 
 
+def test_no_quoted_studio_line_has_a_full_stop_behind_what_the_reader_copies():
+    """systemctl takes the dot into the unit's name, journalctl into the count and chmod into the mode."""
+    copied = re.compile(r"(?:^|\s)(?:\S*\.(?:service|toml)|--[\w-]+|(?:-n|chmod) \d+)\.(?=\s|$)")
+    titles = [*ENTRIES, *(title for title in _headings().values() if title.startswith("Studio refuses to start"))]
+    lines = [line for title in titles for line in _quoted(_entry(title))]
+    assert not [line for line in lines if copied.search(line)]
+
+
 def test_studio_links_into_troubleshooting_name_their_headings():
     headings = _headings()
     linked = set()
@@ -178,7 +186,7 @@ def test_the_studio_unit_in_studio_md_is_the_one_up_writes():
 
     home = Path("/home/user")
     settings = launch.StudioSettings(
-        port=8220, driver="http://127.0.0.1:8191", driver_source="[studio] driver",
+        port=8220, driver="http://127.0.0.1:8188", driver_source="[studio] driver",
         state_dir=home / ".local/state/dgx-monarch/studio", config=home / ".config/dgx-monarch/cluster.toml",
         config_source="user config", driver_service="comfyui-driver.service", allow_management=False)
     runtime = unit_paths.UnitRuntime(interpreter=home / "monarch-env/bin/python",

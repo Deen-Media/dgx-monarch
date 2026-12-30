@@ -34,6 +34,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import chroma_text, hunyuan
 from dgx_monarch.adapters.base import USP_ATTENTION_OVERRIDE_ATTR, InjectionContext, make_usp_attention
 from dgx_monarch.adapters.hunyuan import HunyuanAdapter
@@ -92,7 +93,7 @@ def comfy_hunyuan():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            model = pytest.importorskip("comfy.ldm.hunyuan_video.model")
+            model = stock_module("comfy.ldm.hunyuan_video.model")
         finally:
             sys.argv = original_argv
         yield ops, model
@@ -399,6 +400,40 @@ def test_two_rank_forward_matches_stock_bit_for_bit(monkeypatch, comfy_hunyuan, 
     _assert_stock(monkeypatch, comfy_hunyuan, CASES[name], batch)
 
 
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("name,grid", [
+    ("image-odd-text", (3, 5)), ("image-odd-text", (30, 30)), ("image-odd-text", (33, 33)),
+    ("image-odd-text", (46, 46)), ("video-vision-odd-text", (3, 19, 19))])
+def test_every_norm_on_a_rank_launches_at_one_gpus_rows(monkeypatch, comfy_hunyuan, name, grid, batch):
+    """comfy-kitchen's fused AdaLN may pick its kernel by a call's rows, batch times rows,
+    so a rank's half of a stream must launch as many rows as one GPU's call. Up to 0.2.41
+    the limit was 1024 rows; from 0.2.42 on a GB10 takes one kernel at widths of 512 or
+    more. The sizes put one GPU and a rank on the same side of 1024 and on both sides."""
+    from comfy.ldm.flux import layers
+
+    stock_norm = layers.modulated_norm
+    launches: dict[object, list[int]] = {}
+
+    def record(x, norm, scale, shift, modulation_dims=None):
+        rank = getattr(_LOCAL, "rank", "one GPU")
+        launches.setdefault(rank, []).append(math.prod(x.shape[:-1]))
+        return stock_norm(x, norm, scale, shift, modulation_dims)
+
+    monkeypatch.setattr(layers, "modulated_norm", record)
+    case = {**CASES[name], "grid": grid}
+    video = case.get("video", False)
+    model = _build(comfy_hunyuan, video=video, guidance=bool(case.get("guidance")))
+    x, timesteps, context, kwargs = _inputs(case, batch)
+    _stock(model, x, timesteps, context, kwargs)
+    (one_gpu,) = launches.values()
+    rows = _sharded_rows(case)
+    image, joint = batch * rows["double_blocks"], batch * rows["single_blocks"]
+    assert Counter(one_gpu)[joint] == 2 and Counter(one_gpu)[image] >= 4
+    launches.clear()
+    _sharded(monkeypatch, [copy.deepcopy(model) for _ in range(WORLD)], x, timesteps, context, kwargs)
+    assert launches == dict.fromkeys(range(WORLD), one_gpu)
+
+
 def test_reference_latent_rows_match_stock_bit_for_bit(monkeypatch, comfy_hunyuan):
     _assert_stock(monkeypatch, comfy_hunyuan, REFERENCE_CASE, 1)
 
@@ -442,12 +477,17 @@ def test_observed_layout_probe_catches_equal_row_unequal_stride_and_view_drift(
 
 
 def test_a_host_whose_gemm_keeps_its_bits_held_every_comparison_to_stocks_bits():
-    """Summary: on a host where the probe measured no rounding difference, no
-    comparison above was loosened."""
-    if _HELD.exact == 0 and _HELD.rounded == 0:
+    """A comparison may hold float rounding only where the probe measured a Linear
+    whose bits follow the layout. Where it measured none, no case above this test
+    may have been loosened; where it measured one, the test skips and says so,
+    since it can then tell nothing."""
+    if _HELD.measured:
+        pytest.skip(f"this host's GEMM gives a row other bits at a rank's layout, so "
+                    f"{_HELD.rounded} comparisons held to float rounding and {_HELD.exact} to "
+                    f"stock's bits; first of {len(_HELD.measured)}: {min(_HELD.measured)}")
+    if not _HELD.exact and not _HELD.rounded:
         pytest.skip("no real-ComfyUI comparison ran in this session")
-    if not _HELD.measured:
-        assert _HELD.rounded == 0 and _HELD.exact > 0
+    assert _HELD.rounded == 0, "loosened though the probe measured nothing"
 
 
 def test_real_comfy_block_selects_its_four_text_linears(comfy_hunyuan):

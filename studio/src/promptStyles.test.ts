@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { emptyDraft } from './model.ts';
+import { emptyDraft, freshGraphFields } from './model.ts';
 import { moveStyle, styleEndNote, styleName } from './promptStyles.ts';
 import { recordContent } from './recordContent.ts';
 import { componentFunctions, renderComponent, visibleText } from './renderHarness.js';
@@ -54,8 +54,34 @@ test('Create explains the style order rule with the fox example and points to Li
     'Submission review shows the effective text.',
   ])
     assert.ok(text.includes(sentence), sentence);
-  // Without a text input there is nothing for a style to change.
-  assert.equal(visibleText(await stylesBody([paint], [])), '');
+  // Without a text input and without a style there is nothing to show.
+  assert.equal(visibleText(await stylesBody([], [])), '');
+});
+
+test('styles the draft still sends stay in sight and removable in a workflow without a prompt', async () => {
+  const image = { id: 'root:1:image', type: 'IMAGE', node_id: '1', label: 'Image' };
+  for (const bindings of [[], [image]]) {
+    const body = await stylesBody([paint, wrap], bindings);
+    const text = visibleText(body);
+    // Without any binding the workflow has not been inspected, so nothing is said about it.
+    assert.equal(
+      /This workflow has no prompt input that a style could change\./.test(text),
+      bindings.length > 0,
+    );
+    assert.doesNotMatch(body, /<select/, 'there is no input to choose');
+    assert.ok(text.includes('1. Oil painting') && text.includes('2. Emphasis'), text);
+    const removes = buttons(body).filter(({ label }) => label === '×');
+    assert.equal(removes.length, 2);
+    for (const { tag } of removes) assert.doesNotMatch(tag, /disabled/);
+  }
+  assert.doesNotMatch(visibleText(await stylesBody([paint])), /has no prompt input/);
+});
+
+test('loading a workflow without a prompt keeps the styles in the draft', () => {
+  const draft = { ...emptyDraft(), styles: [paint], style_bindings: { prompt: 'root:2:text' } };
+  const next = { ...draft, ...freshGraphFields() };
+  assert.deepEqual(next.styles, [paint]);
+  assert.equal(next.style_bindings, undefined);
 });
 
 test('each applied style has Move up, Move down and Remove, and the ends say why a move is off', async () => {
@@ -106,7 +132,8 @@ const workspace = new Function(
   'initial',
   'moveStyle',
   `'use strict';
-  let draft = initial, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, error = '', notice = '';
+  let draft = initial, undoDraft = null, undoWorkflowId = '', undoText = '', workflowId = '', dirty = false, error = '', notice = '';
+  const typedJSON = () => ''; // these tests type no JSON
   let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '';
   const changes = [], guard = { edit: (change) => changes.push(change) };
   const submission = { preview: { id: 'reviewed' } };

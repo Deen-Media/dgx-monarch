@@ -53,6 +53,14 @@ dependencies = ["torchmonarch==0.6.0", "xfuser>=0.7.0,<=0.8.0", "yunchang>=0.6.4
         encoding="utf-8",
     )
     (package / "worker.py").write_text("VALUE = 1\n", encoding="utf-8")
+    # Staging asks the target's own loader for cluster.toml, then what its start refuses before the first host.
+    (package / "config.py").write_text(
+        "class ClusterConfigError(ValueError):\n    pass\n\n\ndef load_cluster_config(path):\n    return path\n",
+        encoding="utf-8")
+    (package / "cli").mkdir()
+    (package / "cli" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "cli" / "lifecycle_host.py").write_text(
+        "def start_preflight(config):\n    return True\n", encoding="utf-8")
     _run("git", "init", "-q", cwd=repo)
     _run("git", "config", "user.email", "test" + "@example.invalid", cwd=repo)
     _run("git", "config", "user.name", "test", cwd=repo)

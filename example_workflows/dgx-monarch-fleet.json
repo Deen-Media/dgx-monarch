@@ -301,7 +301,7 @@
    ],
    "size": [
     560,
-    122
+    137
    ],
    "flags": {},
    "order": 7,
@@ -312,7 +312,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "Fleet mode: each line in `prompts` becomes its own render on the next free GPU, with stock single-GPU math and no NCCL. The output is one latent batch in prompt order, and line i renders with seed noise_seed+i. For per-prompt weighted conditioning, wire a CONDITIONING list into `positive` instead."
+    "Fleet mode: each line in `prompts` becomes its own render on one GPU, with stock single-GPU math and no NCCL. Jobs go to the GPUs in turn, one per GPU per wave, and a wave starts when the one before it is done. The output is one latent batch in prompt order, and line i renders with seed noise_seed+i. For per-prompt weighted conditioning, wire a CONDITIONING list into `positive` instead."
    ],
    "title": "DGX Monarch | Fleet: many prompts, one per GPU"
   },

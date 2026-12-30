@@ -37,7 +37,10 @@ export function parseExactJSON(text: string): unknown {
   return exact(text, 'record');
 }
 
-/** Read untrusted files without letting an overflowing exponent become null. */
+/**
+ * Read a file that a draft is loaded from, or the workflow text edited in Create. A number too
+ * large for a double would load as Infinity and be sent as null, so it is refused by name.
+ */
 export function readExactFile(text: string): unknown {
   return exact(text, 'file');
 }
@@ -163,50 +166,6 @@ function walk(
     else path.pop();
   } while (stack.length > 1);
   return root[0];
-}
-
-/** The whole number a browser writes for `value`, a whole double beyond 2**53 - 1. */
-function writtenWhole(value: number): bigint {
-  const [mantissa, exponent = '0'] = String(value).split('e');
-  const [whole, fraction = ''] = mantissa.split('.');
-  return BigInt(whole + fraction) * 10n ** BigInt(Number(exponent) - fraction.length);
-}
-
-/** At most this many numbers are named in one refusal. */
-const NAMED = 5;
-
-/**
- * Read a file that a draft is loaded from: a workflow, a draft, or the workflow text edited in
- * Create. A draft holds plain numbers, so a whole number that a double cannot hold would be
- * inspected, sent and exported as another number. A refusal names up to five examples and
- * leaves the draft as it was. A file a browser wrote
- * never holds one: a browser writes the shortest text of each double, which reads back as the
- * same double, and a number written with a fraction or an exponent is a float by its own text.
- */
-export function readDraftJSON(text: string, label: string): unknown {
-  const changed: string[] = [],
-    unheld: string[] = [];
-  let changedCount = 0,
-    unheldCount = 0;
-  const value = walk(text, (literal, double, path) => {
-    if (!Number.isFinite(double)) {
-      if (++unheldCount <= NAMED) unheld.push(`${place(path)} is ${literal}`);
-    } else if (WHOLE.test(literal) && writtenWhole(double) !== BigInt(literal)) {
-      if (++changedCount <= NAMED) changed.push(`${place(path)} is ${literal}`);
-    }
-    return double;
-  });
-  // A number too large for a double would load as Infinity and be sent as null.
-  if (unheld.length)
-    throw new Error(
-      `${label} was not loaded: ${unheld.join(', ')}${unheldCount > NAMED ? ` and ${unheldCount - NAMED} more` : ''}. ${unheldCount === 1 ? 'That number is' : 'Those numbers are'} too large for this browser to hold. The draft is unchanged.`,
-    );
-  if (!changed.length) return value;
-  const more = changedCount - NAMED;
-  const named = changed.join(', ') + (more > 0 ? ` and ${more} more` : '');
-  throw new Error(
-    `${label} was not loaded: ${named}. This browser holds whole numbers exactly only up to ${Number.MAX_SAFE_INTEGER}, so it would send and export ${changedCount === 1 ? 'that number' : 'those numbers'} changed. The draft is unchanged.`,
-  );
 }
 
 /** Record reads always use the exact path, including deeply nested records. */

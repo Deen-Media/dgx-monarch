@@ -96,6 +96,45 @@ test('a full or blocked store gets its own message and export action', () => {
   assert.equal(autosave.storageError, '');
 });
 
+test('going back to the stored draft clears the notice that saving failed', () => {
+  const { autosave, storage, writes } = setup();
+  autosave.save(draft(1), true);
+  const set = storage.setItem;
+  storage.setItem = () => {
+    throw new DOMException('quota', 'QuotaExceededError');
+  };
+  autosave.save(draft(2), true);
+  assert.equal(autosave.storageError, STORAGE_UNAVAILABLE);
+  autosave.save(draft(1), true);
+  assert.equal(autosave.storageError, '');
+  storage.setItem = set;
+  assert.equal(writes.length, 1);
+});
+
+test('keep says when nothing was stored, and leaves the choice open', () => {
+  const { autosave, store, storage, downloads } = setup();
+  autosave.restore('{ unreadable', null);
+  store.set(DRAFT_KEY, record(draft(9)));
+  autosave.observe(DRAFT_KEY, store.get(DRAFT_KEY)!);
+  assert.equal(autosave.keep(draft(1)), false);
+  assert.equal(downloads.length, 1, 'the export was made');
+  assert.equal(autosave.conflict, true);
+  assert.match(autosave.exportError, /exported but not stored/);
+  assert.deepEqual(JSON.parse(store.get(DRAFT_KEY)!).draft.values, { seed: 9 });
+  autosave.resume();
+  assert.equal(autosave.keep(draft(1)), true);
+  assert.equal(autosave.conflict, false);
+  assert.equal(autosave.exportError, '');
+  assert.deepEqual(JSON.parse(store.get(DRAFT_KEY)!).draft.values, { seed: 1 });
+  // A full store is the other way to store nothing; its own notice says so.
+  storage.setItem = () => {
+    throw new DOMException('quota', 'QuotaExceededError');
+  };
+  autosave.observe(DRAFT_KEY, record(draft(9)));
+  assert.equal(autosave.keep(draft(2)), false);
+  assert.equal(autosave.storageError, STORAGE_UNAVAILABLE);
+});
+
 test('the same draft under a newer timestamp and another key order is not a conflict', () => {
   const { autosave } = setup();
   autosave.restore('', null);
@@ -162,9 +201,10 @@ test('keeping this tab exports it and makes it the stored draft', () => {
   autosave.save(draft(1), true);
   autosave.observe(DRAFT_KEY, record(draft(5)));
   assert.equal(autosave.conflict, true);
-  autosave.save(draft(1), true);
-  assert.notEqual(JSON.parse(store.get(DRAFT_KEY)!).draft.values.seed, 5);
+  // An edit made while the choice is open must not overwrite the other tab's draft.
   store.set(DRAFT_KEY, record(draft(5)));
+  autosave.save(draft(2), true);
+  assert.equal(JSON.parse(store.get(DRAFT_KEY)!).draft.values.seed, 5);
   autosave.keep(draft(1));
   assert.equal(downloads[0].name, 'monarch-this-tab.json');
   assert.equal(autosave.conflict, false);

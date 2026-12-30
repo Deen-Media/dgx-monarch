@@ -7,7 +7,7 @@ from typing import Any
 
 from .contracts import StudioError, object_value
 from .drafts import DraftError, apply_styles, validate_value
-from .lora_graph import LORA_NODES, apply_loras
+from .lora_graph import LORA_NODES, STACK_INPUTS, apply_loras, before_stack
 from .workflows import compile_workflow, inspect_workflow
 
 
@@ -40,7 +40,12 @@ def _styles(request: dict[str, Any], bindings: dict[str, Any], values: dict[str,
         # either verified key, independently of the key naming the style.
         keys = (binding["id"], *binding.get("aliases", []))
         value = next((values[key] for key in keys if key in values), binding["value"])
-        text[role] = validate_value(value, binding["schema"])
+        try:
+            text[role] = validate_value(value, binding["schema"])
+        except DraftError as exc:
+            place = f"{binding.get('execution_node_id', binding['node_id'])}.{binding['input_name']}"
+            raise StudioError("style_binding", f"Styles need an input that holds text; {place} holds none. "
+                              "Enter its text, or choose another input for the styles.") from exc
     if len(set(canonical_mapping.values())) != len(canonical_mapping):
         raise StudioError("style_binding", "Positive and negative styles must use distinct input bindings.")
     try:
@@ -69,7 +74,8 @@ def prepare_preview(request: dict[str, Any], schema: dict[str, Any], *,
             bindings[alias] = binding
     # Compile effective edits before checking transformations: invalid imported
     # defaults can be repaired by this draft without changing its source graph.
-    prompt = compile_workflow(workflow, schema, values)
+    graph_schema = before_stack(schema) if request.get("lora_stack") else schema
+    prompt = compile_workflow(workflow, graph_schema, values)
     # Compile first so stale edits still undergo type and alias checks.
     for key in inspection["inactive"]:
         values.pop(key, None)
@@ -87,7 +93,7 @@ def prepare_preview(request: dict[str, Any], schema: dict[str, Any], *,
             for other in (binding["id"], *binding.get("aliases", [])):
                 if other != identity:
                     values.pop(other, None)
-        prompt = compile_workflow(workflow, schema, values)
+        prompt = compile_workflow(workflow, graph_schema, values)
     prompt, loras = apply_loras(prompt, schema, request.get("lora_stack", []), request.get("lora_insertion"))
     transformations.update(loras)
     if request.get("lora_stack"):
@@ -97,7 +103,7 @@ def prepare_preview(request: dict[str, Any], schema: dict[str, Any], *,
             # Only a LoRA loader's inputs were rewritten. Another node may
             # declare an input of the same name, and may leave it out.
             if (binding["resolved"] and node is not None and node["class_type"] in LORA_NODES
-                    and name in {"lora_name", "strength_model", "strength_clip"} and name in node["inputs"]):
+                    and name in STACK_INPUTS and name in node["inputs"]):
                 for alias in binding.get("aliases", []):
                     values.pop(alias, None)
                 values[binding["id"]] = deepcopy(node["inputs"][name])

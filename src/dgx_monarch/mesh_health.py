@@ -136,8 +136,8 @@ class MeshHealth:
         """What ends a failing row's refusal of every attach. A stop that timed out with no
         death behind it ends once every Worker loop is new and a door then finds the old
         processes gone (restart_evidence); status reads no loop ids, so it cannot tell
-        whether `dgxm restart` already ran."""
-        if (not self.poison and self.verdict == "blocked"
+        whether `dgxm restart` already ran. A cleanup that holds the fleet outlives a restart."""
+        if (not self.poison and not self.cleanup_holds and self.verdict == "blocked"
                 and self.block_cause == mesh_teardown.TAG_STOP_TIMEOUT_DELIBERATE):
             return ("every Worker loop has restarted and the next render or Reset finds "
                     "the old processes gone")

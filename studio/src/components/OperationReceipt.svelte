@@ -19,6 +19,7 @@
   }
   /** Download the receipt as it was recorded; a number the browser holds rounded is refused. */
   function exportReceipt(value: OperationRecord) {
+    exportError = '';
     try {
       exportText(writeExactJSON(value), `operation-${value.id}.json`);
     } catch (cause) {

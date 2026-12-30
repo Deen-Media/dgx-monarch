@@ -13,13 +13,10 @@ order, and the output must equal stock's. Recording hooks prove the mechanism
 as well as the result: the fused-norm launches, the rotary rows, the override
 count, the prefetch order, the block replacements and the guards.
 
-Both MOSS-Image forms run here: ComfyUI 60aade0bb (2026-10-22) moved the
-block's norm behind ``modulate`` and added reference images for edit LoRAs,
-and the forward tests pass against that tree and the one before it. Reference
-images refuse on every rank before any collective; with none, the arguments
-stock passes by default leave the sharded forward exact. The text attention
-bias of ComfyUI 9fe7ef764 follows the same rule: an effective one refuses
-alike, and an all-zero one, which adds nothing in stock, leaves it exact.
+Reference images, which an edit LoRA brings, refuse on every rank before any
+collective; with none, the arguments stock passes by default leave the sharded
+forward exact. The text attention bias follows the same rule: an effective one
+refuses alike, and an all-zero one, which adds nothing in stock, leaves it exact.
 
 "Equal" follows tests/test_flux3_comfy_exactness.py: bit equality on this
 rig's aarch64 CPU, float32 rounding (allclose 2e-5) on x86. Rank against rank
@@ -32,7 +29,7 @@ key map, the store's bake and un-bake, the FSDP bake, on a tiny real
 ``model_base.MOSSImage`` loaded from a vendor-layout file) and
 ``test_guidance_*`` (the conds and ComfyUI's own Skip Layer Guidance). The
 fixture forces ``--cpu`` because comfy.cli_args parses argv on import, and
-skips where ComfyUI or its MOSS-Image model is not importable.
+skips where ComfyUI is not importable.
 """
 from __future__ import annotations
 
@@ -47,6 +44,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import fail_if_supported, stock_module
 from dgx_monarch import accuracy_waiver
 from dgx_monarch.adapters import base, cfg_dispatch, moss_image_seams
 from dgx_monarch.adapters.attention_patches import (
@@ -93,8 +91,7 @@ def comfy_moss():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            model = pytest.importorskip(
-                "comfy.ldm.moss_image.model", reason="this ComfyUI predates MOSS-Image")
+            model = stock_module("comfy.ldm.moss_image.model")
             import comfy.model_prefetch
             import comfy.quant_ops
         finally:
@@ -319,17 +316,11 @@ def test_forward_four_ranks_with_one_rank_of_pads_only(monkeypatch, comfy_moss):
     _assert_stock_operands_and_output(stock_calls, harness, expected, outputs)
 
 
-def _rope_takes_options(comfy) -> bool:
-    return "transformer_options" in inspect.signature(comfy.model.MOSSImage.rope).parameters
-
-
 ROPE_OPTIONS = {"shift_t": 1.5, "shift_x": 0.5, "shift_y": -0.5, "scale_x": 2.0, "scale_y": 0.0}
 
 
 def test_forward_rope_options_reach_stocks_table(monkeypatch, comfy_moss):
     """Master's rope reads rope_options; the sharded forward hands them over unchanged."""
-    if not _rope_takes_options(comfy_moss):
-        pytest.skip("this ComfyUI's MOSSImage.rope reads no options (the v0.42 form)")
     model = _tiny(comfy_moss)
     inputs = _inputs((3, 4), 5)
     options = {"rope_options": dict(ROPE_OPTIONS)}
@@ -337,29 +328,6 @@ def test_forward_rope_options_reach_stocks_table(monkeypatch, comfy_moss):
     plain, _calls, _kernel = _stock(monkeypatch, comfy_moss, model, inputs, {})
     assert not torch.equal(plain, expected)    # the options move the output
     outputs, harness = _sharded(monkeypatch, model, inputs, options, kernel)
-    _assert_stock_operands_and_output(stock_calls, harness, expected, outputs)
-
-
-def test_forward_the_v042_rope_form_is_called_without_options(monkeypatch, comfy_moss):
-    """The class's rope swapped for the four-argument form v0.42.0 ships."""
-    model = _tiny(comfy_moss)
-    inputs = _inputs((3, 3), 5)
-    expected, stock_calls, kernel = _stock(monkeypatch, comfy_moss, model, inputs, {})
-    stock_rope = comfy_moss.model.MOSSImage.rope
-    # Read before the patch: inside the call the class already holds the four-argument form.
-    stock_takes_options = _rope_takes_options(comfy_moss)
-    seen: list[int] = []
-
-    def rope(self, h, w, text_len, device):
-        seen.append(4)
-        if stock_takes_options:
-            return stock_rope(self, h, w, text_len, device, {})
-        return stock_rope(self, h, w, text_len, device)
-
-    monkeypatch.setattr(comfy_moss.model.MOSSImage, "rope", rope)
-    options = {"rope_options": dict(ROPE_OPTIONS)}   # the v0.42 form ignores them, as its stock does
-    outputs, harness = _sharded(monkeypatch, model, inputs, options, kernel)
-    assert seen == [4] * WORLD
     _assert_stock_operands_and_output(stock_calls, harness, expected, outputs)
 
 
@@ -645,7 +613,7 @@ NO_REFERENCE = {
 
 @pytest.mark.parametrize("case", sorted(NO_REFERENCE))
 def test_forward_no_reference_arguments_stay_exact(monkeypatch, comfy_moss, case):
-    """On the tree before 60aade0bb stock's **kwargs takes them; after it, its parameters."""
+    """The arguments stock passes when no reference image is there."""
     model = _tiny(comfy_moss)
     inputs = _inputs((3, 3), 6, batch=2)
     arguments = NO_REFERENCE[case]
@@ -689,7 +657,7 @@ def test_forward_the_bound_model_computes_stocks_reference_keys(comfy_moss):
     blocks hand it to stock's code, so the keys and values are stock's, and stock's
     forward does use them (the premise of the refusal)."""
     if not _takes_references(comfy_moss):
-        pytest.skip("this ComfyUI predates MOSS-Image reference images (60aade0bb)")
+        fail_if_supported(comfy_moss.model, "MOSS-Image reference images (preprocess_refs)")
     model = _tiny(comfy_moss)
     refs = [torch.randn(1, CHANNELS, 2, 3, generator=torch.Generator().manual_seed(5))]
     with torch.no_grad():
@@ -710,7 +678,7 @@ def test_forward_the_bound_model_computes_stocks_reference_keys(comfy_moss):
 def test_forward_the_reference_rope_form_is_called_as_stock_calls_it(monkeypatch, comfy_moss):
     """With no reference, stock passes an empty shape list and offset 0; so does each rank."""
     if not _takes_references(comfy_moss):
-        pytest.skip("this ComfyUI predates MOSS-Image reference images (60aade0bb)")
+        fail_if_supported(comfy_moss.model, "MOSS-Image reference images (preprocess_refs)")
     stock_rope = comfy_moss.model.MOSSImage.rope
     calls: list = []
 
@@ -741,11 +709,12 @@ def test_forward_an_attention_bias_refuses_class_p_before_any_collective(monkeyp
     model = _tiny(comfy_moss)
     inputs = _inputs((4, 4), 6)    # N 22: no pad, so ring2 reaches the same first guard
     bias = torch.tensor([[0.0, 0.0, -1.5, -1.5, 0.0, 0.0]])
-    if _takes_attention_bias(comfy_moss):
-        with torch.no_grad():
-            plain = model(*inputs, transformer_options={})
-            biased = model(*inputs, transformer_options={}, context_attention_bias=bias)
-        assert not torch.equal(plain, biased)    # the premise: stock reads it
+    if not _takes_attention_bias(comfy_moss):
+        fail_if_supported(comfy_moss.model, "the MOSS-Image text attention bias")
+    with torch.no_grad():
+        plain = model(*inputs, transformer_options={})
+        biased = model(*inputs, transformer_options={}, context_attention_bias=bias)
+    assert not torch.equal(plain, biased)    # the premise: stock reads it
     texts: list = []
     model.text_embedder.register_forward_pre_hook(lambda module, args: texts.append(1))
     harness = _StockKernelHarness(WORLD, comfy_moss.model.optimized_attention)
@@ -999,9 +968,10 @@ def test_guidance_a_one_gpu_edit_off_inference_mode_matches_stocks_cached_keys(c
     """Outside inference mode stock's extra_conds hands the forward the reference
     latents where ComfyUI's prompt thread caches the keys and values once; stock's
     forward then computes them every step. Same bits: the Worker's cond bind
-    (tests/test_moss_image_cond_branch.py) changes the work, not the result."""
+    (tests/test_moss_image_cond_branch.py) changes the work, not the result. The two
+    methods without isolation have no cache in stock, so both sides take the latents."""
     if not _takes_references(comfy_moss):
-        pytest.skip("this ComfyUI predates MOSS-Image reference images (60aade0bb)")
+        fail_if_supported(comfy_moss.model, "MOSS-Image reference images (preprocess_refs)")
     patcher, _path = _base_model(comfy_moss, tmp_path)
     base_model = patcher.model
     generator = torch.Generator().manual_seed(3)
@@ -1016,6 +986,7 @@ def test_guidance_a_one_gpu_edit_off_inference_mode_matches_stocks_cached_keys(c
     cached = {key: value.clone() if torch.is_tensor(value) else value for key, value in cached.items()}
     worker = {key: cond.cond for key, cond in base_model.extra_conds(**arguments).items()}
     assert "ref_kv" not in worker and "ref_latents" in worker
+    assert ("ref_kv" in cached) is (method not in ("index", "index_timestep_zero"))
     timestep = torch.tensor([0.6])
     with torch.no_grad():
         expected = base_model.apply_model(x, timestep, **cached)

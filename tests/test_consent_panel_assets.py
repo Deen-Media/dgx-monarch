@@ -1,15 +1,19 @@
 """Source-level contract for the consent panel's browser assets.
 
-The repo ships no JS test runner, so the panel is pinned the way the rest of
-web/js already is: by reading the source from Python. These assertions hold the
-one-click rule: a card with a second primary button, a confirm dialog in front
-of a consent, or a poller that only runs while the sidebar tab is open fails here.
+Most of these assertions read the source from Python. What a click does is asked of
+the script itself, run under Node with a small DOM (test_consent_panel_refresh.py,
+which has the driver); prefer that way for a new check. The one-click rule is held
+here: a card with a second accepting button, a dialog in front of a consent, or a
+poller that only runs while the sidebar tab is open fails.
 """
 from __future__ import annotations
 
 import re
-import socket
 from pathlib import Path
+
+import pytest
+
+from test_consent_panel_refresh import _payload, _run_panel, card
 
 REPO = Path(__file__).parents[1]
 WEB = REPO / "web" / "js"
@@ -49,14 +53,21 @@ def test_consent_browser_maps_do_not_treat_proto_as_an_inherited_entry():
 def test_consent_zone_never_puts_a_dialog_in_front_of_one_click():
     # Recycle keeps its window.confirm: it is destructive and expensive.
     # A consent must be one click, and the card text is the confirmation.
-    assert "window.confirm" not in CONSENT.read_text()
+    called = re.compile(r"""\b(?:confirm|alert|prompt|showModal)["'`\]]*\s*(?:\?\.)?\s*\(""")
+    for spelling in ("confirm(x)", "window.alert (x)", "globalThis['prompt'](x)", "self.confirm?.(x)"):
+        assert called.search(spelling)
+    for path in (CONSENT, MODEL):
+        assert called.search(path.read_text()) is None, path.name
 
 
-def test_card_has_exactly_one_primary_action():
-    source = CONSENT.read_text()
-    assert "card.primary.label" in source
-    assert source.count('"accept"') == 1
-    assert "secondary" not in source
+@pytest.mark.parametrize("fields", [
+    {}, {"style": "accuracy", "measured": "NRMS 0.4"}, {"runs": True, "always": "Do this every time"},
+], ids=["capacity", "accuracy", "action"])
+def test_one_button_of_a_drawn_card_accepts_and_no_dialog_comes_first(fields):
+    """Every button of the drawn card is clicked: one accepts, the other dismisses."""
+    drawn, = _run_panel([{"payload": _payload([card("p-1", **fields)]), "click": {"every": "pending"}}])
+    assert [body["action"] for body in drawn["posted"]] == ["accept", "dismiss"]
+    assert drawn["asked"] == []
 
 
 def test_card_styling_is_server_driven_so_pr_d_adds_zero_javascript():
@@ -102,13 +113,14 @@ def test_model_module_is_dom_free_and_import_free():
 
 def test_new_browser_assets_carry_no_em_dashes_and_no_rig_identifiers():
     # Match shapes, never this rig's literals: a guard that names the box it
-    # was written on leaks the identifier it looks for.
+    # was written on leaks the identifier it looks for, and one that asks the
+    # host for its name gives another answer on another host.
     pattern = re.compile(
         r"\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"          # RFC1918 / loopback
         r"|\b192\.168\.\d{1,3}\.\d{1,3}\b"
         r"|\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"
         r"|\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"  # CGNAT
-        r"|" + re.escape(socket.gethostname().split(".")[0]),
+        r"|\bspark-[0-9a-f]{4}\b",  # the host name a DGX Spark ships with
         re.IGNORECASE)
     for path in (CONSENT, MODEL):
         source = path.read_text()
@@ -149,9 +161,8 @@ def test_an_accepted_accuracy_waiver_stays_a_red_warning_not_a_green_allowance()
 def test_an_active_row_names_the_narrow_context_it_was_granted_for():
     """Two waivers on one checkpoint differ only by topology and world.
 
-    docs/TROUBLESHOOTING.md #55 tells the operator to press Revoke on "the
-    row", so a row that cannot be told from its neighbour may revoke the wrong
-    grant.
+    Each row has its own Revoke, so a row that cannot be told from its
+    neighbour may revoke the wrong grant.
     """
     assert "row.context" in CONSENT.read_text()
     model = MODEL.read_text()

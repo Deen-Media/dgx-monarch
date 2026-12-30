@@ -2,9 +2,9 @@
 
 ComfyUI stores hooks in ``transformer_options["patches"]``. Sequence
 parallelism changes their token scope; CFG parallelism changes their branch
-scope. Flux (including Chroma), Hunyuan, Wan, its variants, Wan-Animate 2,
-Qwen-Image and Anima share these capability checks, each for the hooks its
-stock forward runs. Krea2 refuses attention hooks under sequence parallelism
+scope. Flux (including Chroma), FLUX.3, MOSS-Image, Hunyuan, Wan, its variants,
+Wan-Animate 2, Qwen-Image, Lens, Mage-Flow and Anima share these capability
+checks, each for the hooks its stock forward runs. Krea2 refuses attention hooks under sequence parallelism
 regardless of declared capabilities.
 
 ``transformer_options["optimized_attention_override"]`` is a separate,
@@ -72,11 +72,31 @@ def assert_usp_attention_patches_safe(
             raise UnsupportedModelError(refusal(
                 RefusalClass.PHYSICS,
                 f"{family}: {hook} is installed without the explicit "
-                f"{SEQUENCE_SHARD_LOCAL_CAPABILITY!r} capability. Sequence-parallel "
-                "attention calls this hook on each rank's own token rows, so an unmarked "
-                "hook could silently use the wrong global offsets. Remove the attention "
-                "patch. Run this workflow on cfg-parallel for a branch-local input hook, "
-                "or on topology 'single' (mode=local with gpus_per_host=1) for either hook.",
+                f"{SEQUENCE_SHARD_LOCAL_CAPABILITY!r} capability. Sequence parallelism "
+                "calls this hook on each rank's own token rows, so an unmarked hook could "
+                "silently use the wrong global offsets. Remove the patch. Run this workflow "
+                "on cfg-parallel for a branch-local input hook, or on topology 'single' "
+                "(mode=local with gpus_per_host=1) for any hook.",
+            ))
+
+
+def refuse_whole_stream_patches(transformer_options: object, family: str,
+                                hook_names: tuple[str, ...]) -> None:
+    """Refuse a patch that ``family``'s stock forward runs and its sharded forward does not.
+
+    Stock hands such a patch the whole token stream (``post_input`` before the blocks,
+    ``double_block`` after each one). A rank holds a part of it, so the sharded forward
+    leaves the patch out, and without this check its effect would be missing in silence.
+    """
+    options = transformer_options if isinstance(transformer_options, dict) else {}
+    for hook in hook_names:
+        if _entries(options, hook):
+            raise UnsupportedModelError(refusal(
+                RefusalClass.PHYSICS,
+                f"{family}: a {hook!r} patch works on the whole token stream, and under "
+                "sequence parallelism each rank holds only a part of it, so the patch would "
+                "have no effect. Remove the patch, or run this workflow on topology 'single' "
+                "(mode=local with gpus_per_host=1).",
             ))
 
 

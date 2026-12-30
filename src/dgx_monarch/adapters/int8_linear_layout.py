@@ -173,9 +173,10 @@ def _wrap(module: Any) -> bool:
     @functools.wraps(original)
     def normalized(input, weight, bias):
         if _is_nvfp4_pair(input, weight):
-            # ComfyUI has native NVFP4 linear/mm dispatch but
-            # no addmm handler. Call its existing linear dispatcher before
-            # no-grad F.linear can lower to dequantized addmm.
+            # Without gradients F.linear lowers to addmm. comfy-kitchen's NVFP4
+            # layout has a fused addmm only in newer versions, and there only for
+            # some biases; the others run it dequantized. Its linear handler is
+            # fused in every version this release runs on.
             import torch
             return type(weight).__torch_dispatch__(
                 torch.ops.aten.linear.default, (type(input), type(weight)),

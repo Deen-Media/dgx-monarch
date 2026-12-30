@@ -171,7 +171,10 @@ def _refuse_stop_limits() -> None:
 def prepare_driver(config: Any) -> Admission | None:
     """Admit every participant's policy, apply it before native import, admit the runtime.
 
-    Each refusal is a typed ClusterConfigError raised before transport commit.
+    Every refusal is raised before transport commit: a policy or an exporter that
+    cannot be admitted as a ClusterConfigError; a transport policy that changed in a
+    running process, another Monarch than the pinned one and RDMA that began before
+    the admission as a RuntimeError.
     Monarch first loads here, so the fault hook is installed here too, ahead of
     every transport call. An endpoint the driver cannot install refuses before
     anything is written, so the running exporter and its thread stay as they

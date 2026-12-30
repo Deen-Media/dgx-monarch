@@ -6,7 +6,9 @@ import { componentFunctions } from './renderHarness.js';
 // Run the shipped Operations handlers against plain state and a client the test answers by hand.
 const code = await componentFunctions('./components/Operations.svelte', [
   'defaults',
+  'pick',
   'open',
+  'takeRequest',
   'selection',
   'offered',
   'planShown',
@@ -60,8 +62,8 @@ export function panel(saved = new Map(), request = null, options = OPTIONS) {
     `'use strict';
     let action = '', parameters = {}, preview = null, confirmed = false, consent = null,
       appliedId = '', error = '', busy = false, pending = false, recoveryBlocked = false,
-      requestKey = '', reviewTicket = 0, reviewedFor = '', refreshed = 0, unsettled = {};
-    const reviewStorageKey = 'review', departed = false;
+      requestKey = '', reviewTicket = 0, reviewedFor = '', refreshed = 0, unsettled = {}, storageWarning = '', held = false;
+    const reviewStorageKey = 'review', departed = false, CONSENT_OPERATION = 'consent.apply';
     const crypto = { randomUUID: nextKey };
     const { writeBody, readExactJSON, showExactJSON } = exact;
     const { restoreSession, settleAttempt, validOperation, keepsReview } = recovery;
@@ -76,8 +78,9 @@ export function panel(saved = new Map(), request = null, options = OPTIONS) {
     };
     ${code}
     return {
-      open, review, apply, planShown, useCard, planText, applyOff, restoreReview,
-      choose: (id) => { action = id; parameters = defaults(id); preview = null; },
+      open, takeRequest, review, apply, planShown, useCard, planText, applyOff, restoreReview,
+      choose: (id) => { action = id; pick(); },
+      warn: (text) => { error = storageWarning = text; },
       force: (next) => { preview = next; },
       field: (name, value) => { parameters = { ...parameters, [name]: value }; },
       setUnsettled: (key, reason) => {

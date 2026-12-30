@@ -42,10 +42,11 @@ runs no expander, refuses nothing. The
 empty-caption fallback is an If/Else whose ``switch`` reads Compare Text
 over the expander's own answer: no graph states that, but the expander must
 run to decide it, so with the outer switch true and a request to expand
-the refusal still answers. Any graph this cannot read refuses nothing. A lazy
-node of another pack is not known here and reads as running all its inputs.
+the refusal still answers. Any graph this cannot read refuses nothing. An
+input that another node's own class declares lazy is not sure to run either
+(``graph_live.lazy_inputs`` reads that from ComfyUI's node registry).
 
-Pure: no ComfyUI import and no file read.
+No file read.
 """
 from __future__ import annotations
 
@@ -213,17 +214,21 @@ def _finding(prompt: Any) -> tuple[str, dict[str, str]] | None:
         if template is None:
             continue
         fields = {"replace": str(source), "generate": key}
-        find = inputs.get("find")
         # Replace Text hands on its text with each `find` replaced by the request, so the request
         # reaches Generate Text wherever the find occurs: an empty find occurs everywhere, even in
         # an empty task prompt. A find the graph does not state is not read.
-        stated = _text(nodes, find)
+        stated = _text(nodes, inputs.get("find"))
         if stated is None or stated in template:
             continue
         if not template.strip():
             return EMPTY_TASK_PROMPT, fields
-        if isinstance(find, str) and graph_live.is_link(inputs.get("replace")):
-            return MISSING_MARKER, {**fields, "find": find}
+        # What the task prompt loses: a request the graph does not state is taken for one, an
+        # empty one loses nothing, and one the task prompt already says is not lost.
+        request = _text(nodes, inputs.get("replace"))
+        lost = (graph_live.is_link(inputs.get("replace")) if request is None
+                else request.strip() and request.strip() not in template)
+        if lost:
+            return MISSING_MARKER, {**fields, "find": stated}
     return None
 
 

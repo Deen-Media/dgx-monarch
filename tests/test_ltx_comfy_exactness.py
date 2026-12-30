@@ -37,6 +37,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import base, ltx_parity
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ltx import LTXAdapter
@@ -114,9 +115,9 @@ def comfy_ltx():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            model_module = pytest.importorskip("comfy.ldm.lightricks.model")
-            av_module = pytest.importorskip("comfy.ldm.lightricks.av_model")
-            quant_ops = pytest.importorskip("comfy.quant_ops")
+            model_module = stock_module("comfy.ldm.lightricks.model")
+            av_module = stock_module("comfy.ldm.lightricks.av_model")
+            quant_ops = stock_module("comfy.quant_ops")
         finally:
             sys.argv = original_argv
         yield ops, model_module, av_module, quant_ops
@@ -534,6 +535,24 @@ class _VideoVAE:
         return torch.zeros(1, 128, 1, pixels.shape[1] // 32, pixels.shape[2] // 32)
 
 
+@pytest.mark.parametrize("frames", [1, 8, 9, 17, 25])
+def test_a_guide_clip_is_cropped_to_the_frames_the_loader_prices(comfy_ltx, frames):
+    """ComfyUI's Add Guide encodes the first 8n + 1 frames; ``latent_frames`` counts them as n + 1."""
+    from comfy_extras import nodes_lt
+
+    from dgx_monarch.ltx25_activation import latent_frames
+
+    encoded = []
+
+    class Counting(_VideoVAE):
+        def encode(self, pixels):
+            encoded.append(pixels.shape[0])
+            return super().encode(pixels)
+
+    nodes_lt.LTXVAddGuide.encode(Counting(), 6, 4, torch.zeros(frames, 128, 192, 3), (8, 32, 32))
+    assert encoded == [8 * (latent_frames(frames) - 1) + 1]
+
+
 @pytest.mark.parametrize("negative", ["short", "zeroed"])
 @pytest.mark.parametrize("nodes", ["none", "frame rate", "guide", "cropped guide", "painted mask"])
 def test_the_pair_the_loader_prices_is_one_call_of_two_clips(comfy_ltx, nodes, negative):
@@ -611,9 +630,10 @@ def test_where_one_clip_fits_comfyui_joins_the_pair(comfy_ltx, monkeypatch, degr
 
 
 @pytest.mark.parametrize("rank", range(WORLD))
-def test_a_rank_of_a_padded_clip_copies_what_the_mask_price_says(monkeypatch, comfy_ltx, rank):
+def test_a_rank_of_a_padded_clip_copies_less_than_the_mask_price_says(monkeypatch, comfy_ltx, rank):
     """An even clip's rows are a view of stock's tensor and cost nothing more; a padded one's
-    are the rank's own, in the 14 widths of ``ltx25_calibration.LTX_MASK_PAD_ROW_BYTES``."""
+    are the rank's own, in 14 widths. ``ltx25_calibration.LTX_MASK_PAD_ROW_BYTES`` charges more
+    than those, for what two DGX Sparks took."""
     from dgx_monarch import ltx25_calibration
     from dgx_monarch.adapters import ltx
 
@@ -629,8 +649,8 @@ def test_a_rank_of_a_padded_clip_copies_what_the_mask_price_says(monkeypatch, co
             if shard.untyped_storage()._cdata != stream.data.untyped_storage()._cdata:
                 own += shard.untyped_storage().nbytes()
         widths = own / ((rows + 1) // WORLD * V_DIM * 4)
-        assert widths == (ltx25_calibration.LTX_MASK_PAD_ROW_BYTES / (ltx25_calibration.LTX_VIDEO_DIM * 2)
-                          if copied else 0)
+        assert widths == (14 if copied else 0)
+        assert widths < ltx25_calibration.LTX_MASK_PAD_ROW_BYTES / (ltx25_calibration.LTX_VIDEO_DIM * 2)
 
 
 def test_outside_the_block_loop_every_bound_call_is_stocks(monkeypatch, comfy_ltx):

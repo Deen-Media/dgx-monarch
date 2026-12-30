@@ -10,7 +10,8 @@ later render reads except the rank's resident decode VAE, which ``status()``
 reports and ``clear_vram`` drops.
 
 What crosses the wire, per unit: the unit's latent as a CPU tensor in the
-VAE's dtype (the cast the stock decode function makes first), the VAE's folder,
+VAE's dtype (the cast the stock decode function makes first) and in the memory
+order it has on this driver, which the Worker compares, the VAE's folder,
 name, artifact signature, header metadata and dtype, a digest of its weights
 mapped onto its file (vae_decode_env.weight_fingerprint), the output dtype, the
 driver's decode environment (vae_decode_env.describe) and its census of the
@@ -27,7 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import driver_exit, mesh_setup
-from .vae_decode_protocol import SCHEMA, address, require_evidence
+from .vae_decode_protocol import SCHEMA, address, require_evidence, with_input
 from .vae_decode_schedule import CensusMismatch, PlainDecline, ReplyCheck
 
 ENDPOINT = "vae_decode"
@@ -202,7 +203,7 @@ def sender(handle: Any, token: Any, base: dict[str, Any], inputs: Any) -> Callab
         request = {**base, **address(handle, rank, base.get("context")), "unit": unit}
         require_evidence(request)
         worker = _worker(handle, rank)
-        request["input"] = inputs[unit]
+        with_input(request, inputs[unit])
         return mesh_setup.dispatch_endpoint(
             handle, ENDPOINT, lambda: getattr(worker, ENDPOINT).call_one(request), setup_token=token)
 

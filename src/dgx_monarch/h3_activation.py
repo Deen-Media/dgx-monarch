@@ -355,8 +355,8 @@ def preflight_h3_activation_for_request(
         h3_activation_preflight(estimate, unet_name=unet_name)
     except mesh_safety.StockLoadCapacityError:
         raise
-    except Exception:
-        return  # fail open: a broken estimator must never block a render
+    except Exception as exc:  # a broken estimator must never block a render
+        driver_footprint.unpriced("the render", unet_name or family, exc)
 
 
 GUIDE_FRAMES_ENV = "DGXM_H3_GUIDE_FRAMES"

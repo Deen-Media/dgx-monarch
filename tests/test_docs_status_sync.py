@@ -1,7 +1,8 @@
 """Hardware status and runtime warning policy must not drift.
 
-This module pins each support-matrix row's status, the matrix marks, the
-review footers, scoped RDMA qualification on operator surfaces and corrected doc wording.
+This module pins each support-matrix row's status, the matrix marks, that no
+documentation review reads as a hardware test, scoped RDMA qualification on
+operator surfaces and corrected doc wording.
 The runtime warning exemption is stricter than a row's HW status, because
 header sniffing cannot bind the graph, artifact, LoRA, quantization, and
 topology scope of a hardware comparison. No current family qualifies for a family-wide exemption.
@@ -359,7 +360,9 @@ def _assert_no_global_hardware_review_claim(lines: list[str], *, name: str) -> N
     assert not re.search(r"(?:Last|Latest|Current) hardware (?:review|validation|acceptance)(?: date)?:", text), (
         f"{name} must not imply a document-wide current hardware qualification"
     )
-    for paragraph in "".join(lines).split("\n\n"):
+    # With or without their line ends: joined bare, the whole file would be one paragraph,
+    # and a disclaimer anywhere in it would excuse the claim.
+    for paragraph in "\n".join(line.rstrip("\n") for line in lines).split("\n\n"):
         if "Last documentation review:" in paragraph:
             assert re.search(r"(?:not|is not) (?:a )?hardware(?:-validation evidence| test)", paragraph), (
                 f"{name} must not present a documentation review as hardware evidence"
@@ -595,6 +598,15 @@ def test_models_rejects_unscoped_hardware_review_claims(claim) -> None:
         _assert_no_global_hardware_review_claim([claim], name="MODELS.md")
 
 
+@pytest.mark.parametrize("keepends", (True, False))
+def test_a_disclaimer_in_another_paragraph_does_not_excuse_a_review_claim(keepends) -> None:
+    claim = "Last documentation review: today. All good.\n\nOther text is not a hardware test.\n"
+    with pytest.raises(AssertionError, match="hardware"):
+        _assert_no_global_hardware_review_claim(claim.splitlines(keepends), name="THREAT_MODEL.md")
+    scoped = "Last documentation review: today. It is not a hardware test.\n\nOther text.\n"
+    _assert_no_global_hardware_review_claim(scoped.splitlines(keepends), name="THREAT_MODEL.md")
+
+
 def test_wandancer_acceptance_wording_retains_instantiated_graph_scope() -> None:
     validation = " ".join(_validation_text().split())
     section = validation.split('<a id="evidence-wandancer"></a>', 1)[1].split('<a id=', 1)[0]
@@ -776,6 +788,7 @@ _ROW_VARIANT: dict[str, str] = {"Kroma": "kroma"}
 # entry here fails CI: the state is a review decision, and a glyph cannot
 # imply it.
 _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
+    ("Omnigen2", "cfg2"): ("scoped", "Auto cfg2 covers FP16 below 1.2 MP"),
     ("Kroma", "uly"): ("scoped", "BF16 and local INT8, pure Ulysses"),
     ("Krea2 (RAW+Turbo)", "cfg2"): (
         "scoped", "Auto cfg2 covers FP8 and BF16 from 1.2 to 2.36 MP"),
@@ -820,7 +833,7 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
         "scoped", "Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP"),
     ("Qwen-Image", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 base 2512 FP8, DP2 NRMS 0.049; 2026-09-14 uly2 TORCH_FLASH, "
-        "one-GPU NRMS 0.082 (c2b9258ffce7); auto keeps the declared kernel, SAGE read 0.162 (#377)"),
+        "one-GPU NRMS 0.082 (c2b9258ffce7); auto keeps the declared kernel, SAGE read 0.162"),
     ("Mage-Flow (T2I/Edit, quality + Turbo)", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; twelve retained T2I precision rows"),
     ("Qwen Image 2.1", "uly"): ("granted", "twelve retained DiT artifacts"),
@@ -846,11 +859,13 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("LTX 2.3 (i2v/AV packed)", "uly"): (
         "granted", "2026-07-26 packed i2v/AV campaign, three one-step comparisons"),
     ("LTX 2.5 (t2v/AV packed)", "uly"): ("granted", "2026-08-12 world-2 t2v/AV packed scope"),
-    ("Wan 2.1 (t2v)", "uly"): ("granted", "2026-08-11 FP8 832x480, exact cross-rank"),
+    ("Wan 2.1 (t2v)", "uly"): (
+        "granted", "2026-12-28 two steps of euler at 832x480, 9 frames, NRMS 0.0012 against one GPU"),
     ("Wan 2.2 (t2v, high/low)", "uly"): (
         "granted", "2026-08-11 BF16 high-to-low handoff, exact cross-rank"),
     ("Wan 2.2 (i2v)", "uly"): ("granted", "2026-07-28 four-step lightx2v, DP2 NRMS 0.000"),
-    ("Wan 2.1 (i2v)", "uly"): ("granted", "2026-09-27 archived video comparison"),
+    ("Wan 2.1 (i2v)", "uly"): (
+        "granted", "2026-12-28 two steps of euler at 832x480, 9 frames, NRMS 0.00092 against one GPU"),
     ("Wan FlowRVS", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan Bernini-R", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only"),
@@ -935,18 +950,19 @@ def _auto_selected_modes(family: str, cfg_value: float,
     """Every parallel mode `auto` can land on for this family at this CFG.
 
     Both prompt pairs count: a row scoped to pairs of different text rows
-    (Boogu 79, Chroma 20 and 19) is one auto takes on the shipped graphs.
+    (Boogu 79, Chroma 20 and 19) is one auto takes on the shipped graphs. So does a
+    prompt that a pair cannot share evenly, which sends OmniGen2 to row 81.
     """
     from itertools import product
 
     from dgx_monarch.topology import choose_auto_topology
 
     modes: set[str] = set()
-    for quant, pair_differs in product(("bf16", "fp8"), (False, True)):
+    for quant, pair_differs, undivided in product(("bf16", "fp8", "fp16"), (False, True), (False, True)):
         for megapixels in _MP_PROBES:
             topology = choose_auto_topology(
                 family, quant, megapixels, 2, cfg_value=cfg_value, variant=variant,
-                pair_differs=pair_differs,
+                pair_differs=pair_differs, undivided=undivided,
             ).topology
             if topology.cfg > 1:
                 modes.add("cfg2")
@@ -1343,11 +1359,10 @@ DEV_SKILL = os.path.join(
 SCRIPTS_README = os.path.join(HERE, "..", "scripts", "README.md")
 TEST_CPU = os.path.join(HERE, "..", "scripts", "test_cpu.sh")
 LTX_ADAPTER = os.path.join(HERE, "..", "src", "dgx_monarch", "adapters", "ltx.py")
-GEN_TEMPLATES = os.path.join(HERE, "..", "tools", "gen_templates.py")
 
 _CI_RUFF = "ruff check __init__.py src tests benchmark tools studio/tests"
 _CI_PYTEST = "bash scripts/test_cpu.sh"
-_LTX_COMFY_FLOOR = "bd34f338"
+_LTX_COMFY_FLOOR = "ComfyUI 0.45.0 or newer"
 
 
 def _file_text(path: str) -> str:
@@ -1442,7 +1457,7 @@ def test_the_developer_skill_names_the_plain_and_the_concurrent_endpoints() -> N
     rule = skill.split("**Concurrent endpoints, serial compute", 1)[1].split("**Cross-render pipeline", 1)[0]
     assert "the instant endpoints, `status` among them" not in rule
     concurrent, plain = rule.split("stay plain:", 1)
-    assert "(`artifact_identity`, `capacity_quote`, `status`)" in concurrent
+    assert "(`artifact_identity`, `dual_bake_prequote`, `capacity_quote`, `status`)" in concurrent
     assert plain.startswith(" `renew_client_lease`, `cancel_sample` and `ack_latent_handoff`.")
     worker = _file_text(os.path.join(HERE, "..", "src", "dgx_monarch", "actor", "worker.py"))
     assert "for the same reason as status()" not in worker
@@ -1481,8 +1496,11 @@ def test_the_cluster_guide_says_which_commands_refuse_a_worker_drop_in() -> None
 
 def test_ltx_guides_preserve_the_supported_floor_and_adapter_pointer() -> None:
     """Keep the compatibility minimum, not an old source-inspection timestamp."""
-    for path in (MODELS, VALIDATION, GEN_TEMPLATES):
-        assert _LTX_COMFY_FLOOR in _file_text(path), path
+    ltx25 = _file_text(MODELS).split('<a id="model-ltx-2-5')[1].split('<a id="model-')[0]
+    assert _LTX_COMFY_FLOOR in ltx25
+    with open(os.path.join(HERE, "..", "example_workflows", "dgx-monarch-ltx25-t2v.json"), encoding="utf-8") as fh:
+        note, = [node for node in json.load(fh)["nodes"] if node["type"] == "Note"]
+    assert _LTX_COMFY_FLOOR in note["widgets_values"][0]
     header = " ".join(_file_text(LTX_ADAPTER).split('"""')[1].split())
     assert "docs/MODELS.md for the required ComfyUI revision" in header
 

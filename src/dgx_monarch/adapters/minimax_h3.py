@@ -128,8 +128,7 @@ def bind_h3_blocks(diffusion_model: Any) -> None:
 # discrimination.
 _MINIMAX_H3_SUPPORTED_EXACT = ("MiniMaxH3",)
 
-MINIMAX_H3_BATCH_CAPPED_MESSAGE = refusal(
-    RefusalClass.PHYSICS,
+MINIMAX_H3_BATCH_CAPPED = (
     "minimax_h3: cfg-parallel and data-parallel cannot run this family. Every H3 "
     "conditioning publishes its own packed-layout object, so ComfyUI never merges cond "
     "and uncond into one batched call, and cfg-parallel has nothing to split. The DiT "
@@ -138,8 +137,9 @@ MINIMAX_H3_BATCH_CAPPED_MESSAGE = refusal(
     "conditioning is the intended input. Run this workflow on a uly* topology, or take a "
     "true single-GPU reference (mode=local, gpus_per_host=1). The 'single' preset is not "
     "that reference: above world 1 it derives dp and refuses here too "
-    "(docs/MODELS.md).",
+    "(docs/MODELS.md)."
 )
+MINIMAX_H3_BATCH_CAPPED_MESSAGE = refusal(RefusalClass.PHYSICS, MINIMAX_H3_BATCH_CAPPED)
 
 
 def minimax_h3_topology_would_reject(cfg: int, dp: int) -> bool:
@@ -178,7 +178,7 @@ def _sampler_step_position(transformer_options) -> tuple[int, int] | None:
 # H3 refusal offers besides Ulysses. Neither is the single preset, which
 # derives data parallelism above world 1 and is invalid for both H3 families
 # (tests/test_minimax_h3.py holds this module to that).
-H3_CANVAS_WAY = ("pick a canvas and prompt whose packed token total divides the "
+H3_CANVAS_WAY = ("pick a canvas and prompt whose packed token total is a multiple of the "
                  "sequence-parallel degree")
 
 
@@ -393,7 +393,7 @@ class MiniMaxH3Adapter(Adapter):
                 (a for a, _, kind in layout.segments if kind == "video"), None)
             dense_step = sol_dense_step(
                 _sampler_step_position(transformer_options), t_v)
-            with sol_sink_scope(video_start):
+            with sol_sink_scope(video_start, self):
                 prefetch_queue = comfy.model_prefetch.make_prefetch_queue(
                     list(self.blocks), device, transformer_options)
                 # Stock's pops, block scope and the unconditional last pop: stock's

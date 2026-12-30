@@ -31,7 +31,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import cogvideo_sampling, consent_waiver, fleet_price, model_patch_preflight, render_rows
+from . import consent_waiver, fleet_price, model_patch_preflight, render_rows
 from .abandoned_heal import HealOutcome, heal_abandoned_wedge_once
 from .common import ModelSpec, conditioning_for_wire
 from .fleet_cleanup import (
@@ -236,9 +236,8 @@ class DGXMonarchFleetKSampler:
               steps, cfg, sampler_name, scheduler, positive=None, unique_id=None):
         # INPUT_IS_LIST: every arg arrives as a list; widgets are 1-element.
         spec: ModelSpec = model[0]
-        model_patch_preflight.preflight_shift_node(spec)  # before any dispatch (#128)
-        cogvideo_sampling.preflight_unit_input(spec)  # and CogVideoX without its sampling (#160)
-        model_patch_preflight.preflight_lora_quant(spec)  # and a refused LoRA pair (#129)
+        # Before any dispatch, what every sampler asks (#128, #129, #142, #160).
+        model_patch_preflight.preflight_without_topology(spec, {})
         clip0 = clip[0]
         # Private topology hints are input-only. Fleet bypasses common's
         # normal request/output path, so scrub once here and use this clean
@@ -247,7 +246,7 @@ class DGXMonarchFleetKSampler:
         consent_waiver.validate_inherited_stamps(source_latent)
         latent = _latent_without_topology_metadata(source_latent)
         model_patch_preflight.preflight_h3_sigma_shift(spec, {}, latent)  # and the H3 shift (#144)
-        prompts_text = prompts[0]
+        prompts_text = "\n".join(text or "" for text in prompts)  # a wired list holds one text or more, each read by its lines
         raw_seed, steps_n = noise_seed[0], int(steps[0])
         cfg_v = float(cfg[0])
         sampler, sched = sampler_name[0], scheduler[0]
@@ -376,6 +375,7 @@ class DGXMonarchFleetKSampler:
                     "sync_ulysses": mesh.sync_ulysses,
                     "render_seq": i, "pipeline_depth": 1,
                     "_dgxm_fleet_job": True,
+                    "_dgxm_cancel_reply": True,
                     "_dgxm_render_id": uuid.uuid4().hex,
                 }
                 # The wave waits for every job, so its longest deadline covers all.

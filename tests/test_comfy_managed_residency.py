@@ -322,7 +322,7 @@ def test_the_lora_refusal_counts_the_stack_and_names_the_widget(rung_on):
     with pytest.raises(residency_mode.ComfyManagedResidencyError) as excinfo:
         store_fsdp.ensure(worker, "model.safetensors", {}, [*STACK, *STACK])
     text = str(excinfo.value)
-    assert "2" in text
+    assert f"carries {2 * len(STACK)} LoRA(s)" in text
     assert "comfy_managed" in text
 
 
@@ -479,6 +479,6 @@ def test_every_text_that_turns_the_widget_off_names_the_file_and_the_reset():
         # Both places: with the widget and the file on, either one alone leaves the residency on.
         assert tail.startswith(", remove comfy_managed from cluster.toml if it is there, and reset the attached mesh"), (
             f"{name}: {tail[:120]}")
-    # The definition and three texts that spell it out; every other one takes it from there.
-    assert {"residency_mode.py", "comfy_dynamic.py"} <= {name for name, _ in spelled}
+    # The definition and the texts that spell it out; every other one takes it from there.
+    assert {"residency_mode.py", "comfy_dynamic.py", "fleet_policy.py"} <= {name for name, _ in spelled}
     assert {"comfy_dynamic.py", "gate_retest.py", "mesh_residency.py", "store_fsdp.py", "wall_remedy.py"} <= set(shared)

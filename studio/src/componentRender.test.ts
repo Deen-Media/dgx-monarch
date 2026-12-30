@@ -142,7 +142,10 @@ test('an empty required operation parameter keeps its notice, as the companion r
 
 test('the workflow select shows the tracked workflow, not the first template it loaded', () => {
   const chosen = html(Generation, generationProps({ workflowId: 'landscape' }));
-  assert.match(chosen, /<option value="landscape" title="dgx-monarch-landscape" selected="">Landscape</);
+  assert.match(
+    chosen,
+    /<option value="landscape" title="dgx-monarch-landscape" selected="">Landscape</,
+  );
   assert.doesNotMatch(chosen, /<option value="" selected="">/);
   // After Import JSON, Undo or Reuse the draft no longer matches a template.
   const imported = html(
@@ -202,7 +205,10 @@ test('the asset editor states the real input rule and needs an available target'
   assetEditor.target = 'removed-binding';
   const stale = html(AssetEditor, props);
   assert.match(tagBefore(stale, 'Upload and bind asset'), /disabled/);
-  assert.match(stale, /at most 2 MiB and 4096 pixels a side\. The companion\s+accepts any image within these limits/);
+  assert.match(
+    stale,
+    /at most 2 MiB and 4096 pixels a side\. The companion\s+accepts any image within these limits/,
+  );
   assetEditor.target = 'image';
   assert.doesNotMatch(tagBefore(html(AssetEditor, props), 'Upload and bind asset'), /disabled/);
   assetEditor.mode = 'input';
@@ -484,7 +490,7 @@ test('Generation keeps Generate and Review settings off while the driver is not 
   for (const tag of generateTags(body)) assert.match(tag, /disabled/);
   assert.match(
     body,
-    /<small class="warning">\s*Start the driver first; see Driver not running above\.<\/small>/,
+    /<small id="generate-reason" class="warning">\s*Start the driver first; see Driver not running above\.<\/small>/,
   );
   assert.match(body, />Driver not running<\/span>/);
   assert.doesNotMatch(body, /Generate checks the draft/);

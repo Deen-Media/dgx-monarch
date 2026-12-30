@@ -213,14 +213,18 @@ def test_the_retry_after_a_worker_restart_asks_with_the_models_stack(monkeypatch
     assert asked and asked[0]["specs"][0]["loras"] == list(STACK)
 
 
-def test_a_render_with_no_stack_asks_the_quote_with_none(monkeypatch, tmp_path, box):
+@pytest.mark.parametrize("short", [False, True])
+def test_a_render_with_no_stack_asks_the_quote_with_none(monkeypatch, tmp_path, box, short):
+    """lora_low_rss off and no stack: the local price is whole, so where it fits nobody
+    is asked, and on a short box the question names no LoRA."""
     rig_ = _h3_rig(monkeypatch, tmp_path, preset="auto")
     model = ModelSpec(mesh=_live(rig_, lora_low_rss=False).mesh, unet_name=UNET)
-    box.mem = 200 * _GIB
+    box.mem = _h3_need(weights=DIT_BYTES) - 15 * _GIB if short else 200 * _GIB
     _comfy(monkeypatch, box)
     asked: list = []
     monkeypatch.setattr(capacity_agreement, "collect", lambda handle, request, world, *, deadline_s:
-                        asked.append(request) or [])
+                        asked.append(request) or [_answer(rank, _held(OLD, 22.2), box="this box") for rank in range(2)])
     _queue("ksampler", model)
-    assert asked == [], "no stack with lora_low_rss off: the local price is whole and fits"
-    assert swap_credit.credited(box.mem) == box.mem
+    assert bool(asked) is short and all(request["specs"][0]["loras"] == [] for request in asked)
+    if not short:
+        assert swap_credit.credited(box.mem) == box.mem

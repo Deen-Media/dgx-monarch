@@ -21,10 +21,11 @@ The stub reproduces that dispatcher and imports no comfy, so it runs in the
 CPU suite; the "lumina attention container" seam in
 tests/canary/comfy_seam_contracts.py drives comfy's real wrap_attn. The stub
 catches a regression in ``usp_options``' own override shape, not a change in
-comfy's wrapper. That regression is silent: an override that gained a
-``container_function`` attribute, or stopped being called, would hand wrapped
-containers (or nothing) to the sharded attention path with no error, and the
-output would be wrong under a topology that looked like it ran USP.
+comfy's wrapper. An override that stopped being called is silent: each rank
+would attend over its own rows alone, and the output would be wrong under a
+topology that looked like it ran USP. One that gained a ``container_function``
+attribute would receive the wrapped containers, and the pack's dispatcher
+raises on the first one it reads.
 """
 from __future__ import annotations
 

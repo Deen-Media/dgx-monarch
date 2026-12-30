@@ -976,20 +976,23 @@ def test_new_cleanup_claim_between_confirm_and_poison_clear_still_blocks(
     monkeypatch.setattr(mesh, "MeshHandle", fail_handle)
     real_confirm = mesh_factory.confirm_creation_cleanup
     raced_claims = []
+    answers = []
 
     def confirm_then_race(claim):
-        empty = real_confirm(claim)
-        assert empty is True
-        raced_claims.append(mesh_factory.begin_creation_cleanup())
-        return empty
+        # The cleanup confirms first; the finalizer asks again, with the new claim there.
+        answers.append(real_confirm(claim))
+        if not raced_claims:
+            raced_claims.append(mesh_factory.begin_creation_cleanup())
+        return answers[-1]
 
     monkeypatch.setattr(
         mesh_factory, "confirm_creation_cleanup", confirm_then_race)
     with pytest.raises(RuntimeError, match="handle construction failed") as failure:
         mesh.get_mesh(mode="local", gpus_per_host=1)
 
-    assert failure.value is primary
-    assert raced_claims and mesh_factory.creation_cleanup_pending() is True
+    assert failure.value is primary and primary.__cause__ is None
+    assert answers == [True, False]
+    assert len(raced_claims) == 1 and mesh_factory.creation_cleanup_pending() is True
     assert mesh._TRANSPORT_POISON is None
     assert proc_mesh.stop_reasons == ["dgx-monarch client detach"]
     assert proc_mesh.stop_timeouts == [STOP_S]

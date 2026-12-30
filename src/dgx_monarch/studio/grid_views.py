@@ -6,10 +6,13 @@ from copy import deepcopy
 from typing import Any
 
 from .contracts import StudioError, canonical
-from .store import Store
+from .store import JOB_INPUT, Store
+from .submission_guard import first_node_errors
 
 GRID_BYTES = 32 * 1024 * 1024
 VIEW_BYTES = 8 * 1024 * 1024
+# A grid has up to 1,024 cells in one view, so a cell names one refused input of a warning and counts the others.
+CELL_ERROR_ROWS = 1
 GRID_FIELDS = ("id", "state", "digest", "created_at", "updated_at", "expires_at", "ready", "total", "job_count", "preview_id")
 CELL_FIELDS = ("index", "coordinates", "excluded", "errors", "preview_id", "job_id", "state", "attempts",
                "artifact_ids", "submission_digest")
@@ -51,22 +54,28 @@ def live_view(store: Store, value: dict[str, Any]) -> dict[str, Any]:
             batch = identities[start:start + 256]
             placeholders = ",".join("?" for _ in batch)
             for row in store.db.execute("SELECT id,json_extract(document,'$.state'),json_extract(document,'$.prompt_id'),"  # noqa: S608
-                                        "json_extract(document,'$.retry_runtime') "
+                                        "json_extract(document,'$.retry_runtime'),json_extract(document,'$.driver_warnings') "
                                         f"FROM objects WHERE kind='jobs' AND id IN ({placeholders})", batch):
-                jobs[row[0]] = {"state": row[1], "prompt_id": row[2], "retry_runtime": row[3]}
+                warnings = json.loads(row[4]) if row[4] else None
+                for warning in warnings or []:
+                    first_node_errors(warning, CELL_ERROR_ROWS)
+                jobs[row[0]] = {"state": row[1], "prompt_id": row[2], "retry_runtime": row[3], "driver_warnings": warnings}
             # Named, because for several jobs SQLite would otherwise read every stored output.
             for row in store.db.execute("SELECT id,json_extract(document,'$.job_id') FROM objects INDEXED BY artifacts_by_job "  # noqa: S608
-                                        f"WHERE kind='artifacts' AND json_extract(document,'$.job_id') IN ({placeholders})", batch):
+                                        f"WHERE kind='artifacts' AND json_extract(document,'$.job_id') IN ({placeholders}) "
+                                        f"AND NOT ({JOB_INPUT})", batch):
                 artifacts.setdefault(row[1], []).append(row[0])
     full = not value.get("summary")
     for cell in cells:
         if cell.get("excluded"):
             continue
-        outcome = dict(jobs.get(cell.get("job_id"), {"state": "unknown", "prompt_id": None}))
+        outcome = dict(jobs.get(cell.get("job_id"), {"state": "unknown", "prompt_id": None, "driver_warnings": None}))
         retried = outcome.pop("retry_runtime", None)
         if full and isinstance(retried, str):
             # A retried cell's manifest names the runtime that attempt ran against.
             cell["retry_runtime"] = json.loads(retried)
+        elif cell.get("job_id") in jobs:
+            cell.pop("retry_runtime", None)  # an earlier attempt's: a second retry stores the cell as it was shown
         cell.update(**outcome, artifact_ids=[identity for attempt in cell.get("attempts") or [] for identity in artifacts.get(attempt, [])])
     states = {cell["state"] for cell in cells if not cell.get("excluded")}
     state = ("unknown" if "unknown" in states else "running" if states & {"running", "cancel_requested"} else

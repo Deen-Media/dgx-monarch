@@ -338,7 +338,7 @@ def test_a_scrubbed_cursor_reads_the_story_its_own_tick_knew():
 
 
 def test_a_full_ring_folds_again_after_resume_and_pause():
-    """Review D13: a full ring keeps its length, so the paused view keys on the ticks it folds."""
+    """A full ring keeps its length, so the paused view keys on the ticks it folds."""
     track = StoryTrack()
     run = _Run(track)
     run.render(10.0)
@@ -541,7 +541,8 @@ def test_malformed_ticks_are_dropped_never_raised_on():
     story = RunStory()
     for junk in (None, "tick", 7, {}, {"events": "not-a-list"},
                  {"events": [None, 7, {"kind": "notice"}, {"kind": "swap"}]},
-                 {"render": "not-a-dict"}, {"t": float("nan")},
+                 {"events": [{"kind": "notice", "phase": []}, {"kind": "notice", "phase": {"gate": 1}, "t": 5.0}]},
+                 {"render": "not-a-dict"}, {"t": float("nan")}, {"t": 10**400},
                  {"t": None, "events": [{"kind": "notice", "phase": "gate_proof",
                                          "note": None, "t": float("inf")}]}):
         story.observe(junk)
@@ -959,10 +960,11 @@ def test_a_request_keeps_every_stage_of_its_own(monkeypatch, emitted, opened, wa
     if opened == "during":
         story.observe(_tick(1061.0 + wall_step, notices, render))
     story.observe(_tick(1101.0 + wall_step, notices if opened == "after" else (), driver.finish(1100.0)))
-    if opened == "during" or not wall_step:
-        assert _labels(story.story()) == [
-            "NCCL bring-up", "cold load_model", "cold load_uncond_model", "render"]
-        assert _legs(story)[-1] == ("render", 40.0)
+    assert _labels(story.story()) == [
+        "NCCL bring-up", "cold load_model", "cold load_uncond_model", "render"]
+    assert _legs(story)[-1] == ("render", 40.0)
+    # The clock went back before the last stage of the bring-up ended, so that stage alone has no time.
+    assert _state(story) == ("total 100s" if wall_step == 0.0 else "total 90s")
 
 
 @pytest.mark.parametrize("request_since", ["absent", None])

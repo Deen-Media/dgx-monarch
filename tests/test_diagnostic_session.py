@@ -430,8 +430,10 @@ def test_export_failure_cleans_owned_artifact_without_affecting_instrumentation(
     assert completed
 
 
-def test_capabilities_do_not_claim_clean_admin_ownership():
+def test_capabilities_do_not_claim_clean_admin_ownership(monkeypatch):
+    monkeypatch.setattr(sessions, "TORCHMONARCH_PIN", "9.9.9")
     result = sessions.capabilities()
+    assert result["torchmonarch"] == "9.9.9" and "/v9.9.9/" in result["source"]
     for key in ("attached_admin", "distributed_sql", "owned_process_stacks"):
         assert result[key]["available"] is False
         assert "no_stop_or_partial_start_recovery" in result[key]["reason"]
@@ -672,7 +674,7 @@ def test_http_fetch_reads_only_fixed_endpoint_and_rejects_oversize(monkeypatch):
         monkeypatch.setattr(diagnostics_command, "_MAX_RESPONSE_BYTES", 32)
         with pytest.raises(ValueError, match="input limit"):
             diagnostics_command.fetch_telemetry(host, 1)
-        assert requests == ["/dgxm/telemetry", "/dgxm/telemetry"]
+        assert requests == ["/api/dgxm/telemetry", "/api/dgxm/telemetry"]
     finally:
         server.shutdown()
         server.server_close()

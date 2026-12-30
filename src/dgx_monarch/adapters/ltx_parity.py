@@ -11,9 +11,9 @@ An op probe on GB10 the same day, under torch 2.15.0 (cuBLAS 13.4.1.3) and torch
   at a rank's 7040, 2048 and 1024 rows it rounded 21,000 to 101,000 outputs differently from
   the call at stock's 14080, 4096 and 2048 rows, max abs 0.03 to 0.06, the class Krea2's
   narrow output Linear met. The wide q, k, v, out and FFN GEMMs kept a row's bits;
-* comfy-kitchen's fused ``rms_adaln``, which takes a warp kernel at 1024 kernel rows or fewer
-  and a block kernel above (``launch_adaln_kernel``, the switch FLUX.3 and MOSS-Image already
-  route): it differed at 1024 rows a rank and nowhere above.
+* comfy-kitchen's fused ``rms_adaln``, a warp kernel at 1024 kernel rows or fewer and a block
+  kernel above, in every version up to and including 0.2.41 (``launch_adaln_kernel``, the switch
+  FLUX.3 and MOSS-Image already route): it differed at 1024 rows a rank and nowhere above.
 
 Both are row-local, so a rank gets stock's bits back from a call of stock's size. Each call
 fills the rank's rows with zero rows up to the stream's stock count, the rank's rows at the

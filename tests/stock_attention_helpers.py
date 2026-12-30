@@ -16,12 +16,14 @@ every pin, so each test proves its fixture reaches every site it names.
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 from collections.abc import Callable
 
 import torch
 
+from attention_keyword_helpers import refuse_unknown_keywords
 from test_attention_container_seam import _AttentionTensorContainer, _wrap_attn
 
 
@@ -110,6 +112,7 @@ def install(monkeypatch) -> None:
         "comfy.ldm.wan.model": {
             "sinusoidal_embedding_1d": lambda dim, t: torch.zeros(t.shape[0], dim)},
         "comfy.model_management": {"cast_to": lambda t, dtype=None, device=None: t},
+        "comfy.model_prefetch": {"pause_malloc_graph": contextlib.nullcontext},
         "xfuser.core.distributed": {
             "get_sequence_parallel_world_size": lambda: 1,
             "get_sequence_parallel_rank": lambda: 0,
@@ -120,8 +123,9 @@ def install(monkeypatch) -> None:
     })
 
 
-def one_rank_attention(q, k, v, heads, **_kwargs):
+def one_rank_attention(q, k, v, heads, **kwargs):
     """A one-rank stand-in for the sharded dispatcher: plain exact attention."""
+    refuse_unknown_keywords(kwargs, "the injected forward")
     return _default_attention(q, k, v, heads)
 
 

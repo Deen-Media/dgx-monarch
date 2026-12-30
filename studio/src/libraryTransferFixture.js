@@ -11,6 +11,7 @@ const code = await componentFunctions('./components/LibraryTransfer.svelte', [
   'choose',
   'read',
   'review',
+  'resolve',
   'apply',
   'download',
 ]);
@@ -74,10 +75,7 @@ export function transfer() {
     return {
       restorePending, choose, read, review, apply, download,
       confirm: () => { confirmed = true; },
-      resolve: (key, action, revision) => {
-        choices = { ...choices, [key]: { action, revision } };
-        confirmed = false;
-      },
+      resolve: (key, action, revision) => resolve({ key, revision }, action),
       state: () => ({ document, name, plan, choices, confirmed, error, uncertain, busy, reading, notice }),
     };`,
   )(helpers, calls, saved, exported, {

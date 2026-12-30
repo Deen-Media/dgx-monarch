@@ -165,7 +165,7 @@ def _payload(comfy, text_len, lat, refs, tags=None, layout=True, aug=None):
 
 
 ON_GRID = torch.tensor(GRID)
-# KSampler `simple` at six steps lands near the grid, not on it (D6).
+# KSampler `simple` at six steps lands near the grid, not on it.
 OFF_GRID = torch.tensor([1.0, 0.9671, 0.8879, 0.7493, 0.5331, 0.2316, 0.0])
 
 
@@ -547,10 +547,16 @@ def test_the_block_loop_pops_as_stock_does(comfy, world_one, monkeypatch):
 def test_a_padded_ring_refuses_class_p_before_any_block(comfy, monkeypatch):
     lat, text, run = _case("odd-one-pad", 0.5)
     model = _tiny(comfy)
+    entered: list[int] = []
+    for index, block in enumerate(model.blocks):  # each rank's copy keeps the hook
+        block.register_forward_pre_hook(lambda _block, _args, index=index: entered.append(index))
     x, context = _inputs(lat, text=text)
     _, _, kernel = _stock_calls(comfy, monkeypatch, model, x, context, **run)
+    assert entered and set(entered) == set(range(LAYERS))
+    entered.clear()
     with pytest.raises(UnsupportedModelError) as caught:
         _sharded(monkeypatch, comfy, model, kernel, x, context, ring_world=2, **run)
+    assert entered == [], "a rank ran a block before the refusal"
     assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
     assert "Ulysses-only" in str(caught.value)
 

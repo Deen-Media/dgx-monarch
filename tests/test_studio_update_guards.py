@@ -253,6 +253,7 @@ def wire_scratch_update(scratch, monkeypatch, *, refuse_stage=False):
     monkeypatch.setattr(update_controller, "SOURCE", scratch.checkout / "src/dgx_monarch")
     monkeypatch.setattr(update_controller, "sys", SimpleNamespace(executable=str(scratch.python)))
     monkeypatch.setattr(update_controller.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(update_controller, "make_output_optional", lambda: None)  # it replaces this process's streams for good
     monkeypatch.setattr(management_update, "UpdateLock", lambda path: UpdateLock(path, state_root=scratch.root / "locks"))
     monkeypatch.setattr(update_command, "SystemUpdateOps", lambda repo, config, **kwargs:
                         ScratchOps(repo, config, refuse_stage=refuse_stage, log=log, **kwargs))
@@ -418,6 +419,29 @@ def test_legacy_review_runs_the_release_slot_check_before_any_fetch_or_stop(scra
         # The slot check passed, so review continued to the fetch, which then refused.
         assert order == [("slots", 1), "contract", "fetch"]
         assert "candidate could not be established" in str(refused.value)
+        assert "The companion's own output names the cause" in str(refused.value)
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_an_origin_that_cannot_be_read_is_told_at_review_before_the_driver_stops(scratch, monkeypatch, silent):
+    wire_scratch_update(scratch, monkeypatch)
+    git(scratch.checkout, "remote", "set-url", "origin", str(scratch.root / "gone.git"))
+    if silent:
+        def resolve(self, target_ref):
+            def run(*args, **kwargs):
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+            return resolve_target(target_ref, lambda *args, timeout=60: git_command(self.repo, run, *args, timeout=timeout))
+
+        monkeypatch.setattr(management_update.SystemUpdateOps, "resolve_target", resolve)
+    driver = OwnerDriver(scratch.identity)
+    updates = management_update.Updates(scratch.config, driver, ORIGIN, scratch.state, Queue())
+    with pytest.raises(StudioError) as refused:
+        updates.preview(parse("update", {"repo": str(scratch.checkout), "stop_driver": True, "restore_driver": True}))
+    said = str(refused.value)
+    assert refused.value.code == "update_target" and "nothing was changed" in said and "`git fetch origin`" in said
+    assert ("did not end within 180 s" if silent else "does not appear to be a git repository") in said
+    assert driver.calls == []
 
 
 def test_preview_refuses_a_companion_running_other_source_than_the_checkout(scratch, monkeypatch):
@@ -718,7 +742,7 @@ def test_update_stop_observes_the_bound_queue_at_dispatch(mocked_execution, monk
     @asynccontextmanager
     async def queue_request(session, method, url, **options):
         assert not session.closed and session.loop is asyncio.get_running_loop()
-        assert (method, url) == ("GET", origin + "/queue")
+        assert (method, url) == ("GET", origin + "/api/queue")
         assert options["allow_redirects"] is False
         assert options["timeout"].total == comfy.REQUEST_TIMEOUT_S
         sessions.append(session)
@@ -980,7 +1004,7 @@ def test_update_reads_only_the_reviewed_peer(mocked_execution, monkeypatch, mode
 
         @asynccontextmanager
         async def request(self, method, url, **options):
-            assert (method, url) == ("GET", origin + "/queue")
+            assert (method, url) == ("GET", origin + "/api/queue")
             assert options["allow_redirects"] is False
             assert "server_hostname" not in options and "headers" not in options
             assert options.get("ssl", True) is True

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import suppress
 from copy import deepcopy
 from typing import Any
 
@@ -27,6 +28,30 @@ def _slots(node: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
             continue  # A seed's control, or a choice whose own inputs follow it.
         slots.update({name: index for name in held if read == {**held, name: ...}})
     return slots
+
+
+def _name_again(graphs: dict[str, dict[str, Any]], drawn: dict[str, dict[str, Any]], schema: dict[str, Any]) -> None:
+    """Give each copy of the widget values by name what the list beside it holds now.
+
+    A page that opens the file puts such a copy over the list: this pack's extension always does it with
+    `dgxm_widgets` (web/js/dgx_monarch_widgets.js), and ComfyUI's page with `widgets_values_named` where its
+    setting for that is on. The names of a primitive node's and an instance's values are the page's own to
+    say, so where those changed the copy goes, and the page reads the list.
+    """
+    for graph_id, graph in graphs.items():
+        for node_id, node in graph["nodes"].items():
+            copies = [node[key] for key in ("dgxm_widgets", "widgets_values_named") if isinstance(node.get(key), dict)]
+            if not copies:
+                continue
+            held = None
+            if node["type"] in schema:
+                with suppress(WorkflowError):  # A node that does not run needs no valid values.
+                    held = widget_values(node, schema[node["type"]])
+            if held is not None:
+                for copy in copies:
+                    copy.update(held)
+            elif node.get("widgets_values") != drawn[graph_id]["nodes"][node_id].get("widgets_values"):
+                node.pop("widgets_values_named", None)
 
 
 def _places(nodes: Iterable[dict[str, Any]]) -> list[tuple[Any, Any]]:
@@ -109,6 +134,7 @@ def ran_workflow(submission: dict[str, Any], schema: dict[str, Any]) -> dict[str
             for name in values.keys() & slots.keys():
                 node["widgets_values"][slots[name]] = values[name]
         _set_outside(workflow, schema, prompt, graphs, owners)
+        _name_again(graphs, graph_index(submission["workflow"]), schema)
         return workflow if compile_workflow(workflow, schema) == prompt else None
     except WorkflowError:
         return None

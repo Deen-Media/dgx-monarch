@@ -340,6 +340,7 @@ def no_quote_floor(worker_args: Any, family: object) -> str | None:
     off           any             any                                  stock
     on            False           any                                  stock
     on            True            any, compile_dit on or off           slab
+    on            auto (or unset) forced with ``family_adapter``       stock
     on            auto (or unset) in ``SLAB_VOUCHED_FAMILIES``         slab
     on            auto (or unset) a known family outside that set      stock
     on            anything else   (an unknown spelling)                None
@@ -350,20 +351,13 @@ def no_quote_floor(worker_args: Any, family: object) -> str | None:
     (``actor/comfy_bridge.py``). With slab asked for, compile_dit keeps a load
     stock only for a family compile does not leave eager, which a memo may
     name, so slab stays possible. Under auto only a vouched family's memo, or
-    the retry after a first stock load that found one, reaches slab; a forced
-    family never does, so a known family outside the set is stock either way.
+    the retry after a first stock load that found one, reaches slab, and a
+    forced family never does (``residency_mode.slab_expected``).
     """
     from .. import residency_mode
-    from ..capacity_fit import SLAB_VOUCHED_FAMILIES
 
-    mode = residency_mode.slab_request(worker_args, "auto")  # off wherever lora_low_rss is off
-    if mode is False:
-        return FLOOR_STOCK
-    if mode is True:
-        return FLOOR_SLAB
-    if mode != "auto" or not isinstance(family, str) or family in ("", "unknown"):
-        return None
-    return FLOOR_SLAB if family in SLAB_VOUCHED_FAMILIES else FLOOR_STOCK
+    slab = residency_mode.slab_expected(worker_args, family)
+    return None if slab is None else FLOOR_SLAB if slab else FLOOR_STOCK
 
 
 def _local_fit(path: str, options: dict, slab: bool, lora_stack: list | None,

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,9 +19,15 @@ from dgx_monarch.studio.presentation import (
 )
 from dgx_monarch.tui.app import DgxmTopApp, last_render_facts, terminal_palette
 from dgx_monarch.tui.presentation import gpu_summary
+from typescript_helpers import typescript_node
 
 ROOT = Path(__file__).resolve().parents[1]
 # Values JSON carries to both runtimes; "nan" and "inf" stand for the non-finite numbers.
+# Exact halves in binary at each precision, the figures beside them, and the ends of the range.
+METRICS = [(value, unit, False) for value, unit in [
+    (64.25, "GiB"), (2.25, "GiB"), (0.25, "GiB"), (64.15, "GiB"), (-2.25, "GiB"), (0.125, "GB/s"), (0.375, "s"),
+    (1.005, "s"), (0.5, "count"), (2.5, "%"), (3.5, "°C"), (0, "s"), (1e20, "W")]] + [
+    (2**30, "GiB", True), (10**9, "GB/s", True), (1750, "GHz", True), (125, "GHz", True), (None, "W", False)]
 DURATIONS = [0, 0.4, 42.9, 59.999, 60, 73.4, 3599, 3661, 360000.5, -0.5, -60, None, "12", True, "nan", "inf",
              2**53 - 1, 2**53, 1e300]
 
@@ -48,7 +56,7 @@ def browser_values():
         f"import {{ PRESENTATION, formatMetric, availableMemoryStatus, formatDurationClock }} "
         f"from {json.dumps(source.as_uri())};\n" + NODE_DURATIONS +
         "console.log(JSON.stringify({contract:PRESENTATION, "
-        "values:[[1073741824,'GiB',true],[1000000000,'GB/s',true],[1750,'GHz',true],[null,'W',false]]"
+        f"values:{json.dumps(METRICS)}"
         ".map(([v,u,s])=>formatMetric(v,u,s)), states:[null,20,20.01].map(availableMemoryStatus), "
         "durations: durations.map(formatDurationClock)}));"
     )
@@ -60,19 +68,19 @@ def browser_values():
 def test_generated_browser_and_python_contracts_and_formatters_match():
     browser = browser_values()
     assert browser["contract"] == presentation_contract()
-    assert browser["values"] == [format_metric(v, unit, source_units=source) for v, unit, source in (
-        (2**30, "GiB", True), (10**9, "GB/s", True), (1750, "GHz", True), (None, "W", False),
-    )]
+    assert browser["values"] == [format_metric(v, unit, source_units=source) for v, unit, source in METRICS]
+    assert format_metric(1e308, "s").endswith(".00 s")  # no value is too long to show
     assert browser["states"] == [available_memory_status(v) for v in (None, 20, 20.01)]
     assert browser["durations"] == _python_durations()
 
 
 def test_studio_duration_clock_matches_the_python_rule():
     """Studio's job status line formats elapsed and total time with the contract's m:ss rule."""
+    node = typescript_node("run Studio's status module")
     module = ROOT / "studio/src/jobStatus.ts"
     program = (f"import {{ formatDurationClock }} from {json.dumps(module.as_uri())};\n" + NODE_DURATIONS +
                "process.stdout.write(JSON.stringify(durations.map(formatDurationClock)));")
-    result = subprocess.run([_node(), "--input-type=module", "-e", program], capture_output=True,
+    result = subprocess.run([node, "--input-type=module", "-e", program], capture_output=True,
                             text=True, timeout=30, check=True)
     assert json.loads(result.stdout) == _python_durations()
     assert _python_durations()[:8] == ["0:00", "0:00", "0:42", "0:59", "1:00", "1:13", "59:59", "61:01"]
@@ -145,17 +153,32 @@ def test_tui_rows_fit_the_panel_with_every_host_and_both_directions(monkeypatch,
     assert len(rails) == 2 and all(len(line) <= room and " tx " in line for line in rails)
 
 
-def test_dashboard_image_shows_the_current_dashboard_text():
-    """docs/media/dgxm-top.svg comes from tools/gen_dgxm_top_image.py, not an old capture."""
+def _image_rows(svg):
+    """The dashboard's own text, one string for each line of the picture."""
     import html
     import re
 
-    svg = (ROOT / "docs/media/dgxm-top.svg").read_text()
-    text = html.unescape("".join(re.findall(r"<text[^>]*>([^<]*)</text>", svg))).replace("\xa0", " ")
-    assert "avail 59.6 GiB" in text and "avail 61.6 GiB" in text
-    assert not re.search(r"\d\.\dG\b", text), "an old capture still shows G units"
-    assert text.count("mlx5_0") == 2 and text.count(" rx ") == 2 and text.count(" tx ") == 2
-    assert "Generated with" not in svg and "<!--" not in svg
+    rows = {}
+    for y, text in re.findall(r"<text[^>]*\by=\"([\d.]+)\"[^>]*>([^<]*)</text>", svg):
+        rows[float(y)] = rows.get(float(y), "") + html.unescape(text).replace("\xa0", " ")
+    return [rows[y] for y in sorted(rows)]
+
+
+def test_dashboard_image_is_what_its_generator_draws_now(tmp_path):
+    """docs/media/dgxm-top.svg is today's output of tools/gen_dgxm_top_image.py, byte for byte.
+
+    The caller here has a dumb terminal without colors and an ASCII locale: the tool draws for its own.
+    """
+    drawn = tmp_path / "dgxm-top.svg"
+    poor = {"TERM": "dumb", "NO_COLOR": "1", "COLORTERM": "", "LC_ALL": "C", "PYTHONUTF8": "0",
+            "PYTHONCOERCECLOCALE": "0", "TZ": "Asia/Tokyo"}
+    subprocess.run([sys.executable, str(ROOT / "tools/gen_dgxm_top_image.py"), "--output", str(drawn)], check=True,
+                   env={**os.environ, **poor, "PYTHONPATH": str(ROOT / "src")}, timeout=120)
+    committed, svg = (ROOT / "docs/media/dgxm-top.svg").read_text(), drawn.read_text()
+    remedy = "run python tools/gen_dgxm_top_image.py"
+    assert _image_rows(committed) == _image_rows(svg), remedy
+    assert committed == svg, remedy
+    assert len(_image_rows(svg)) > 20 and "Generated with" not in svg and "<!--" not in svg
 
 
 def test_tui_missing_memory_does_not_invent_capacity_or_a_zero_breakdown():

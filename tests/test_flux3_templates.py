@@ -121,7 +121,7 @@ def test_the_shipped_graph_holds_the_vendor_recipe(name):
     assert not graph.of("ModelSamplingFlux"), "ComfyUI's native shift is the vendor's"
     note = _note(doc)
     for required in (dit, ENCODER, VAE, "FLUX Kommunity License v1.0",
-                     "0.41.0 or newer", "Sol-Attn waiver"):
+                     "0.45.0 or newer", "Sol-Attn waiver"):
         assert required in note, f"{name}: the Note does not name {required!r}"
 
     latent, slot = graph.source(sampler, "latent_image")
@@ -161,7 +161,7 @@ def test_the_shipped_graph_holds_the_vendor_recipe(name):
     assert latent["widgets_values"] == [0.0]
     first_encode, _ = graph.source(pos_chain[0], "latent")
     assert graph.source(latent, "samples") == (first_encode, 0)
-    for marker in ("<ref_image_0>", "uly2 or single", "Scale Image to Total Pixels"):
+    for marker in ("<ref_image_0>", "uly2, or on single with mode=local", "Scale Image to Total Pixels"):
         assert marker in note, f"{name}: the Note does not say {marker!r}"
 
 
@@ -289,15 +289,18 @@ def test_the_two_reference_leg_chains_both_references_in_order():
 
 def test_the_two_reference_sizes_give_odd_73_by_55_grids():
     """ReferenceMultiLatent's resize arithmetic, which the scale node repeats:
-    round each side at 1 MP, then the Flux 2 VAE crops to a multiple of 16."""
+    round each side at 1 MP, then the Flux 2 VAE crops to a multiple of 16. The
+    sizes are the ones the sweep draws (benchmark/sweep/media.py)."""
+    from benchmark.sweep.media import LANDSCAPE, LANDSCAPE_SMALL, PORTRAIT
+
     def grid(width: int, height: int) -> tuple[int, int]:
         scale = (1.0 * 1024 * 1024 / (width * height)) ** 0.5
         return round(width * scale) // 16, round(height * scale) // 16
 
-    first, second = grid(1600, 1200), grid(1024, 768)
+    first, second = grid(*LANDSCAPE), grid(*LANDSCAPE_SMALL)
     assert first == second == (73, 55)
     rows = first[0] * first[1]
     assert rows % 2 == 1
     assert rows + 2 * rows + 80 == 12125
     # The sweep's portrait stays even, which is why the leg needs landscapes.
-    assert grid(480, 832) == (48, 84)
+    assert grid(*PORTRAIT) == (48, 84)

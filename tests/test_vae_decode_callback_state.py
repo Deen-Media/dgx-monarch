@@ -361,8 +361,9 @@ def _delegate(receiver):
     "self.log[0] += 1", "self.log.append(self.log[-1] + 1)", "self.log = [self.log[0] + 1]",
 ])
 def test_receiver_method_delegation_cannot_hide_mutable_state(body):
-    module = ModuleType("video.kernel")
-    source = f"""
+    def delegate(body):
+        module = ModuleType("video.kernel")
+        source = f"""
 class Receiver:
     def __init__(self):
         self.log = [0]
@@ -371,9 +372,18 @@ class Receiver:
         return x + self.log[-1]
     def apply(self, x):
         return self.step(x)
+
+def delegate(receiver):
+    apply = receiver.apply
+    def invoke(x):
+        return apply(x)
+    return invoke
 """
-    exec(compile(source, "kernel.py", "exec"), vars(module))  # noqa: S102 - fixed test sources
-    op = _delegate(module.Receiver())
+        exec(compile(source, "kernel.py", "exec"), vars(module))  # noqa: S102 - fixed test sources
+        return module.delegate(module.Receiver())
+
+    assert own_digest(delegate("pass")), "only the write may cost the delegate its digest"
+    op = delegate(body)
     proof = own_digest(op)
     assert [op(3), op(3)] == [4, 5]
     assert proof is None

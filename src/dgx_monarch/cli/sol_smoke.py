@@ -21,7 +21,7 @@ from .lifecycle_managed import (
     probe_failure,
 )
 from .lifecycle_systemd import MANAGED_SRC_REL
-from .probe_certainty import UNKNOWN_EXIT
+from .probe_certainty import SSH_LOST_EXIT, UNKNOWN_EXIT
 
 
 class SmokeResult(TypedDict):
@@ -230,6 +230,8 @@ def cmd_sol_smoke(config: ClusterConfig, *, idle_maintenance: bool = False,
                     print(f"{host.name}: Sol smoke refused: {refusal}; nothing ran there. "
                           "Remaining hosts untested.")
                     return 1
+                if completed.returncode == SSH_LOST_EXIT:  # ssh lost the host or never reached it: the kernel may still run
+                    raise ConnectionError("smoke transport exited 255")
                 print(f"{host.name}: Sol smoke refused or failed (exit {completed.returncode}); "
                       "check idle state and optional dependencies. Remaining hosts untested.")
                 return 1

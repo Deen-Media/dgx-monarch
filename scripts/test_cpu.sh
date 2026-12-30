@@ -130,7 +130,8 @@ run_gates() {
     skip "template cards" "CairoSVG is not installed (CI runs it)"
   fi
   gate "artifact manifest" "$test_python" tools/check_artifacts.py --strict
-  if ! "$test_python" -c 'import build' 2> /dev/null; then
+  # A build/ folder that pip left in the checkout answers to the plain name, but it has no program to run.
+  if ! "$test_python" -c 'import build.__main__' 2> /dev/null; then
     skip "source archive" "the build module is not installed (CI runs it)"
   elif ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
     skip "source archive" "this is not a Git checkout (CI runs it)"

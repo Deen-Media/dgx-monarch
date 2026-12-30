@@ -187,10 +187,11 @@ def less(credit: SwapCredit, grows: int | None) -> SwapCredit:
 # memory price net of a load it does not charge. None outside ``applying``.
 @dataclass(slots=True)
 class Applied:
-    """A credit in force, and whether any price for a pending load took it."""
+    """A credit in force, whether any price for a pending load took it, and whether the one running now did."""
 
     bytes: int
     used: bool = False
+    in_figures: bool = False
     current: Callable[[], bool] | None = None
 
 
@@ -210,6 +211,13 @@ def applying(credit: SwapCredit, *, current: Callable[[], bool] | None = None) -
         _PENDING.reset(token)
 
 
+def next_price() -> None:
+    """Another price starts: until it takes the credit itself, its figures do not hold it."""
+    applied = _PENDING.get()
+    if applied is not None:
+        applied.in_figures = False
+
+
 @overload
 def credited(mem_available: int, uncharged: int = ...) -> int: ...
 @overload
@@ -226,9 +234,10 @@ def credited(mem_available: int | None, uncharged: int = 0) -> int | None:
         return mem_available
     if applied.current is not None and not applied.current():
         applied.bytes = 0
+        applied.in_figures = False
         return mem_available
     freed = applied.bytes - max(int(uncharged), 0)
     if freed <= 0:
         return mem_available
-    applied.used = True
+    applied.used = applied.in_figures = True
     return mem_available + freed

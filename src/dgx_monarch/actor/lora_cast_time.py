@@ -95,21 +95,31 @@ def compute_dtype(model: Any, weight: Any) -> Any:
 
 
 def _stock_classic_reason(patcher: Any, key: str, module: Any, param: str, weight: Any) -> str | None:
-    """Why ``ModelPatcherDynamic.load`` bakes ``key`` classically itself, or ``None``.
+    """Why ``ModelPatcherDynamic.load`` puts no cast-time patch on ``key``, or ``None``.
 
-    Stock attaches a cast-time patch only to the weight or bias of a cast
-    module larger than 16 KiB, and only when the LoRA keeps the weight's
-    shape; it force-loads every other patched parameter through the classic
-    bake. The bake-equivalence canary runs stock's own load to hold this.
+    Stock attaches one only to the weight or bias of a cast module larger
+    than 16 KiB, and only when the LoRA keeps the shape of both; it
+    force-loads every other patched parameter of a cast module through the
+    classic bake, and leaves the LoRA's change to any other module's
+    parameter out, which its classic load applies. The bake-equivalence
+    canary runs stock's own load to hold this.
     """
-    if param not in ("weight", "bias") or not hasattr(module, "comfy_cast_weights"):
+    if not hasattr(module, "comfy_cast_weights"):
+        return "no ComfyUI layer casts it: stock's DynamicVRAM load leaves the LoRA out there, its classic load does not"
+    if param not in ("weight", "bias"):
         return "stock patches it at load (not a cast weight)"
     import comfy.lora
 
     if _module_bytes(module) <= SMALL_MODULE_BYTES and not getattr(patcher.model, "comfy_writable", False):
         return "stock force-loads a module this small"
-    if comfy.lora.calculate_shape(patcher.patches[key], weight, key) != weight.shape:
-        return "the LoRA resizes the weight"
+    for name in ("weight", "bias"):
+        beside = key.removesuffix(param) + name
+        held = weight if name == param else getattr(module, name, None)
+        if name != param and beside in patcher.backup:  # baked already, so the module holds the new shape
+            held = patcher.backup[beside].weight
+        if beside in patcher.patches and held is not None and (
+                comfy.lora.calculate_shape(patcher.patches[beside], held, beside) != held.shape):
+            return f"the LoRA resizes the {name}"
     return None
 
 

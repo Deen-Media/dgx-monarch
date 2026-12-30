@@ -61,7 +61,84 @@ def test_check_detects_a_renamed_protected_test(tmp_path):
 
     module.write_text("def test_renamed(): pass\n", encoding="utf-8")
 
-    assert f"protected test is missing or renamed: {GATE}::test_kept" in guard.check(root, manifest)
+    assert f"protected test is missing, renamed or no longer collected: {GATE}::test_kept" in guard.check(root, manifest)
+
+
+_TWO = ("def test_kept():\n    assert True\n\n\ndef test_other():\n    assert True\n\n\n"
+        "class TestHeld:\n    LIMIT = 1\n\n    def test_in_class(self):\n        assert self.LIMIT\n\n"
+        "    def test_beside(self):\n        assert True\n")
+_OF_CLASS = {"TestHeld.test_in_class", "TestHeld.test_beside"}
+_SWITCHED_OFF = {
+    "del test_kept": {"test_kept"},
+    "test_kept = None": {"test_kept"},
+    "test_kept: object = None": {"test_kept"},
+    "test_kept = pytest.mark.skip(test_kept)": {"test_kept"},
+    "test_kept.__test__ = False": {"test_kept"},
+    "test_kept.__test__ = 0": {"test_kept"},
+    "test_kept, rows = None, []": {"test_kept"},
+    "for test_kept in (1, 2):\n    pass": {"test_kept"},
+    "if True:\n    del test_kept": {"test_kept"},
+    "from somewhere import test_kept": {"test_kept"},
+    "__test__ = False": {"test_kept", "test_other", *_OF_CLASS},
+    "del TestHeld": _OF_CLASS,
+    "TestHeld = None": _OF_CLASS,
+    "TestHeld.__test__ = False": _OF_CLASS,
+    "TestHeld.__init__ = lambda self: None": _OF_CLASS,
+    "del TestHeld.test_in_class": {"TestHeld.test_in_class"},
+    "TestHeld.test_in_class = None": {"TestHeld.test_in_class"},
+    "TestHeld.test_in_class.__test__ = False": {"TestHeld.test_in_class"},
+}
+
+
+@pytest.mark.parametrize("line", _SWITCHED_OFF)
+def test_a_protected_test_that_is_switched_off_counts_as_gone(tmp_path, capsys, line):
+    root = _root(tmp_path)
+    (root / GATE).write_text("import pytest\n" + _TWO, encoding="utf-8")
+    manifest = _write_manifest(root)
+    (root / GATE).write_text("import pytest\n" + _TWO + "\n\n" + line + "\n", encoding="utf-8")
+
+    gone = {error.rpartition("::")[2] for error in guard.check(root, manifest) if "no longer collected" in error}
+
+    assert gone == _SWITCHED_OFF[line]
+    capsys.readouterr()
+    _write_manifest(root)  # a new baseline names them as removed, never as kept
+    assert {name.rpartition("::")[2] for name in capsys.readouterr().out.splitlines()
+            if name.startswith("removed: ")} == _SWITCHED_OFF[line]
+
+
+@pytest.mark.parametrize("member", [
+    "__test__ = False", "def __init__(self):\n        self.rows = []",
+    "def __new__(cls):\n        return object.__new__(cls)", "__init__ = None",
+])
+def test_a_class_that_pytest_does_not_collect_has_no_protected_tests(member):
+    source = _TWO.replace("    LIMIT = 1\n", f"    LIMIT = 1\n    {member}\n")
+
+    assert set(guard.digest_tests(ast.parse(_TWO))) == {"test_kept", "test_other", *_OF_CLASS}
+    assert set(guard.digest_tests(ast.parse(source))) == {"test_kept", "test_other"}
+
+
+@pytest.mark.parametrize("line", [
+    "test_kept.__test__ = True", "TestHeld.__test__ = True", "__test__ = True", "rows = [test_kept, TestHeld]",
+    "def _helper():\n    test_kept = None\n    return test_kept", "class Holder:\n    test_kept = None",
+    "TestHeld.LIMIT = 2",
+])
+def test_a_line_that_leaves_every_test_collected_drops_none(line):
+    assert set(guard.digest_tests(ast.parse(_TWO + "\n\n" + line + "\n"))) == {"test_kept", "test_other", *_OF_CLASS}
+
+
+def test_a_name_bound_before_its_definition_or_defined_twice_is_the_last_definition():
+    twice = "def test_kept():\n    assert 1\n\n\ntest_kept = None\n\n\n" + _TWO
+    assert guard.digest_tests(ast.parse(twice)).keys() == guard.digest_tests(ast.parse(_TWO)).keys()
+    assert _digest(twice, "test_kept") == _digest(_TWO, "test_kept")
+
+
+def test_a_class_base_counts_for_the_tests_of_the_class():
+    base = "class Off:\n    __test__ = True\n\n\n"
+    plain, with_base = base + _TWO, base + _TWO.replace("class TestHeld:", "class TestHeld(Off):")
+    switched = with_base.replace("__test__ = True", "__test__ = False")
+    digests = [_digest(source, "TestHeld.test_beside") for source in (plain, with_base, switched)]
+    assert len(set(digests)) == 3
+    assert _digest(plain, "test_kept") == _digest(switched, "test_kept")
 
 
 def test_check_discovers_new_refusal_modules_and_new_tests(tmp_path):
@@ -204,6 +281,19 @@ def test_removing_a_row_from_a_parametrize_table_changes_the_digest():
 
     assert _digest(template.format(rows="(1, 2)")) != full
     assert _digest(template.replace("'three'", "'third'").format(rows="(1, 2), (3, 4)")) != full
+
+
+@pytest.mark.parametrize("change", [
+    "ROWS.append([4])", "ROWS[0].append(1)", "CASES['a'].clear()", "CASES['a']['b'].rows.clear()",
+    "assert ROWS.pop()", "[ROWS.pop() for _ in range(2)]", "ROWS.pop() and None", "if True:\n    ROWS[1].clear()",
+])
+def test_a_table_changed_in_place_by_a_method_changes_the_digest(change):
+    source = ("import pytest\nROWS = [[1], [2]]\nCASES = {{'a': {{}}}}\n{change}\n"
+              "@pytest.mark.parametrize('row', ROWS)\ndef test_case(row):\n    assert row and CASES\n"
+              "def test_other():\n    pass\n")
+    before, after = source.format(change="pass"), source.format(change=change)
+    assert _digest(after) != _digest(before)
+    assert _digest(after, "test_other") == _digest(before, "test_other")
 
 
 def test_reached_helpers_fixtures_and_marks_count_but_unrelated_code_does_not():

@@ -5,10 +5,17 @@ and land in the normal comfy log; the host tag makes cross-host interleaving
 readable (DESIGN.md §5.8).
 """
 import logging
+import re
 import socket
 import sys
 
 _FORMAT = "[dgx-monarch %(hosttag)s] %(levelname)s %(message)s"
+# A file name's ending, where the name stops: no folder, longer name or second ending follows it.
+_FILE_END = r"\.(?i:safetensors|sft|gguf|ckpt|pth?|bin|json|pyc?|cpp|so(?:\.\d+)*)(?![\w/-]|\.\w)"
+# What a folder's name may hold: a colon or a quote ends the path, but not the apostrophe of a possessive.
+_IN_NAME = r"(?:[^\n/:'\"]|(?<=\w)'(?=s\b))"
+_FOLDER = rf"(?!\s){_IN_NAME}*(?<![\s(\[{{<,;=])/"
+_FOLDERS = re.compile(rf"(?<![\w./])/(?![\s/])(?:(?:{_FOLDER})*?(?={_IN_NAME}*?{_FILE_END})|(?:{_FOLDER})+)")
 
 
 class SilentInLogs:
@@ -84,6 +91,22 @@ class _HostTag(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.hosttag = self.tag
         return True
+
+
+def without_folders(text: str) -> str:
+    """``text`` with each full path in it cut to its last name, for a line a user may report.
+
+    Folder names may hold spaces, commas and brackets, so the text alone does
+    not always say where a path ends. It ends at the first name with a known
+    file ending, and every word after that stays. A path with no such name is
+    cut to its last slash, which also takes the words before a later slash on
+    the line: a lost word is better than a folder shown. Two cases still show
+    folders. A folder whose own name ends like a file before a space, a comma
+    or a bracket (``/srv/old.bin files/vae/a.bin``) reads as that file, and
+    the rest of the path as words after it. A colon or a quote in a folder's
+    name ends the path there: ``/srv/a:b/vae/x.bin`` leaves ``a:b/vae/x.bin``.
+    """
+    return _FOLDERS.sub("", text)
 
 
 def get_logger(name: str = "dgx_monarch") -> logging.Logger:

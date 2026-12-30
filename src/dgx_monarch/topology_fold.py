@@ -38,9 +38,9 @@ def padded_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
     nodes/auto_streams.py); either is empty where the driver cannot read it,
     and both are for a dual-model guider's render.
     The fold takes Ulysses only at four Sparks, on a cfg-free layout whose
-    degrees multiply to the world, where some stream does not divide the
-    degree (so ring would refuse it) and every head count does (so the
-    all-to-all splits whole heads). A render whose streams all divide keeps
+    degrees multiply to the world, where the degree does not divide some
+    stream (so ring would refuse it) and divides every head count (so the
+    all-to-all splits whole heads). A render whose streams it all divides keeps
     its ring fold, which runs it today.
     """
     degree = topo.ulysses * topo.ring * topo.dp
@@ -136,8 +136,9 @@ def refuse_ring_fsdp(row: int, family: str, topo: Any, world: int) -> None:
         RefusalClass.KNOWN_WRONG,
         f"auto matched table row {row} for {family} at world {world} with "
         f"fits_resident=False, which would form {topo.describe()}; ring "
-        "sequence parallelism cannot combine with FSDP because a model reload "
-        "changes ring attention output, so no supported automatic route exists. "
+        "sequence parallelism cannot combine with FSDP, because a ring render after "
+        "a model reload differed from the one before it when it was last measured "
+        "(2026-08-27), so no supported automatic route exists. "
         "There is no waiver for this refusal. Pick an explicit FSDP preset "
         "without ring that fits this model's attention heads, world size and "
         "batch (such as uly2+fsdp only where the model and world support pure "

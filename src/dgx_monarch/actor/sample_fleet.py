@@ -1,12 +1,15 @@
 """The sample endpoint's body as a fleet runs it: ``sample_protocol.run_sample`` with an FSDP vote.
 
-FSDP takes no readiness exchange. A rank that fails or is cancelled before it
-has made any exchange of this render votes once, one flag, in the first
-exchange its peers reach (the compile agreement or the guard's), which reads
-it as the peer's failure or cancel; a peer that raises before its own first
-exchange votes too, so the two votes meet and neither waits. After a rank has
-exchanged, its peers are past that point and it votes nothing. A whole-model
-topology crosses its readiness flag instead, inside ``run_sample``.
+FSDP takes no readiness exchange. A rank that fails or is cancelled before its
+failure vote is spent votes once, one flag, in the next exchange its peers
+reach (the adoption vote, the compile agreement or the guard's), which reads it
+as the peer's failure or cancel; a peer that raises before that exchange votes
+too, so the two votes meet and neither waits. The load-plan vote comes earlier
+and does not spend it while every rank goes on
+(``partial_load_guard.fsdp_plan_verdict``): a load that fails after a plan all
+agreed on still votes. After any later exchange the peers are past that point
+and the rank votes nothing. A whole-model topology crosses its readiness flag
+instead, inside ``run_sample``.
 
 A rank that fails after those exchanges, inside a step, has no vote left to
 cast, and Monarch gives the driver no answer until every rank has one. So every

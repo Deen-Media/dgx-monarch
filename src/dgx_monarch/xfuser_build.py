@@ -2,11 +2,11 @@
 
 Two builds run: stock xFuser 0.8.0 from the package index, and the patched
 ``0.7.0+dgxm.npuimport1`` that an install of 1.4.0 built. The package requirement
-cannot say that by itself: PEP 440 ignores a local label when it matches, so
-no single specifier refuses stock 0.7.0 while it admits the patched build. The
-requirement (``REQUIREMENT``, repeated in pyproject.toml and requirements.txt)
-is therefore the narrowest range that admits both, and this module holds the
-exact list. Doctor checks it on the driver and on every Worker host, and
+cannot say that by itself: only ``==``, ``!=`` and ``===`` may carry a local label, and PEP 440
+ignores the label in a range, so no requirement admits the patched build and
+0.8.0 while it refuses stock 0.7.0. The requirement (``REQUIREMENT``, repeated
+in pyproject.toml and requirements.txt) is therefore the narrowest range that
+admits both, and this module holds the exact list. Doctor checks it on the driver and on every Worker host, and
 Worker setup refuses any other build before it imports xFuser.
 
 Stock 0.7.0 imports an optional NPU ring helper while it builds CUDA

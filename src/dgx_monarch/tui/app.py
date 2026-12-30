@@ -5,7 +5,7 @@ when the driver is unavailable. Never create a Monarch client: a second client
 can disrupt the attached mesh (docs/DESIGN.md section 5.8).
 
 Space pauses and arrow keys navigate the samples retained by RingStore. The
-rail graph's event row marks swaps, gates, loads, quarantine and audit failures.
+rail graph's event row marks gates, loads, quarantine and audit failures.
 ``--record`` appends polled samples, ``s`` saves the retained samples, and
 ``--replay`` reads either format.
 """
@@ -41,6 +41,7 @@ from .view_helpers import (
     _series,
     event_row,
     gate_chip_style,
+    newest_events,
     panel_width,
     plain_notice,
     summary_row,
@@ -100,7 +101,7 @@ class DgxmTopApp:
                 self.ring = (RingStore.load(self.replay) if self.replay
                              else RingStore(interval=self.interval))
                 self.poller = None if self.replay else Poller(
-                    driver=poller_args.get("driver", "127.0.0.1:8191"),
+                    driver=poller_args.get("driver", "127.0.0.1:8188"),
                     config_path=poller_args.get("config_path"), interval=self.interval)
                 self.paused = bool(self.replay)
                 # Update run phases live or reconstruct them through the paused
@@ -207,7 +208,10 @@ class DgxmTopApp:
                     text.append(" The cluster config could not be read, so only Workers that the driver reports are shown. "
                                 f"Fix it and start dgxm top again: {config_error} ", style=pal["warn"])
                 if tick is None:
-                    text.append("  waiting for first sample…", style="dim")
+                    if self.paused and not self.replay:
+                        text.append("  PAUSED before the first sample; press space to go on ", style=f"bold {pal['warn']}")
+                    else:
+                        text.append("  waiting for first sample…", style="dim")
                     return self.brand_header(text, tick)
                 mode = ("REPLAY" if self.replay else
                         "PAUSED" if self.paused else "LIVE")
@@ -217,6 +221,8 @@ class DgxmTopApp:
                 if self.paused and self.ring.ticks:
                     text.append(f"[{self.cursor + len(self.ring.ticks) + 1}"
                                 f"/{len(self.ring.ticks)}] ", style="dim")
+                    if self.ring.left_out:
+                        text.append(f"{self.ring.left_out:,} earlier samples left out ", style=pal["warn"])
                 text.append(time.strftime(" %H:%M:%S ", time.localtime(tick["t"])), style="dim")
                 text.append(f" ComfyUI telemetry {tick.get('comfy') or '?'} ", style="dim")
                 text.append(" driver ", style="dim")
@@ -347,15 +353,13 @@ class DgxmTopApp:
                 pal = self.pal
                 if not tick:
                     return Text("")
-                events: list = []
-                idx = self.cursor if self.paused else -1
-                for t in list(self.ring.ticks)[: len(self.ring.ticks) + idx + 1][-240:]:
-                    found = t.get("events") if isinstance(t, dict) else None
-                    events.extend(ev for ev in (found if isinstance(found, list) else ())
-                                  if isinstance(ev, dict))
                 width = panel_width(self, "ticker")
-                rows = [event_row(event, width, pal["accent"]) for event in events[-4:]]
-                return Text("\n").join(rows) or Text("no events yet; render something", style="dim")
+                rows = [event_row(event, width, pal["accent"])
+                        for event in newest_events(self.ring, self.cursor if self.paused else -1, 4)]
+                # A full ring may have pushed older events out.
+                full = len(self.ring.ticks) == self.ring.ticks.maxlen
+                return Text("\n").join(rows) or Text(
+                    "no events in the samples kept" if full else "no events yet; render something", style="dim")
 
             def action_pause(self):
                 if self.replay:

@@ -81,7 +81,7 @@ def test_only_a_current_decline_preserves_the_buffered_reply_at_replay(turns, st
     buffered = _result(2)
     board.deliver(2, 7, buffered)
     address = {"rank": 7, "world": 8, "context": "a" * 32}
-    reply = dict(schema=3, **address, host="peer", unit=1, ok=False, reason="no room")
+    reply = dict(schema=4, **address, host="peer", unit=1, ok=False, reason="no room")
     if stale:
         reply["context"] = "b" * 32
     sent, shapes, unwrapped, calls = [], [], [], []

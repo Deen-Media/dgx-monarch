@@ -161,12 +161,13 @@ set -f
 for DGXM_VIEW_PATH in $DGXM_VIEW_DROPINS; do
   case "$DGXM_VIEW_PATH" in
     {vendor}) echo "NOTE_VENDOR_DROPIN $DGXM_VIEW_PATH";;
-    /*) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN $DGXM_VIEW_PATH";;
+    /*) DGXM_VIEW_FOREIGN="$DGXM_VIEW_FOREIGN$DGXM_VIEW_PATH
+";;
     *) {unknown};;
   esac
 done
 if [ -n "$DGXM_VIEW_FOREIGN" ]; then
-  echo "REFUSED_FOREIGN_DROPIN$DGXM_VIEW_FOREIGN"
+{dropin_lines("REFUSED_FOREIGN_DROPIN", "DGXM_VIEW_FOREIGN")}
 {dropin_owner_lines("DGXM_VIEW_FOREIGN")}
   exit 1
 fi
@@ -210,6 +211,14 @@ case "$DGXM_UNIT_RC:$DGXM_UNIT_SAID" in
 esac"""
 
 
+def dropin_lines(word: str, variable: str) -> str:
+    """Print ``<word> <path>`` for each drop-in in ``$variable``, which holds one path a line.
+
+    A file name may hold spaces, so no list of names is ever split at them.
+    """
+    return f"""printf '%s' "${variable}" | sed 's/^/{word} /'"""
+
+
 def dropin_owner_lines(variable: str) -> str:
     """Print ``DROPIN_NOT_OWNED <path>`` for each drop-in in ``$variable`` this account does not own.
 
@@ -217,7 +226,7 @@ def dropin_owner_lines(variable: str) -> str:
     who can remove each file: this account, with the command, or only the
     machine's administrator.
     """
-    return f"""for DGXM_OWNER_PATH in ${variable}; do
+    return f"""printf '%s' "${variable}" | while IFS= read -r DGXM_OWNER_PATH; do
   case "$DGXM_OWNER_PATH" in /*) DGXM_OWNER_ABS=$DGXM_OWNER_PATH;; *) DGXM_OWNER_ABS=$HOME/$DGXM_OWNER_PATH;; esac
   [ -O "$DGXM_OWNER_ABS" ] || echo "DROPIN_NOT_OWNED $DGXM_OWNER_PATH"
 done"""
@@ -247,10 +256,11 @@ def dropin_removal(paths: Sequence[str], not_owned: Collection[str]) -> str:
 
 
 def unit_dropin_scan() -> str:
-    """Build shell code that lists the unit's drop-in files in ``DGXM_DROPINS``.
+    """Build shell code that lists the files in the unit's drop-in folders in ``DGXM_DROPINS``, one a line.
 
     Drop-ins can replace ExecStart even when the unit body matches the canonical
-    bytes. This lifecycle creates none, so every discovered file needs review.
+    bytes. This lifecycle creates none, so every file found there needs review,
+    also one that systemd skips for now because its name does not end in .conf.
     Ignore missing or empty directories. Report paths relative to home, or full
     paths for runtime drop-ins, to distinguish files across search directories.
     """
@@ -264,7 +274,8 @@ for DGXM_DROPIN_DIR in {candidates}; do
   [ -d "$DGXM_DROPIN_DIR" ] || continue
   for DGXM_DROPIN in "$DGXM_DROPIN_DIR"/*; do
     [ -e "$DGXM_DROPIN" ] || continue
-    DGXM_DROPINS="$DGXM_DROPINS ${{DGXM_DROPIN#"$HOME"/}}"
+    DGXM_DROPINS="$DGXM_DROPINS${{DGXM_DROPIN#"$HOME"/}}
+"
   done
 done
 """
@@ -286,8 +297,7 @@ def unit_ownership_probe(legacy_unit: str, *, allow_setup_token: bool = False) -
     # leftover overrides. Removal reports them but proceeds to remove the unit.
     dropin_verdict = "" if allow_setup_token else """
 if [ -n "$DGXM_DROPINS" ]; then
-  echo "REFUSED_FOREIGN_DROPIN$DGXM_DROPINS"
-""" + dropin_owner_lines("DGXM_DROPINS") + """
+""" + dropin_lines("REFUSED_FOREIGN_DROPIN", "DGXM_DROPINS") + "\n" + dropin_owner_lines("DGXM_DROPINS") + """
   exit 1
 fi
 """
@@ -355,12 +365,11 @@ def unit_refusal(stdout: str, *, after_sync: bool = False) -> str:
                 "daemon-reload, then rerun)"
             )
         if line.startswith("REFUSED_FOREIGN_DROPIN"):
-            names = line[len("REFUSED_FOREIGN_DROPIN"):].split()
-            not_owned = {other[len("DROPIN_NOT_OWNED "):] for other in stdout.splitlines()
-                         if other.startswith("DROPIN_NOT_OWNED ")}
+            names = _dropin_names(stdout, "REFUSED_FOREIGN_DROPIN")
+            not_owned = set(_dropin_names(stdout, "DROPIN_NOT_OWNED"))
             return (
-                f"REFUSED_FOREIGN_DROPIN (systemd reads these drop-ins for "
-                f"{UNIT_NAME} and this lifecycle wrote none of them: "
+                f"REFUSED_FOREIGN_DROPIN (these files are in a drop-in folder systemd reads for "
+                f"{UNIT_NAME}, and this lifecycle wrote none of them: "
                 + ", ".join(name if name.startswith("/") else f"~/{name}" for name in names)
                 + ". A drop-in can replace ExecStart, so the unit body alone proves nothing "
                 "about the command systemd runs. " + dropin_removal(names, not_owned) + ")"
@@ -443,10 +452,15 @@ case "$DGXM_UNIT_STATE:$DGXM_HAD_UNIT" in
   *) echo {MANAGER_VIEW_UNKNOWN}; exit 75;;
 esac
 if [ -n "$DGXM_DROPINS" ]; then
-  echo "LEFT_DROPIN$DGXM_DROPINS"
+  {dropin_lines("LEFT_DROPIN", "DGXM_DROPINS")}
 fi
 echo DONE
 """
+
+
+def _dropin_names(stdout: str, word: str) -> list[str]:
+    """Return the paths a script printed behind ``word``, one a line."""
+    return [line[len(word) + 1:] for line in stdout.splitlines() if line.startswith(f"{word} ")]
 
 
 def unit_removal_leftovers(stdout: str) -> str:
@@ -455,12 +469,9 @@ def unit_removal_leftovers(stdout: str) -> str:
     A later unit install would activate these overrides again, so report each path
     to the operator.
     """
-    for line in stdout.splitlines():
-        if line.startswith("LEFT_DROPIN"):
-            names = line[len("LEFT_DROPIN"):].split()
-            if names:
-                return (f"systemd still reads these drop-ins for {UNIT_NAME}: "
-                        + ", ".join(names)
-                        + "; remove those before the next install, which refuses "
-                          "a drop-in it did not write")
-    return ""
+    names = _dropin_names(stdout, "LEFT_DROPIN")
+    if not names:
+        return ""
+    return (f"these files are still in a drop-in folder systemd reads for {UNIT_NAME}: "
+            + ", ".join(names)
+            + "; remove those before the next install, which refuses a drop-in it did not write")

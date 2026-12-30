@@ -6,6 +6,7 @@ through two VAEs); it never POSTs the graph or touches hardware.
 import json
 import os
 
+from dgx_monarch.topology import PRESETS, Topology
 from workflow_pin_helpers import assert_uses_only_known_node_classes, load_workflow_prompt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,10 +14,19 @@ WORKFLOW = os.path.join(
     HERE, "fixtures", "workflows", "minimax_h3_t2va_uly2_api.json"
 )
 
-# Topologies H3 typed-refuses: comfy runs each conditioning as its own batch-1
-# call, so cfg-parallel has no batched call to split, and the NestedTensor
-# latent cannot be data-split (docs/TROUBLESHOOTING.md #48).
-_REFUSED_TOPOLOGIES = frozenset({"cfg2", "dp2"})
+
+
+def _splits_cfg_or_data(preset: str) -> bool:
+    """Whether H3 refuses this preset on a pair: comfy runs each conditioning as its own
+    batch-1 call, so cfg-parallel has no batched call to split, and the NestedTensor latent
+    cannot be data-split (docs/TROUBLESHOOTING.md #48). `single` derives data parallelism."""
+    if preset == "auto":
+        return False
+    declared = Topology(world=2, **PRESETS[preset])
+    return declared.cfg > 1 or declared.dp > 1 or declared.ulysses * declared.ring < 2
+
+
+_REFUSED_TOPOLOGIES = frozenset(filter(_splits_cfg_or_data, PRESETS))
 
 # Every class_type the fixture is allowed to reference: dgx-monarch mesh/sampler
 # nodes plus the stock ComfyUI nodes the MiniMax H3 t2va path needs. Adding a
@@ -76,6 +86,8 @@ def test_minimax_h3_workflow_has_exactly_one_monarch_sampler():
 
 
 def test_minimax_h3_workflow_never_requests_a_refused_topology():
+    assert _REFUSED_TOPOLOGIES == {
+        "single", "cfg2", "dp2", "uly2+cfg2", "cfg2+fsdp", "dp2+fsdp"}
     prompt = _load_prompt()
     init_nodes = _nodes_of(prompt, "DGXMonarchInit")
     assert len(init_nodes) == 1, "expected exactly one Init node"

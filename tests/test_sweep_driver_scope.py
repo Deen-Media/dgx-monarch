@@ -293,11 +293,34 @@ def test_a_transport_probe_behind_other_work_says_so(monkeypatch, answer, other)
 def test_run_cell_raises_other_work_for_a_drain_or_cache_answer_naming_it():
     from benchmark.sweep import run
 
-    for answer in (driver.other_work(2), "still busy"):
+    for answer in (driver.other_work(2), "<urlopen error timed out>"):
         wedged = run.cache_wedge({"id": "abc123"}, "probe", answer)
         error = run.session_end(wedged)
         assert isinstance(error, driver.SessionWedged)
-        assert isinstance(error, driver.OtherClientWork) == (answer != "still busy")
+        assert isinstance(error, driver.OtherClientWork) == (answer == driver.other_work(2))
+
+
+@pytest.mark.parametrize("opening", [
+    "{family}: reference latents use the 'index_timestep_zero' method",
+    "minimax_h3: the packed forward received batch 2, and this family runs batch 1 only.",
+])
+def test_a_worker_refusal_with_no_readable_opening_is_known_by_its_type(opening):
+    # Their raise opens with a value or a name, so the walk over the raise
+    # sites finds no literal there, and the refusal read as a crash.
+    line = opening.format(family="flux")
+    framed = ("A remote actor call has failed.\nTraceback (most recent call last):\n"
+              '  File "actor/worker.py", line 1, in sample\n'
+              f"dgx_monarch.adapters.base.UnsupportedModelError: {line}\n")
+
+    def entry(message: str, kind: str) -> dict:
+        return {"status": {"status_str": "error", "messages": [
+            ["execution_error", {"exception_message": message, "exception_type": kind}]]}}
+
+    assert driver.classify_history(entry(framed, "monarch._src.actor.actor_mesh.ActorError")) == (
+        "refuse:untyped", framed)
+    # A name in the middle of a line, and a crash under a refusal's type, are no refusal.
+    for text in ("ValueError: caught UnsupportedModelError: flux", "CUDA error: device-side assert triggered"):
+        assert driver.classify_history(entry(text, "dgx_monarch.adapters.base.UnsupportedModelError"))[0] == "crash"
 
 
 PROMPT = "the-sweeps-own-prompt"

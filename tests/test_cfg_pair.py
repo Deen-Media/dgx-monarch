@@ -1,4 +1,7 @@
-"""The prompt-pair tag that Boogu's row 79 and Chroma's rows 20 and 19 need for cfg2 (#52).
+"""The prompt-pair tag that every row measured on unequal pairs alone needs for cfg2.
+
+Those are Chroma's rows 20 and 19, Krea2's row 15, Qwen-Image's row 68 and
+Boogu's row 79 (topology_cfg_evidence, ``pairs="unequal"``).
 
 On 2026-11-07 Boogu's row and Anima's row 47 read bit-identical to one GPU on
 the templates' pairs, whose text rows differ, and off one GPU on two pairs of

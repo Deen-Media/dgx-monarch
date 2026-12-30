@@ -974,6 +974,7 @@ def test_reused_request_cannot_carry_a_stale_normal_residency_grant(monkeypatch)
     assert "_dgxm_normal_residency_grant" not in submitted[0]
     assert "_dgxm_normal_policy" not in submitted[0]
     assert "_dgxm_artifact_sets" not in submitted[0]
+    assert "_dgxm_artifact_preflight" not in submitted[0]
 
 
 def test_direct_submission_baseexception_releases_session(monkeypatch):

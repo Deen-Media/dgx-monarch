@@ -430,6 +430,8 @@ def untagged(text: str) -> str:
 # here, in Studio or in job_observations reads it as a tag.
 RANK_MARK: Final = "[dgxm:rank {rank}]"
 _RANK_RE: Final = re.compile(r"\n?\[dgxm:rank (\d{1,4})\]")
+# The same rank on an error that prints from several arguments and so has no line to add to.
+RANK_ATTRIBUTE: Final = "_dgxm_rank"
 
 
 def mark_rank(text: str, rank: int) -> str:

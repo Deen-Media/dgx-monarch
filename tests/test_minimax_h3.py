@@ -37,7 +37,7 @@ from dgx_monarch.adapters.minimax_h3_packing import (
     row_runs,
 )
 from dgx_monarch.comfy_forward_contracts import REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS
-from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag, parse_refusal_tag
 from fake_model_base_helpers import install_fake_model_base
 
 
@@ -88,8 +88,8 @@ def test_adapter_defines_no_cfg_pad_forward():
 # The matches() trio (exact-type accept, typed reject on an unclaimed
 # subclass, foreign-model decline) runs from the shared table in
 # tests/test_adapter_matches.py.
-def test_registered_at_most_once():
-    assert sum(isinstance(a, MiniMaxH3Adapter) for a in ADAPTERS) <= 1
+def test_registered_once():
+    assert sum(isinstance(a, MiniMaxH3Adapter) for a in ADAPTERS) == 1
 
 
 def test_no_other_adapter_claims_minimax_h3(fake_model_base):
@@ -100,13 +100,8 @@ def test_no_other_adapter_claims_minimax_h3(fake_model_base):
         assert adapter.matches(model) is False
 
 
-def test_registry_dispatch_is_correct_before_and_after_the_row_lands(fake_model_base):
-    model = fake_model_base.MiniMaxH3()
-    if any(isinstance(a, MiniMaxH3Adapter) for a in ADAPTERS):
-        assert type(get_adapter(model)) is MiniMaxH3Adapter
-    else:
-        with pytest.raises(UnsupportedModelError, match="no dgx-monarch adapter"):
-            get_adapter(model)
+def test_the_registry_hands_the_model_to_this_adapter(fake_model_base):
+    assert type(get_adapter(fake_model_base.MiniMaxH3())) is MiniMaxH3Adapter
 
 
 def test_state_dict_keys_never_mis_detect_as_another_family():
@@ -762,9 +757,12 @@ def test_request_decided_payload_refusals_carry_the_class_p_tag(payload):
 
 def test_forward_refuses_batch_greater_than_one():
     model = _bound_forward()
-    with pytest.raises(UnsupportedModelError, match="batch 2"):
+    with pytest.raises(UnsupportedModelError, match="batch 2") as caught:
         model._forward(_av_latents(batch=2), torch.zeros(1), torch.zeros(1, 4, 8), {},
                        minimax_payload={"seed": 0, "audio_scale": 4.0})
+    # Every rank reads the same batch, so the class stands in front and the fleet stays usable.
+    tag = parse_leading_refusal_tag(str(caught.value))
+    assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
 
 
 @pytest.mark.parametrize("name", ["attention_mask", "attn_mask"])
@@ -889,7 +887,7 @@ def test_no_refusal_prescribes_the_unreachable_single_preset(module):
     assert "mode=local, gpus_per_host=1" in source
 
 
-def test_padded_ring_refusal_is_h3s_own_and_reachable():
+def test_padded_ring_refusal_is_h3s_own_and_reachable(monkeypatch):
     # The generic guard in base.py raises the right refusal with the wrong
     # remedy for this family (it names the `single` preset, which derives dp
     # above world 1). H3 therefore reads the ring degree itself at the seam.
@@ -897,22 +895,18 @@ def test_padded_ring_refusal_is_h3s_own_and_reachable():
     ring = {"n": 2}
     fake = types.ModuleType("xfuser.core.distributed")
     fake.get_ring_parallel_world_size = lambda: ring["n"]
-    sys.modules["xfuser"] = types.ModuleType("xfuser")
-    sys.modules["xfuser.core"] = types.ModuleType("xfuser.core")
-    sys.modules["xfuser.core.distributed"] = fake
-    try:
-        with pytest.raises(UnsupportedModelError) as excinfo:
-            h3._reject_padded_ring(1)
-        message = str(excinfo.value)
-        assert "minimax_h3" in message
-        assert "mode=local, gpus_per_host=1" in message
-        assert "uly*" in message
-        assert "'single'" not in message
-        ring["n"] = 1
-        h3._reject_padded_ring(1)          # pure ulysses: fine
-    finally:
-        for name in ("xfuser.core.distributed", "xfuser.core", "xfuser"):
-            sys.modules.pop(name, None)
+    monkeypatch.setitem(sys.modules, "xfuser", types.ModuleType("xfuser"))
+    monkeypatch.setitem(sys.modules, "xfuser.core", types.ModuleType("xfuser.core"))
+    monkeypatch.setitem(sys.modules, "xfuser.core.distributed", fake)
+    with pytest.raises(UnsupportedModelError) as excinfo:
+        h3._reject_padded_ring(1)
+    message = str(excinfo.value)
+    assert "minimax_h3" in message
+    assert "mode=local, gpus_per_host=1" in message
+    assert "uly*" in message
+    assert "'single'" not in message
+    ring["n"] = 1
+    h3._reject_padded_ring(1)          # pure ulysses: fine
 
 
 # The frame_count seam: comfy e01fb4c56 removed PackedLayout's frame_count

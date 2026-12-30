@@ -1,8 +1,8 @@
 {
-  "note": "Refusal class ledger (docs/DESIGN.md section 5.9). `tagged` is every typed refusal site that declares its class through dgx_monarch.refusal.refusal; the test asserts set equality in both directions, so a reclassification is a reviewed edit. `untagged_by_module` is the grandfathered backlog, asserted exactly, so it can only shrink: a NEW typed refusal must be tagged or the build fails. `reserved_guards` are registry entries no site claims yet.",
+  "note": "Refusal class ledger (docs/DESIGN.md section 5.9). `tagged` is every typed refusal site that declares its class through dgx_monarch.refusal.refusal; the test asserts set equality in both directions, so a reclassification is a reviewed edit. `untagged_by_module` is the grandfathered backlog, asserted exactly: a NEW typed refusal must be tagged, and one that is not fails the check. --write takes a module's higher count as long as the total stays within `grandfathered_ceiling`, so a rise beside a site that gained its class shows only in this file's diff. `reserved_guards` are registry entries no site claims yet.",
   "regenerate": "PYTHONPATH=src python tests/test_refusal_classes.py --write",
-  "grandfathered_ceiling": 198,
-  "grandfathered_dated": "2026-08-10: 198 unclassified refusal sites predate 1.0. New and edited sites must declare a class; this ceiling may only fall. Removing the retired Krea2 extension surface eliminated two actor/worker sites.",
+  "grandfathered_ceiling": 160,
+  "grandfathered_dated": "2026-08-10: 198 unclassified refusal sites predate 1.0. New and edited sites must declare a class. The ceiling is the present backlog: --write lowers it with each site that gains a class and never raises it. Removing the retired Krea2 extension surface eliminated two actor/worker sites.",
   "new_sites_awaiting_a_class": {},
   "reserved_guards": {
     "first_load_stock_memo": "no card this release: a rescue grant subsumes it for that load",
@@ -21,29 +21,29 @@
     "adapters/__init__.py": 1,
     "adapters/anima.py": 1,
     "adapters/base.py": 12,
-    "adapters/boogu.py": 5,
-    "adapters/cogvideo.py": 2,
+    "adapters/boogu.py": 3,
+    "adapters/cogvideo.py": 1,
     "adapters/detect.py": 1,
-    "adapters/ernie.py": 3,
-    "adapters/flux_family.py": 2,
+    "adapters/ernie.py": 2,
+    "adapters/flux_family.py": 1,
     "adapters/fsdp.py": 1,
     "adapters/fsdp_quant.py": 4,
-    "adapters/hunyuan.py": 4,
-    "adapters/kandinsky5.py": 2,
-    "adapters/lens.py": 2,
+    "adapters/hunyuan.py": 1,
+    "adapters/kandinsky5.py": 1,
+    "adapters/lens.py": 1,
     "adapters/ltx.py": 1,
     "adapters/minimax_h3.py": 1,
-    "adapters/minimax_h3_features.py": 3,
+    "adapters/minimax_h3_features.py": 1,
     "adapters/minimax_h3_image.py": 1,
     "adapters/minimax_h3_packing.py": 2,
-    "adapters/omnigen2.py": 3,
-    "adapters/pixeldit_comfy.py": 4,
-    "adapters/qwen_image.py": 3,
+    "adapters/omnigen2.py": 2,
+    "adapters/pixeldit_comfy.py": 2,
+    "adapters/qwen_image.py": 1,
     "adapters/wan_family.py": 1,
     "adapters/wan_ring_attention.py": 25,
     "adapters/wan_ring_full_context.py": 39,
-    "adapters/wan_variants.py": 3,
-    "adapters/zimage.py": 5,
+    "adapters/wan_variants.py": 2,
+    "adapters/zimage.py": 2,
     "mesh_residency.py": 5,
     "mesh_safety.py": 2,
     "nodes/loaders.py": 3,
@@ -291,6 +291,12 @@
       "waivable": false
     },
     {
+      "site": "actor/effective_sampling.py::agree::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "actor/fsdp_lora.py::_refuse_quantized::UnbakeRefused#0",
       "class": "P",
       "guard": null,
@@ -316,6 +322,12 @@
     },
     {
       "site": "actor/guidance_render.py::apply_skip_layer_guidance::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "actor/latent_outputs.py::refuse_dividing_by_zero::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -561,6 +573,12 @@
       "waivable": false
     },
     {
+      "site": "actor/xfuser_setup.py::refuse_yunchang_that_does_not_load::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/__init__.py::_forced_adapter::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -633,7 +651,25 @@
       "waivable": false
     },
     {
+      "site": "adapters/attention_patches.py::refuse_whole_stream_patches::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/base.py::shard_seq::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/boogu.py::BooguAdapter.inject_usp.usp_forward::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/boogu.py::_assert_uniform_seq_lengths::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -681,6 +717,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/cfg_pad_rows.py::refuse_two_lengths::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/cfg_parallel.py::assert_cfg_parallel_supported::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -711,7 +753,7 @@
       "waivable": false
     },
     {
-      "site": "adapters/chroma_cfg_pad.py::refuse_two_lengths::UnsupportedModelError#0",
+      "site": "adapters/cogvideo.py::CogVideoXAdapter.inject_usp.usp_forward::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -807,6 +849,12 @@
       "waivable": false
     },
     {
+      "site": "adapters/ernie.py::ErnieAdapter.inject_usp.usp_forward::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/flux3.py::Flux3Adapter.matches::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -832,6 +880,18 @@
     },
     {
       "site": "adapters/flux_shared.py::refuse_effective_mask::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/flux_shared.py::refuse_qwen_mask::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/flux_shared.py::refuse_span_references::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -945,6 +1005,30 @@
       "waivable": false
     },
     {
+      "site": "adapters/hunyuan.py::HunyuanAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/hunyuan.py::HunyuanAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/hunyuan.py::HunyuanAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/hunyuan.py::HunyuanAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#3",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/kandinsky5.py::Kandinsky5Adapter.require_plain_network::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -970,6 +1054,12 @@
     },
     {
       "site": "adapters/lens.py::_refuse_trim_under_shared_scale::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/lens.py::_usp_text_trim::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1036,6 +1126,18 @@
     },
     {
       "site": "adapters/minimax_h3_features.py::_reject_unsupported_h3_features::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_features.py::_reject_unsupported_h3_features::UnsupportedModelError#2",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/minimax_h3_features.py::_reject_unsupported_h3_features::UnsupportedModelError#3",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1149,6 +1251,18 @@
       "waivable": false
     },
     {
+      "site": "adapters/omnigen2.py::_assert_uniform_batch::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/omnigen2.py::refuse_undivided_stream::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/pixeldit.py::ideogram4_form::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1162,6 +1276,18 @@
     },
     {
       "site": "adapters/pixeldit.py::masked_text_rows::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/pixeldit_comfy.py::PixelDiTAdapter.inject_usp.usp_forward::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/pixeldit_comfy.py::PixelDiTAdapter.inject_usp.usp_forward::UnsupportedModelError#1",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1246,12 +1372,6 @@
     },
     {
       "site": "adapters/qwen_image21_prefix.py::refuse_writable_prefix_cache::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
-      "site": "adapters/qwen_image21_prefix.py::validate_reference_count::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1479,12 +1599,6 @@
       "waivable": false
     },
     {
-      "site": "adapters/wan_animate2.py::WanAnimate2Adapter._spatial_local::UnsupportedModelError#1",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
       "site": "adapters/wan_animate2.py::WanAnimate2Adapter.inject_usp.forward_orig::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
@@ -1521,7 +1635,25 @@
       "waivable": false
     },
     {
+      "site": "adapters/wan_dancer_size.py::refuse_undivided_animate2_frame::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/wan_dancer_size.py::refuse_undivided_audio_groups::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/wan_variants.py::SCAILAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/wan_variants.py::WanDancerAdapter.inject_usp.usp_forward_orig::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1533,19 +1665,25 @@
       "waivable": false
     },
     {
-      "site": "adapters/wan_variants.py::refuse_ungrouped_audio_tokens::UnsupportedModelError#0",
-      "class": "P",
-      "guard": null,
-      "waivable": false
-    },
-    {
       "site": "adapters/zimage.py::_reject_ming_image::UnsupportedModelError#0",
       "class": "P",
       "guard": null,
       "waivable": false
     },
     {
+      "site": "adapters/zimage.py::_sharded_backbone::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "adapters/zimage.py::_sharded_backbone::UnsupportedModelError#1",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "adapters/zimage.py::_sharded_backbone::UnsupportedModelError#2",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -1947,7 +2085,7 @@
       "waivable": true
     },
     {
-      "site": "nodes/attention_waiver_preflight.py::_preflight_widget_sol::UnsupportedModelError#0",
+      "site": "nodes/attention_waiver_preflight.py::_require_widget_waiver::UnsupportedModelError#0",
       "class": "K",
       "guard": "sol_attn:minimax_h3",
       "waivable": true
@@ -2205,6 +2343,12 @@
       "waivable": false
     },
     {
+      "site": "nodes/split_models_preflight.py::preflight_split_models::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "old_model.py::raise_fleet_refusal::OldModelRefusal#0",
       "class": "C",
       "guard": "cross_rank_capacity",
@@ -2241,7 +2385,19 @@
       "waivable": false
     },
     {
-      "site": "safetensors_header.py::read_safetensors_header::SafetensorsHeaderError#8",
+      "site": "safetensors_header.py::read_safetensors_header::SafetensorsHeaderError#18",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "safetensors_header.py::read_safetensors_header::SafetensorsHeaderError#5",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "safetensors_header.py::read_safetensors_header::SafetensorsHeaderError#9",
       "class": "P",
       "guard": null,
       "waivable": false
@@ -2250,6 +2406,12 @@
       "site": "sigma_price.py::require_worker_price::FleetQuoteUnavailableError#0",
       "class": "C",
       "guard": "cross_rank_capacity",
+      "waivable": false
+    },
+    {
+      "site": "start_noise_rows.py::refuse::UnsupportedModelError#0",
+      "class": "P",
+      "guard": null,
       "waivable": false
     },
     {

@@ -46,7 +46,7 @@ def test_restarting_with_another_driver_cannot_rebind_saved_media(tmp_path):
                 assert request.query["filename"] == "ComfyUI_00001_.png"
                 return web.Response(body=name.encode())
 
-            driver.router.add_get("/view", view)
+            driver.router.add_get("/api/view", view)
             return TestServer(driver)
 
         token = "x" * 32

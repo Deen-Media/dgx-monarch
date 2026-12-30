@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 import torch
 
@@ -69,16 +71,34 @@ def test_rank_major_joint_order_refuses_groups_and_invalid_shapes():
         order.canonicalize(q, q[:, :-1], q, None, None, None)
 
 
-def test_pure_ulysses_descriptor_keeps_cfg_parallel_outside_its_sequence_axis():
-    # CFG is a separate process-group dimension: pure Ulysses is ulysses > 1 and
-    # ring 1 at any cfg degree (actor/attention_context.py). Injection hands the
-    # descriptor only to pure Ulysses, and the attention callable that
-    # base._make_usp_attention_callable builds drops it under ring.
+@pytest.mark.parametrize("cfg", [1, 2])
+@pytest.mark.parametrize("ring", [1, 2])
+def test_the_descriptor_follows_the_ring_and_never_the_cfg_degree(monkeypatch, cfg, ring):
+    """CFG is a process-group dimension of its own, so it takes no descriptor away; a ring does, twice:
+    injection hands none out, and the attention callable drops one that reaches it."""
+    from types import ModuleType
+
+    from dgx_monarch.actor.attention_context import injection_context
+    from dgx_monarch.adapters import usp_full_axis
+    from dgx_monarch.adapters.base import _make_usp_attention_callable
+    from dgx_monarch.adapters.usp_sequence_order import joint_sequence_order
+
     order = RankMajorJointOrder(2, 4)
-    q = torch.zeros(1, 12, 1, 1)
-    _q, _k, _v, _drop, _kv_drop, permutation = order.canonicalize(
-        q, q, q, None, None, None)
-    assert permutation.numel() == 12
+    context = injection_context({"ulysses": 2, "ring": ring, "cfg": cfg}, 2 * ring, None)
+    assert joint_sequence_order(context, 2, 4) == (order if ring == 1 else None)
+
+    distributed = ModuleType("xfuser.core.distributed")
+    distributed.get_ring_parallel_world_size = lambda: ring
+    for name in ("xfuser", "xfuser.core"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "xfuser.core.distributed", distributed)
+    taken = []
+    monkeypatch.setattr(usp_full_axis, "run_full_axis",
+                        lambda _attn, q, _k, _v, _drop, _kv_drop, _groups, sequence, *_rest: taken.append(sequence) or q)
+    attention = _make_usp_attention_callable(lambda _dit, q, _k, _v: taken.append(None) or q)
+    q = torch.zeros(1, 6, 8)
+    assert attention(q, q, q, 2, sequence_order=order).shape == q.shape
+    assert taken == [order if ring == 1 else None]
 
 
 def test_joint_sequence_order_is_a_descriptor_for_pure_ulysses_only():

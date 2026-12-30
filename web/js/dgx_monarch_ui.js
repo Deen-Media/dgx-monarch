@@ -25,3 +25,10 @@ export function button(label, accent, compact) {
         `background:var(--comfy-input-bg,#222);color:${accent || "inherit"};cursor:pointer;`,
         label);
 }
+
+// The driver's origin check refuses in plain text; every other answer of its
+// routes is JSON. Returns that sentence, or null for any other answer.
+export async function originRefusal(response) {
+    if (response.status !== 403 || !response.headers.get("content-type")?.startsWith("text/plain")) return null;
+    return (await response.text().catch(() => "")).trim() || null;
+}

@@ -2,7 +2,7 @@
 
 Three small pieces, importable on the driver and on every worker:
 
-* an event ring for structured, timestamped events (swaps, gates, verifies,
+* an event ring for structured, timestamped events (loads, gates, verifies,
   quarantines) emitted where they happen. Workers ship their ring tail in
   status(); the telemetry route carries the driver's tail and each worker's
   side by side, and `dgxm top` merges them.
@@ -222,8 +222,8 @@ class RenderProgress:
             # A step the render has already passed comes from a data-parallel
             # leader that is behind the others: it moves neither count nor rate.
             if rate is not None:
-                state.update(step=int(step), steps=int(total) if total else state.get("steps"),
-                             sec_per_step=rate, last_step_t=now, _last_step_m=mono, _step_marks=marks)
+                state.update(step=int(step), sec_per_step=rate, last_step_t=now, _last_step_m=mono, _step_marks=marks,
+                             **telemetry_steps.counted(state, token, _LEGACY_PROGRESS_TOKEN, total))
             self._state = state
 
     def note_sample(self, sample_s: float, *, token: object | None = None) -> None:
@@ -278,7 +278,7 @@ class RenderProgress:
                     _legacy_count=legacy_count,
                     _ceremony_tokens=frozenset(ceremony_tokens),
                     _ceremony_legacy=ceremony_legacy,
-                    _step_marks=telemetry_steps.retired(self._state, token, _LEGACY_PROGRESS_TOKEN),
+                    **telemetry_steps.ended(self._state, token, _LEGACY_PROGRESS_TOKEN, active_tokens, legacy_count),
                 )
             else:
                 now = time.time()
@@ -293,7 +293,7 @@ class RenderProgress:
                         self._state, self._state.get("_facts_key"))
                     last = {
                         "model": self._state.get("model"),
-                        "steps": self._state.get("steps"),
+                        "steps": telemetry_steps.steps_for(self._state, self._state.get("_facts_key")),
                         "wall_s": round(time.monotonic() - self._state["_since"], 1),
                         "started_at": started,
                         "ended_at": now,

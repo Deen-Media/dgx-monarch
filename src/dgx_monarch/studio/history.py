@@ -6,8 +6,8 @@ import json
 import math
 from typing import Any
 
-from .contracts import StudioError, canonical, digest
-from .store import Store
+from .contracts import StudioError, canonical, check_cursor, digest
+from .store import JOB_INPUT, Store
 from .wire_records import PAGE_BYTES, decode_row, projection
 
 
@@ -35,6 +35,8 @@ def _page(store: Store, kind: str, query: dict[str, Any]) -> dict[str, Any]:
         # job_id names the job itself, so a client can read one job's summary by its identity.
         fields.update(project_id="$.submission.project_id", operation="$.submission.requested.operation",
                       status="$.state", job_id="$.id")
+    if kind == "artifacts":
+        clauses.append(f"NOT ({JOB_INPUT})")
     for key, path in fields.items():
         if query.get(key) not in (None, ""):
             value = str(query[key])
@@ -93,10 +95,9 @@ def _page(store: Store, kind: str, query: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(encoded, str) or len(encoded) > 2048:
                 raise ValueError
             cursor = json.loads(base64.urlsafe_b64decode(encoded))
-            if cursor["filter"] != fingerprint or not isinstance(cursor["id"], str) or not math.isfinite(cursor["time"]):
+            if cursor["filter"] != fingerprint:
                 raise ValueError
-            if stored and not math.isfinite(cursor["updated"]):
-                raise ValueError
+            check_cursor([cursor["time"], *([cursor["updated"]] if stored else [])], cursor["id"])
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise StudioError("history_cursor", "Invalid cursor or changed filters; restart pagination.") from exc
         clauses.append(f"({created}{op}? OR ({created}=? AND {after}))")

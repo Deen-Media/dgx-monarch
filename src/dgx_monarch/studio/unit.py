@@ -61,9 +61,9 @@ DRIVER_UNIT_ORIGIN = "[studio] driver_service listens on another address or port
 DRIVER_UNIT_NOTE = "Note: Studio cannot read the address from this driver unit's command; check that it serves [studio] driver. Studio's own driver controls and Studio update refuse such a unit."
 LOCK_HELD = "A companion already runs on this state directory; stop it before installing the always-on Studio."
 START_FAILED = "Studio did not start; its journal lines follow."
-NOT_READY = "Studio has not reported ready after 30 seconds; check systemctl --user status dgxm-studio.service."
-UNIT_NOT_READY = "dgxm-studio.service runs but has not written its sign-in page or token file yet; see journalctl --user -u dgxm-studio.service -n 20."
-STILL_PRESENT = "The Studio unit is still loaded or active after removal; check systemctl --user status dgxm-studio.service."
+NOT_READY = "Studio has not reported ready after 30 seconds; check it: systemctl --user status dgxm-studio.service"
+UNIT_NOT_READY = "dgxm-studio.service runs but has not written its sign-in page or token file yet; see its journal: journalctl --user -u dgxm-studio.service -n 20"
+STILL_PRESENT = "The Studio unit is still loaded or active after removal; run systemctl --user status dgxm-studio.service to see why."
 # Filled at print time with the ActiveState read back after the stop, then systemctl's last error line.
 NOT_STOPPED = "Studio is still running or still enabled after systemctl --user disable --now, so dgxm studio down kept its unit file; stop it with systemctl --user stop dgxm-studio.service, then run dgxm studio down again."
 NO_UNIT = "No always-on Studio is installed."
@@ -196,7 +196,7 @@ def render_unit(settings: StudioSettings, runtime: UnitRuntime, *, source_digest
 def unit_settings(text: str) -> dict[str, str]:
     """The ``# dgxm-studio-<field>=`` lines of a unit; the first line for a field wins."""
     found: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):  # as systemd reads it; splitlines() would also cut a path at U+2028
         if not line.startswith(SETTING_PREFIX):
             continue
         name, separator, value = line[len(SETTING_PREFIX):].partition("=")
@@ -296,7 +296,7 @@ def _write(path: Path, text: str) -> None:
     try:
         info = os.fstat(directory)
         if info.st_uid != os.geteuid() or _others_can_write(info, directory):
-            raise SystemExit(UNIT_DIR_UNSAFE)
+            raise SystemExit(f"{UNIT_DIR_UNSAFE} {path.parent}")
         temporary = f".{UNIT_NAME}.{secrets.token_hex(8)}.tmp"
         descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
                              0o600, dir_fd=directory)

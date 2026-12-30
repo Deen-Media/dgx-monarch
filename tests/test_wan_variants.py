@@ -2,13 +2,19 @@
 
 Nothing imports comfy or xfuser at module scope; the rank accessors are
 patched (the `sp` fixture in tests/conftest.py, or wan_animate2's own names).
-Facts pinned here:
+
+The arithmetic the adapters rest on, worked out here on small tensors without
+calling them (tests/test_wan_pad_exclusion.py runs the SCAIL and WanDancer
+forwards against ComfyUI's own, where a checkout is present):
 
   * WanDancer's audio cross-attention has one key, so softmax is 1 and the
     output is exactly o(v(audio)), which the adapter adds as a residual
     indexed per local token;
   * group(token) = global_pos // (h*w/8) shards with the tokens by construction;
-  * SCAIL trims pose off the token axis, then the reference off the temporal axis;
+  * SCAIL trims pose off the token axis, then the reference off the temporal axis.
+
+What the adapters themselves do:
+
   * WanDancer refuses reference_latent with a typed error through the bound forward;
   * only exact SCAIL-2 takes the Ring2 treatment, and SCAIL-2 precedes SCAIL in
     the registry;
@@ -16,6 +22,7 @@ Facts pinned here:
 """
 import math
 import os
+import re
 import sys
 import types
 
@@ -25,6 +32,7 @@ import torch
 from checkout_dir_helpers import optional_comfy_dir
 from dgx_monarch.adapters import base, wan_animate2, wan_variants
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
+from dgx_monarch.adapters.wan_dancer_size import refuse_undivided_animate2_frame
 from dgx_monarch.adapters.wan_variants import SCAIL2Adapter, SCAILAdapter, WanDancerAdapter
 from fake_model_base_helpers import install_fake_model_base
 from rank_exit_helpers import leave
@@ -265,6 +273,46 @@ def test_wan_animate2_rejects_foreign_attention_override_before_patch_embedding(
     assert patch_calls == []
 
 
+@pytest.mark.parametrize(("rows", "columns", "degree", "ways"), [
+    (45, 45, 2, "Set the width to 704 or 736, or keep the width and set the height to 704 or 736."),
+    (39, 45, 2, "Set the width to 704 or 736, or keep the width and set the height to 608 or 640."),
+    (45, 46, 4, "Set the width to 704 or 768, or keep the width and set the height to 704 or 736."),
+    (1, 1, 2, "Set the width to 32, or keep the width and set the height to 32."),
+    (45, 44, 2, None),
+    (44, 45, 4, None),
+])
+def test_wan_animate2_names_the_nearest_sizes_a_frame_splits_at(
+        monkeypatch, wan_model_stub, rows, columns, degree, ways):
+    """The forward asks before it cuts the first stream, and what it names passes the same check."""
+    class _Embedded(Exception):
+        pass
+
+    def cut(*_args):
+        raise _Embedded
+
+    monkeypatch.setattr(wan_animate2, "sp_world", lambda: degree)
+    adapter = wan_animate2.WanAnimate2Adapter()
+    monkeypatch.setattr(adapter, "_spatial_local", cut)
+    fake = types.SimpleNamespace(blocks=[], patch_embedding=lambda x: x)
+    adapter.inject_usp(fake, InjectionContext(topology_sp=degree, usp_attention=types.SimpleNamespace(
+        effective_kernel="TORCH_FLASH")))
+    latent = torch.zeros(1, 1, 3, rows, columns)
+    if ways is None:
+        with pytest.raises(_Embedded):
+            fake.forward_orig(latent, None, None)
+        return
+    with pytest.raises(UnsupportedModelError) as caught:
+        fake.forward_orig(latent, None, None)
+    said = str(caught.value)
+    assert said.startswith("[dgxm:P] ") and "See docs/TROUBLESHOOTING.md #77." in said and ways in said
+    assert f"a picture {columns * 16} wide and {rows * 16} high has {rows * columns} patches a frame" in said
+    widths, heights = (part.split(" or ") for part in re.findall(r"(?:width|height) to ([\d or]+\d)", ways))
+    for width in widths:
+        refuse_undivided_animate2_frame(rows, int(width) // 16, degree)
+    for height in heights:
+        refuse_undivided_animate2_frame(int(height) // 16, columns, degree)
+
+
 @pytest.mark.parametrize(
     "patches",
     [
@@ -363,9 +411,10 @@ def test_group_index_shards_aligned_to_tokens(sp, latent_frames, hw):
         sp(2, rank)
         t_local, t_orig = base.shard_seq(tokens, dim=1)
         g_local, _ = base.shard_seq(group_full, dim=1)
-        assert g_local.shape[1] == t_local.shape[1]
         # each local token's group id == its global position // tokens_per_group
-        assert torch.equal(g_local[0, :, 0].long(), t_local[0, :, 0].long() // tokens_per_group)
+        run = range(rank * seq_len // 2, (rank + 1) * seq_len // 2)
+        assert t_local[0, :, 0].tolist() == list(run)
+        assert g_local[0, :, 0].tolist() == [position // tokens_per_group for position in run]
         recon.append(g_local)
     assert torch.equal(torch.cat(recon, dim=1).narrow(1, 0, t_orig), group_full)
 
@@ -633,12 +682,11 @@ def test_cfg_cond_padding_is_none():
     assert WanDancerAdapter.cfg_cond_padding == "none"
 
 
-def test_variant_keys_detect_as_wan_or_variant():
+def test_variant_keys_detect_as_their_own_family():
     # The SCAIL, SCAIL-2 and WanDancer state-dict keys also carry the plain-wan
     # needles (text_embedding., self_attn.). detect._SIGNATURES lists the
     # wan_scail and wan_dancer rows before the wan row, so they resolve to the
-    # exact family; "wan" is accepted too, because its auto rule picks the same
-    # uly2 topology.
+    # exact family, whose topology rules differ from plain Wan's.
     from dgx_monarch.adapters.detect import detect_family_from_keys
 
     scail = [
@@ -652,9 +700,9 @@ def test_variant_keys_detect_as_wan_or_variant():
         "diffusion_model.blocks.0.self_attn.q.weight",
         "diffusion_model.patch_embedding_global.weight",
     ]
-    assert detect_family_from_keys(scail) in ("wan", "wan_scail")
-    assert detect_family_from_keys(scail2) in ("wan", "wan_scail")
-    assert detect_family_from_keys(wandancer) in ("wan", "wan_dancer")
+    assert detect_family_from_keys(scail) == "wan_scail"
+    assert detect_family_from_keys(scail2) == "wan_scail"
+    assert detect_family_from_keys(wandancer) == "wan_dancer"
 
 
 def test_wandancer_per_frame_e0_expansion_arithmetic(monkeypatch, sp, wan_model_stub):

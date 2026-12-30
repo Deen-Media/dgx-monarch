@@ -9,7 +9,7 @@ records that API prompt, and Reuse settings and Upscale load it back as the new
 draft's workflow. Studio then names the draft's fields from the API prompt, not
 from the saved workflow. For each bundled workflow this keeps, per node, its
 class and the inputs a field's name can depend on: every link, and every text
-input with its value emptied. studio/src/textThrough.test.ts names each
+input with its value emptied. studio/src/fieldPresentation.test.ts names each
 template's fields in this form and in its saved form, and
 tests/test_studio_fixture_builder.py checks the file against a fresh build.
 """

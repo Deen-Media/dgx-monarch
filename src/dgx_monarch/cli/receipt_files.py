@@ -10,9 +10,25 @@ import os
 import stat
 from pathlib import Path
 
+from .private_group import open_folder
+
 _DIRECTORY = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 # What link(2) answers on a filesystem without hard links, such as vfat or exFAT.
 NO_HARD_LINKS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP})
+
+
+class SharedReceiptFolder(OSError):
+    """A folder above the receipt that its group or others can write in.
+
+    ``str()`` names it by its path. ``strerror`` names it by its place above the
+    receipt, for a surface that shows no path.
+    """
+
+    def __init__(self, folder: Path, levels: int, mode: int) -> None:
+        rule = (f"has mode {stat.S_IMODE(mode):04o}, so its group or others can write in it; "
+                "give the receipt a path that is not below that folder")
+        super().__init__(f"{folder} {rule}")
+        self.strerror = f"the folder {levels} levels above the receipt file {rule}"
 
 
 def private_parent(path: Path, *, create: bool = True) -> int:
@@ -26,19 +42,21 @@ def private_parent(path: Path, *, create: bool = True) -> int:
     ``create`` nothing is created: a missing part ends the walk, the deepest
     existing folder must let this user create in it, and -1 is returned.
     """
-    directory_fd = os.open(path.anchor, _DIRECTORY)
+    directory_fd = open_folder(path.anchor)
     pending_fd = -1
     created = False
     parent_mode = 0
     try:
         for index, name in enumerate(path.parts[1:]):
             created = False
+            final = index == len(path.parts[1:]) - 1
             try:
-                child_fd = os.open(name, _DIRECTORY, dir_fd=directory_fd)
+                child_fd = open_folder(name, dir_fd=directory_fd, last=final)
             except FileNotFoundError:
+                # The entry of a new folder is flushed too, and that needs the right to read the folder above it.
+                if not os.access(".", os.R_OK | os.W_OK | os.X_OK, dir_fd=directory_fd):
+                    raise OSError("operator receipt directory is not writable, or may not be listed") from None
                 if not create:
-                    if not os.access(".", os.W_OK | os.X_OK, dir_fd=directory_fd):
-                        raise OSError("operator receipt directory is not writable") from None
                     # As below: a failed close must not leave the number for the handler.
                     previous, directory_fd = directory_fd, -1
                     os.close(previous)
@@ -47,24 +65,24 @@ def private_parent(path: Path, *, create: bool = True) -> int:
                 os.mkdir(name, 0o700, dir_fd=directory_fd)
                 created = True
                 os.fsync(directory_fd)
-                child_fd = os.open(name, _DIRECTORY, dir_fd=directory_fd)
+                child_fd = open_folder(name, dir_fd=directory_fd, last=final)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
                     raise OSError("operator receipt parent must be a real directory, not a symlink") from exc
                 raise OSError(f"operator receipt parent cannot be opened: {exc.strerror}") from exc
             pending_fd = child_fd
             opened = os.fstat(child_fd)
-            final = index == len(path.parts[1:]) - 1
             writable = bool(opened.st_mode & 0o022)
             if not stat.S_ISDIR(opened.st_mode):
                 raise OSError("operator receipt parent must be a real directory, not a symlink")
             if final and opened.st_uid != os.geteuid():
                 raise OSError("operator receipt directory belongs to another user")
-            if (
-                (created and (opened.st_uid != os.geteuid() or opened.st_mode & 0o077 & ~parent_mode))
-                or (not final and writable and not opened.st_mode & stat.S_ISVTX)
-            ):
-                raise OSError("operator receipt parent chain is unsafe")
+            if created and (opened.st_uid != os.geteuid() or opened.st_mode & 0o077 & ~parent_mode):
+                raise OSError("this filesystem made the receipt's new folder open to other accounts, or gave it "
+                              "another owner; give the receipt a path on another filesystem")
+            if not final and writable and not opened.st_mode & stat.S_ISVTX:
+                folder = Path(path.anchor, *path.parts[1 : index + 2])
+                raise SharedReceiptFolder(folder, len(path.parts) - 1 - index, opened.st_mode)
             # Hand the parent over before closing it: a failed close must not
             # leave its number for the handler below to close a second time.
             previous, directory_fd, pending_fd = directory_fd, child_fd, -1

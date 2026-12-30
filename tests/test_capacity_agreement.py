@@ -14,8 +14,8 @@ Four rules these tests hold:
   or the gate's cross-residency leg writes a capacity verdict for a liveness
   fault;
 * two ranks can never produce equal descriptors, so the rescue arm does not
-  compare them: it carries the leanest rank's descriptor whole, and the consent
-  id, built from rank-invariant inputs, matches on every rank;
+  compare them: it carries the leanest rank's descriptor whole, whose consent
+  id, made from a file on that rank's own disk, matches no other rank's;
 * a refusal or a timeout evicts nothing and latches nothing;
 * the loader's batch check answers class P above the footprint card, so a graph
   that is both over budget and batch indivisible is never offered a rescue.
@@ -23,6 +23,7 @@ Four rules these tests hold:
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 import types
@@ -30,8 +31,8 @@ from dataclasses import replace
 
 import pytest
 
-from dgx_monarch import box_names, capacity_agreement, consent_pending, consent_store, mesh_safety
-from dgx_monarch.actor import capacity_quote, worker_capacity
+from dgx_monarch import box_names, capacity_agreement, capacity_fit, consent_pending, consent_store, mesh_safety
+from dgx_monarch.actor import capacity_quote, rescue_offer, worker_capacity
 from dgx_monarch.actor.capacity_quote import RankPrice
 from dgx_monarch.capacity_agreement import (
     FleetCapacityError,
@@ -40,6 +41,7 @@ from dgx_monarch.capacity_agreement import (
     decide,
 )
 from dgx_monarch.capacity_fit import SlabFit, StockFit
+from dgx_monarch.consent_descriptor import SlabResidencyRescueOffer
 from dgx_monarch.nodes import render_validation
 from dgx_monarch.refusal import parse_leading_refusal_tag
 from quote_slot_helpers import quote_slots
@@ -135,6 +137,43 @@ def test_one_short_rank_refuses_the_whole_fleet_and_names_every_rank():
     assert "box0" not in text and "box1" not in text
     assert "nothing was loaded on any rank" in text
     assert "What would fit: turn lora_low_rss on" in text
+
+
+@pytest.mark.parametrize("second", ["stock", "slab", "managed", "rescue"])
+def test_a_second_model_priced_below_nothing_names_what_the_first_one_takes(second):
+    """Two models can need more than the box has: 60 GiB there, 62 of them for the first."""
+    first = _price("fits", avail_gib=62.0, size_bytes=int(62 * _GIB / 1.35))
+    taken = first.measured["required_gib"]
+    left = 60.0 - taken
+    assert left < 0
+    if second == "slab":
+        row = _slab_price("refuse", avail_gib=left, slot="uncond")
+    elif second == "managed":
+        required = capacity_fit.managed_required_bytes(20 * _GIB, False)
+        row = replace(_price("refuse", rung="comfy_managed", slot="uncond", size_bytes=20 * _GIB),
+                      measured=capacity_fit.preflight_wall_measured(20 * _GIB, int(left * _GIB), required, False))
+    elif second == "stock":
+        row = _price("refuse", avail_gib=left, slot="uncond", size_bytes=20 * _GIB)
+    else:
+        fit = _fit(left, 20 * _GIB)
+        row = replace(_price("rescue", avail_gib=left, slot="uncond", size_bytes=20 * _GIB),
+                      descriptor=rescue_offer.build_descriptor(
+                          unet_name="negative.safetensors", path="/m/negative.safetensors", fit=fit,
+                          model_options={}, file_identity=lambda _path: "id", family_hint=None))
+    with pytest.raises((FleetCapacityError, SlabResidencyRescueOffer)) as raised:
+        decide([_answer(0, first, row), _answer(1, first, row)], 2, unet_name="positive.safetensors")
+    text = str(raised.value).split("\n")[0]
+    assert re.search(r"-\d", re.sub(r"\[.*?\]", "", text)) is None, text
+    assert re.search(r"\b0\.0 GiB (of unified memory )?is available", text), text
+    assert f"The conditional model of this request takes {taken} GiB first" in text
+    assert "The unconditional model of this request takes" not in text
+
+
+def test_a_first_model_that_loads_nothing_is_not_named_as_taking_memory():
+    held = replace(_price("fits"), would_load="reuse", priced=False)
+    with pytest.raises(FleetCapacityError) as raised:
+        decide([_answer(rank, held, _price("refuse", avail_gib=20.0, slot="uncond")) for rank in (0, 1)], 2)
+    assert "of this request takes" not in str(raised.value) and "20.0 GiB of unified memory" in str(raised.value)
 
 
 def test_two_short_ranks_are_reported_worst_headroom_first():
@@ -349,13 +388,11 @@ def _rig(monkeypatch, tmp_path):
 
 
 def _rescue_answer(rank: int, checkpoint, avail_gib: float) -> RankAnswer:
-    """A rescue row built from this rank's own StockFit, as the worker builds it."""
-    from dgx_monarch.actor import store_residency
-
+    """A rescue row built from this rank's own StockFit and its own copy of the file, as the worker builds it."""
     fit = _fit(avail_gib)
-    descriptor = store_residency._descriptor(
+    descriptor = rescue_offer.build_descriptor(
         unet_name="flux2_bf16.safetensors", path=str(checkpoint), fit=fit,
-        model_options={}, file_identity=lambda _path: "the same bytes on both boxes",
+        model_options={}, file_identity=lambda _path: f"66306:{1000 + rank}:{fit.size_bytes}:1:1",
         family_hint="flux2", node_options={}, lora_stack=[])
     row = RankPrice(
         verdict="rescue", rung="stock_fits", priced=True,
@@ -365,19 +402,17 @@ def _rescue_answer(rank: int, checkpoint, avail_gib: float) -> RankAnswer:
                       elapsed_s=0.02, box=_box(rank))
 
 
-def test_rescue_descriptors_agree_across_ranks(checkpoint):
+def test_two_ranks_offer_a_rescue_though_no_part_of_their_descriptors_must_agree(checkpoint):
     """Real per-rank values, not synthetic identical rows.
 
-    ``_descriptor`` stamps the host into ``measured`` and embeds this box's
-    availability in ``human_reason``, so two ranks can never produce equal
-    descriptors. Agreeing on the whole descriptor would refuse every world-2
-    rescue.
+    Each box has its own copy of the file, so its identity and the consent id
+    made from it differ, as do the host and the availability in the text.
+    Agreeing on any of them would refuse every world-2 rescue.
     """
     head = _rescue_answer(0, checkpoint, 75.2)
     second = _rescue_answer(1, checkpoint, 107.0)
-    assert head.quotes[0].descriptor != second.quotes[0].descriptor
-    assert (head.quotes[0].descriptor["consent_id"]
-            == second.quotes[0].descriptor["consent_id"])
+    for field in ("consent_id", "file_identity", "measured"):
+        assert head.quotes[0].descriptor[field] != second.quotes[0].descriptor[field]
 
     from dgx_monarch.consent_descriptor import SlabResidencyRescueOffer
 
@@ -386,6 +421,8 @@ def test_rescue_descriptors_agree_across_ranks(checkpoint):
     text = str(raised.value)
     assert "capacity rescue available for flux2_bf16.safetensors" in text
     assert "Every rank must hold this checkpoint and the head is the leanest" in text
+    assert head.quotes[0].descriptor["consent_id"] in text
+    assert second.quotes[0].descriptor["consent_id"] not in text
     tag = parse_leading_refusal_tag(text)
     assert tag is not None and tag.guard == "stock_load_preflight" and tag.waivable
 
@@ -1098,8 +1135,8 @@ def test_seam_b_admits_a_resident_checkpoint_no_load_would_replace(
     ``ensure`` short circuits on a resident it can reuse, so no load runs and
     nothing is placed. Pricing a fresh load against the availability that
     resident already consumed refuses on every rank, and two refusing ranks
-    refuse the render before dispatch. The 2026-09-03 shmem record
-    (docs/VALIDATION.md) has a settled 60 GiB slab resident rendering at
+    refuse the render before dispatch. The recorded samples
+    (tests/fixtures/meminfo_credit_corpus.jsonl) have a settled 60 GiB slab resident rendering at
     11.61 GiB available, so this is the ordinary case.
     """
     from dgx_monarch.actor import model_store

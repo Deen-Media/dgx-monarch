@@ -7,7 +7,7 @@ submit_render path calls (run_render in nodes/common.py and the pipelined path
 in nodes/pipeline.py alike). It has two tiers: exact equality, or under 1e-3
 relative drift. The second tier covers comfy's dynamic offload, which reorders
 reductions per box, so cross-rank stats agree to about 3e-5 relative, not
-bitwise (docs/VALIDATION.md, Determinism tiers, 2026-07-03).
+bitwise (read on 2026-07-03; docs/VALIDATION.md holds no entry for it).
 
 Gate 2 (fidelity, this module): the candidate latent must match the latent of
 the reference cell its case names. Latents are compared directly, so the gate
@@ -29,7 +29,7 @@ DEFAULT_MSE = 1e-4
 # Cross-topology one-step error threshold: rms(diff) / std(reference).
 # Pure Ulysses matches one GPU exactly for the named families and shapes in
 # docs/VALIDATION.md. Other configurations can differ; LTX 2.5 video measured
-# NRMS 0.044-0.094, and ring2 controls measured 0.012-0.065.
+# NRMS 0.044-0.099 there, and the five ring2 controls 0.012-0.065.
 # Multi-step trajectories amplify small differences, so this threshold applies
 # to one denoising step, not final-image quality. The 0.10 threshold came from
 # Spark comparisons near 0.09. It is not sufficient to detect every adapter

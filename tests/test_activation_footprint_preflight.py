@@ -8,6 +8,12 @@ from dgx_monarch import mesh_safety
 _VIDEO_SHAPE = (1, 16, 20, 64, 64)
 
 
+@pytest.fixture(autouse=True)
+def _guard_is_on(monkeypatch):
+    """The refusal recommends this variable, so the shell that runs the tests may export it."""
+    monkeypatch.delenv(mesh_safety.ACTIVATION_PREFLIGHT_DISABLE_ENV, raising=False)
+
+
 def test_activation_footprint_refuses_when_estimate_exceeds_memavailable(
     monkeypatch, tmp_path,
 ):

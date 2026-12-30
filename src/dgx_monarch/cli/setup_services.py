@@ -14,15 +14,18 @@ from .setup_services_evidence import ActivitySnapshot as ActivitySnapshot
 from .setup_services_evidence import HostOwnership as HostOwnership
 from .setup_services_evidence import ServiceCertainty as ServiceCertainty
 from .setup_services_evidence import _ordinal
+from .setup_services_report import say_stopped
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _HOST_STATUSES = frozenset("not_run not_attempted succeeded failed unknown".split())
 _CODES = frozenset(
     "succeeded activity_busy activity_unknown ownership_conflict ownership_unknown "
-    "source_changed source_unknown stage_failed stage_unknown activation_failed "
+    "source_changed source_unknown target_refused stage_failed stage_unknown activation_failed "
     "activation_unknown compensated compensation_failed compensation_unknown "
     "operation_unknown interrupted".split()
 )
+_NOT_TAKEN_BACK = "setup could not finish taking back what it installed"
+_TAKEN_BACK_LATER = "the first try to take back what setup installed failed, and the second left nothing there"
 
 
 @dataclass(frozen=True)
@@ -237,7 +240,7 @@ def _rows(count: int, phases: dict[str, FleetPhaseResult]) -> tuple[HostServiceR
 
 def _result(
     request: SetupServiceRequest,
-    ops: SetupServiceOps,
+    ops: SetupServiceOps | None,
     phases: dict[str, FleetPhaseResult],
     certainty: ServiceCertainty,
     code: str,
@@ -266,21 +269,26 @@ def _settle(
 ) -> tuple[bool, BaseException | None]:
     count = len(request.config.hosts)
     interruption: BaseException | None = None
+    errors: list[BaseException] = []
     try:
         phases["compensate"] = _phase(ops.compensate(), hosts=count)
     except BaseException as exc:
+        errors.append(exc)
         phases["compensate"] = _unknown_phase(count)
         if not isinstance(exc, Exception):
             interruption = exc
     try:
         phases["cleanup"] = _phase(ops.cleanup(), hosts=count)
     except BaseException as exc:
+        errors.append(exc)
         phases["cleanup"] = _unknown_phase(count)
         if interruption is None and not isinstance(exc, Exception):
             interruption = exc
     # A confirmed cleanup proves this transaction left no service or source change, even when an interruption hid the
     # compensation result.
     compensated = phases["cleanup"].verdict() is ServiceCertainty.SUCCEEDED
+    for error in errors:
+        say_stopped(error, _TAKEN_BACK_LATER if compensated else _NOT_TAKEN_BACK)
     return compensated, interruption
 
 
@@ -327,7 +335,13 @@ def execute_setup_services(request: SetupServiceRequest, *, ops: SetupServiceOps
     if ops is None:
         from .setup_services_platform import SystemSetupServiceOps
 
-        ops = SystemSetupServiceOps(request)
+        try:
+            ops = SystemSetupServiceOps(request)
+        except BaseException as exc:  # nothing has begun, so nothing is left to take back
+            say_stopped(exc)
+            interruption = None if isinstance(exc, Exception) else exc
+            code = "target_refused" if interruption is None else "interrupted"
+            return _result(request, None, {}, ServiceCertainty.FAILED, code, compensated=True, interruption=interruption)
     count = len(request.config.hosts)
     phases: dict[str, FleetPhaseResult] = {}
     mutation_started = False
@@ -361,6 +375,7 @@ def execute_setup_services(request: SetupServiceRequest, *, ops: SetupServiceOps
         code = "activation_unknown" if activation is ServiceCertainty.UNKNOWN else "activation_failed"
         return _settled_failure(request, ops, phases, activation, code)
     except BaseException as exc:
+        say_stopped(exc)
         compensated = True
         cleanup_interruption: BaseException | None = None
         if mutation_started:

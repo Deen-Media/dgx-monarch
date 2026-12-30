@@ -547,7 +547,7 @@
    },
    "widgets_values": [
     0,
-    "randomize",
+    "fixed",
     1,
     1.0,
     "euler",
@@ -556,7 +556,7 @@
    ],
    "dgxm_widgets": {
     "seed": 0,
-    "control_after_generate": "randomize",
+    "control_after_generate": "fixed",
     "steps": 1,
     "cfg": 1.0,
     "sampler_name": "euler",

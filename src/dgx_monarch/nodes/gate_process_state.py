@@ -6,6 +6,7 @@ every later reader. Nothing here imports ``nodes/common``.
 """
 from __future__ import annotations
 
+import copy
 import math
 import os
 import threading
@@ -23,6 +24,9 @@ _AUTO_GATE_WAIT_DEFAULT_S = 1800.0
 _AUTO_GATE_WAIT_S: float | None = None
 _WAIT_WARNED: set[str] = set()  # process lifetime: each malformed wait setting warns once
 _AUTO_GATE_RUNNING: set[tuple[str, ...]] = set()  # ceremony lifetime: one in-flight claim; same home
+# Session lifetime, FIFO-capped, dropped at a token's next claim: what a check that recorded no
+# verdict and took no lever answered, or the refusal it raised, for the renders that waited for it.
+_LEFT_OPEN: dict[tuple[str, ...], str | BaseException | None] = {}
 _AUTO_GATE_LOCK = threading.Lock()
 _AUTO_GATE_CONDITION = threading.Condition(_AUTO_GATE_LOCK)
 
@@ -33,7 +37,8 @@ def auto_gate_wait_s() -> float:
     DGXM_AUTO_GATE_WAIT is read here, at use, not at import: a value read at
     import with a bare ``float()`` stopped the whole node pack from loading on
     a typo. A value that is not a finite number of seconds, zero or more (junk,
-    nan, inf, a negative), takes the default of 1800 with one warning.
+    nan, inf, a negative), takes the default of 1800 with one warning. One that
+    is longer than a condition can wait, about 292 years, waits that long.
     """
     if _AUTO_GATE_WAIT_S is not None:
         return _AUTO_GATE_WAIT_S
@@ -45,7 +50,7 @@ def auto_gate_wait_s() -> float:
     except ValueError:
         value = math.nan
     if math.isfinite(value) and value >= 0:
-        return value
+        return min(value, threading.TIMEOUT_MAX)
     if raw not in _WAIT_WARNED:
         _WAIT_WARNED.add(raw)
         log.warning(
@@ -53,6 +58,29 @@ def auto_gate_wait_s() -> float:
             "waits the default %.0f s for another render's identity check", raw,
             _AUTO_GATE_WAIT_DEFAULT_S)
     return _AUTO_GATE_WAIT_DEFAULT_S
+
+
+def leave_open(token: tuple[str, ...] | None, answer: str | BaseException | None) -> None:
+    """Keep the claiming render's answer for the renders that wait for it; no ERROR stands for it.
+
+    ``token`` is None for a render that claimed nothing, and then nothing is kept.
+    """
+    if token is None:
+        return
+    with _AUTO_GATE_CONDITION:
+        _LEFT_OPEN.pop(token, None)
+        # A copy of a refusal holds no traceback, so it keeps no render's tensors alive.
+        _LEFT_OPEN[token] = copy.copy(answer)
+        while len(_LEFT_OPEN) > _AUTO_GATE_SESSION_LIMIT:
+            _LEFT_OPEN.pop(next(iter(_LEFT_OPEN)))
+
+
+def left_open(token: tuple[str, ...]) -> str | None:
+    """The answer ``leave_open`` kept, a refusal raised again; the caller holds the condition."""
+    answer = _LEFT_OPEN[token]
+    if isinstance(answer, BaseException):
+        raise copy.copy(answer)
+    return answer
 
 
 def raise_cleanup_cancellation(primary: BaseException | None, cleanup: BaseException,

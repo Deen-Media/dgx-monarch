@@ -33,9 +33,10 @@ from . import (
 )
 from . import doctor as doctor_mod
 from .ask import ask
-from .config_removal import remove_exact_config
+from .config_removal import remove_exact_config, uninstall_refusal
 from .setup_config_io import read_snapshot
-from .setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
+from .setup_config_lock import SetupConfigLock
+from .update_cancellation import end_said
 from .update_types import DEFAULT_TARGET
 
 # A day: many times the longest gated render on record, and far past any grace
@@ -216,8 +217,8 @@ def _cmd_gate_impl(args) -> int:
         return loopback_http.read_json(target, timeout=timeout, whole=max(timeout, whole))
 
     args.host = _resolve_driver_host(args.host)
-    base = f"http://{args.host}"
-    newest = gate_last.latest_entry(fetch(f"{base}/history?max_items=1", 15))
+    base = loopback_http.api_url(args.host, "")
+    newest = gate_last.latest_entry(fetch(f"{base}/history?max_items={gate_last.HISTORY_WINDOW}", 15))
     if newest is None:
         print("nothing in ComfyUI history; render your workflow once, then re-run")
         return 2
@@ -380,9 +381,8 @@ def cmd_uninstall(args) -> int:
                     return 1
                 snapshot = read_snapshot(source)
                 ok = _uninstall_cluster(config, source, snapshot)
-        except (ClusterConfigError, OSError, SetupConfigLockUnavailable):
-            print("uninstall refused: config serialization is unavailable; another config operation "
-                  "may hold the lock, or the config could not be read again", file=sys.stderr)
+        except (ClusterConfigError, OSError) as exc:
+            print(f"uninstall refused: {uninstall_refusal(exc)}", file=sys.stderr)
             return 1
     elif config is not None and config.hosts:
         ok = _uninstall_cluster(config, None, None)
@@ -487,9 +487,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except KeyboardInterrupt:
-        print("\ninterrupted before it finished; if it was changing something, its last step may be half done, "
-              "and dgxm status shows which Workers run", file=sys.stderr)
+    except KeyboardInterrupt as interrupt:
+        if not end_said(interrupt):
+            print("\ninterrupted before it finished; if it was changing something, its last step may be half done, "
+                  "and dgxm status shows which Workers run", file=sys.stderr)
         sys.excepthook = lambda *_error: None  # no stack; Python still ends by SIGINT, which callers look for
         raise
 

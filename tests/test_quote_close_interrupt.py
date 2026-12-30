@@ -148,3 +148,25 @@ def test_inflight_peer_cannot_publish_after_close(monkeypatch, fault, late):
     assert schedule.published == [1, 2]
     schedule.check_receipts()
     schedule.check_closed()
+
+
+def test_a_receipt_published_while_the_batch_closes_costs_no_reader(monkeypatch):
+    """close() clears the receipts without the readers' lock, so a reader takes them once and keeps that one."""
+    reads = []
+
+    class Closing(quote_wait._Batch):
+        @property
+        def receipts(self):
+            reads.append(1)
+            return kept if len(reads) <= 2 else None  # cleared between the reader's look and its write
+
+        @receipts.setter
+        def receipts(self, value):
+            pass
+
+    kept = {}
+    monkeypatch.setattr(quote_wait.mesh_helpers, "get_off_loop", lambda future, _seconds: future)
+    monkeypatch.setattr(quote_wait, "_snapshot_receipt", lambda reply: reply)
+    batch = Closing(kept)
+    batch.read(0, {"rank": 0}, quote_wait.time.monotonic() + 30)
+    assert kept[0].reply == {"rank": 0} and kept[0].failure is None

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import difflib
 import functools
 import hashlib
+import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +13,7 @@ from typing import Any, cast
 from ..operator_profiles import ProfileRefusal, ProfileResolution, compile_profile
 from . import operator_receipt
 from .operator_receipt import publish_receipt, receipt_failure
-from .setup_config_carry import KEPT_WARNING, CarriedCandidate, carry_existing_tables, kept_counts
+from .setup_config_carry import KEPT_WARNING, CarriedCandidate, carry_existing_tables, config_diff, kept_counts
 from .setup_config_io import (
     ConfigSnapshot,
     decode_snapshot,
@@ -21,7 +21,9 @@ from .setup_config_io import (
     render_setup_config,
     setup_readiness,
 )
+from .setup_config_lock import SetupConfigLockUnavailable
 from .setup_config_parent import FOLDER_LINKED, FOLDER_UNUSABLE, FOLDER_WRITABLE, config_parent_blocker
+from .setup_config_types import ConfigFileRefused
 from .setup_models import CandidateHost as CandidateHost
 from .setup_models import (
     SetupOps,
@@ -30,6 +32,7 @@ from .setup_models import (
     SetupRequest,
 )
 from .setup_probe import HostProbe, compare_artifacts, probe_hosts, validate_artifact_paths
+from .setup_services_report import PLACEMENT_ACTIONS, placement_blocker
 
 FABRIC_BLOCKER = "fabric_profile_not_inferred"
 PROFILE_BLOCKER = "profile_hardware_not_observed"
@@ -48,6 +51,9 @@ def build_setup_plan(request: SetupRequest, *, ops: SetupOps | None = None) -> S
     provisional = ops.roundtrip(provisional_text)
     probes = probe_hosts(provisional, artifacts=artifacts, runner=ops.run_host)
     resolution, fabric_profile, unsettled = _choices(request, probes)
+    for ordinal, host in enumerate(provisional.hosts, 1):
+        if (unplaced := placement_blocker(host, ops.is_local(host))) is not None:
+            unsettled.append(f"host_{ordinal}_{unplaced}")
     snapshot = _existing_config(request, ops, unsettled)
     candidate = _carried_candidate(request, fabric_profile, resolution, snapshot)
     text = candidate.text
@@ -154,6 +160,8 @@ def run_setup(request: SetupRequest, *, ops: SetupOps | None = None, plan: Setup
     except BaseException as error:
         if entered:
             raise
+        if isinstance(error, SetupConfigLockUnavailable):
+            print(f"  this machine: setup changed nothing: {error}", file=sys.stderr)
         return _lock_failure(request, ops, plan, builder, error)
 
 
@@ -224,7 +232,7 @@ def _existing_config(request: SetupRequest, ops: SetupOps, unsettled: Sequence[s
     """Read the existing config. Where it cannot be read and its folder blocks the plan, show the config as new."""
     try:
         return ops.snapshot(request.config_path)
-    except (PermissionError, NotADirectoryError):
+    except (PermissionError, NotADirectoryError, ConfigFileRefused):
         if {FOLDER_LINKED, FOLDER_UNUSABLE, FOLDER_WRITABLE}.isdisjoint(unsettled):
             raise
         return ConfigSnapshot(request.config_path.expanduser().absolute(), False, b"", None, None, None)
@@ -269,6 +277,10 @@ def _validated_plan(request: SetupRequest, plan: SetupPlan, ops: SetupOps) -> Se
     if len(plan.probes) != len(request.hosts):
         raise ValueError("supplied setup plan does not match the current request")
     resolution, fabric, unsettled = _choices(request, plan.probes)
+    # Where a host is stays as the plan found it: a name can resolve for the plan and fail a moment later, which says
+    # nothing about the request. The service step looks it up anew before it changes anything.
+    placed = {f"host_{ordinal}_{name}" for ordinal in range(1, len(request.hosts) + 1) for name in PLACEMENT_ACTIONS}
+    unsettled.extend(placed.intersection(plan.blockers))
     candidate = _carried_candidate(request, plan.fabric_profile, resolution, plan.snapshot)
     rendered = candidate.text
     config = ops.roundtrip(rendered)
@@ -313,15 +325,7 @@ def _validated_plan(request: SetupRequest, plan: SetupPlan, ops: SetupOps) -> Se
 
 
 def _config_diff(snapshot: Any, text: str) -> str:
-    return "".join(
-        difflib.unified_diff(
-            decode_snapshot(snapshot).splitlines(keepends=True),
-            text.splitlines(keepends=True),
-            fromfile="current/cluster.toml",
-            tofile="planned/cluster.toml",
-            lineterm="\n",
-        )
-    )
+    return config_diff(decode_snapshot(snapshot), text)
 
 
 def _gate_warning(snapshot: Any, changed: bool) -> str:

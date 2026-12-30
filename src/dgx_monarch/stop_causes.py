@@ -4,7 +4,8 @@ Each cause selects its own remedy sentence, for refusals, the panel and the
 log, and a short label for a panel row that names the cause beside its remedy.
 ``block_cause`` reads the handle's dynamic attribute with a None default, which
 grants no recovery authority. Kept apart from mesh_teardown for its line limit;
-mesh_teardown re-exports every name here, and its callers read them there.
+its callers read them there, and mesh_teardown re-exports every name but
+``last_check_answer``, which only ``last_check_text`` here reads.
 """
 from __future__ import annotations
 

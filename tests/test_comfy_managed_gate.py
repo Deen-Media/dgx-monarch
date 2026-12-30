@@ -2,6 +2,7 @@
 fleet policy, the persisted quarantine and the first-use ceremony trigger."""
 from __future__ import annotations
 
+import ast
 import inspect
 from types import SimpleNamespace
 
@@ -382,8 +383,11 @@ def test_a_row_that_does_not_explain_the_quarantine_still_warns(reported):
 def test_the_quarantine_risk_predicate_sees_the_rung():
     from dgx_monarch.nodes import render_quarantine
 
-    source = inspect.getsource(render_quarantine._enforce_persisted_quarantine)
-    assert "residency_mode.requested" in source or "comfy_managed" in source, (
+    tree = ast.parse(inspect.getsource(render_quarantine._enforce_persisted_quarantine))
+    (risk,) = [node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+               and ast.unparse(node.targets[0]) == "slab_risk"]
+    assert isinstance(risk, ast.BoolOp) and isinstance(risk.op, ast.Or)
+    assert "residency_mode.requested(effective)" in map(ast.unparse, risk.values), (
         "the inline risk predicate must treat a comfy-managed graph as risky, "
         "or a quarantined combination renders under the rung unchecked"
     )

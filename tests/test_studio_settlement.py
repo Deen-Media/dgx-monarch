@@ -479,9 +479,9 @@ def test_oversized_queue_keeps_driver_connected_and_history_reconciling(tmp_path
             return web.json_response({identity: history[identity]} if identity in history else {})
 
         app = web.Application()
-        app.router.add_get("/queue", queue)
-        app.router.add_get("/history", recent)
-        app.router.add_get("/history/{identity}", older)
+        app.router.add_get("/api/queue", queue)
+        app.router.add_get("/api/history", recent)
+        app.router.add_get("/api/history/{identity}", older)
         store = Store(tmp_path / "state")
         async with TestServer(app) as upstream:
             client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
@@ -556,10 +556,15 @@ def test_unchanged_history_is_skipped_and_events_use_the_prompt_index(store, mon
     asyncio.run(jobs.reconcile())
     asyncio.run(jobs.reconcile())
     assert calls["import"] == 1 and len(store.all("artifacts")) == 2
-    monkeypatch.setattr(store, "jobs_by_prompt", lambda: pytest.fail("Events must use the prompt index"))
     saved(store, "live", "queued", "live-prompt")
+    statements = []
+    store.db.set_trace_callback(statements.append)
     jobs.consume_event({"type": "execution_start", "data": {"prompt_id": "live-prompt", "timestamp": 5}})
+    store.db.set_trace_callback(None)
     assert store.get("jobs", "live")["state"] == "running"
+    reads = [sql for sql in statements if sql.lstrip().startswith("SELECT") and "'jobs'" in sql]
+    # By its id or by its prompt: a read that names neither goes through every job.
+    assert reads and all("'live" in sql for sql in reads), reads
 
 
 def test_artifact_time_is_the_driver_completion_time_with_its_source(store):

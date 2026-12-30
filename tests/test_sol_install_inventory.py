@@ -32,6 +32,14 @@ def pair(tmp_path, *, version="1.0.0", editable=True, source_parent="src", url=N
     return site, project, installed, source
 
 
+def test_a_leftover_folder_without_metadata_is_named_as_the_fault(tmp_path):
+    """An interrupted pip run leaves such a folder; its distribution has no name at all."""
+    broken = tmp_path / "broken-1.0.dist-info"
+    broken.mkdir()
+    with pytest.raises(inventory.DistributionInventoryError, match="invalid distribution inventory name"):
+        inventory.distribution_inventory([md.PathDistribution(broken)], site_roots=[tmp_path])
+
+
 @pytest.mark.parametrize("layout", ["src", "flat"])
 def test_proven_editable_companion_uses_installed_authority(tmp_path, layout):
     site, _, installed, source = pair(tmp_path, source_parent=layout)

@@ -47,7 +47,7 @@ def system_unit(name: str) -> dict[str, str]:
     """What the system manager says of one active service with a process; any other answer is empty and proves nothing."""
     command = ["systemctl", "show", name, "--no-pager", *("--property=" + key for key in UNIT_PROPERTIES)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return {}
     rows = [line.partition("=")[::2] for line in result.stdout.splitlines()]

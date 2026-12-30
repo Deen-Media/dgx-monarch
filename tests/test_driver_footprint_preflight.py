@@ -6,8 +6,8 @@ recorded MemAvailable series.
 
 Provenance for the incident constants: the driver host's MemAvailable series for
 2026-08-04, the H3 candidate-leg logs from that day, and `ls --block-size=1`
-on the staged artifact set (docs/VALIDATION.md, "Driver-side footprint window,
-2026-08-04"). The four reference-to-video legs are the acceptance surface: one
+on the staged artifact set (docs/VALIDATION.md, "H3 capacity", has what each leg
+left). The four reference-to-video legs are the acceptance surface: one
 froze the host, three completed, and the estimator has to separate them.
 
 Every test here runs a shipped call shape. At render time the driver stack is
@@ -374,10 +374,9 @@ def test_slab_off_at_the_auto_dispatch_reading(dit, fits):
 # than copying the file, so the whole file plus a legacy arena is the price of
 # a load this placement never runs.
 
-# The M6 A leg's reading, boundary 4 (2026-09-09, docs/VALIDATION.md): a
-# 61.7 GiB bf16 family at uly2+fsdp, world 2, on a head with 92.9 GiB
-# MemAvailable.
-MEM_M6_A = int(92.9 * _GIB)
+# A reading of 2026-09-09, of which this file is the only record: a 61.7 GiB
+# bf16 family at uly2+fsdp, world 2, on a head with 92.9 GiB MemAvailable.
+MEM_BF16_LEG = int(92.9 * _GIB)
 SHARD_BF16 = driver_footprint.fsdp_shard_build_bytes(DIT_REF2VA_BF16, 2)
 
 
@@ -393,9 +392,9 @@ def _sharded(dit: int, mem: int, *, world: int = 2, slab_weights=None,
 def test_the_shard_price_is_one_ranks_shard_the_build_and_the_bounce_buffer():
     """The constant, read back through the arithmetic that charges it.
 
-    The band is the M6 A leg's acceptance: the leg proceeds to the shard build
-    when the loader prices it near 31 to 34 GiB. The whole-file price it
-    refused at on 2026-09-09 was 114.2 GiB. A factor that drifted either way
+    The load that MEM_BF16_LEG was read on must go on to the shard build, which it
+    does while the loader prices it near 31 to 34 GiB. The whole-file price that
+    refused it on 2026-09-09 was 114.2 GiB. A factor that drifted either way
     would leave that band.
     """
     assert SHARD_BF16 == (int(DIT_REF2VA_BF16 * 0.5
@@ -408,37 +407,37 @@ def test_a_shard_build_charges_the_share_and_no_arena():
     """Slab is not a lever under FSDP (worker_env.slab_mode_effective), so
     every slab value takes the one price and none of them adds an arena."""
     for slab in (None, False, True, "auto"):
-        estimate = _sharded(DIT_REF2VA_BF16, MEM_M6_A, slab_weights=slab)
+        estimate = _sharded(DIT_REF2VA_BF16, MEM_BF16_LEG, slab_weights=slab)
         assert estimate.weight_bytes == SHARD_BF16, slab
         assert estimate.arena_bytes == 0, slab
         assert "FSDP" in estimate.notes["arena"], slab
 
 
 def test_the_weights_note_names_the_share_and_the_world():
-    estimate = _sharded(DIT_REF2VA_BF16, MEM_M6_A)
+    estimate = _sharded(DIT_REF2VA_BF16, MEM_BF16_LEG)
     note = estimate.notes["weights"]
     assert "0.50 of the 61.7 GiB file at world 2" in note
     assert "1.05x that shard" in note and "256 MiB pinned bounce buffer" in note
 
 
-def test_the_m6_a_leg_admits_at_the_shard_price_and_refuses_at_the_whole_file():
-    """The leg the boundary 4 record refused: the whole file at the stock
-    placement price against 87.9 GiB usable. One rank's shard fits the same
-    box."""
-    whole_file = _estimate(DIT_REF2VA_BF16, MEM_M6_A, refs=False,
+def test_the_bf16_leg_admits_at_the_shard_price_and_refuses_at_the_whole_file():
+    """The load that MEM_BF16_LEG was read on: the whole file at the stock
+    placement price is refused against 87.9 GiB usable. One rank's shard fits
+    the same box."""
+    whole_file = _estimate(DIT_REF2VA_BF16, MEM_BF16_LEG, refs=False,
                            slab_weights=False)
     assert not whole_file.fits
     expected_gib = round(
         DIT_REF2VA_BF16 * (1.0 + capacity_fit.STOCK_PLACEMENT_RATIO) / _GIB, 1)
     assert round(whole_file.projected / _GIB, 1) == expected_gib
-    assert _sharded(DIT_REF2VA_BF16, MEM_M6_A).fits
+    assert _sharded(DIT_REF2VA_BF16, MEM_BF16_LEG).fits
 
 
 @pytest.mark.parametrize("world", [0, 1, True])
 def test_a_world_below_two_keeps_the_whole_file_price(world):
     """Worlds 0 and 1 shard nothing, and bool is an int: True must not read as
     a world. Each keeps the whole-file price."""
-    estimate = _sharded(DIT_REF2VA_BF16, MEM_M6_A, world=world,
+    estimate = _sharded(DIT_REF2VA_BF16, MEM_BF16_LEG, world=world,
                         slab_weights=False)
     assert estimate.weight_bytes == DIT_REF2VA_BF16
     assert estimate.arena_bytes == int(
@@ -447,7 +446,7 @@ def test_a_world_below_two_keeps_the_whole_file_price(world):
 
 
 def test_a_shard_already_built_is_not_charged_a_second_time():
-    estimate = _sharded(DIT_REF2VA_BF16, MEM_M6_A, weights_resident=True)
+    estimate = _sharded(DIT_REF2VA_BF16, MEM_BF16_LEG, weights_resident=True)
     assert estimate.weight_bytes == 0 and estimate.fsdp_world == 0
     assert "already loaded" in estimate.notes["weights"]
 
@@ -954,7 +953,7 @@ def test_off_linux_never_refuses(monkeypatch, tmp_path):
         pytest.fail("off Linux the estimator must not run")
 
 
-def test_estimator_exception_fails_open(monkeypatch, tmp_path):
+def test_estimator_exception_fails_open(monkeypatch, tmp_path, caplog):
     """A broken estimator must never block a render.
 
     The H3 activation guard shares this entry point and is a separate boundary
@@ -974,6 +973,10 @@ def test_estimator_exception_fails_open(monkeypatch, tmp_path):
     monkeypatch.setattr(driver_footprint, "estimate_driver_footprint", _boom)
     render_preflight.activation_footprint_preflight_for_request(
         model, {"positive": []}, latent)  # no raise
+    line, = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+             and record.name == driver_footprint.log.name]
+    assert line == (f"the render of {model.unet_name} goes on without a memory price, because the estimate failed "
+                    "(ValueError: estimator is broken)")
 
 
 def test_genuine_refusal_still_reaches_the_caller(monkeypatch, tmp_path):
@@ -1060,11 +1063,11 @@ def test_driver_footprint_is_a_leaf_module():
             imported.append(base)
             imported.extend(f"{base}.{alias.name}" if base else alias.name
                             for alias in node.names)
-    banned = {"mesh", "actor", "subprocess", "dgx_monarch.mesh",
-              "dgx_monarch.actor"}
+    # Banned at any depth: `actor.store_load` brings in Worker code as `actor` does.
+    banned = {"mesh", "actor", "subprocess"}
     roots = {"torch", "comfy", "comfy_extras", "folder_paths", "nodes"}
     hits = [name for name in imported
-            if name in banned or (name and name.split(".")[0] in roots)]
+            if banned & set(name.split(".")) or name.split(".")[0] in roots]
     if hits:
         pytest.fail(f"driver_footprint must stay a leaf, imports {hits}")
     if len(path.read_text().splitlines()) > 500:

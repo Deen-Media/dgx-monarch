@@ -19,10 +19,12 @@ MODE_SLAB = "slab"
 MODE_COMFY_MANAGED = "comfy_managed"
 RESIDENCY_MODES = frozenset({MODE_STOCK, MODE_SLAB, MODE_COMFY_MANAGED})
 
-# A pricing token, never a reported residency: an FSDP rank reports stock, so
-# it stays out of RESIDENCY_MODES. The driver footprint estimator uses it to
-# name the window it charged.
+# Pricing tokens, never a reported residency: an FSDP rank reports stock, so
+# they stay out of RESIDENCY_MODES. The driver footprint estimator uses them to
+# name the window it charged: the streaming shard build of a full-precision
+# file, and the direct wrap of an fp8 or int8 one.
 MODE_FSDP_SHARD = "fsdp_shard"
+MODE_FSDP_WRAP = "fsdp_wrap"
 
 # Omit a false key because worker args bind gate capability contexts.
 WORKER_ARG = "comfy_managed"
@@ -158,6 +160,31 @@ def slab_request(worker_args: object, default: object = None) -> object:
     if not args.get("lora_low_rss", True):
         return False
     return args.get("slab_weights", default)
+
+
+def slab_expected(worker_args: object, family: object = None) -> bool | None:
+    """Whether a Worker loads ``family`` on slab under this policy; None where the driver cannot say.
+
+    The one reading for the identity check and for the driver's prices. Slab is
+    off wherever the Worker turns it off (``slab_request``) and on where
+    ``slab_weights`` asks for it. Under auto the Worker takes it for a vouched
+    family that it found in the file: a family forced with ``family_adapter``
+    never gets it (``actor/capacity_quote.price``). FSDP and ``compile_dit``
+    rule slab out too, and the callers that know the layout ask for those.
+    """
+    from .capacity_fit import SLAB_VOUCHED_FAMILIES
+    from .family_select import override_from_worker_args
+
+    asked = slab_request(worker_args, "auto")
+    if isinstance(asked, bool):
+        return asked
+    if asked is not None and asked != "auto":
+        return None
+    if override_from_worker_args(worker_args):
+        return False
+    if not isinstance(family, str) or family in ("", "unknown"):
+        return None
+    return family in SLAB_VOUCHED_FAMILIES
 
 
 def pricing_value(worker_args: Mapping[str, Any] | None) -> bool | str | None:

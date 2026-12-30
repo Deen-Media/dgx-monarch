@@ -40,9 +40,9 @@ _DEFAULT_RESERVE_BYTES = ABSOLUTE_HOST_FLOOR_BYTES
 _STOCK_PLACEMENT_RATIO = capacity_fit.STOCK_PLACEMENT_RATIO
 
 # What this host commits while it builds one FSDP shard: 1.05 of the shard (docs/VALIDATION.md,
-# the 2026-09-09 shard-build price). It sits below the worker's
+# FSDP calibration). It sits below the worker's
 # ``capacity_fit.fsdp_materialize_factor``, measured on 2026-08-26, before the copy-on-write fix
-# (docs/VALIDATION.md, 2026-09-07), when the build's device copy broke the checkpoint mapping
+# (the same section), when the build's device copy broke the checkpoint mapping
 # and a rank paid its shard twice. With the bounce copy a rank holds its shard once; the 0.05
 # covers allocator slack and the fp32 islands a rank replicates (0.1 and 0.045 percent of the
 # file for H3 and LTX 2.5). A family near the admitted 5 percent island cap (Krea2's islands
@@ -182,6 +182,8 @@ class DriverFootprintEstimate:
     fsdp_world: int = 0
     notes: Mapping[str, str] = field(default_factory=dict)
     cast_bytes: int = 0
+    # What a load places beside the file, as a share of it, where ``arena_bytes`` is charged.
+    arena_ratio: float = _STOCK_PLACEMENT_RATIO
 
     @property
     def projected(self) -> int:
@@ -213,7 +215,7 @@ class DriverFootprintEstimate:
             # The bounce buffer does not scale with the artifact, so it comes
             # off the budget before the share divides what is left.
             head = max(head - FSDP_BOUNCE_BUFFER_BYTES, 0)
-        ratio = _STOCK_PLACEMENT_RATIO if self.weight_bytes and self.arena_bytes else 0.0
+        ratio = self.arena_ratio if self.weight_bytes and self.arena_bytes else 0.0
         return max_fitting_bytes(head, share, ratio)
 
 
@@ -269,17 +271,23 @@ def estimate_driver_footprint(
             f"(this price assumes the bounce copy is deployed)")
     else:
         # Charge the file size, an upper bound over the one measured settled
-        # cost of 0.87x (docs/VALIDATION.md, 2026-08-04): one leg is too few to
+        # cost of 0.87x (docs/VALIDATION.md, H3 capacity): one leg is too few to
         # apply that ratio, and with no catchable OOM the high side is safer.
         charged_weights = file_bytes
         notes["weights"] = "a Worker on this box, not yet loaded"
-    arena = 0
+    arena, arena_ratio = 0, _STOCK_PLACEMENT_RATIO
     if charged_weights and sharded:
         notes["arena"] = residency_mode.arena_omitted_note(
             residency_mode.MODE_FSDP_SHARD)
+    elif charged_weights and slab_weights == residency_mode.MODE_FSDP_WRAP:
+        arena_ratio = capacity_fit.FSDP_MATERIALIZE_FACTOR - 1.0
+        arena = int(file_bytes * capacity_fit.FSDP_MATERIALIZE_FACTOR) - file_bytes
+        notes["arena_term"] = "FSDP's full-size blocks"
+        notes["arena"] = ("the blocks FSDP moves at full size beside a quantized file, "
+                          "the share the Worker's own price adds")
     elif charged_weights and residency_mode.charges_legacy_arena(slab_weights):
         arena = int(_STOCK_PLACEMENT_RATIO * charged_weights)
-        notes["arena"] = "stock load host copy while it places the weights, slab_weights is off"
+        notes["arena"] = "stock load host copy while it places the weights, with no slab"
     elif charged_weights:
         notes["arena"] = residency_mode.arena_omitted_note(slab_weights)
 
@@ -299,7 +307,7 @@ def estimate_driver_footprint(
         ref_frames=max(ref_frames, 0), mem_available=max(mem_available, 0),
         reserve=max(reserve, 0), co_resident=bool(co_resident),
         weight_share=share, fsdp_world=int(fsdp_world) if sharded else 0,
-        notes=notes)
+        notes=notes, arena_ratio=arena_ratio)
 
 
 def what_would_fit(estimate: DriverFootprintEstimate,
@@ -333,7 +341,7 @@ def render_refusal(estimate: DriverFootprintEstimate, unet_name: str,
         f"({_gib(estimate.mem_available)} GiB MemAvailable minus a {_gib(estimate.reserve)} GiB reserve, "
         f"{'your uma_reserve_gb' if estimate.reserve > _DEFAULT_RESERVE_BYTES else 'the driver floor'}). "
         f"Refuses {unet_name}. Charged: DiT weights {_gib(estimate.weight_bytes)} GiB "
-        f"({n.get('weights', 'not charged')}); stock host copy "
+        f"({n.get('weights', 'not charged')}); {n.get('arena_term', 'stock host copy')} "
         f"{_gib(estimate.arena_bytes)} GiB ({n.get('arena', 'not charged')}). "
         f"Already spent by the driver, and inside that MemAvailable reading: "
         f"its text encoder, its VAEs and this request's reference encodes "
@@ -416,6 +424,12 @@ def reserve_bytes(worker_args: Mapping[str, Any] | None) -> int:
         return _DEFAULT_RESERVE_BYTES
 
 
+def unpriced(what: str, name: object, exc: Exception) -> None:
+    """Say that ``what`` goes on without its memory price: a broken estimate never blocks one."""
+    log.warning("%s of %s goes on without a memory price, because the estimate failed (%s: %s)",
+                what, name, type(exc).__name__, exc)
+
+
 def file_size_bytes(path: object) -> int:
     try:
         return os.path.getsize(str(path)) if path else 0
@@ -447,7 +461,7 @@ def ref_pixel_volume_from_latents(
 ) -> tuple[int, int, int]:
     """Return encoded reference pixels, blocks, and frames from a packed request.
 
-    ``pack_conditioning`` preserves shape through ``tree_to_cpu``. These bytes
+    ``pack_conditioning`` preserves shape. These bytes
     are already allocated, so report them without charging them again. Malformed
     extras contribute zero; a guider's entries count (``h3_rows.positive_entries``).
     """

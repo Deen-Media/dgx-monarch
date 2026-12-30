@@ -85,6 +85,24 @@ def spatial_downscale_for(path: str, samples: Any) -> int:
     return legacy_spatial_downscale(samples) if ratio is None else ratio
 
 
+def latent_as_sampled(path: str, latent: Any) -> Any:
+    """The samples ComfyUI's sampler would start from, built on the driver without a load.
+
+    ComfyUI's own fix of an empty latent, on the latent format of the config its
+    detection names for the checkpoint. ComfyUI cannot load a file that it names
+    no config for; the samples then come back as they are.
+    """
+    from types import SimpleNamespace
+
+    from .actor.latent_outputs import fixed_empty_latent
+    from .render_memory_price import detect_loadable_model_config
+
+    latent_format = getattr(detect_loadable_model_config(path), "latent_format", None)
+    if latent_format is None:
+        return latent["samples"]
+    return fixed_empty_latent(SimpleNamespace(get_model_object=lambda _name: latent_format), latent)
+
+
 def rendered_latent_shape(path: str, samples: Any, spatial: Any = None,
                           temporal: Any = None) -> tuple[int, ...]:
     """The shape the workers will sample for this latent and its size tags.

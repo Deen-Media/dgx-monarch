@@ -282,7 +282,7 @@ def test_pad_rows_run_ranks_aborts_barrier_and_names_live_rank_on_timeout():
         return "unreachable"
 
     try:
-        with pytest.raises(AssertionError, match=r"rank thread\(s\) did not finish.*0") as raised:
+        with pytest.raises(AssertionError, match=r"rank thread\(s\) did not finish.*: \[0\]$") as raised:
             pad_rows_comfy_helpers.run_ranks(harness, [0, 1], worker, timeout_s=0.15)
         assert peer_unblocked.wait(timeout=2.0), "waiting peer was not unblocked by barrier abort"
         assert "did not finish" in str(raised.value)
@@ -530,7 +530,7 @@ def test_pad_rows_run_ranks_does_not_mask_live_rank_behind_expected_error():
         raise ValueError("expected rank 0 error")
 
     try:
-        with pytest.raises(AssertionError, match=r"rank thread\(s\) did not finish.*1") as raised:
+        with pytest.raises(AssertionError, match=r"rank thread\(s\) did not finish.*: \[1\]$") as raised:
             pad_rows_comfy_helpers.run_ranks(harness, [0, 1], worker, timeout_s=0.15)
         assert isinstance(raised.value.__cause__, ValueError)
         assert "expected rank 0 error" in str(raised.value.__cause__)

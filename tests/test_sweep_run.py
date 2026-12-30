@@ -10,6 +10,7 @@ import io
 import json
 import re
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -84,7 +85,7 @@ def test_the_cell_deadline_caps_submit_and_every_history_request(monkeypatch):
 
     assert (wall, state, prompt_id) == (3.0, "", "p1")
     assert entry == {"status": {"completed": True}}
-    assert calls == [("http://fake/prompt", 10.0), ("http://fake/history/p1", 7.5)]
+    assert calls == [("http://fake/api/prompt", 10.0), ("http://fake/api/history/p1", 7.5)]
 
 
 def test_a_lost_submit_response_ends_the_session_before_another_cell_queues(monkeypatch):
@@ -436,6 +437,34 @@ def test_a_cold_leg_that_passed_never_survives_a_waived_leg_that_crashed(
     assert record["observed"] == "refuse:K" and record["legs"]["waived"]["outcome"] == "crash"
     assert record["verdict"] == "FINDING"
     assert any("the render still crash" in line for line in record["findings"])
+
+
+def test_a_waived_retry_the_driver_rejects_is_a_rejected_template(monkeypatch, tmp_path):
+    # A file the graph names was removed after the cold leg: HTTP 400 on the
+    # retry. The cell keeps its cold leg and the session goes on.
+    cells = [_plain_cell(id=name, template=template, preset="ring2", label="refuse:K", waiver=True,
+                         waiver_guards=["ring_pad"]) for name, template in (("aaa111", "t"), ("bbb222", "t"))]
+    config = _session_config(tmp_path, cells)
+    refused = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}
+    answers = iter([(2.0, refused, "", "p-cold")])
+
+    def queue(*_args, **_kwargs):
+        for answer in answers:
+            return answer
+        body = io.BytesIO(json.dumps({"node_errors": {"3": {"class_type": "LoadImage"}}}).encode())
+        raise urllib.error.HTTPError("http://fake/prompt", 400, "Bad Request", {}, body)
+
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run, "grant_pending_consent", lambda driver, cell, *, prompt_id: {"granted": True})
+    monkeypatch.setattr(run, "queue_and_wait", queue)
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 1
+    record = json.loads((tmp_path / "out" / "cells" / "aaa111.json").read_text())
+    assert record["observed"] == "graph-rejected" and "LoadImage" in record["rejection"]
+    assert record["legs"]["cold"]["outcome"] == "refuse:K" and record["consent"]["granted"]
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert summary["rejected_templates"] == ["t"] and not summary.get("failed")
 
 
 def test_the_grant_names_the_cold_legs_prompt_and_the_dismissal_the_waived_legs(
@@ -867,6 +896,105 @@ def test_a_recycle_whose_response_cannot_be_read_answers_it(monkeypatch, raised,
     assert driver.recycle("http://fake").startswith(answer)
 
 
+def _whole_cell(**over) -> dict:
+    """A cell as the matrix writes it, with nothing on it a leg has to ask about."""
+    return {"id": "abc123", "template": "t", "session": "cluster", "sampled_out": False, "klass": "image",
+            "mode": "cluster", "preset": "uly2", "label": "render", "attention": "TORCH_FLASH",
+            "levers": {}, "loras": [], "unets": {}, "auto_gate": "first_use", "gpus_per_host": 0,
+            "batch": 1, "batch_toggled": False, "batch_node": "", "capacity_risk": False,
+            "probe": False, "audio": False, "timeout_s": 10, "waiver": False, "waiver_guards": [],
+            "reference": {"kind": "none", "bar": "reference"}, **over}
+
+
+def test_a_fault_of_the_runner_still_releases_the_fleet_and_writes_the_summary(
+        monkeypatch, tmp_path, capsys):
+    # Only a wedge and an interrupt were caught, so any other error ended the
+    # process with the fleet still holding its memory and no summary on disk.
+    config = _session_config(tmp_path, [_whole_cell(), _whole_cell(id="after2")])
+    _quiet_rig(monkeypatch)
+    recycled: list[str] = []
+    monkeypatch.setattr(run, "recycle", lambda driver: recycled.append(driver) or "ok")
+    monkeypatch.setattr(run, "others_queued", lambda *_args: 0)
+
+    def broken(*args, **kwargs):
+        raise KeyError("nodes")
+
+    monkeypatch.setattr(run, "run_cell", broken)
+    assert run.main(["--config", str(config), "--session", "cluster"]) == 1
+    summary = json.loads((tmp_path / "out" / "run_summary_cluster.json").read_text())
+    assert summary["failed"] == "KeyError: 'nodes'" and summary["wedged"] == ""
+    assert summary["close_recycle"] == "ok" and len(recycled) == 2  # the open and the close
+    assert "in broken" in capsys.readouterr().err  # the traceback names the line
+
+
+def test_a_driver_that_rejects_the_clear_graph_still_gets_new_workers(monkeypatch, capsys):
+    # The HTTP 400 reached no handler, so one driver without the clear node's
+    # input ended the session at its first toggle change.
+    import urllib.error
+
+    def rejected(*args, **kwargs):
+        raise urllib.error.HTTPError("http://fake/prompt", 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(run, "clear_graph", lambda *args, **kwargs: {})
+    monkeypatch.setattr(run, "queue_and_wait", rejected)
+    monkeypatch.setattr(run, "recycle", lambda driver: "ok")
+    monkeypatch.setattr(run.SessionWatch, "mesh_block", lambda self: {})
+    watch = run.SessionWatch("http://fake", 0.0)
+    reset = run.reset_fleet({"driver": "http://fake"}, "client", "on", "cluster", watch)
+    assert reset["recycle"] == "ok" and reset["clear_state"] == "rejected (http 400)"
+    assert "rejected (http 400)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("label", "verdict"), [
+    ("render", "PASS"), ("refuse:K", "PASS"), ("refuse:P", "FINDING"), ("refuse:untyped", "FINDING")])
+def test_a_waived_leg_answers_no_label_of_another_refusal(monkeypatch, tmp_path, label, verdict):
+    # A cell labelled class P that refused K, was waived and rendered never gave
+    # the refusal its label expects.
+    refused = {"status": {"status_str": "error", "messages": [
+        ["execution_error", {"exception_message": "[dgxm:K] ring pad rows"}]]}}
+    rendered = {"status": {"completed": True}}
+    answers = iter([(2.0, refused, "", "p-cold"), (2.0, rendered, "", "p-waived"), (2.0, rendered, "", "p-warm")])
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [tmp_path / f"{prefix}_00001_.png"])
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(run, "grant_pending_consent",
+                        lambda driver, cell, *, prompt_id: {"granted": True})
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text("{}")
+    cell = _whole_cell(label=label, waiver=label == "refuse:K", waiver_guards=["ring_pad"], preset="ring2")
+    config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path, "sibling": "",
+              "mem_floor_gib": 0.0, "reference": {}}
+    record = run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    assert record["legs"]["waived"]["outcome"] == "render"
+    assert record["verdict"] == verdict, record["findings"]
+
+
+def test_a_compare_that_fails_leaves_the_record_of_the_legs(monkeypatch, tmp_path):
+    # The compare ran between the last leg and the write, so one frame it could
+    # not read lost the whole cell.
+    rendered = {"status": {"completed": True}}
+    _quiet_rig(monkeypatch)
+    monkeypatch.setattr(run, "frames_for", lambda output_dir, prefix: [tmp_path / f"{prefix}_00001_.png"])
+    monkeypatch.setattr(run, "queue_and_wait", lambda *args, **kwargs: (2.0, rendered, "", "p"))
+
+    def broken(*args, **kwargs):
+        raise SyntaxError("broken PNG file")
+
+    monkeypatch.setattr(run, "_fidelity", broken)
+    out = tmp_path / "out"
+    (out / "graphs").mkdir(parents=True)
+    (out / "graphs" / "t.json").write_text("{}")
+    cell = _whole_cell(reference={"kind": "cell", "cell": "ref456", "bar": "step-nrms"})
+    config = {"driver": "http://fake", "out_dir": out, "comfy_dir": tmp_path, "sibling": "",
+              "mem_floor_gib": 0.0, "reference": {}}
+    run.run_cell(cell, config, {}, "client", type("Args", (), {"timeout_s": 0.0})())
+    record = json.loads((out / "cells" / "abc123.json").read_text())
+    assert record["legs"]["cold"]["outcome"] == "render"
+    assert record["verdict"] != "PASS"
+    assert record["findings"] == ["reference compare: SyntaxError: broken PNG file"]
+
+
 def test_a_session_close_recycle_that_answers_ok_keeps_exit_zero(monkeypatch, tmp_path):
     cell = {"id": "aaa111", "template": "t", "session": "cluster", "sampled_out": False,
             "label": "render", "klass": "image", "levers": {}, "preset": "auto",
@@ -1061,20 +1189,20 @@ def test_a_runtime_discovered_ring_pad_uses_the_waived_bar(monkeypatch, tmp_path
     {"granted": "yes"},
     {"rows": []},
     {"rows": ["malformed"]},
-    {"rows": [{"verdict": "PASS", "waiver_class": "K", "action": "use",
-                "target_guard": "ring_pad"}]},
-    {"rows": [{"verdict": "WAIVER", "waiver_class": "U", "action": "use",
-                "target_guard": "ring_pad"}]},
-    {"rows": [{"verdict": "WAIVER", "waiver_class": "K", "action": "use",
-                "target_guard": "other_guard"}]},
-    {"rows": [{"verdict": "WAIVER", "waiver_class": "K", "action": "grant",
-                "target_guard": "ring_pad"}]},
+    {"row": {"verdict": "PASS"}},
+    {"row": {"waiver_class": "U"}},
+    {"row": {"target_guard": "other_guard"}},
+    {"row": {"action": "grant"}},
+    {"row": {"run_id": "another-run"}},
     {"waived": "refuse:K"},
-])
+], ids=str)
 def test_runtime_discovered_waiver_requires_proven_success(monkeypatch, tmp_path, over):
+    """Each case takes one part out of the proof the test above accepts."""
     _waived_leg_compare(monkeypatch)
     cell = _waived_leg_cell(label="render", waiver=False, waiver_guards=["ring_pad"])
-    record = _waived_leg_record(**over)
+    over = dict(over)
+    row = {**_use_row(guard="ring_pad", run_id="this-waived-run"), **over.pop("row", {})}
+    record = _waived_leg_record(**{"rows": [row], **over})
     run._fidelity(record, cell, tmp_path, 0.10)
     assert record["fidelity"]["bar"] == "step-nrms"
     assert "waived_render" not in record
@@ -1084,7 +1212,7 @@ def test_runtime_discovered_waiver_requires_proven_success(monkeypatch, tmp_path
 def test_unrelated_expected_refusal_cannot_be_hidden_by_a_waiver(monkeypatch, tmp_path):
     _waived_leg_compare(monkeypatch)
     cell = _waived_leg_cell(label="refuse:P", waiver=False, waiver_guards=["ring_pad"])
-    record = _waived_leg_record(rows=[_use_row(guard="ring_pad")])
+    record = _waived_leg_record(rows=[_use_row(guard="ring_pad", run_id="this-waived-run")])
     run._fidelity(record, cell, tmp_path, 0.10)
     assert record["fidelity"]["bar"] == "step-nrms"
     assert "waived_render" not in record
@@ -1704,8 +1832,8 @@ def _use_row(guard: str = "shard_quant_scale:chroma", action: str = "use", *,
 def _carried_grant_record(rows=None, cold: str = "render") -> dict:
     """A cell that never refused: the cold leg rendered under a live grant.
 
-    It has the shape docs/VALIDATION.md records for three sweep runs
-    on 2026-09-06: no waived leg and no consent
+    It has the shape of cells that benchmark/reports/sweep349_2026-09_cells.csv.gz
+    holds for 2026-09-06: no waived leg and no consent
     this cell granted, because the guard passed under a grant an earlier cell left
     live and the cold leg never refused.
     """
@@ -2250,7 +2378,7 @@ class _QueueDriver:
         monkeypatch.setattr(driver, "get", self.get)
 
     def post(self, url, body, headers=None, timeout=120.0):
-        self.posts.append((url.split("/", 3)[3], body))
+        self.posts.append((url.split("/api/", 1)[1], body))
         if url.endswith("/prompt"):
             self.rows.insert(0, [0, "p1", {}, {"client_id": body["client_id"]}, []])
         elif url.endswith("/interrupt") and self.interrupts:

@@ -4,9 +4,11 @@
   import { formatTime } from '../model';
   import { recordedSeeds, seedText } from '../recordedSettings';
   import { consentAction, jobFailure } from '../jobFailure';
+  import { jobWarnings, warningText } from '../nodeFaults';
   import { queueRowId } from '../queueFocus';
   import FailureDetails from './FailureDetails.svelte';
   import JobProvenance from './JobProvenance.svelte';
+  import NodeFaultList from './NodeFaultList.svelte';
   import Thumbnail from './Thumbnail.svelte';
   let {
     client,
@@ -36,6 +38,7 @@
   const failure = $derived(
     job.state === 'failed' || job.state === 'unknown' ? jobFailure(job.error) : null,
   );
+  const warnings = $derived(jobWarnings(job));
   const consent = $derived(consentAction(failure, operations));
   // The companion refuses a retry of a job another ComfyUI client queued, so the row offers none.
   const retryable = $derived(['failed', 'cancelled', 'lost'].includes(job.state) && !job.external);
@@ -59,7 +62,10 @@
       >{job.id}</span
     >{#if seeds}<span class="mono">{seeds}</span>{/if}<span class="job-time"
       >{formatTime(job.created_at)}</span
-    >{#if failure?.summary}<small class="job-reason">{failure.summary}</small>{/if}</summary
+    >{#if failure?.summary}<small class="job-reason">{failure.summary}</small
+      >{/if}{#if warnings.length}<small class="job-reason job-warning"
+        >{warningText(warnings)}</small
+      >{/if}</summary
   >
   <div class="job-details">
     <div class="workflow-actions">
@@ -90,6 +96,8 @@
         {consent}
         onconsent={onconsent ? () => onconsent(job) : undefined}
       />{/if}
+    {#each warnings as warning}<p class="warning">{warning.message}</p>
+      <NodeFaultList faults={warning.faults} />{/each}
     {#if job.progress?.max}<progress max={job.progress.max} value={job.progress.value ?? 0}
       ></progress><span
         >{job.progress.value ?? 0} / {job.progress.max} · node {job.progress.node ??

@@ -39,6 +39,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.ernie import ErnieAdapter
@@ -88,7 +89,7 @@ def comfy_ernie():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            ernie_model = pytest.importorskip("comfy.ldm.ernie.model")
+            ernie_model = stock_module("comfy.ldm.ernie.model")
         finally:
             sys.argv = argv_before
         yield ops, ernie_model

@@ -350,8 +350,8 @@ def test_result_post_start_line_interruption_still_retires_authority(monkeypatch
         if line.strip() == 'phase = "collect"'
     )
     collect_end = next(
-        start + offset for offset, line in enumerate(source)
-        if line.strip() == 'phase = "finish"'
+        start + offset + 1 for offset, line in enumerate(source)
+        if line.strip().startswith("results = sample_drain.collect(")
     )
     targets = [line for line in lines_of(PendingRender.result.__code__) if collect_start <= line < collect_end]
 

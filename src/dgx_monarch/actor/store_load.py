@@ -10,6 +10,8 @@ make test and gate patches on model_store invisible to the load.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import functools
 import os
 from collections.abc import Iterator
 from typing import Any
@@ -157,6 +159,7 @@ def fresh_load(
     )
     fsdp_checkpoint_pin = None
     load_ownership = FreshLoadOwnership()
+    keep_other = functools.partial(resident_ledger.keep_other_slot, store, slot)
     pin_handoff = load_ownership.pin_handoff
     slab_handoff = load_ownership.slab_handoff
     base = active = None
@@ -172,7 +175,7 @@ def fresh_load(
         # This call sits above the ``decision.use_slab`` branch, so a slab load is
         # priced too (store_residency.preload_capacity_check says what each
         # rung pays).
-        store_residency.preload_capacity_check(
+        managed_figures = store_residency.preload_capacity_check(
             decision, load_path, unet_name, model_options,
             preflight=stock_load_preflight,
             fsdp_launch=fsdp_checkpoint_proof is not None,
@@ -180,6 +183,8 @@ def fresh_load(
             fsdp_world=getattr(store, "world", None),
             reserve_bytes=reserve_bytes,
             lora_stack=lora_stack, lora_low_rss=bool(store.lora_low_rss), stock_probe=bake_probe)
+        if managed_figures is not None:
+            decision = dataclasses.replace(decision, measured=managed_figures)
         # The debug fault knob fires here and nowhere else: the fleet has
         # agreed, every local price is paid, and no weight has been read yet.
         load_fault.check()
@@ -192,7 +197,7 @@ def fresh_load(
 
             base, slab, slab_dtype_fallback = comfy_bridge.load_diffusion_model_slab(
                 load_path, model_options, comfy_sd.load_diffusion_model, unet_name,
-                handoff=slab_handoff)
+                handoff=slab_handoff, before_unload=keep_other)
         else:
             load_window: contextlib.AbstractContextManager[object] = (
                 fsdp_load_window() if fsdp_checkpoint_proof is not None else contextlib.nullcontext())
@@ -310,9 +315,11 @@ def fresh_load(
             # Bake now and free the ~model-sized backup (the residency win); the
             # sampler's later load_models_gpu is then a no-op on a stable snapshot.
             # Capture is attempted for every quant: it verifies byte-identity
-            # per key/component against the checkpoint and aborts itself when a
-            # checkpoint cannot be lazily un-baked (e.g. a bf16 file cast to
-            # fp8 at load); those keep the full-reload contract.
+            # per key/component against the checkpoint, after the load's own cast
+            # where there is one (a bf16 file at fp8). A weight that is not the
+            # file's stays as a CPU copy; past the cap on those copies, or where a
+            # quantized layer does not bind to the file, capture aborts itself and
+            # that model keeps the full-reload contract.
             if getattr(base, "_dgxm_fsdp", False):
                 # Sharded weights: comfy's load never runs; the bake reads the
                 # pristine full weight from disk and writes this rank's chunk,
@@ -415,7 +422,7 @@ def fresh_load(
             base = active = None
             if stored is not None:
                 stored.base_patcher = stored.active_patcher = stored.unbake = None
-            cleaned = load_ownership.cleanup(load_exc)
+            cleaned = load_ownership.cleanup(load_exc, keep_other)
         except BaseException as caught:
             fresh_cleanup_error = caught
         if cleaned:

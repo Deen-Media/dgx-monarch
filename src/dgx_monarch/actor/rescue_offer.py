@@ -4,9 +4,11 @@
 Both use the same descriptor and blocker pair, and the descriptor's machine
 field carries the local hostname; no sentence a user reads prints it.
 
-The driver compares only rank-invariant fields: ``consent_id``, ``kind``,
-``file_identity``, ``context_fingerprint``, ``memo_context``, and ``family_hint``.
-``measured`` and ``human_reason`` describe one rank and are never compared.
+The driver compares no descriptor with another rank's. The leanest rank's goes
+to the card whole (``capacity_agreement._offer_rescue``), and a Yes is checked
+against the driver's own file. ``file_identity`` names a file on one disk, and
+``consent_id`` is made from it, so two boxes never give the same ones;
+``measured`` and ``human_reason`` describe one rank too.
 This module calls no torch or ComfyUI code and reads no GPU state.
 """
 from __future__ import annotations
@@ -21,7 +23,7 @@ from ..consent_kinds import KIND_SPECS
 from ..log import get_logger
 from ..old_model import display_name
 from ..transfer_utils import failure_summary, safe_call
-from . import store_slab_admit
+from . import slab_posture, store_slab_admit
 
 log = get_logger(__name__)
 
@@ -47,6 +49,24 @@ CAST_SLAB_REFUSAL = (
     "the cast copy sits beside the file in a second arena the slab price does not "
     "measure, so the load cannot be priced and saves nothing. What would fit: set "
     "slab_weights to off, or the loader's weight_dtype to default")
+
+# What blocks a slab for this render, beside the setting itself, each as (why, what a slab needs).
+_NOT_SAFETENSORS = ("the checkpoint is not a .safetensors or .sft file, which the zero-copy slab loader requires",
+                    "the checkpoint as a .safetensors file")
+_COMPILED = ("compile_dit is on, this model is not known to be a family that compile leaves eager, and compiled "
+             "fp8 GEMM templates reject slab-resident weights", "compile_dit off for this render")
+_LORA_OFF = ("lora_low_rss is off, and slab residency requires it (baked mode keeps comfy's full weight backup, "
+             "which would cost another copy)", "lora_low_rss on")
+_DTYPE_WHY = "the checkpoint stores a dtype that the zero-copy slab loader cannot wrap"
+# What the person does to get it. Read-only after import.
+_NEED_REMEDY = {_NOT_SAFETENSORS[1]: "convert or re-stage the checkpoint as safetensors",
+                _COMPILED[1]: "turn compile_dit off for this render",
+                _LORA_OFF[1]: "turn lora_low_rss on"}
+_SLAB_ON = "clear the quarantine with an identity ceremony, or set slab_weights=on when the combination is not quarantined"
+# A slab that is off for another reason than its own setting (worker_env.slab_mode_reason).
+# Read-only after import.
+_REASON_REMEDY = {slab_posture.FSDP_REASON: "run this shape without FSDP",
+                  slab_posture.LORA_OFF_REASON: _NEED_REMEDY[_LORA_OFF[1]]}
 
 # The clause a cold box's rescue card carries, set only where the memo was
 # read and came back empty. It goes in ``reason`` rather than a seventeenth
@@ -102,46 +122,55 @@ def rescue_blocker(
 ) -> tuple[str, str] | None:
     """Return the slab blocker and a fitting alternative, or ``None``.
 
-    Explicit stock is checked first because identity quarantine disables both
-    residency levers. A stale consent must not override that stronger decision
-    or suggest re-enabling a quarantined lever. Capacity is checked last, after
-    every policy answer: a rescue no policy allows is refused for that reason
-    and not for a price nobody would have paid.
+    A file no slab can wrap comes first: no setting changes that. Then the
+    explicit stock, because identity quarantine disables both residency levers
+    and a stale consent must not override that stronger decision or suggest
+    re-enabling a quarantined lever. Every further cause is named with it, so
+    that clearing one does not lead into the next. Capacity is checked last,
+    after every policy answer: a rescue no policy allows is refused for that
+    reason and not for a price nobody would have paid.
     """
-    cast = slab_fit is not None and slab_fit.skipped_reason == capacity_fit.SKIP_SLAB_DTYPE_CAST
+    skipped = slab_fit.skipped_reason if slab_fit is not None else ""
+    cast = skipped == capacity_fit.SKIP_SLAB_DTYPE_CAST
     if explicit_stock and discrete:
         # No setting turns slab residency on here (slab_posture.without_slab), so none is named.
         return (DISCRETE_WHY, "use a pruned or quantized artifact, or a GPU with more memory")
+    if skipped == capacity_fit.SKIP_SLAB_UNSUPPORTED_DTYPE:
+        return (_DTYPE_WHY, _GENERIC_OPTIONS)
+    causes = [cause for cause, holds in ((_NOT_SAFETENSORS, not slab_capable_path), (_COMPILED, compile_dit)) if holds]
     if explicit_stock:
-        why = (blocked_reason or
-               "slab residency is off for this render: the Init node's slab_weights=off "
-               "or an identity-gate quarantine turned it off")
+        why = blocked_reason or ("slab residency is off for this render: the Init node's slab_weights=off "
+                                 "or an identity-gate quarantine turned it off")
         if cast:
             # Never name slab_weights=on for a cast: the slab would not help.
             return (f"{why}, and {_CAST_WHY}", _CAST_OPTIONS)
-        return (why, "clear the quarantine with an identity ceremony, or set slab_weights=on when "
-                "the combination is not quarantined, or " + _GENERIC_OPTIONS)
-    if not slab_capable_path:
-        return ("the checkpoint is not a .safetensors or .sft file, which the zero-copy "
-                "slab loader requires",
-                "convert or re-stage the checkpoint as safetensors, or " + _GENERIC_OPTIONS)
+        # lora_low_rss is not named beside a slab that is off: the driver turns both off
+        # with one hand and says so itself (nodes/refusal_lead.py).
+        return _named(why, _REASON_REMEDY.get(why, _SLAB_ON), causes)
     if cast:
         return (f"the loader casts this checkpoint's weight dtype, and {_CAST_WHY}", _CAST_OPTIONS)
     if fsdp_launch:
         return ("FSDP is active and reshards weights into DTensors, so a slab would be "
                 "an unused extra copy",
                 "run this shape without FSDP, or " + _GENERIC_OPTIONS)
-    if compile_dit:
-        return ("compile_dit is on and compiled fp8 GEMM templates reject slab-resident "
-                "weights",
-                "turn compile_dit off for this render, or " + _GENERIC_OPTIONS)
-    if not lora_low_rss:
-        return ("lora_low_rss is off, and slab residency requires it (baked mode keeps "
-                "comfy's full weight backup, which would cost another copy)",
-                "turn lora_low_rss on, or " + _GENERIC_OPTIONS)
+    causes += [] if lora_low_rss else [_LORA_OFF]
+    if causes:
+        (why, needed), *more = causes
+        return _named(why, _NEED_REMEDY[needed], more)
     if slab_fit is not None and slab_fit.applies and not slab_fit.fits:
         return store_slab_admit.rescue_blocker(slab_fit)
     return None
+
+
+def _named(why: str, remedy: str, more: list[tuple[str, str]]) -> tuple[str, str]:
+    """One cause with its remedy, and after both what the causes beside it ask for.
+
+    The first cause and remedy stay whole and in front: the driver finds its own
+    words for a slab that it turned off by them (nodes/refusal_lead.py).
+    """
+    also = "".join(f". Also, {cause}" for cause, _needed in more)
+    needs = " and ".join(needed for _cause, needed in more)
+    return why + also, f"{remedy}, or {_GENERIC_OPTIONS}" + (f". Slab residency also needs {needs}" if needs else "")
 
 
 def _stock_words(fit: StockFit) -> str:
@@ -167,10 +196,10 @@ def build_descriptor(
     context: Callable[..., dict[str, str]] = memo_context,
     host: Callable[[], str] = host_name,
 ) -> ConsentDescriptor:
-    """The rescue offer's machine half, identical on every rank but its numbers.
+    """The rescue offer's machine half, for this box's copy of the file.
 
-    ``context`` and ``host`` are injected so the ladder keeps its own module
-    attributes as the seam its diagnostics tests replace.
+    ``context`` makes the key that the driver's consent memos are looked up by, and
+    ``host`` reads this box's name; a caller can pass its own of either.
     """
     # Preserve the ComfyUI-relative subpath for driver resolution without
     # exposing a host path.
@@ -206,7 +235,7 @@ def build_descriptor(
         human_reason=(
             f"{name} needs {fit.required_gib} GiB of unified memory under stock residency "
             f"{_stock_words(fit)} and only "
-            f"{fit.avail_gib} GiB is available. Zero-copy slab residency fits it. Image "
+            f"{capacity_fit.gib(max(fit.avail_bytes or 0, 0))} GiB is available. Zero-copy slab residency fits it. Image "
             "identity on the slab path is not proven for this family yet, so this load is "
             "availability-only evidence, never an accuracy verdict."
         ),

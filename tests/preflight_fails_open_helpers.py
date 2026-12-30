@@ -1,8 +1,10 @@
 """The fail-open contract of every driver preflight built on the `try: ...
 path = folder_paths.get_full_path(...); if path is None: return; family =
-...sniff_checkpoint(path)...; except Exception: return` shape in
-nodes/render_preflight.py (preflight_krea2_reference_latents,
-preflight_minimax_h3_topology, and any later preflight of that shape).
+...sniff_checkpoint(path)...; except Exception: return` shape:
+preflight_krea2_reference_latents (nodes/reference_preflight.py),
+preflight_minimax_h3_topology (nodes/render_preflight.py),
+preflight_moss_image_reference_images and preflight_moss_image_attention_bias
+(nodes/model_patch_preflight.py), and any later preflight of that shape.
 
 It pins two cases: sniff_checkpoint raising must not propagate, and a
 checkpoint path that resolves to None must return before sniff_checkpoint's

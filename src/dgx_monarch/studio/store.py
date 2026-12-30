@@ -44,6 +44,11 @@ RECEIPT_OMITTED_DATA: dict[Any, tuple[str, ...]] = {"progress_state": ("nodes",)
 JOB_PRIORITY = ("CASE WHEN json_extract(document,'$.state') IN "
                 "('submitting','accepted','queued','running','cancel_requested','unknown') THEN 0 ELSE 1 END")
 
+# An input file recorded as a job's output, as an earlier build did for a node that shows the
+# file it was given. The lists leave such rows out; an uploaded input belongs to no job and stays.
+JOB_INPUT = ("kind='artifacts' AND json_extract(document,'$.type') IS 'input' "
+             "AND json_extract(document,'$.job_id') IS NOT NULL")
+
 
 def in_project(fields: str) -> str:
     """SQL for a row that names one project, read as library_values.project_ids reads it; bind the id twice."""
@@ -118,6 +123,12 @@ class Store:
         self.lock = threading.RLock()
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        # Another schema's file is refused before anything is written to it.
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+            row = self.db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+            if row is not None and row[0] != "1":
+                self.db.close()
+                raise StudioError("storage_version", "Unsupported storage schema; export with the matching companion.")
         self.db.executescript(f"""
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -133,13 +144,10 @@ class Store:
             CREATE INDEX IF NOT EXISTS jobs_by_prompt ON objects(json_extract(document,'$.prompt_id')) WHERE kind='jobs';
             CREATE INDEX IF NOT EXISTS artifacts_by_source ON objects(json_extract(document,'$.source_artifact_id'))
                 WHERE kind='artifacts';
+            CREATE INDEX IF NOT EXISTS artifacts_of_input ON objects(id) WHERE {JOB_INPUT};
             CREATE INDEX IF NOT EXISTS objects_by_updated ON objects(kind,updated DESC,id);
             CREATE INDEX IF NOT EXISTS jobs_by_priority ON objects(kind,{JOB_PRIORITY},updated DESC,id) WHERE kind='jobs';
         """)
-        row = self.db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-        if row is not None and row[0] != "1":
-            self.db.close()
-            raise StudioError("storage_version", "Unsupported storage schema; export with the matching companion.")
         # Additive tables keep schema 1: an older companion ignores them.
         self.db.executescript(preview_storage.SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('schema','1')")
@@ -162,7 +170,7 @@ class Store:
             if row is not None and row[0] != canonical_origin:
                 raise StudioError("driver_identity_mismatch",
                                   "This state directory belongs to a different driver origin. "
-                                  "Use its original driver or choose a separate --state-dir.", 409)
+                                  "Use its original driver, or pass --state-dir with a separate directory.", 409)
             self.db.execute("INSERT OR IGNORE INTO meta VALUES ('driver_origin',?)", (canonical_origin,))
 
     def bound_driver(self) -> str | None:
@@ -210,16 +218,6 @@ class Store:
         with self.lock:
             rows = self.db.execute("SELECT document FROM objects WHERE kind=? ORDER BY id", (kind,)).fetchall()
             return [preview_storage.unpack(self.db, kind, json.loads(row[0])) for row in rows]
-
-    def jobs_by_prompt(self) -> dict[str, dict[str, Any]]:
-        """Read reconciliation identities without loading immutable workflow payloads."""
-        with self.lock:
-            rows = self.db.execute("SELECT id,json_extract(document,'$.prompt_id') AS prompt_id,"
-                                   "json_extract(document,'$.state') AS state,"
-                                   "json_type(document,'$.reconciliation') AS reconciled "
-                                   "FROM objects WHERE kind='jobs' AND json_extract(document,'$.prompt_id') IS NOT NULL")
-            return {row["prompt_id"]: {"id": row["id"], "prompt_id": row["prompt_id"], "state": row["state"],
-                                       **({"reconciliation": True} if row["reconciled"] else {})} for row in rows}
 
     def upload_copy(self, source_artifact_id: str) -> dict[str, Any] | None:
         """The input copy Send to edit stored of this output, the first if there are several."""
@@ -304,11 +302,11 @@ class Store:
 
     def _refuse_used_project(self, project: str) -> None:
         """Keep a project its members still name: saving one looks the project up."""
-        def named(kinds: Iterable[str], fields: str) -> int:
-            return sum(self.db.execute(f"SELECT count(*) FROM objects WHERE kind=? AND {in_project(fields)}",  # noqa: S608
+        def named(kinds: Iterable[str], fields: str, unlisted: str = "0") -> int:
+            return sum(self.db.execute(f"SELECT count(*) FROM objects WHERE kind=? AND NOT ({unlisted}) AND {in_project(fields)}",  # noqa: S608
                                        (kind, project, project)).fetchone()[0] for kind in kinds)
 
-        records, outputs = named(RECORD_KINDS - {"projects"}, "$.data"), named(("artifacts",), "$")
+        records, outputs = named(RECORD_KINDS - {"projects"}, "$.data"), named(("artifacts",), "$", JOB_INPUT)
         if records or outputs:
             raise StudioError("project_in_use", f"This project is still in use (saved records: {records}, outputs: {outputs}). "
                               "Take them out of it first: Edit in Library changes a record's projects, and Output project "
@@ -385,7 +383,9 @@ class Store:
 
     def observe(self, job_id: str, event: dict[str, Any], updates: dict[str, Any], *,
                 live: bool = True) -> dict[str, Any]:
-        """Durably deduplicate driver messages and their materialized job state.
+        """Store a driver message and the job state it gives, once where its own time tells it from another.
+
+        A message without a time (progress, executing) is always new: a node that samples twice reports equal steps twice.
 
         ``live`` is false for a message replayed from the driver's history, so a
         job the companion never saw run gets no companion start time.
@@ -394,10 +394,10 @@ class Store:
         with self.lock, self.transaction():
             old = self.get("jobs", job_id)
             receipts = old.get("backend_events", [])
-            if any(row["key"] == event_key for row in receipts):
+            event_time = event.get("data", {}).get("timestamp")
+            if event_time is not None and any(row["key"] == event_key for row in receipts):
                 return old
             updates = dict(updates)
-            event_time = event.get("data", {}).get("timestamp")
             previous_time = old.get("backend_event_timestamp")
             if isinstance(event_time, (int, float)) and not isinstance(event_time, bool):
                 if isinstance(previous_time, (int, float)) and event_time < previous_time:

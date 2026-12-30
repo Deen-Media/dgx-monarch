@@ -1,12 +1,15 @@
-"""How a cancelled Fleet queue ends, and how long the driver waits for a wave.
+"""How a cancelled Fleet queue ends, what it leaves, and how long the driver waits for a wave.
 
 ComfyUI reports a cancel only when the node raises ComfyUI's own interrupt. Any
 other exception is a failed node with a traceback, and Studio then records the
-job as failed. A Fleet job samples like any render on one GPU, so it gets the
+job as failed. A Worker that stopped cleanly is ready for the next render, so
+the cancelled queue leaves no abandoned sample, which would cost a recycle and a
+cold load. A Fleet job samples like any render on one GPU, so it gets the
 sample deadline such a render gets.
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
 from types import SimpleNamespace
@@ -15,7 +18,8 @@ import pytest
 import torch
 
 import comfy_interrupt_helpers
-from dgx_monarch import mesh_setup
+from dgx_monarch import mesh_setup, sample_drain
+from dgx_monarch.actor.cancellation import CancellableSampleMixin
 from dgx_monarch.actor.sampling import RenderCancelledError
 from dgx_monarch.mesh import MeshHandle
 from dgx_monarch.nodes import fleet, fleet_cleanup, fleet_jobs, render_rows
@@ -85,8 +89,8 @@ def run(monkeypatch):
     monkeypatch.setattr(fleet, "conditioning_for_wire", lambda value: value)
     monkeypatch.setattr(fleet, "read_latent_result", lambda *_args: torch.zeros(1, 1, 1, 1))
 
-    def node(answer, *, jobs=2, steps=8):
-        handle = _Handle(answer)
+    def node(answer, *, jobs=2, steps=8, handle=None):
+        handle = handle or _Handle(answer)
         spec = ModelSpec(
             mesh=MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH",
                           sync_ulysses=True, worker_args={}),
@@ -177,6 +181,172 @@ def test_an_exit_during_a_cancel_is_not_turned_into_the_cancel(run, monkeypatch)
 
     with pytest.raises(_Exit):
         run(answer).call()
+
+
+GENERATION = 7
+_settle_leases = (mesh_setup.release_sample, mesh_setup.abandon_sample)
+
+
+def _body(endpoint):
+    return getattr(endpoint._method, "__wrapped__", endpoint._method)
+
+
+class _Worker(CancellableSampleMixin):
+    """The Worker's own sample and cancel endpoints around a job's stand-in body."""
+
+    rank, world, _setup_generation = 0, 1, GENERATION  # each Fleet Worker is a world of its own
+
+    def __init__(self, body):
+        self._gpu_lock = asyncio.Lock()
+        self._sample_impl = lambda request, _port, cancel: body(request["render_seq"], cancel)
+        self._init_cancellation()
+
+    async def _on_gpu(self, fn, *args):
+        return await asyncio.to_thread(fn, *args)
+
+
+class _Workers(_Handle):
+    """Two Workers behind real sample leases."""
+
+    def __init__(self, body):
+        super().__init__(None)
+        self.workers = [_Worker(body), _Worker(body)]
+        self.lock = threading.RLock()
+        self.defunct = False
+        self.deferred_supervision_error = None
+        self.sample_leases: dict[int, int] = {}
+        self.abandoned_sample_leases: dict[int, int] = {}
+
+    def submit_sample_to(self, index, request, **_kwargs):
+        with self.lock:
+            self.sample_leases[GENERATION] = self.sample_leases.get(GENERATION, 0) + 1
+        return mesh_setup.SetupBoundFuture((index, request), self, GENERATION)
+
+    def collect_one(self, future, timeout_s):
+        index, request = future.future
+        return asyncio.run(_body(CancellableSampleMixin.sample)(self.workers[index], request))
+
+    def cancel_sample(self, render_id, *, wait):
+        for worker in self.workers:
+            asyncio.run(_body(CancellableSampleMixin.cancel_sample)(worker, render_id))
+
+
+@pytest.fixture
+def run_on_workers(run, monkeypatch):
+    """The whole node again, with the Workers' own endpoints and the leases' real bookkeeping."""
+    flag = comfy_interrupt_helpers.install(monkeypatch)
+    monkeypatch.setattr(mesh_setup, "release_sample", _settle_leases[0])
+    monkeypatch.setattr(mesh_setup, "abandon_sample", _settle_leases[1])
+    monkeypatch.setattr(
+        fleet, "_fleet_worker_policy", lambda *_args: fleet._FleetAuthorization(
+            {}, {"unet_name": "model.safetensors", "options": {}}, None))
+
+    def press_cancel():
+        flag.interrupt_current_processing()
+        for progress in _Progress.live:
+            progress.on_cancel()
+
+    def node(body, **kwargs):
+        return run(None, handle=_Workers(body), **kwargs)
+
+    return SimpleNamespace(node=node, press_cancel=press_cancel, flag=flag)
+
+
+def _stopped(cancel):
+    """A step that ends at the next boundary after the cancel."""
+    assert cancel.wait(10.0)
+    raise RenderCancelledError("stopped between two steps")
+
+
+@pytest.mark.parametrize("other, abandoned", [
+    ("stops", 0), ("finishes its last step", 0), ("had finished", 0), ("stays silent", 1)])
+def test_a_cancelled_wave_leaves_only_a_silent_worker_behind(run_on_workers, monkeypatch, other, abandoned):
+    """An abandoned sample costs the next queue a recycle and a cold load."""
+    over, sampling, finished = threading.Event(), threading.Barrier(2, timeout=10.0), threading.Event()
+    if other == "stays silent":
+        monkeypatch.setattr(fleet_cleanup, "_ABORT_DRAIN_TIMEOUT_S", 0.5)
+
+    def body(job, cancel):
+        if job == 1 and other == "had finished":
+            finished.set()
+            return _finished(job)
+        if other == "had finished":
+            assert finished.wait(10.0)
+            run_on_workers.press_cancel()
+        elif sampling.wait() == 0:
+            run_on_workers.press_cancel()
+        if job == 1 and other == "stays silent":
+            over.wait(10.0)
+        if job == 1 and other == "finishes its last step":
+            assert cancel.wait(10.0)
+            return _finished(job)
+        _stopped(cancel)
+
+    node = run_on_workers.node(body)
+    try:
+        with pytest.raises(comfy_interrupt_helpers.InterruptProcessingException):
+            node.call()
+    finally:
+        over.set()
+    assert sum(node.handle.abandoned_sample_leases.values()) == abandoned
+    assert not any(node.handle.sample_leases.values())
+    if abandoned:
+        with pytest.raises(mesh_setup.LifecycleBusyError):
+            mesh_setup.require_no_abandoned_samples(node.handle, "dispatch another sample")
+    else:
+        mesh_setup.require_no_abandoned_samples(node.handle, "dispatch another sample")
+
+
+def test_a_cancel_between_two_waves_keeps_the_fleet(run_on_workers, monkeypatch):
+    """The next wave's receivers meet the flag before their jobs reach a Worker."""
+    begun: list[int] = []
+
+    def enter(progress):
+        if run_on_workers.flag.processing_interrupted():
+            progress.on_cancel()
+        return progress
+
+    def body(job, cancel):
+        begun.append(job)
+        return _finished(job) if job < 2 else _stopped(cancel)
+
+    monkeypatch.setattr(_Progress, "__enter__", enter)
+    monkeypatch.setattr(
+        fleet_jobs.WaveResidency, "finish",
+        lambda _wave: run_on_workers.flag.interrupt_current_processing())
+    node = run_on_workers.node(body, jobs=4)
+    with pytest.raises(comfy_interrupt_helpers.InterruptProcessingException):
+        node.call()
+    assert sorted(begun) == [0, 1, 2, 3]
+    assert not any(node.handle.sample_leases.values())
+    mesh_setup.require_no_abandoned_samples(node.handle, "dispatch another sample")
+
+
+def test_a_job_stopped_for_a_failed_one_leaves_the_failure_as_the_error(run_on_workers):
+    """The jobs answer in prompt order, and the first one only stopped because the second failed."""
+    def body(job, cancel):
+        if job == 1:
+            raise RuntimeError("the sample failed")
+        _stopped(cancel)
+
+    node = run_on_workers.node(body)
+    with pytest.raises(RuntimeError, match="the sample failed"):
+        node.call()
+    assert sum(node.handle.abandoned_sample_leases.values()) == 1  # the failed job's own
+
+
+@pytest.mark.parametrize("changed", [
+    {}, {"render_id": "another"}, {"setup_generation": GENERATION + 1}, {"rank": 1}, {"world": 2},
+    {"cancelled": 1}, {"latent": dict(MESSAGE_LATENT)}])
+def test_only_a_reply_that_fits_the_job_ends_its_lease(changed):
+    handle = _Workers(None)
+    reply = {"cancelled": True, "render_id": "job", "rank": 0, "world": 1,
+             "setup_generation": GENERATION, "message": "stopped", **changed}
+    error, clean = sample_drain.fleet_job_cancel(
+        handle, mesh_setup.SetupBoundFuture("wire", handle, GENERATION), "job", reply)
+    assert clean is (not changed)
+    assert isinstance(error, RenderCancelledError if clean else RuntimeError)
+    assert isinstance(error, RenderCancelledError) is clean
 
 
 def _finished(_job):

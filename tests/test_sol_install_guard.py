@@ -68,6 +68,42 @@ def test_dead_process_needs_no_argv_or_environment(tmp_path, monkeypatch):
     require_idle(str(tmp_path))
 
 
+@pytest.mark.parametrize("left,read_last", [("nothing", "stat"), *(
+    (left, name) for left in ("nothing", "zombie", "thread") for name in ("comm", "cmdline", "environ"))])
+def test_a_process_that_ends_while_it_is_read_is_no_obstacle(tmp_path, monkeypatch, read_last, left):
+    """Once its parent waited for it, the kernel answers a read with "no such process". Before that the name can
+    still be read, but the program is gone, the arguments are empty and the environment is refused."""
+    import shutil
+
+    _proc(tmp_path, b"python\0")
+    entry = tmp_path / "42424242"
+    original = Path.open
+
+    def read(path, *args, **kwargs):
+        if path.name != read_last or not entry.exists() or (entry / "task").exists():
+            return original(path, *args, **kwargs)
+        if left == "nothing":
+            shutil.rmtree(entry)
+            raise ProcessLookupError(3, "No such process")
+        (entry / "stat").write_text("42424242 (python) Z 1 2 3")
+        for thread in ("42424242", "42424250")[:1 if left == "zombie" else 2]:
+            (entry / "task" / thread).mkdir(parents=True)
+        (entry / "exe").unlink()
+        (entry / "cmdline").write_bytes(b"")
+        if path.name == "environ":
+            raise PermissionError(13, "Permission denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=""))
+    if left == "thread":
+        with pytest.raises(RuntimeError, match="process_observation_unknown"):
+            require_idle(str(tmp_path))
+    else:
+        require_idle(str(tmp_path))
+    assert not (entry / "cmdline").exists() if left == "nothing" else (entry / "task").exists()
+
+
 @pytest.mark.parametrize("fault", ["no-list", "unreadable-list", "thread-gone"])
 def test_an_exited_leader_whose_threads_cannot_be_read_is_unknown(tmp_path, monkeypatch, fault):
     """A thread that still runs can be ComfyUI or an actor, so a failed read never counts as idle."""

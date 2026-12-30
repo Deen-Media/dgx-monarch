@@ -392,7 +392,7 @@ class DriverPinTransition:
     def _matches(self, artifact: _Artifact | None) -> bool:
         matched, self.last_diagnostic = inspect_match(lambda: bool(
             artifact is not None and self._artifact_ready(artifact) and self._live_matches(artifact)
-        ))
+        ), pin=None if artifact is None else artifact.pin)
         return matched
 
     def _artifact_ready(self, artifact: _Artifact) -> bool:

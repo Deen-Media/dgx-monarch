@@ -132,13 +132,13 @@ class DriverProtocol:
                 return response
             return web.json_response(value)
 
-        app.router.add_get("/object_info", object_info)
-        app.router.add_get("/queue", queue)
-        app.router.add_get("/history", history)
-        app.router.add_get("/dgxm/telemetry", telemetry)
-        app.router.add_post("/prompt", submit)
-        app.router.add_get("/view", media)
-        app.router.add_post("/upload/image", upload)
+        app.router.add_get("/api/object_info", object_info)
+        app.router.add_get("/api/queue", queue)
+        app.router.add_get("/api/history", history)
+        app.router.add_get("/api/dgxm/telemetry", telemetry)
+        app.router.add_post("/api/prompt", submit)
+        app.router.add_get("/api/view", media)
+        app.router.add_post("/api/upload/image", upload)
         return app
 
 

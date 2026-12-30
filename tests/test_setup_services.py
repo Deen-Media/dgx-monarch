@@ -228,6 +228,58 @@ def test_cancellation_identity_survives_attempt_all_settlement(tmp_path: Path) -
     assert not result.compensated
 
 
+@pytest.mark.parametrize(("place", "code", "said"), [
+    ("source_current", "operation_unknown", "setup stopped"),
+    ("activity_snapshot", "operation_unknown", "setup stopped"),
+    ("activate", "operation_unknown", "setup stopped"),
+    ("cleanup", "stage_failed", "setup could not finish taking back what it installed"),
+])
+def test_an_ordinary_error_in_the_service_step_is_told_here_and_kept_out_of_the_receipt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], place: str, code: str, said: str,
+) -> None:
+    def broken() -> None:
+        raise RuntimeError("no room left in /srv/secret")
+
+    ops = FakeOps(2)
+    if code == "stage_failed":
+        ops.stage_result = _phase(ServiceCertainty.FAILED, ServiceCertainty.SUCCEEDED)
+    setattr(ops, place, broken)
+    result = execute_setup_services(_request(tmp_path), ops=ops)
+    assert result.code == code and result.interruption is None
+    assert capsys.readouterr().err == f"  this machine: {said}: no room left in /srv/secret\n"
+    assert "secret" not in json.dumps(result.as_dict())
+
+
+@pytest.mark.parametrize(("cleanup", "said"), [
+    (ServiceCertainty.SUCCEEDED,
+     "the first try to take back what setup installed failed, and the second left nothing there"),
+    (ServiceCertainty.UNKNOWN, "setup could not finish taking back what it installed"),
+], ids=["nothing-left", "perhaps-left"])
+def test_an_error_while_setup_takes_its_service_back_is_told_by_what_is_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cleanup: ServiceCertainty, said: str,
+) -> None:
+    ops = FakeOps(2)
+    ops.stage_result = _phase(ServiceCertainty.FAILED, ServiceCertainty.SUCCEEDED)
+    ops.compensate_error = RuntimeError("the pipe broke")
+    ops.cleanup_result = _phase(cleanup, ServiceCertainty.SUCCEEDED)
+    result = execute_setup_services(_request(tmp_path), ops=ops)
+    assert result.compensated is (cleanup is ServiceCertainty.SUCCEEDED)
+    assert capsys.readouterr().err == f"  this machine: {said}: the pipe broke\n"
+
+
+def test_a_source_that_cannot_be_read_is_told_with_its_cause(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    request = _request(tmp_path, 1)
+    request.source_root.rmdir()
+    ops = platform.SystemSetupServiceOps(request, local_detector=lambda _host: False)
+    result = execute_setup_services(request, ops=ops)
+    assert (result.code, result.certainty) == ("source_unknown", ServiceCertainty.UNKNOWN)
+    err = capsys.readouterr().err
+    assert "setup stopped: the dgx-monarch code here could not be read: [Errno 2]" in err and str(request.source_root) in err
+    assert str(tmp_path) not in json.dumps(result.as_dict())
+
+
 def test_successful_install_only_can_be_compensated_later(tmp_path: Path) -> None:
     request = _request(tmp_path, 2, start=False)
     ops = FakeOps(2)
@@ -291,6 +343,7 @@ class ScriptFleet:
         self.cleaned: set[str] = set()
         self.reserve_foreign: set[str] = set()
         self.reserve_absent: set[str] = set()
+        self.reserve_reply: dict[str, tuple[str, int]] = {}
         self.activation_state: dict[str, str] = {}
         self.compensation_state: dict[str, str] = {}
         self.activation_reply: dict[str, tuple[str, int]] = {}
@@ -344,6 +397,8 @@ class ScriptFleet:
             return _completed(state + "\n")
         if "print('RESERVED')" in script:
             self.events.append(("reserve", name))
+            if name in self.reserve_reply:
+                return _completed(*self.reserve_reply[name])
             failed = name in self.reserve_foreign or name in self.reserve_absent
             return _completed("", 1) if failed else _completed("RESERVED\n")
         raise AssertionError("unexpected setup service script")
@@ -417,7 +472,7 @@ def test_platform_activity_is_unknown_when_a_driver_port_never_answered(
 
 
 def test_platform_refuses_unresolved_local_identity(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="unable to tell whether a setup target is local"):
+    with pytest.raises(ValueError, match="cannot tell whether this host is itself or another one"):
         platform.SystemSetupServiceOps(_request(tmp_path, 1), local_detector=lambda _host: None)
 
 
@@ -561,6 +616,24 @@ def test_platform_classifies_foreign_reservation_as_failed_and_absent_as_unknown
     ]
 
 
+def test_platform_names_the_folder_that_refused_the_reservation_and_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The script took back what it had made, so the run is failed and settled, not partial."""
+    monkeypatch.setattr(platform, "dgx_source_manifest_sha256", lambda _root: DIGEST)
+    request = _request(tmp_path, 2)
+    fleet, commands = ScriptFleet(), Commands()
+    fleet.reserve_reply["node-2"] = ("REFUSED folder 0775 /home/user/.local\n", 21)
+
+    result = execute_setup_services(request, ops=_system_ops(request, fleet, commands))
+
+    assert (result.certainty, result.code, result.compensated) == (ServiceCertainty.FAILED, "stage_failed", True)
+    assert ("cleanup", "node-2") not in fleet.events
+    said = capsys.readouterr().err
+    assert "node-2: setup installed no Worker service: /home/user/.local (mode 0775) is" in said
+    assert "run chmod go-w /home/user/.local on that host, then rerun setup" in said
+
+
 def test_platform_foreign_reservation_stays_definite_without_foreign_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -590,7 +663,7 @@ def test_platform_says_who_can_remove_each_drop_in_the_manager_lists(
         "FOUND_NOT_OWNED /etc/systemd/user/service.d/10-site.conf\n", 42)
     fleet.activation_state["node-1"] = "PRIOR"
     ops.activate()
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "so setup started nothing: /home/user/.config/systemd/user.control/" in out
     assert "remove it with: rm -- /home/user/.config/systemd/user.control/dgxm-worker.service.d/50-MemoryMax.conf" in out
     assert ("only the machine's administrator can remove /etc/systemd/user/service.d/10-site.conf, "
@@ -722,7 +795,7 @@ def test_generated_scripts_are_fail_closed_and_compile() -> None:
         blocks = re.findall(r"<<'PY'\n(.*?)\nPY", script, re.S)
         assert blocks
         for index, block in enumerate(blocks):
-            compile(block, f"script-{number}-{index}", "exec")
+            compile(block, f"script-{number}-{index}", "exec", dont_inherit=True)
 
 
 def test_reservation_is_private_and_does_not_chmod_existing_parents(

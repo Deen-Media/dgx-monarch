@@ -12,8 +12,11 @@ from copy import deepcopy
 
 import pytest
 
-from dgx_monarch.studio.contracts import StudioError
-from dgx_monarch.studio.management_consent import PENDING_LIMIT, consent_plan
+from dgx_monarch import consent_pending
+from dgx_monarch.consent_kinds import KIND_SPECS
+from dgx_monarch.consent_publication import card as driver_card
+from dgx_monarch.studio.contracts import CUT, StudioError
+from dgx_monarch.studio.management_consent import PENDING_LIMIT, SENTENCE_CHARS, consent_plan
 from dgx_monarch.studio.operations import Operations
 from dgx_monarch.studio.store import Store
 
@@ -128,6 +131,56 @@ def test_pending_cards_keep_exact_identities_and_bound_display_text():
     many = [{**CARD, "id": f"p-{index}"} for index in range(PENDING_LIMIT + 5)]
     _, listing = consent_plan({"key": "", "id": ""}, {"pending": many})
     assert len(listing["pending"]) == PENDING_LIMIT
+
+
+# What the driver's card holds and a plan leaves out, each with its reason.
+NOT_IN_THE_PLAN = {
+    "prompt_id": "the driver's own bookkeeping; an accept names the card's key and id",
+    "always": "the label of the panel's box; a Studio accept never sets it",
+    "dismissible": "Studio has no Dismiss",
+    "auto_eligible": "says nothing of this accept",
+    "primary": "its label is accept_label",
+}
+
+
+def published(spec, guard=None, **texts):
+    """The card the driver publishes for a refusal of this kind."""
+    descriptor = consent_pending.describe({
+        "kind": spec.kind, "path": "/models/m.safetensors", "artifact": "m.safetensors", "combo_key": "combo",
+        "artifacts": "digest", "memo_context": dict.fromkeys(spec.context_fields, "x"),
+        "target_guard": guard or spec.default_guard, "consent_id": "c-1",
+        **{"numbers": "needs 90.0 GiB, 60.0 GiB available on spark-a", "detail": "The old model is in the way.", **texts}})
+    return driver_card(consent_pending.PendingConsent(id="p-1", key="k-1", descriptor=descriptor, prompt_id="q-1",
+                                                      binding=None))
+
+
+@pytest.mark.parametrize(("kind", "guard"), [
+    (spec.kind, guard) for spec in KIND_SPECS.values() for guard in (None, *(scoped for scoped, _ in spec.guard_measured))])
+def test_the_plan_says_all_that_the_panels_card_says(kind, guard):
+    """A field the driver adds to its card must reach the plan, or stand above with a reason."""
+    card = published(KIND_SPECS[kind], guard)
+    _, plan = consent_plan({"key": "", "id": ""}, {"pending": [card]})
+    shown = plan["card"]
+    assert set(card) - set(shown) == NOT_IN_THE_PLAN.keys() & card.keys()
+    assert {name: shown[name] for name in card.keys() & shown.keys()} == {
+        name: card[name] for name in card.keys() & shown.keys()}
+    assert shown["accept_label"] == card["primary"]["label"]
+
+
+def test_an_old_model_in_the_way_says_what_goes_and_that_the_mesh_is_reset():
+    old = "The old model (old.safetensors) is still loaded on spark-a. Clear both Sparks and run again?"
+    _, plan = consent_plan({"key": "", "id": ""}, {"pending": [published(KIND_SPECS["clear-retry"], detail=old)]})
+    assert plan["card"]["detail"] == old and plan["card"]["runs"] == "recycle"
+    assert "the same as Reset attached mesh" in plan["card"]["evidence"]
+
+
+def test_a_sentence_over_its_bound_is_cut_where_the_reader_sees_it():
+    whole = published(KIND_SPECS["clear-retry"], detail="x" * SENTENCE_CHARS)
+    long = published(KIND_SPECS["clear-retry"], detail="line\nbreak " + "x" * SENTENCE_CHARS)
+    for card, cut in ((whole, False), (long, True)):
+        _, plan = consent_plan({"key": "", "id": ""}, {"pending": [card]})
+        detail = plan["card"]["detail"]
+        assert len(detail) == SENTENCE_CHARS and "\n" not in detail and detail.endswith(CUT) is cut
 
 
 def test_the_review_shows_each_pending_request_with_its_consent_id(store):

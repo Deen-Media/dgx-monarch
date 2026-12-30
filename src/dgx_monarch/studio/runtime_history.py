@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 from typing import Any
 
-from .contracts import StudioError, canonical
+from .contracts import StudioError, canonical, check_cursor
 from .store import Store
 
 
@@ -30,8 +29,9 @@ def page_runtime(store: Store, job_id: str, query: dict[str, str]) -> dict[str, 
             if len(query["cursor"]) > 2048:
                 raise ValueError
             cursor = json.loads(base64.urlsafe_b64decode(query["cursor"]))
-            if cursor["kind"] != kind or cursor["job"] != job_id or type(cursor["time"]) not in (int, float) or not math.isfinite(cursor["time"]) or not isinstance(cursor["id"], str):
+            if cursor["kind"] != kind or cursor["job"] != job_id:
                 raise ValueError
+            check_cursor([cursor["time"]], cursor["id"])
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise StudioError("runtime_cursor", "Invalid runtime history cursor.") from exc
         clauses.append(f"({created}>? OR ({created}=? AND id>?))")

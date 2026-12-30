@@ -14,6 +14,7 @@ rank is left alone inside a collective.
 """
 from __future__ import annotations
 
+import ast
 import importlib
 import sys
 from pathlib import Path
@@ -312,6 +313,23 @@ def _raised_message(monkeypatch) -> str:
     return str(raised.value)
 
 
+def _refusals_built_at_import(source: str) -> list[int]:
+    """The lines whose ``refusal(...)`` call runs when a module with this source is imported."""
+    def runs(node):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            parts = [*getattr(node, "decorator_list", ()), *node.args.defaults,
+                     *(value for value in node.args.kw_defaults if value is not None)]
+        else:
+            yield node
+            parts = ast.iter_child_nodes(node)
+        for part in parts:
+            yield from runs(part)
+
+    return [node.lineno for node in runs(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func).rpartition(".")[2] == "refusal"]
+
+
 def test_the_refusal_is_built_at_the_raise_and_never_at_import():
     """The driver imports this module to unpickle the exception a worker raised.
 
@@ -321,12 +339,12 @@ def test_the_refusal_is_built_at_the_raise_and_never_at_import():
     hardware on 2026-08-12.
     """
     source = (REPO / "src" / "dgx_monarch" / "actor" / "partial_load_guard.py").read_text()
-    module_level = [
-        line for line in source.splitlines()
-        if line.startswith("REFUSAL") and "refusal(" in line
-    ]
-    assert not module_level, (
-        f"the refusal must be built at the raise, not at import: {module_level}")
+    assert _refusals_built_at_import(source) == [], (
+        "the refusal must be built at the raise, not at import")
+    for built in ("TEXT = (\n    refusal(kind, 'x'))", "class Error:\n    text = classes.refusal('x')",
+                  "def check(text=refusal('x')): ..."):
+        assert _refusals_built_at_import(built), f"the scan misses {built!r}"
+    assert _refusals_built_at_import("def check():\n    raise refusal('x')") == []
 
 
 def test_the_refusal_is_class_C_non_waivable_and_names_its_guard(monkeypatch):
@@ -418,14 +436,7 @@ def test_install_is_world_gated_and_idempotent(monkeypatch):
             sys.path.insert(0, comfy_dir)
         if not configured and not has_comfy_options(comfy_dir) and "comfy.patcher_extension" not in sys.modules:
             pytest.skip("no ComfyUI on sys.path (canary job covers it)")
-        pe = (
-            importlib.import_module("comfy.patcher_extension")
-            if configured
-            else pytest.importorskip(
-                "comfy.patcher_extension",
-                reason="no ComfyUI on sys.path (canary job covers it)",
-            )
-        )
+        pe = importlib.import_module("comfy.patcher_extension")
 
         class _Patcher:
             def __init__(self):

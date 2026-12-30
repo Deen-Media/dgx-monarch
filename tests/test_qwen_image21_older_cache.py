@@ -29,6 +29,7 @@ from dgx_monarch.adapters import cfg_dispatch, cfg_parallel
 from dgx_monarch.adapters import quant_activation_scale as qas
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag, untagged
+from pad_rows_comfy_helpers import graph_pauses
 from test_cfg2_zeroed_negative import _encoded, _Pair, _qwen21, comfy_modules  # noqa: F401
 
 TORCH_SAYS = "Boolean value of Tensor with more than one value is ambiguous"
@@ -152,21 +153,25 @@ def test_sharded_weights_take_one_answer_over_the_world(monkeypatch):
     assert seen == [([LEVELS.index(FILLED)], torch.distributed.ReduceOp.MIN)]
 
 
-@pytest.mark.parametrize(("peer", "stops"), [
-    ((False, False), False), ((True, False), True), ((True, True), True)])
-def test_the_sequence_parallel_ranks_stop_together(monkeypatch, peer, stops):
-    """A stopped rank says so in the exchange its peers are already in."""
+@pytest.mark.parametrize(("own", "peer", "stops"), [
+    ((None, True), (False, False), False), ((None, True), (True, False), True),
+    ((None, True), (True, True), True),
+    ((object(), True), (False, True), True), ((object(), True), (False, False), False),
+], ids=["stopped beside no cache", "stopped beside an unfilled one", "stopped beside a filled one",
+        "filled beside a stopped one", "filled beside no cache"])
+def test_the_sequence_parallel_ranks_stop_together(monkeypatch, own, peer, stops):
+    """A stopped rank says so in the exchange its peers are already in, and a peer
+    whose own cache is good stops with it. A rank with no cache needs none, so none stops."""
     _groups(monkeypatch)
     monkeypatch.setattr(q21.base, "sp_world", lambda: 2)
     monkeypatch.setattr(q21, "sp_gather",
                         lambda local, _length, dim: torch.cat([local, torch.tensor(peer)]))
-    for own in ((None, True), (object(), True)):
-        if own[0] is None and stops:
-            with pytest.raises(UnsupportedModelError) as caught:
-                q21.agree_prefix_cache(*own, torch.device("cpu"))
-            assert str(caught.value) == agreement.PREFIX_CACHE_STOP
-        elif own[0] is None:
-            assert q21.agree_prefix_cache(*own, torch.device("cpu")) == (None, False)
+    if stops:
+        with pytest.raises(UnsupportedModelError) as caught:
+            q21.agree_prefix_cache(*own, torch.device("cpu"))
+        assert str(caught.value) == agreement.PREFIX_CACHE_STOP
+    else:
+        assert q21.agree_prefix_cache(*own, torch.device("cpu")) == (None, False)
 
 
 @pytest.mark.parametrize(("options", "dynamic", "on"), [
@@ -502,6 +507,32 @@ def test_sharded_weights_keep_the_ranks_block_calls_alike(run, case):
     _same_steps(ranks, stock, calls=False)
     assert [ran for _out, ran in ranks[0][0]] == [ran for _out, ran in ranks[1][0]] == (
         [2, 1, 1, 2] if case == "scheduled" else [1, 1, 1, 1])
+
+
+def test_what_outlives_a_sharded_call_is_made_with_the_allocation_graph_paused(run, monkeypatch):
+    """Stock's ``forward`` opens the graph around ours on ComfyUI 0.50.0. The cache and the output outlive it."""
+    render = run(CPU, [[_text(9, 1), {}]], [[_text(9, 2), {}]])
+    monkeypatch.setattr(q21.base, "sp_world", lambda: 1)
+    monkeypatch.setattr(q21.base, "sp_rank", lambda: 0)
+    monkeypatch.setattr(q21, "sp_gather", lambda part, length, dim=1: part.narrow(dim, 0, length))
+    monkeypatch.setattr(agreement, "cfg_world", lambda: 1)
+    monkeypatch.setattr(agreement, "_dp_world", lambda: 1)
+    paused, seen = graph_pauses(monkeypatch), []
+    model, step = render.process(lambda _step: True)
+    q21.QwenImage21Adapter().inject_usp(model, InjectionContext(
+        topology_sp=1, usp_attention=SimpleNamespace(effective_kernel="TORCH_FLASH")))
+    model.reset_prefix_cache(True)
+    select = model.select_prefix_cache
+    model.select_prefix_cache = lambda *args: seen.append(("select", paused())) or select(*args)
+    model.transformer_blocks[0].register_forward_pre_hook(lambda *_args: seen.append(("block", paused())))
+    model.proj_out.register_forward_pre_hook(lambda *_args: seen.append(("output", paused())))
+    options = {"transformer_options": {"qwen_image21_cache": dict(CPU)}}
+    step(0, options)
+    fill, target = ("block", True), ("block", False)
+    assert seen == [("select", True), fill, target, ("output", True)]
+    seen.clear()
+    step(1, options)   # the filled cache is read, and nothing but the output outlives the call
+    assert seen == [("select", True), target, ("output", True)]
 
 
 def test_the_sharded_forward_stops_both_ranks(run, monkeypatch):

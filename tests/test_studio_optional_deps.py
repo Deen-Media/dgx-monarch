@@ -47,15 +47,16 @@ def _module_scope_imports(path: Path):
 
 
 def _reaches_studio(name: str) -> bool:
-    # Pillow alone is left out: the brand and card tests import it directly,
-    # predate Studio and need the dev extra's CairoSVG as well.
-    return name.partition(".")[0] == "aiohttp" or (name + ".").startswith("dgx_monarch.studio.")
+    if name.partition(".")[0] in {"aiohttp", "PIL"} or (name + ".").startswith("dgx_monarch.studio."):
+        return True
+    module = REPO / f"{name.replace('.', '/')}.py"  # one of this repository's tools, imported by its folder's name
+    return module.is_file() and any(_reaches_studio(inner) for inner in _module_scope_imports(module))
 
 
 @functools.cache
 def _studio_reachers() -> tuple[str, ...]:
-    """The Studio modules and every other test module that imports aiohttp or
-    the Studio package outside its functions."""
+    """The Studio modules and every other test module that imports aiohttp,
+    Pillow or the Studio package outside its functions."""
     return tuple(sorted({"test_studio_*.py"} | {
         path.name for path in (REPO / "tests").glob("test_*.py")
         if not path.name.startswith("test_studio_")
@@ -83,13 +84,17 @@ def test_collection_adds_no_errors_without_a_studio_dependency(mode, hidden):
     _code, baseline_errors, baseline_collected, _output = _collect("absent", "")
     assert any(name.startswith("tests/test_studio_") for name in baseline_collected)
     code, errors, collected, output = _collect(mode, hidden)
-    # Errors this environment already has (for example a missing CairoSVG)
-    # are not this guard's concern; a hidden Studio dependency adds none.
+    # Errors this environment already has are not this guard's concern; a
+    # hidden Studio dependency adds none.
     assert errors <= baseline_errors, output
     assert not any(name.startswith("tests/test_studio_") for name in collected), output
     studio_modules = len(list((REPO / "tests").glob("test_studio_*.py")))
     assert (f"Left out {studio_modules} module(s) matching tests/test_studio_*.py: "
             f"{hidden} not installed") in output
+    if hidden == "PIL":
+        for module in ("test_brand_assets.py", "test_demo_inputs.py", "test_sweep_media.py", "test_template_cards.py"):
+            assert f"tests/{module}" not in errors | collected, output
+            assert f"Left out 1 module(s) matching tests/{module}: PIL" in output
     if not baseline_errors:
         # 5 means every collected module was left out or skipped.
         assert code in {0, 5}, output

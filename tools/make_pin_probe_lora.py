@@ -89,8 +89,9 @@ def strip_prefix(keys: list[str]) -> list[str]:
     counts = {prefix: sum(key.startswith(prefix) for key in keys) for prefix in PREFIXES}
     top = max(counts, key=lambda prefix: counts[prefix])
     if counts[top] <= 5:
-        return keys
-    return [key[len(top):] for key in keys if key.startswith(top)]
+        top = "model."
+    # Where no key has the prefix, ComfyUI keeps the keys as they are.
+    return [key[len(top):] for key in keys if key.startswith(top)] or keys
 
 
 def attention_paths(family: str, keys: list[str], *, cross: bool = False) -> list[str]:
@@ -153,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cross and args.kernel == "comfy_kitchen_sol":
         parser.error("comfy_kitchen_sol takes q, k and v of one shape; pin self-attention only")
+    if args.blocks is not None and args.blocks < 1:
+        parser.error("--blocks takes a number from 1 up; leave it out to pin every attention module")
     try:
         config = pin_config(args.kernel, args.tau)
         paths = attention_paths(args.family, read_header_keys(args.checkpoint), cross=args.cross)
@@ -160,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if args.blocks is not None:
-        paths = paths[:max(args.blocks, 0)]
+        paths = paths[:args.blocks]
     if not paths:
         print(f"error: no {args.family} attention keys matched "
               f"{FAMILY_PATTERNS[args.family].pattern} in {args.checkpoint.name}", file=sys.stderr)
@@ -168,10 +171,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.out.exists():
         print(f"error: {args.out} exists; pick another name", file=sys.stderr)
         return 2
+    from safetensors import SafetensorError
     from safetensors.torch import save_file
 
-    save_file(build_lora(paths, config), str(args.out),
-              metadata={"dgx_monarch_pin_probe": json.dumps(config), "family": args.family})
+    try:
+        save_file(build_lora(paths, config), str(args.out),
+                  metadata={"dgx_monarch_pin_probe": json.dumps(config), "family": args.family})
+    except (OSError, SafetensorError) as exc:
+        print(f"error: cannot write {args.out}: {exc}", file=sys.stderr)
+        return 2
     print(f"wrote {args.out}: {json.dumps(config)} on {len(paths)} attention modules "
           f"({paths[0]} .. {paths[-1]})")
     return 0

@@ -313,15 +313,18 @@ def test_a_refused_lease_value_says_so_out_loud(monkeypatch):
     cannot tell why: the value is replaced, not clamped, so the effective grace
     equals the default."""
     warned: list[tuple] = []
+    monkeypatch.setattr(client_lease, "_REFUSED_GRACE", set())
     monkeypatch.setattr(client_lease, "log", SimpleNamespace(
         warning=lambda *args: warned.append(args), debug=lambda *args: None))
-    assert client_lease.lease_seconds({"DGXM_REAP_GRACE_S": "60"}) == 300.0
-    assert len(warned) == 1
-    assert "was not applied" in warned[0][0]
-    assert warned[0][1] == client_lease.GRACE_ENV and warned[0][2] == "60"
-    assert client_lease.DEFAULT_LEASE_S in warned[0][1:]
+    for count, value in enumerate(("60", "15m", "nan"), start=1):
+        for _start in range(2):  # every fleet start asks again; one value is said once
+            assert client_lease.lease_seconds({"DGXM_REAP_GRACE_S": value}) == 300.0
+        assert len(warned) == count
+        assert "was not applied" in warned[-1][0]
+        assert warned[-1][1] == client_lease.GRACE_ENV and warned[-1][2] == value
+        assert client_lease.DEFAULT_LEASE_S in warned[-1][1:]
     assert client_lease.lease_seconds({"DGXM_REAP_GRACE_S": "900"}) == 900.0
-    assert len(warned) == 1
+    assert len(warned) == 3
 
 
 def test_the_driver_marker_is_not_planted_when_it_cannot_be_proved(monkeypatch):

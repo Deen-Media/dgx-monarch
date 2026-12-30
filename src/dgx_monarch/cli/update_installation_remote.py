@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import grp
 import hashlib
 import json
 import os
@@ -14,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 
-# A copy of private_group.has_access_list (a test holds the two texts equal):
+# Copies of private_group.has_access_list and shared_group (a test holds the texts equal):
 # this module travels to the host as its own text and imports nothing of the package.
 def has_access_list(where):
     """True when ``where`` (a path, not followed, or a descriptor) carries a POSIX access list, or that cannot be read."""
@@ -32,18 +31,27 @@ def has_access_list(where):
     return True
 
 
+def shared_group(gid, uid):
+    """True unless ``gid`` is the private group of account ``uid``: its primary group, of its name, with nobody else in it."""
+    import grp
+    import pwd
+    try:
+        user = pwd.getpwuid(uid)
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return True
+    members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == gid} | set(group.gr_mem)
+    return user.pw_gid != gid or group.gr_name != user.pw_name or bool(members - {user.pw_name})
+
+
 def checked(path: Path, *, directory: bool = False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     forbidden = 0o022
-    if directory and info.st_gid == os.getegid():
-        group = grp.getgrgid(info.st_gid)
-        user = pwd.getpwuid(os.geteuid()).pw_name
-        # An access list's mask shows as the group bits, and a named entry may give
-        # another account write: the private group passes only with no list.
-        if (group.gr_name == user and set(group.gr_mem) <= {user} and not has_access_list(str(path))
-                and all(entry.pw_uid == os.geteuid() for entry in pwd.getpwall() if entry.pw_gid == info.st_gid)):
-            forbidden = 0o002
+    # An access list's mask shows as the group bits, and a named entry may give
+    # another account write: the private group passes only with no list.
+    if directory and info.st_mode & 0o020 and not shared_group(info.st_gid, os.geteuid()) and not has_access_list(str(path)):
+        forbidden = 0o002
     if not kind(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & forbidden:
         raise ValueError("installation ownership changed")
     return info
@@ -110,7 +118,8 @@ VENDOR_DROPIN_DIRS = ("/usr/lib/systemd/user/", "/usr/local/lib/systemd/user/")
 def unit_state(unit: Path, *, allow_stale: bool = False) -> dict[str, str]:
     properties = ("FragmentPath", "DropInPaths", "MainPID", "ActiveState", "SubState", "Job", "NeedDaemonReload", "ControlGroup")
     command = ["systemctl", "--user", "show", unit.name, "--no-pager"]
-    result = subprocess.run([*command, *("--property=" + key for key in properties)], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([*command, *("--property=" + key for key in properties)], capture_output=True, text=True,
+                            errors="replace", timeout=10)
     if result.returncode:
         raise NotReady("unit state unavailable")
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)

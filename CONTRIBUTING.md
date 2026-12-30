@@ -20,9 +20,9 @@ because FakeTensor tests exercise CUDA device guards. This does not run GPU
 workloads.
 
 On Ubuntu, install `libcairo2` and `fonts-dejavu-core`, as CI does, for the
-brand and card checks. In an environment without the dev extra's CairoSVG,
-pass `--ignore=tests/test_brand_assets.py --ignore=tests/test_template_cards.py`
-to `scripts/test_cpu.sh` and rely on CI for those two files.
+brand and card checks. In an environment without the dev extra's CairoSVG the
+run leaves out `tests/test_brand_assets.py` and `tests/test_template_cards.py`
+and names them at its end; rely on CI for those two files.
 
 ## Check your change
 
@@ -293,11 +293,18 @@ What the project does with a report:
    names, ring or hybrid attention on a padded sequence, or data parallelism
    on a packed family, never becomes a default on reports alone.
 
-One row does not meet rule 2: MiniMax H3 folds into
-`uly4` at four Sparks (issue #188) on one report of a latent identical to a
-pair's `uly2` and one report of one-step checks within 0.10 of one GPU, which
-is closeness, not an identical latent. The maintainer allowed it as an
-exception for that case, and its note and the docs say so.
+Two folds at four Sparks do not meet rule 2, and their notes and the docs say
+so:
+
+- MiniMax H3 folds into `uly4` (issue #188) on one report of a latent identical
+  to a pair's `uly2` and one report of one-step checks within 0.10 of one GPU,
+  which is closeness, not an identical latent. The maintainer allowed it as an
+  exception for that case.
+- Since 1.5.0, a render whose sharded streams `uly2+ring2` would have to pad
+  folds into `uly4` instead, for the families that
+  [DESIGN 5.4](docs/DESIGN.md#54-topology--auto-mode) lists. The layout is exact
+  by construction, and each row is proved on CPU against stock at four ranks.
+  No report backs it: no render of this fold on four machines is on record.
 
 Reports name nobody: the docs say "community four-Spark users" and state what
 was read. A person is named only to credit an enhancement in the code. The
@@ -327,7 +334,7 @@ Everyday use, Installation and updates, Compatibility and verification,
 Rendering, Operations, Development and Limits. Open it with an "Upgrading
 from" paragraph when an update needs manual steps. Every user-visible change
 keeps a clause; merge related bullets, fold internal work into one line per
-group or drop it, and keep the section within about 110 lines.
+group or drop it, and keep the section within about 200 lines.
 
 ## Release checks
 

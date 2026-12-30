@@ -214,7 +214,7 @@ def default_config_paths() -> list[Path]:
     paths = []
     env = os.environ.get("DGXM_CLUSTER_TOML")
     if env:
-        paths.append(Path(env))
+        paths.append(_schema.home_path(env, "$DGXM_CLUSTER_TOML"))
     paths.append(Path.cwd() / "cluster.toml")
     paths.append(Path.home() / ".config" / "dgx-monarch" / "cluster.toml")
     return paths
@@ -241,6 +241,25 @@ def one_box_per_host(hosts: Iterable[tuple[str, str]], where: str = "") -> None:
             seen[(kind, value)] = name
 
 
+def no_loopback_among_boxes(
+    hosts: Iterable[tuple[str, str]], client_ip: str, master_addr: str, where: str = "",
+) -> None:
+    """Refuse an address that each box reaches only on itself, when the hosts are several boxes.
+
+    A cluster whose every host is on loopback runs on one box, and stays
+    allowed. ``hosts`` gives (name, IP) pairs; an empty address is not set.
+    """
+    hosts = list(hosts)
+    if len(hosts) < 2 or all(ipaddress.ip_address(ip).is_loopback for _name, ip in hosts):
+        return
+    for line, ip in [*((f"the address of host {name!r}", ip) for name, ip in hosts),
+                     ("client_bind", client_ip), ("nccl_master_addr", master_addr)]:
+        if ip and ipaddress.ip_address(ip).is_loopback:
+            raise ClusterConfigError(
+                f"{where}{line} is the loopback address {ip}, which every other box would dial on itself; "
+                "write the fabric IP of that box, such as 192.0.2.11")
+
+
 def config_file_exists(path: Path) -> bool:
     """Whether a searched path is a file; one that cannot be examined is never skipped."""
     try:
@@ -253,7 +272,7 @@ def config_file_exists(path: Path) -> bool:
 
 def find_config_path(explicit: str | None = None) -> Path | None:
     if explicit:
-        p = Path(explicit).expanduser()
+        p = Path(os.path.expanduser(explicit))  # Path.expanduser raises for a ~name that no account has
         if not config_file_exists(p):
             # An explicit typo must not select local mode and skip checks.
             raise ClusterConfigError(
@@ -311,7 +330,7 @@ def _host_from_table(h, path: Path, index: int) -> HostConfig:
 
 
 def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterConfig:
-    path = Path(path).expanduser()
+    path = Path(os.path.expanduser(path))
     raw = read_tables(path, data)
 
     _schema.validate_root_keys(raw, path)
@@ -393,6 +412,8 @@ def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterC
                 f"{path}: cluster.nccl_master_addr must be a unicast interface address "
                 f"(got {master_addr!r})")
         master_addr = master_ip.compressed
+    no_loopback_among_boxes(((host.name, tcp_endpoint(host.address)[0]) for host in hosts),
+                            tcp_endpoint(client_bind)[0] if client_bind else "", master_addr, f"{path}: ")
 
     master_port = cluster.get("nccl_master_port", DEFAULT_NCCL_MASTER_PORT)
     if isinstance(master_port, bool) or not isinstance(master_port, int) or not 1 <= master_port <= 65535:
@@ -414,6 +435,7 @@ def load_cluster_config(path: str | Path, data: bytes | None = None) -> ClusterC
     for key, default in (("comfy_dir", ""), ("ssh_key", ""), ("python", "python3")):
         _schema.validate_plain_string(
             cluster.get(key, default), f"cluster.{key}", path, nonempty=(key == "python"))
+    _schema.home_path(cluster.get("ssh_key", ""), f"{path}: cluster.ssh_key")
     worker_args = raw.get("worker_args", {})
     worker_args = _schema.validate_worker_args(worker_args, context=f"{path}: worker_args")
 
@@ -538,9 +560,7 @@ def render_cluster_toml(
     _schema.validate_plain_string(python_bin, "python", Path("cluster.toml"), nonempty=True)
     _schema.validate_plain_string(ssh_key, "ssh_key", Path("cluster.toml"))
 
-    def literal_ip(  # the loader refuses the IPv4-mapped spelling everywhere, and so does this
-        value: str, field: str, *, reject_mapped: bool = True,
-    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    def literal_ip(value: str, field: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
         if not isinstance(value, str):
             raise ClusterConfigError(
                 f"{field} must be a valid literal IP address string (got {value!r})"
@@ -552,7 +572,7 @@ def render_cluster_toml(
                 f"{field} must be a valid literal IP address (got {value!r}): {exc}"
             ) from exc
         unwrapped, mapped = unmapped_bind_ip(value)
-        if reject_mapped and mapped:
+        if mapped:  # the loader refuses this spelling too
             raise ClusterConfigError(
                 f"{field} must not use the IPv4-mapped spelling of "
                 f"{unwrapped.compressed}; write the IPv4 address itself")
@@ -590,6 +610,8 @@ def render_cluster_toml(
     )
     one_box_per_host(
         (name, ipaddress.ip_address(address).compressed) for name, address, _gpus in hosts)
+    no_loopback_among_boxes(
+        ((name, address) for name, address, _gpus in hosts), client.compressed, master.compressed)
     gpu_counts = {gpus for _name, _address, gpus in hosts}
     if len(gpu_counts) != 1:
         raise ClusterConfigError("heterogeneous gpus-per-host is not supported")

@@ -7,9 +7,10 @@ the calibration rests on replays here.
 
 Provenance for every number below:
 
-* the two committed packed totals, docs/VALIDATION.md: Config A 512x320x5 is
-  356 rows, Config B 1344x768x124 is 37,730 rows;
-* the staged artifact sizes, byte exact, from the same file;
+* the two packed totals: Config A 512x320x5 is 356 rows, of which 336 are the
+  video and audio rows in docs/VALIDATION.md, and Config B 1344x768x124 is
+  37,730 rows, as that page has it;
+* the sizes of the model files, byte exact;
 * the 2026-08-05 incident (docs/TROUBLESHOOTING.md #56): a Config B
   single-rank bf16 render recorded 103.3 GiB of anon RSS and was OOM-killed
   twice;
@@ -57,7 +58,7 @@ SRC = REPO / "src" / "dgx_monarch"
 
 _GIB = 2 ** 30
 
-# --- staged artifacts, byte exact (docs/VALIDATION.md) -----------------------
+# --- model files, byte exact ---------------------------------------------------
 DIT_REF2VA_BF16 = 66_280_487_368          # 61.73 GiB, the 2026-08-05 kill
 DIT_REF2VA_INT8 = 34_038_894_550          # 31.70 GiB, non-pruned int8-convrot
 DIT_REF2VA_INT8_PRUNED = 20_970_379_616   # 19.53 GiB
@@ -87,8 +88,8 @@ MEM_RESIDENT = int(32.4 * _GIB)
 # GiB file) and the two VAEs (5.8 is their files' decimal-GB size, 5.41 GiB)
 # are in the reading. That run's 114.7 GiB idle minus the two is 92.2 GiB.
 MEM_PENDING = int(92.2 * _GIB)
-# The single-GPU Config B int8-convrot completion. docs/VALIDATION.md (H3
-# promotion, Leg 1) names pruned checkpoints for that stack; this fixture, like
+# The single-GPU Config B int8-convrot completion. docs/VALIDATION.md, H3
+# capacity, point 3, names the pruned checkpoint for it; this fixture, like
 # h3_calibration.py, charges the larger non-pruned file: 31.70 + 16.7 + 5.8 =
 # 54.2 GiB resident, and 114.7 minus that is 60.5 GiB.
 MEM_SINGLE_RANK_INT8 = int(60.5 * _GIB)
@@ -123,8 +124,7 @@ CONFIG_A_BOUND_ROWS = 320 + 16
 # weights and 16.7 GiB of resident text encoder leaves 24.9 GiB of activations
 # and runtime at 37,730 rows. That run carried the legacy load path's retained
 # arena, since removed, and the same shape rendered on 2026-10-31 holding
-# 5.5 GiB, so the reading is history now, not a lower bound.
-INCIDENT_UNATTRIBUTED = int(24.9 * _GIB)
+# 5.5 GiB, so the reading is no lower bound.
 
 # Point 1 since 2026-10-31: Config B as one rank on the head beside the driver,
 # the 61.73 GiB BF16 DiT slab-resident under a capacity-rescue consent, the
@@ -141,7 +141,7 @@ MEASURED_HEAD_RESERVATION = int(5.5 * _GIB)
 # The 2026-10-29 render on the pair (docs/VALIDATION.md, H3 capacity):
 # 1344x768x362 on uly2, pruned int8-convrot, weights resident. Each actor's GPU
 # use beyond its 19.53 GiB of weights peaked at 17.6 GiB, a lower bound on what
-# the shape needs per rank, as the incident's 24.9 GiB is for Config B.
+# the shape needs per rank.
 CONFIG_362 = (1344, 768, 362)
 CONFIG_362_STREAMS = (107_856, 1_206, 401)          # video, audio, text
 CONFIG_362_TOTAL = sum(CONFIG_362_STREAMS)          # 109,463
@@ -248,8 +248,8 @@ def _request(*, text: int = 20, extras: object | None = None,
 
 
 def test_config_a_rows_match_the_committed_packed_total():
-    """512x320x5 with a 20-token prompt is 356 rows, split 320/16/20: the
-    packed total the 2026-08-04 promotion campaign recorded (docs/VALIDATION.md)."""
+    """512x320x5 with a 20-token prompt is 356 rows, split 320/16/20.
+    Its 336 video and audio rows are point A of docs/VALIDATION.md, H3 capacity."""
     rows = h3_rows.rows_from_request(_request(), _latent(CONFIG_A))
     if (rows.video, rows.audio, rows.text) != CONFIG_A_STREAMS:
         pytest.fail(f"Config A split is {(rows.video, rows.audio, rows.text)}, "
@@ -425,10 +425,9 @@ def test_audio_rows_fall_back_to_the_frame_grid_without_an_audio_tensor():
 
 
 def test_text_rows_are_the_max_positive_conditioning_length():
-    """Max, not first: cond and uncond are separate model calls and the
-    negative mirrors the positive per the node, so the positive bounds the
-    peak, and a scheduled-conditioning graph carries several entries whose
-    lengths differ."""
+    """Max, not first: each entry is its own model call, and a
+    scheduled-conditioning graph carries several whose lengths differ. This
+    request has no negative; where one runs, its entries are counted too."""
     entries = [[_Fake((1, 20, 4096)), {}], [_Fake((1, 77, 4096)), {}],
                [_Fake((1, 12, 4096)), {}]]
     rows = h3_rows.rows_from_request(_request(entries=entries), _latent(CONFIG_A))
@@ -453,7 +452,7 @@ def test_extras_are_maxed_across_entries_never_summed():
     family's nodes never ask it to, so the same extras list lands on every
     positive entry. Summing would multiply one reference block by the entry
     count: a two-entry positive carrying one Config B video_audio reference
-    would add 37,710 phantom rows, 24.9 GiB at one rank, enough to refuse a
+    would add 37,710 phantom rows, 7.1 GiB at one rank, enough to refuse a
     render that fits. Each entry is its own model call building its own packed
     layout, so the peak is one layout and the count must not move with the
     entry count."""
@@ -864,7 +863,7 @@ def test_each_measured_reservation_stays_a_lower_bound(point, rows, sp, held,
                     f"{got:+.2f} GiB; h3_calibration.py states {stated:+.2f}")
 
 
-# The six reservations in docs/VALIDATION.md, "Activation across clip lengths":
+# The reservations in docs/VALIDATION.md, "Activation across clip lengths":
 # (layout, rows per rank, packed total, GiB held beyond the weights).
 MEASURED_RESERVATIONS = (
     ("pair, 124 frames", 18_865, 37_730, 7.3),
@@ -874,11 +873,12 @@ MEASURED_RESERVATIONS = (
     ("one rank, 362 frames", CONFIG_362_TOTAL, CONFIG_362_TOTAL, 17.0),
     ("one rank, 124 frames, bf16", CONFIG_B_TEMPLATE_TOTAL,
      CONFIG_B_TEMPLATE_TOTAL, 5.5),
+    ("one rank beside the driver, 362 frames", CONFIG_362_TOTAL, CONFIG_362_TOTAL, 15.5),
 )
 
 
 def test_the_charge_clears_every_measured_reservation():
-    """The optimum sees three of these readings; this sees all six. Each is
+    """The optimum sees three of these readings; this sees every one. Each is
     the least its shape needed, so a charge under any one could admit a render
     that needs more than it is charged. The closest is the pair at 362 frames,
     1.43x, which h3_calibration.py prints."""
@@ -961,9 +961,9 @@ def test_the_one_spark_362_frame_cell_is_admitted_since_the_2026_10_31_refit():
     """The model's answer for the cell on one Spark, as the loader node read it
     on 2026-10-29: 109,062 rows on one rank, the pruned DiT pending, 92.8 GiB
     MemAvailable. The 2026-10-29 fit refused it 11.2 GiB short; this one admits
-    it with 36.7 GiB to spare, and the 243-frame rung with 43.4. One rank on
-    the sibling alone rendered the cell; on the head beside the driver it has
-    no run yet, which docs/VALIDATION.md names as the maintainer's check."""
+    it with 36.7 GiB to spare, and the 243-frame rung with 43.4. One rank has
+    rendered the cell on the sibling alone and on the head beside the driver
+    (docs/VALIDATION.md, Activation across clip lengths)."""
     estimate = _estimate(ROWS_362_LOADER, sp=1, weight=DIT_REF2VA_INT8_PRUNED,
                          resident=False, mem=MEM_ONE_SPARK)
     if not estimate.fits:
@@ -1800,7 +1800,7 @@ def test_sp_degree_for_mesh_is_total():
         pytest.fail("a raising world must degrade to 1, never propagate")
 
 
-def test_a_broken_estimator_never_blocks_a_render(monkeypatch, tmp_path):
+def test_a_broken_estimator_never_blocks_a_render(monkeypatch, tmp_path, caplog):
     """Fails open on everything except a completed, over-budget estimate."""
     model, latent = _render_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
                                 mem=MEM_SHORT_PENDING)
@@ -1810,24 +1810,27 @@ def test_a_broken_estimator_never_blocks_a_render(monkeypatch, tmp_path):
 
     monkeypatch.setattr(h3_rows, "rows_from_request", _boom)
     _run(model, latent)   # no raise
+    line, = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+             and record.name == driver_footprint.log.name]
+    assert line == (f"the render of {model.unet_name} goes on without a memory price, because the estimate failed "
+                    "(ValueError: the row extractor is broken)")
 
 
-def test_a_remote_rank_zero_is_either_credited_or_the_omission_is_named():
-    """The driver-footprint guard charges nothing when rank 0 is not on the
-    driver host: a rank on another box places neither its weights nor its
-    activations here. This guard must stand down the same way, or its module
-    docstring must name the omission. No run on this rig reaches the case,
-    since rank 0 shares the driver host here; if rank 0 ever moves to another
-    box, the omission would be silent."""
-    source = (SRC / "h3_activation.py").read_text()
-    tree = ast.parse(source)
-    docstring = ast.get_docstring(tree) or ""
-    calls_it = "rank0_co_resident" in source
-    names_it = any(word in docstring.lower()
-                   for word in ("co-resident", "co_resident", "driver host"))
-    if not calls_it and not names_it:
-        pytest.fail("either credit a remote rank 0 or state the omission in "
-                    "the module docstring")
+def test_a_fleet_with_no_worker_on_the_drivers_box_is_not_priced_here(monkeypatch, tmp_path):
+    """The driver-footprint guard charges nothing when no Worker is on the driver
+    host: a rank on another box places neither its weights nor its activations
+    here. This guard stands down the same way, on the reading that refuses the
+    same render with a Worker here."""
+    model, latent = _render_rig(monkeypatch, tmp_path, size=DIT_REF2VA_BF16,
+                                mem=MEM_SHORT_PENDING)
+    handle = model.mesh.handle
+    handle.owns_hosts = True
+    monkeypatch.setattr(driver_footprint, "host_is_local", lambda name: name == "this-box")
+    handle.config = types.SimpleNamespace(hosts=(types.SimpleNamespace(name="another-box", address=""),))
+    _run(model, latent)   # no raise
+    handle.config = types.SimpleNamespace(hosts=(types.SimpleNamespace(name="this-box", address=""),))
+    with pytest.raises(mesh_safety.StockLoadCapacityError, match="minimax_h3 activation preflight"):
+        _run(model, latent)
 
 
 # 6. Placement: neither caller names the guard's modules or can route around it.

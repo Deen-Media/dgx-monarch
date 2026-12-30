@@ -18,6 +18,7 @@ def reset_slab_lifetime(monkeypatch):
     monkeypatch.setattr(slab_lifetime, "_RETAINED_FAILED_LOAD_RESOURCES", [])
     monkeypatch.setattr(slab_lifetime, "_FAILED_LOAD_CLEANUP_POISONED", False)
     monkeypatch.setattr(slab_lifetime, "_PROVISIONAL_CLEAR_WHEN_EMPTY", False)
+    monkeypatch.setattr(slab_lifetime, "_OWNERSHIP_LOST", False)
 
 
 def without_python_memfd(monkeypatch):

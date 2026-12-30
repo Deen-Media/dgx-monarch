@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   bundled,
   formatBindings as fixtureFormats,
@@ -173,6 +174,32 @@ test('a loaded workflow keeps a supported operation and otherwise takes its firs
   assert.equal(fittedOperation('fleet', traitsOf(graph('fleet'))), 'fleet');
   assert.equal(fittedOperation('fleet', traitsOf(graph('qwen-image21-edit-rgba'))), 'edit');
   assert.equal(fittedOperation('video', traitsOf(graph('pid-4k'))), 'upscale');
+});
+
+test('Upscale takes every enlarging node of ComfyUI, and none that only resizes', async () => {
+  const listed = JSON.parse(
+    await readFile(
+      new URL('../../tests/fixtures/studio/stock_upscale_classes.json', import.meta.url),
+      'utf8',
+    ),
+  ).classes as Record<string, { comfyui: string[]; enlarges: boolean }>;
+  const loaded = (loader: string, ...types: string[]) =>
+    workflowTraits(
+      Object.fromEntries(
+        [loader, ...types].map((class_type, id) => [String(id), { class_type, inputs: {} }]),
+      ),
+      [],
+      {},
+    );
+  for (const version of ['0.45.0', '0.50.0'])
+    assert.ok(Object.values(listed).some((row) => row.enlarges && row.comfyui.includes(version)));
+  for (const [type, { enlarges }] of Object.entries(listed))
+    assert.equal(operationNeed('upscale', loaded('LoadImage', type)) === null, enlarges, type);
+  // A picture made into a clip is a video, whatever enlarges its latent on the way.
+  const step = 'LTXVLatentUpsampler';
+  assert.equal(fittedOperation('fleet', loaded('LoadImage', step, 'SaveVideo')), 'video');
+  assert.equal(fittedOperation('fleet', loaded('LoadVideo', step, 'SaveVideo')), 'upscale');
+  assert.equal(fittedOperation('upscale', loaded('LoadImage', step, 'SaveVideo')), 'upscale');
 });
 
 test('the output names the save nodes and follows their format choices in the draft', () => {

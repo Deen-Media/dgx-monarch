@@ -132,7 +132,7 @@ class _Run:
         real_off_loop = mesh_helpers.get_off_loop
         monkeypatch.setattr(mesh_helpers, "get_off_loop", lambda future, timeout: (
             future.get(timeout) if isinstance(future, _LostRankFuture) else real_off_loop(future, timeout)))
-        monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+        monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
         self.spec = _stub_direct_submit(monkeypatch, handle, mesh_setup.submit_sample)  # the real submit_sample
         monkeypatch.setattr(mesh_setup, "ensure_request_setup", lambda *_a, **_k: TOKEN)
         monkeypatch.setattr(mesh_rpc, "verify_request_artifacts", lambda *_a, **_k: None)

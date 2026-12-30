@@ -178,7 +178,7 @@ def note_users_lora_off(*, slab_off: bool = False) -> None:
         _NOTE.lora, _NOTE.slab_off = "", slab_off
 
 
-def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unknown",
+def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str | None = "unknown",
                          context: str | None = None, effective: Any = None, handle: Any = None,
                          attention: str | None = None, models: Iterable[Any] = ()) -> None:
     """Note a dispatch that turned off the slab_weights=on the user asked for, or a
@@ -187,6 +187,7 @@ def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unkno
     Every stock fallback of a normal render comes here (a missing PASS, a recorded
     FAIL, a failed authorization, a second model); ``state`` is ``DUAL_MODEL`` or
     ``DUAL_UNPROVEN`` for a dual-model render (``gate_dual.forced_stock_state``).
+    A ``state`` of None notes nothing: a pair of models under ``auto_gate=off``.
     The no-PASS path has already noted its ledger state, and the first note stands.
     ``requested`` is the graph's own policy dict. cluster.toml's settings stand
     under it, read from ``handle`` or merged already in ``effective``; a caller
@@ -196,6 +197,8 @@ def note_if_slab_dropped(requested: Any, dispatched: Any, *, state: str = "unkno
     from ..adapters.sol_attention import sol_ceremony_skip_reason
     from .gate_identity import resolve_effective_worker_args
 
+    if state is None:
+        return
     asked, held = _as_the_graph_asked(requested)
     policy = {**dict(effective or {}), **asked}
     if handle is not None:

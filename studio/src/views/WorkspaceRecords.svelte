@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import LibraryTransfer from '../components/LibraryTransfer.svelte';
   import ProjectMembership from '../components/ProjectMembership.svelte';
   import ProjectSelect from '../components/ProjectSelect.svelte';
   import { retainRecordPage } from '../recordRetention';
   import { persistRecord, RecordSession, recordProjects, removeRecord } from '../recordPersistence';
-  import { recordContent } from '../recordContent';
+  import { missingContent, recordContent } from '../recordContent';
   import { ApiError, type StudioClient } from '../api';
   import { catalogRevision, findRecord, loadRecordCatalog } from '../recordCatalog';
   import type { Draft } from '../model';
@@ -90,17 +91,30 @@
     loadError = $state('');
   let sequence = 0,
     loadedFor = '';
+  // A read that ends after the view was left changes and reports nothing, and a save or a removal
+  // that ends then reads no list again. It still reports its own outcome.
+  let departed = false;
+  onDestroy(() => {
+    departed = true;
+    projectTicket++;
+    sequence++;
+  });
   // A new record keeps one identity per form session until a save is confirmed.
   const session = new RecordSession();
   let windowNotice = $state('');
   const revisionKey = $derived(catalogRevision(snapshot, recordKind));
   async function load(append = false) {
+    if (departed) return;
     const ticket = ++sequence,
       listing = `${recordKind}|${projectFilter}`;
     loading = true;
     loadError = '';
-    // Keep the current rows until the new page arrives; clear only for another kind or filter.
-    if (!append && loadedFor !== listing) records = [];
+    // Keep the current rows until the new page arrives; clear only for another kind or filter,
+    // and with them the place where Load more would go on.
+    if (!append && loadedFor !== listing) {
+      records = [];
+      nextOffset = null;
+    }
     try {
       const params = new URLSearchParams({
         limit: '100',
@@ -161,6 +175,7 @@
     negativeText = '';
     gridId = '';
   }
+  const missing = $derived(selectedRecord ? '' : missingContent(recordKind, draft));
   /** The record whose removal waits for confirmation. A newer revision has to be asked for again. */
   let removing = $state('');
   const revisionOf = (record: StoredRecord) => `${record.id}:${record.revision}`;
@@ -379,8 +394,12 @@
                 ? 'Saves the original workflow and Studio display configuration.'
                 : 'Records are owned by this companion and use revision checks to prevent stale writes.'}
       </p>
-      <button class="primary" disabled={busy || !recordName.trim()} onclick={createRecord}
-        >Save {recordKind}</button
+      {#if missing}<p id="record-missing" class="warning">{missing}</p>{/if}
+      <button
+        class="primary"
+        disabled={busy || !recordName.trim() || !!missing}
+        aria-describedby={missing ? 'record-missing' : undefined}
+        onclick={createRecord}>Save {recordKind}</button
       >{#if selectedRecord}<button disabled={busy} onclick={clearForm}>Cancel edit</button>{/if}
     </div>
   </div>

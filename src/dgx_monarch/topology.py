@@ -46,12 +46,13 @@ class Topology:
         if self.fsdp and self.ring > 1:
             raise ValueError(refusal(
                 RefusalClass.KNOWN_WRONG,
-                "ring sequence parallelism cannot combine with FSDP: a model "
-                "reload changes ring attention output (measured 2026-08-27 on "
-                "flux1-dev bf16: resident ring2 render-unload-render read NRMS "
-                "0.004436 while uly2 stayed exact under the same sequence; issue #340), so the "
-                "clean-reload gate can never certify the combination and every "
-                "first-use ceremony on it fails. There is no waiver for this refusal. "
+                "ring sequence parallelism cannot combine with FSDP: a ring render "
+                "after a model reload differed from the one before it (measured "
+                "2026-08-27 on flux1-dev bf16: resident ring2 render-unload-render read "
+                "NRMS 0.004436 while uly2 stayed exact under the same sequence), "
+                "and the clean-reload gate refuses such a difference. The pair "
+                "was not measured again since, so it stays refused. "
+                "There is no waiver for this refusal. "
                 "Use uly2+fsdp, which read bit-identical to resident on 19 image rows "
                 "of the 2026-08-26 FSDP census, or resident ring2 without FSDP."))
         # Validate xFuser's exact world product before its opaque assertion.
@@ -106,8 +107,10 @@ PRESETS: dict[str, dict[str, int | bool]] = {
 def declares_fsdp(preset: str) -> bool:
     """Whether a named preset shards the weights, without resolving a world.
 
-    Three sites ask it: the comfy-managed policy refusal and the shard-build
-    price in nodes/loader_preflight, and the LoRA lever rule in
+    Asked before the topology is resolved: by the policy refusal of
+    nodes/loader_preflight, the prices of nodes/fsdp_load_price,
+    nodes/graph_load_price and nodes/pending_load_relief, the admission of a
+    checkpoint kind in nodes/graph_twins and the LoRA rule of
     nodes/consent_rescue. "auto" answers False even though
     ``choose_auto_topology`` can add the flag to a row that does not fit
     resident: a preset is what an operator declared, and a caller that has not
@@ -143,7 +146,7 @@ def topology_from_preset(preset: str, world: int) -> Topology:
 # an exception the maintainer allowed (CONTRIBUTING.md, reports from clusters
 # larger than ours). Without it, MiniMax H3 at world 4 and batch 1 folds into
 # uly2+ring2, a fold no record shows rendering, where the adapter refuses
-# every packed total that does not divide 4 inside the first model call; it
+# every packed total that 4 does not divide inside the first model call; it
 # also checks the live head count at injection. Community four-Spark users
 # reported uly4: in one report a ref2v graph
 # whose latent was bit-identical to their pair's uly2; in another, three rows
@@ -250,6 +253,7 @@ def choose_auto_topology(
     cfg_refused: bool | str = False,
     stream_rows: tuple[int, ...] = (),
     header_heads: tuple[int, ...] = (),
+    undivided: bool = False,
 ) -> AutoDecision:
     """Resolve ``auto`` and log the selected row and rationale.
 
@@ -283,7 +287,9 @@ def choose_auto_topology(
     carries UltraTex view inputs (adapters/flux_views.py): for the Flux
     families that read them auto skips every cfg row, whose split would cut a
     sample's views apart, and refuses where data parallelism or ring would
-    remain.
+    remain. ``undivided`` says that two ranks cannot share a stream of this render
+    evenly in a family that takes no pad rows; only such a render reads a row
+    marked ``undivided_only``, and only at an even world where it leaves no spare rank.
     """
     if views:
         from .adapters.flux_views import VIEW_FAMILIES
@@ -306,6 +312,8 @@ def choose_auto_topology(
         if not (rule.mp_min <= megapixels < rule.mp_max):
             continue
         if world < rule.world_min:
+            continue
+        if rule.undivided_only and (not undivided or world % 2 or cfg_row_strands(rule, world, batch_size)):
             continue
         if (rule.topology.get("cfg", 1) != 1 and cfg_value is not None
                 and abs(cfg_value - 1.0) < 1e-6 and not keeps_uncond):

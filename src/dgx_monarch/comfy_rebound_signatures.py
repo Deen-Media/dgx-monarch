@@ -95,10 +95,10 @@ KANDINSKY_CFG = _rebound(
 )
 
 
-# Two paths share another path's implementation today: ChromaRadiance inherits
-# Chroma's forward_orig and SCAIL2 inherits SCAIL's. ChromaRadiance's `_forward`
-# is its own override. Every path stays explicit so a future subclass override
-# cannot escape the exact contract.
+# Three paths share another path's implementation today: ChromaRadiance inherits
+# Chroma's forward_orig, and SCAIL2 inherits SCAIL's `_forward` and forward_orig.
+# ChromaRadiance's `_forward` is its own override. Every path stays explicit so a
+# future subclass override cannot escape the exact contract.
 REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
     _rebound(
         "comfy.ldm.anima.model", "Anima._forward", ("anima",), ("usp",),
@@ -236,8 +236,8 @@ REBOUND_METHOD_CONTRACTS: tuple[ReboundMethodContract, ...] = (
         "self x context mask pe k_pe transformer_options", 2,
     ),
     # Comfy ff6c8a8 appended the two latent noise-mask parameters. Trees on
-    # either side of that commit are both admitted; the adapter refuses a mask
-    # that is actually set rather than dropping it into its own **kwargs.
+    # either side of that commit are both admitted; the adapter names both masks
+    # and gives a masked row its own time (adapters/minimax_h3_packing.py).
     _rebound(
         "comfy.ldm.minimax.model", "MiniMaxH3Model._forward", ("minimax_h3",),
         ("usp",), "self x timestep context transformer_options minimax_payload", 4,

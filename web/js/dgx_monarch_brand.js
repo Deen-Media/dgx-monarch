@@ -8,15 +8,32 @@ const assets = {
     smallDark: new URL("./brand/monarch-small-dark.svg", import.meta.url).href,
 };
 
+// Brightness of a computed colour from 0 to 1, or null when it is mostly
+// transparent or in a notation this does not read. A colour that a palette mixes
+// is computed as color(srgb r g b), any other as rgb(r, g, b).
+function brightness(color) {
+    const mixed = color.startsWith("color(srgb ");
+    if (!mixed && !/^rgba?\(/.test(color)) return null;
+    const [red, green, blue, alpha = 1] = color.slice(color.indexOf(mixed ? " " : "("))
+        .match(/[\d.]+(?:e-?\d+)?/g).map(Number);
+    if (alpha < .5) return null;
+    return (red * .2126 + green * .7152 + blue * .0722) / (mixed ? 1 : 255);
+}
+
+function onDarkGround(context) {
+    // The painted ground behind the mark decides, not the text: a palette's muted
+    // text may be dark on a dark side bar.
+    for (let node = context; node; node = node.parentElement) {
+        const ground = brightness(getComputedStyle(node).backgroundColor);
+        if (ground !== null) return ground < .5;
+    }
+    return true;
+}
+
 export function updateBrand(mark, context) {
-    // ComfyUI themes supply the foreground color, including custom palettes.
-    const color = getComputedStyle(context).color;
-    const rgb = color.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
-    const bright = rgb ? (Number(rgb[1]) * .2126 + Number(rgb[2]) * .7152 +
-        Number(rgb[3]) * .0722) > 128 : true;
     const size = mark.dataset.dgxmSize;
     const image = mark.querySelector("img");
-    const source = assets[size + (bright ? "Dark" : "")];
+    const source = assets[size + (onDarkGround(context) ? "Dark" : "")];
     if (image.src !== source) image.src = source;
 }
 

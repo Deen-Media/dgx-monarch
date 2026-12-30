@@ -304,6 +304,68 @@ def _with_newer(fields: list[Field], node_class: str, absent: Mapping[str, Any])
     return [by_name.get(name) or (name, [[absent[name]], {"default": absent[name]}], False) for name in order]
 
 
+def _kind(spec: Any) -> Any:
+    return "COMBO" if isinstance(spec[0], list) else spec[0]
+
+
+def drawn_inputs(node: Mapping[str, Any], info: Mapping[str, Any]) -> list[tuple[Any, Any]]:
+    """Return (name, type) of each input the frontend gives a node, in its order there.
+
+    That is the declared order, widgets included, although a saved file leaves out
+    a widget's socket while no wire feeds it. Sockets that only the file has
+    follow, and an unknown node has only those. An Autogrow draws no more names
+    than the file has, and a MatchType input has the type that its wires gave it.
+    """
+    sockets = {socket.get("name"): socket for socket in node.get("inputs") or []}
+    try:
+        try:
+            saved = layout_values(node, info)
+        except WorkflowError:
+            saved = {}  # It only picks a dynamic option, and a node that does not run needs no valid values.
+        fields = finalize_inputs(info, saved, fill_defaults=True)
+    except WorkflowError:
+        fields = []
+    drawn = []
+    for name, spec, _ in fields:
+        socket = sockets.pop(name, None)
+        if socket is not None and _kind(spec) == MATCH_TYPE:
+            drawn.append((name, socket.get("type")))
+        elif socket is not None or "." not in name or _is_widget(spec):
+            drawn.append((name, _kind(spec)))
+    return drawn + [(name, socket.get("type")) for name, socket in sockets.items()]
+
+
+def drawn_outputs(node: Mapping[str, Any], info: Mapping[str, Any]) -> list[Any]:
+    """Return the type of each output the frontend gives a node, as ``drawn_inputs`` does for its inputs."""
+    saved = [socket.get("type") for socket in node.get("outputs") or []]
+    declared = [_kind([kind]) for kind in info.get("output", [])]
+    return [saved[slot] if slot < len(saved) and kind == MATCH_TYPE else kind
+            for slot, kind in enumerate(declared)] + saved[len(declared):]
+
+
+def _connects(one: Any, other: Any) -> bool:
+    """The frontend's ``isValidConnection``: no type and ``*`` fit all, and a comma separates several types."""
+    if not one or not other or one == other or ANY_TYPE in (one, other):
+        return True
+    parts = str(other).lower().split(",")
+    return any(part in parts or part in ("", ANY_TYPE) or not {"", ANY_TYPE}.isdisjoint(parts)
+               for part in str(one).lower().split(","))
+
+
+def bypassed_input(inputs: list[tuple[Any, Any]], output: Any, slot: int, wanted: Any) -> int | None:
+    """The input that a bypassed node hands on as its output ``slot``: the frontend's ``bypassInputIndex``.
+
+    ``output`` is that output's type and ``wanted`` the type of the input it
+    feeds. Whether a wire feeds the chosen input plays no part.
+    """
+    if wanted in (ANY_TYPE, ""):
+        return (slot if slot < len(inputs) else 0) if inputs else None
+    fits = [index for index, (_, kind) in enumerate(inputs) if _connects(kind, output) and _connects(kind, wanted)]
+    if slot in fits:
+        return slot
+    return next((index for index, (_, kind) in enumerate(inputs) if kind == wanted), fits[0] if fits else None)
+
+
 def is_link(value: Any) -> bool:
     """ComfyUI's link shape: [node_id, output_slot]."""
     return (isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)

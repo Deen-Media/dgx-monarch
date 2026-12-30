@@ -401,7 +401,8 @@ def test_without_a_marker_a_change_between_the_two_looks_stops_nothing(tmp_path:
     act = (f"cp -- {payload} {marker}; chmod 600 {marker}" if change == "marker"
            else 'touch "$HOME/.unit-changed-since-load"')
     hook = tmp_path / "show-hook"
-    # The first look asks systemd twice; the third question belongs to the look right before the stop.
+    # The third question is the last of the first look, which has read the marker and the reload
+    # mark by then: only the look right before the stop can see the change.
     hook.write_text(f'#!/bin/sh\nprintf x >> {tmp_path}/shows\n[ "$(cat {tmp_path}/shows)" != xxx ] || {{ {act}; }}\n')
     hook.chmod(0o700)
     env["DGXM_TEST_SHOW_HOOK"] = str(hook)
@@ -594,12 +595,12 @@ def test_an_activation_that_installs_nothing_says_why_and_what_to_do(
 def test_a_folder_name_from_the_host_cannot_steer_the_terminal(capsys: pytest.CaptureFixture[str]) -> None:
     """The path comes from the other host: an escape, a bell or a turned reading direction in it prints as ?."""
     path = "/home/user/a b/\x1b[2J\x9b1m\a\u202e" + "x" * 400
-    left = subprocess.CompletedProcess([], 30, f"REFUSED folder {path}\n", "")
+    left = subprocess.CompletedProcess([], 30, f"REFUSED folder 0700 {path}\n", "")
 
     assert report.say_why_not_active("node-1", left) is True
 
     err = capsys.readouterr().err
-    assert ": /home/user/a b/?[2J?1m??xxx" in err and err.count("x") == 300 - len("/home/user/a b/?[2J?1m??")
+    assert ": /home/user/a b/?[2J?1m??xxx" in err and err.count("x") == 2 * (300 - len("0700 /home/user/a b/?[2J?1m??"))
     assert err.endswith("\n") and err[:-1].isprintable()
 
 

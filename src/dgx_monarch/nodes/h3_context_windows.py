@@ -19,7 +19,7 @@ from .common import ModelSpec
 class DGXMonarchMiniMaxH3ContextWindows:
     """Stock MiniMaxH3ContextWindows's widgets, applied on every Worker.
 
-    The names, order, defaults and ranges are stock's (ComfyUI 0.44.0,
+    The names, order, defaults and ranges are stock's (ComfyUI 0.45.0,
     comfy_extras/nodes_context_windows.py), so a graph advisor swap keeps every
     value; the two optional inputs are the ones ComfyUI master added on
     2026-12-06. Each Worker applies ComfyUI's own node to its render clone
@@ -57,7 +57,7 @@ class DGXMonarchMiniMaxH3ContextWindows:
         "clip, and sequence parallelism splits each window as it splits a whole clip. Lengths "
         "are frames of the form 17n + 5. Sequential steps above 0 need a ComfyUI newer than "
         "0.47. "
-        "It needs ComfyUI 0.44.0 or newer on every host, and it refuses on a checkpoint that is "
+        "It refuses on a checkpoint that is "
         "not MiniMax H3 (docs/TROUBLESHOOTING.md #142)."
     )
 

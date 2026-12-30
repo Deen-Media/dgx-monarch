@@ -10,7 +10,7 @@ import { initialWorkspace } from './initialWorkspace.ts';
 import { emptyDraft } from './model.ts';
 import { numberBoxBlocker, numberBoxNote, numberField } from './numberField.ts';
 import { loadRecordCatalog } from './recordCatalog.ts';
-import { putRecord, RecordSession, recordProjects } from './recordPersistence.ts';
+import { recordProjects } from './recordPersistence.ts';
 import { retainRecordPage } from './recordRetention.ts';
 import { componentFunctions, renderComponent } from './renderHarness.js';
 import { inspectDraft } from './workflowInspector.ts';
@@ -42,7 +42,7 @@ test('WorkspaceRecords loads paginated 64-bit seeds, shows exact details, and ex
     'exportText',
     'fail',
     `'use strict';
-    let sequence = 0, loadedFor = '', loading = false, loadError = '', nextOffset = null;
+    let sequence = 0, departed = false, loadedFor = '', loading = false, loadError = '', nextOffset = null;
     let windowNotice = '', records = [], recordKind = 'workflows', projectFilter = '';
     ${code}
     return {
@@ -160,34 +160,40 @@ test('loading a 9007199254740993 workflow keeps exact digits through inspection,
       Object.defineProperty(globalThis, 'localStorage', { value: realLocal, configurable: true });
     }
 
-    // Rendered Create view disables Generate and names the out-of-range integer rather than running rounded.
-    const body = await renderComponent('./views/Generation.svelte', {
-      client,
-      draft: savedDraft,
-      bindings: inspected.bindings,
-      rawWorkflow: inspected.rawWorkflow,
-      controlTab: 'inputs',
-      bindingErrors: [],
-      catalog: {},
-      connections: [],
-      workflows: [],
-      workflowId: '',
-      requestLimit: 4 * 1024 * 1024,
-      dirty: true,
-      busy: false,
-      pending: false,
-      driverState: 'connected',
-      changeDraft() {},
-      inspect: async () => {},
-      fail() {},
-      prepareJob: async () => {},
-      rebind: async () => {},
-      refreshCatalog: async () => {},
-    });
-    assert.match(body, /Enter a whole number within the browser safe integer range\./);
-    assert.doesNotMatch(body, /9007199254740992/);
-    assert.match(body, /<button[^>]*class="review-settings"[^>]*disabled/);
-    assert.match(body, /<button[^>]*class="primary generate"[^>]*disabled/);
+    // Create runs a held seed under both policies, and stops one above the input's own maximum.
+    const create = (seed_policy: string, max: number) =>
+      renderComponent('./views/Generation.svelte', {
+        client,
+        draft: { ...savedDraft, operation: 'workflow', seed_policy },
+        bindings: [{ ...inspected.bindings[0], schema: { type: 'INT', min: 0, max } }],
+        rawWorkflow: inspected.rawWorkflow,
+        controlTab: 'inputs',
+        bindingErrors: [],
+        catalog: {},
+        connections: [],
+        workflows: [],
+        workflowId: '',
+        requestLimit: 4 * 1024 * 1024,
+        dirty: true,
+        busy: false,
+        pending: false,
+        driverState: 'connected',
+        changeDraft() {},
+        inspect: async () => {},
+        fail() {},
+        prepareJob: async () => {},
+        rebind: async () => {},
+        refreshCatalog: async () => {},
+      });
+    const off = /<button[^>]*class="(review-settings|primary generate)"[^>]*disabled/;
+    for (const policy of ['fixed', 'random']) {
+      const body = await create(policy, 2 ** 64);
+      assert.doesNotMatch(body, /9007199254740992|Enter a whole number|Maximum/);
+      assert.doesNotMatch(body, off);
+    }
+    const above = await create('fixed', 10000);
+    assert.match(above, /seed: Maximum 10000\./);
+    assert.match(above, off);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -477,10 +483,6 @@ test('mounted WorkspaceRecords, ExperimentLibrary and StatusMessages handle pagi
     assert.equal(settingsDownloads.length, 1);
     assert.equal(settingsFailures.length, 1);
     assert.match(String(settingsFailures[0]), /precision|safe integer|round|wrote nothing/i);
-
-    // Keep putRecord and RecordSession exercised for type parity.
-    assert.equal(typeof putRecord, 'function');
-    assert.equal(typeof RecordSession, 'function');
   } finally {
     globalThis.fetch = realFetch;
   }

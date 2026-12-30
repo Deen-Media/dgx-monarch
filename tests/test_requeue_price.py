@@ -1,6 +1,6 @@
 """A re-queue whose UNET loader ComfyUI kept from an earlier queue is priced at the sampler.
 
-On the 2026-11-05 hardware re-check (D2) the p-h3-image template rendered with
+On the 2026-11-05 hardware re-check the p-h3-image template rendered with
 the prompt upsampler switched off, then the same driver queued it again with
 the switch on. ComfyUI kept the UNET loader's output, so the loader's graph
 price never ran for the second prompt; the upsampler loaded and the render
@@ -141,6 +141,13 @@ def _graph(switch: bool) -> dict:
 
 def _model(mesh=None, unet: str = DIT):
     return types.SimpleNamespace(mesh=mesh or _Mesh(), unet_name=unet, options={})
+
+
+def _loaded(mesh, **files) -> None:
+    """The Workers of this mesh loaded these files into these slots, as the loader records it."""
+    slots = {slot: _model(mesh, unet) for slot, unet in files.items()}
+    with residency_record.loading(slots, fleet=mesh.handle):
+        pass
 
 
 def _first_prompt_renders(prompt, monkeypatch) -> _Mesh:
@@ -418,7 +425,7 @@ def test_a_dit_the_workers_hold_is_not_charged_again_beside_another_prompt(_prom
     """The second price reads the Workers' record, not the memo the loader wrote when it admitted a load
     still to come: a DiT they hold is in MemAvailable already, so only the VAE beside it is charged."""
     queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
-    residency_record.placed({"cond": _model(mesh)})
+    _loaded(mesh, cond=DIT)
     queue.begin("prompt-2")
     _comfy_holds(monkeypatch, TE)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 12 * _GIB)
@@ -431,7 +438,7 @@ def test_the_decode_vae_is_charged_beside_another_prompt_and_the_encoder_that_ra
     """ComfyUI holds nothing (it unloads every model after an out of memory error), and the memo of what the
     loader charged is void with its price: the VAE has yet to load for the decode."""
     queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
-    residency_record.placed({"cond": _model(mesh)})
+    _loaded(mesh, cond=DIT)
     _comfy_holds(monkeypatch)
     monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 8 * _GIB)
     requeue_price.price_cached_loader(_model(mesh), _graph(False))
@@ -446,7 +453,7 @@ def test_the_decode_vae_is_charged_beside_another_prompt_and_the_encoder_that_ra
 def test_a_plain_requeue_with_nothing_held_is_not_charged_the_vae_its_loader_priced(_prompt, monkeypatch):
     """One prompt at a time: the sampler prices the re-queue, and the memo of what the loader charged stands."""
     queue, _beside, mesh = _priced_by_its_loader(monkeypatch)
-    residency_record.placed({"cond": _model(mesh)})
+    _loaded(mesh, cond=DIT)
     _comfy_holds(monkeypatch)
     _prompt.prompt_id = "prompt-2"
     queue.run("prompt-2")
@@ -502,14 +509,14 @@ def test_the_second_price_reads_each_dual_model_dit_in_its_own_slot(_prompt, mon
     graph = _graph(False)
     graph["900"] = {"class_type": "DGXMonarchUncondUNETLoader",
                     "inputs": {"unet_name": DIT_INT8, "weight_dtype": "default"}}
-    residency_record.placed({"cond": _model(mesh), "uncond": _model(mesh, DIT_INT8)})
+    _loaded(mesh, cond=DIT, uncond=DIT_INT8)
     requeue_price.price_cached_loader(_model(mesh), graph, uncond={"unet_name": DIT_INT8, "options": {}})
     assert told == [(DIT, (True, "")), (DIT_INT8, (True, ""))]
 
 
 def test_the_second_price_charges_a_dit_the_workers_hold_at_another_dtype(_prompt, monkeypatch):
     mesh, told = _holds_told(monkeypatch)
-    residency_record.placed({"cond": _model(mesh)})
+    _loaded(mesh, cond=DIT)
     cast = types.SimpleNamespace(mesh=mesh, unet_name=DIT, options={"weight_dtype": "fp8_e4m3fn"})
     requeue_price.price_cached_loader(cast, _graph(False))
     assert told == [(DIT, (False, ""))]
@@ -521,7 +528,7 @@ def test_the_second_price_reads_the_record_again_after_always_clear_and_retry(_p
             raise old_model.OldModelRefusal("[dgxm:C guard=loader_footprint_preflight] short")
 
     mesh, told = _holds_told(monkeypatch, refuse_first)
-    residency_record.placed({"cond": _model(mesh)})
+    _loaded(mesh, cond=DIT)
     monkeypatch.setattr(old_model_clear, "clear_for_retry",
                         lambda *_args, **_kwargs: residency_record.note_unloaded() or True)
     requeue_price.price_cached_loader(_model(mesh), _graph(False))

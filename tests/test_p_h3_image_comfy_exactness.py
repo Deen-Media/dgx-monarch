@@ -28,7 +28,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import H3_RELEASE, skip_or_fail
+from comfy_version_helpers import H3_ADDITIONS_RELEASE, fail_if_supported, skip_or_fail
 from dgx_monarch.adapters import minimax_h3 as adapter_module
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.minimax_h3 import MiniMaxH3Adapter
@@ -67,7 +67,7 @@ def comfy():
                 import comfy.ldm.minimax.model as h3
             except ModuleNotFoundError as exc:
                 if exc.name in {"comfy.ldm", "comfy.ldm.minimax", "comfy.ldm.minimax.model"}:
-                    skip_or_fail(options, f"p-h3-image ({exc.name})", since=H3_RELEASE)
+                    skip_or_fail(options, f"p-h3-image ({exc.name})", since=H3_ADDITIONS_RELEASE)
                 raise
             try:
                 # Gated on comfy.* above: tests/test_release_surfaces.py
@@ -75,10 +75,10 @@ def comfy():
                 import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
                 if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
-                    skip_or_fail(options, f"p-h3-image ({exc.name})", since=H3_RELEASE)
+                    skip_or_fail(options, f"p-h3-image ({exc.name})", since=H3_ADDITIONS_RELEASE)
                 raise
             if not hasattr(nodes_minimax_h3, "PH3ImageConditioning"):
-                skip_or_fail(options, "nodes_minimax_h3.PH3ImageConditioning (p-h3-image)", since=H3_RELEASE)
+                skip_or_fail(options, "nodes_minimax_h3.PH3ImageConditioning (p-h3-image)", since=H3_ADDITIONS_RELEASE)
             import comfy.model_base
             import comfy.ops
         finally:
@@ -235,9 +235,8 @@ def test_the_lora_shape_guard_admits_the_vendor_lora_layout(comfy):
     lora_shape_guard.assert_patch_shapes_fit(patcher)
     wide = {"diffusion_model.video_patch_proj.weight": ("set", (torch.zeros(48, 192),))}
     patcher.add_patches(wide, 1.0)
-    if calculate_shape(patcher.patches["diffusion_model.video_patch_proj.weight"],
-                                  holder.diffusion_model.video_patch_proj.weight,
-                                  "diffusion_model.video_patch_proj.weight") is None:
-        pytest.skip("this ComfyUI does not report a set patch's shape")
+    key, weight = "diffusion_model.video_patch_proj.weight", holder.diffusion_model.video_patch_proj.weight
+    if tuple(calculate_shape(patcher.patches[key], weight, key)) == tuple(weight.shape):
+        fail_if_supported(sys.modules["comfy.lora"], "a calculate_shape that counts a set patch")
     with pytest.raises(UnsupportedModelError, match="video_patch_proj"):
         lora_shape_guard.assert_patch_shapes_fit(patcher)

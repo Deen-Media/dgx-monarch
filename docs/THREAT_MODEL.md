@@ -99,8 +99,10 @@ allows:
   reap, doctor and Gate repair, Sol install and smoke, client-owned actor recycle,
   consent, the stock driver `/free` and, with `--driver-service`, driver stop,
   start and restart. Setup and init take the interpreter path, SSH key and host list
-  from the browser and run that interpreter on every host, and update runs
-  code from the checkout the browser names. With this flag, the token is code
+  from the browser and run that interpreter on every host. Update needs
+  `--driver-service` as well, and refuses every checkout but the one that the
+  bound driver's `custom_nodes/dgx-monarch` resolves to; it runs that checkout's
+  code at the ref the browser names. With this flag, the token is code
   execution as the worker account on every host.
 
 Each management action still needs a review and a confirmation in the page.
@@ -204,7 +206,10 @@ limits).
 
 The companion talks to one ComfyUI driver origin, chosen with `--driver` and
 bound to its state directory, through a fixed list of driver routes
-([STUDIO.md](STUDIO.md#install-and-start)). It is a second authorized caller of
+([STUDIO.md](STUDIO.md#install-and-start)). It calls each of them under `/api`,
+such as `/api/queue` and `/api/dgxm/telemetry`, and opens the event socket at
+`/ws`; a proxy or firewall between the two that lets single paths through needs
+those. It is a second authorized caller of
 the driver, beside the browser panel, not a way around the driver's checks.
 For `POST /dgxm/recycle` and `POST /dgxm/consent` it sends the driver's own
 `Origin` and the action header, so the driver's CSRF checks pass as they do
@@ -245,12 +250,15 @@ on that request ([STUDIO.md](STUDIO.md#keep-studio-running)). The unit runs
 `python -m dgx_monarch.studio` with an emptied environment,
 `NoNewPrivileges=yes` and explicit arguments: the loopback address, the fixed
 port, the configured driver origin, the state directory, the config path and
-`--no-open`, plus `--allow-management` only when `up` was given that flag. The
+`--no-open`, plus `--driver-service` with the driver's unit when `[studio]
+driver_service` is set, and `--allow-management` only when `up` was given that flag. The
 unit carries no token. Its file is mode `0600` and starts with the line
 `# dgxm-managed-studio-unit-v1`; `up` and `down` refuse a file they did not
-write, a symbolic link, a drop-in in `dgxm-studio.service.d` or
-`dgxm-.service.d`, and a unit that systemd loads from another path or with
-drop-ins from a directory this account or the administrator writes. `up`
+write, a symbolic link, and a unit that systemd loads from another path. `up`
+also refuses a drop-in in `dgxm-studio.service.d` or `dgxm-.service.d`, and `up`
+and `token --rotate` refuse a unit that systemd loads with drop-ins from a
+directory this account or the administrator writes. `down` removes the unit
+beside such drop-ins and names those left in the two directories. `up`
 refuses an interpreter, source or dependency path that another account can
 write, and a `PYTHONPATH` in its own environment. `up` writes the absolute
 path of the cluster.toml it used into the unit, and every management command
@@ -260,11 +268,13 @@ write, `dgxm-studio` included when it can read the file. A running companion
 checks the file again before each review and each operation that reads it, and
 offers none of them while another account can write it. In each of these checks
 a file or folder whose group may write counts as writable by another account
-when its group holds another account or when it carries a POSIX access list,
+unless that group is the account's primary group, has the account's name and
+lists nobody else, and also when it carries a POSIX access list,
 whose named entries the group bits do not show; the list is read on the file a
 link names. With `[studio] driver_service` the unit declares `Wants=` and
 `After=` on that driver unit, after `up` checked that the unit serves the
-configured origin; it never edits the driver unit, whose own dependencies
+configured origin; where the unit starts a wrapper script, whose address cannot be
+read, `up` prints a note instead and goes on. It never edits the driver unit, whose own dependencies
 `--driver-service` checks. `up`, `down` and `token --rotate` take a per-user
 lock against each other. Before they stop the service, they take the
 companion's operations lock, which it holds from accepting a review or
@@ -303,8 +313,9 @@ Studio action as it does to the same command typed in a terminal.
 
 The primary and dynamically allocated secondary actor channels run without
 peer authentication ([SECURITY.md](../SECURITY.md#fabric-trust-boundary)).
-Attach also sends the driver's effective hyperactor configuration to every
-host. This is separate from the Worker service environment allowlist.
+Attach also sends every host those settings of the driver's hyperactor
+configuration that Monarch marks to be passed on, not the whole of it. This is
+separate from the Worker service environment allowlist.
 
 Interface isolation provides this boundary's protection.
 [SECURITY.md](../SECURITY.md#fabric-trust-boundary) specifies the requirements.
@@ -532,18 +543,21 @@ name a directory only the account can write.
 
 One input reaches an actor past that boundary, and it is bounded by name. As
 it starts, each actor reads `~/.config/dgx-monarch/worker.env` and takes from
-it six diagnostic switches and nothing else
+it six diagnostic switches, the list of custom node packs that this box's
+Workers leave out (`DGXM_SKIP_NODE_PACKS`), and nothing else
 ([worker_switches.py](../src/dgx_monarch/actor/worker_switches.py),
 [tests](../tests/test_worker_switches.py)): each can only turn one of the
 Worker's own steps off, or, for the two debug faults and only with
 `DGXM_ACCEPTANCE`, make one rank refuse. No path, credential or loader
-variable can come in this way, and a value is letters, digits and four
-punctuation marks. The file is read only if it is a regular file the Worker's
+variable can come in this way. A switch's value is letters, digits and four
+punctuation marks; the list holds folder names, and one with a slash, a
+backslash or a control character sets nothing. The file is read only if it is a regular file the Worker's
 own user owns and no one else can write; a link is not followed. Whoever can
 write that file can already rewrite the Worker's unit, so it grants nothing
 new, and a unit that clears its environment stays closed to every other
-account. Every switch taken is logged at WARNING by the actor and again by
-the driver at each setup, and is in the Worker's status.
+account. Every switch that is on is logged at WARNING by the actor and again by
+the driver at each setup, and is in the Worker's status; the packs left out are
+logged at INFO by the actor.
 
 This boundary limits accidental credential propagation and diagnostic exposure;
 it does not scrub the driver process or an already-running service until restart,
@@ -553,7 +567,10 @@ For strict acceptance, each worker hashes canonical manifests of every live
 `.py` and tracked native-extension import in dgx-monarch and ComfyUI twice per
 snapshot, around the artifact identity reads, and rejects any change.
 ComfyUI's root `input`, `models`, `output`, `temp`, and `user` data trees are
-excluded from that source inventory. The top-level `custom_nodes` directory alone is
+excluded from that source inventory, and so is every folder named `.venv` or `venv`,
+at any depth. A package loaded from the running interpreter's environment in such a
+folder of the ComfyUI checkout needs no attested source, unless a link there leads
+back into the checkout. The top-level `custom_nodes` directory alone is
 omitted from Git status, hidden-index-flag, and source-inventory checks when
 the fixed `custom_nodes_disabled` bootstrap policy prevented those packs from
 loading; any loaded origin there is still rejected.
@@ -561,7 +578,9 @@ Every other checkout path remains strict, as do hidden index flags on included
 paths, the tracked source set, and loaded origins. An included direct or
 sourceless `.pyc`, symlink, non-regular import file, or loaded origin outside
 the exact source trees is rejected. Loaded-origin maps are path-redacted and
-may grow monotonically as modules load, but cannot lose or rebind an origin.
+may grow monotonically as modules load; an acceptance program outside this
+repository compares the two snapshots and rejects one that lost or rebound an
+origin.
 
 A managed secondary root must contain only the `dgx_monarch` package. A
 Git-backed root must be clean, at the exact checkout root, free of hidden index
@@ -617,18 +636,26 @@ loading rules and are outside this parser's guarantee.
 
 Benchmark reports written outside the gitignored default are redacted for host
 identity, GPU UUID, and private paths before the destination is opened;
+a host name is replaced as a whole name, in every value and not in keys. A
+report that still holds a private value after that is not written to its
+destination: the runner keeps it unredacted, readable by its owner only, beside
+the destination where git ignores `*.unredacted.json`, else under
+`~/.local/state/dgx-monarch/benchmark-reports`, or in the system's temporary folder
+when neither can take it, names the file and exits 3.
 `--no-redact` is an explicit full-fidelity override
 ([run_matrix.py](../benchmark/run_matrix.py),
 [tests](../tests/test_run_matrix_sanitize.py)). The sweep's shared report, both
 its Markdown and its JSON, and its counts table pass the same redaction and
 lose this box's host name, the driver's and the sibling's hosts, the driver each
-record names, and any private IPv4 or IPv6 address too; neither report file is
+record names, any private IPv4 or IPv6 address, and each LoRA name, which reads
+`lora_N` there, too; neither report file is
 written while a private value
 remains in either ([report.py](../benchmark/sweep/report.py),
 [tests](../tests/test_sweep_report_redaction.py)). CI also scans every Git-tracked
 working-tree file for structural workstation residue and common credential
 shapes. The scanner does not carry exact private usernames, host identities, or
-key filenames, and its allowlist covers only explicit fictional fixtures
+key filenames, and its allowlist covers only explicit fictional fixtures and
+the author's address in the clsx copyright line of `THIRD-PARTY-NOTICES.txt`
 ([leak_check.py](../tools/leak_check.py),
 [tests](../tests/test_leak_check.py)).
 
@@ -637,8 +664,8 @@ They are the path for measured results that
 [GitHub Actions to trusted hardware](#github-actions-to-trusted-hardware)
 keeps out of a gate conclusion: reviewed render times, memory readings,
 clock posture and hardware class may be published here.
-Report redaction is not a general secret scrubber: it preserves model and LoRA
-filenames, sizes, mtimes, sampled signatures, matrix settings, prompts, and
+Report redaction is not a general secret scrubber: it preserves model filenames and,
+outside the sweep's files, LoRA filenames, and it preserves sizes, mtimes, sampled signatures, matrix settings, prompts, and
 other free text, and it does not sanitize console errors. The tracked-tree
 scanner is regex-based defense in depth, not proof that the repository is
 free of secrets; it does not inspect untracked files, history, logs, issues, or
@@ -676,12 +703,25 @@ policy says. Actors start with the base variable removed when export is off
 and the three per-signal variables always removed, and the Worker loop's
 environment filter drops them all
 ([TROUBLESHOOTING #119](TROUBLESHOOTING.md#119-a-mesh-build-or-worker-start-refuses-on-an-ambient-environment-variable)).
+`OTEL_EXPORTER_OTLP_HEADERS` in ComfyUI's environment is neither refused nor
+removed: with an endpoint in the file, the driver's own posts to that endpoint
+carry those headers, a key in them included. That is how you give your collector
+its key for these posts, so unset the variable where it belongs to another
+collector. Actors and Workers do not receive it.
+
+Monarch also keeps a log on each machine, with export off too:
+`/tmp/<user>/monarch_log.log`, at INFO and never rotated. It holds the command
+line of each process that writes it. The Worker service creates it private (umask 077).
+The driver creates it under the umask that ComfyUI was started with, so with the
+usual 022, where `/tmp/<user>` did not exist yet, other accounts on that machine
+can read it. To keep it to yourself, start ComfyUI under umask 077, or set mode
+0700 on that folder.
 
 `dgxm diagnostics` changes no runtime state. For a bounded time it polls
 `GET /dgxm/telemetry` at the ComfyUI address it is given, over plain HTTP, and
 keeps only fixed fields: phase events (phase, outcome, return mode, start time
 and duration), each process's source manifest and transport hashes, version
-strings and random process id, each Worker's rank, world size and two state
+strings and random process id, each Worker's rank, world size and three state
 flags, gap counts and the capture settings. It keeps no host names, paths,
 prompts or model names. It writes one new mode-`0600` file at the `--output`
 path, in a directory that must already exist, and refuses an existing path or
@@ -701,7 +741,9 @@ build identities can still be sensitive; review the file before sharing it.
   server-side action timeout. A consent is an availability grant only: it never
   clears a quarantine and never asserts render accuracy
   ([TRUST.md](TRUST.md)). A consent memo write, for an accept or a revoke,
-  reports success only after the rename and a parent-directory fsync, and a
+  reports success only after the rename; when the parent-directory fsync after it
+  fails, the answer is still a success, with a `notice` that the file may not
+  survive a power cut. A
   full waiver-audit buffer leaves the request unwaived instead of discarding
   records needed for an active request's permanent use row. A memo the driver
   cannot read refuses the write and changes nothing; one whose bytes are not a
@@ -718,8 +760,8 @@ build identities can still be sensitive; review the file before sharing it.
   [Browser to Studio companion](#browser-to-studio-companion), including the
   sign-in link, `sign-in.html` and the browser profile's history database,
   can do everything that launch allows: read prompts and outputs, submit and
-  cancel jobs and, with `--allow-management`, run setup, init or update with
-  an interpreter, host list or checkout of its choosing, which is code
+  cancel jobs and, with `--allow-management`, run setup or init with
+  an interpreter and host list of its choosing, which is code
   execution as the worker account on every host. The loopback bind, the exact
   Host and Origin checks and the per-launch token stop web pages and other
   machines. A token lives as long as one companion process, which for the
@@ -777,6 +819,12 @@ build identities can still be sensitive; review the file before sharing it.
   optional attention packages, and other custom nodes execute trusted code.
   Dependency pinning and compatibility canaries reduce accidental drift; they
   do not defend against a malicious maintainer or compromised upstream release.
+  A ComfyUI build that an organization ships can require a policy for custom node
+  packs. A Worker then sets that policy up as ComfyUI does, asks it before each
+  pack and loads the pack through the policy's own loader; a pack that the policy
+  refuses does not load in the Worker either. When the policy cannot be applied
+  or asked, the Worker loads no further pack and logs one error. Stock ComfyUI
+  requires no policy.
 
 Out of scope are a malicious repository maintainer, malicious root or worker
 administrator, physical or firmware compromise, and containment of arbitrary

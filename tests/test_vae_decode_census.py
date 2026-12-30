@@ -23,6 +23,7 @@ hold them.
 from __future__ import annotations
 
 import functools
+import itertools
 import logging
 import re
 import sys
@@ -38,6 +39,7 @@ from dgx_monarch import vae_decode_census, vae_decode_env, vae_decode_remote, va
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_census import NoCensus, census, differences, digest
 from dgx_monarch.vae_decode_families import DECODE, DECODE_TILED, H3_CHUNK, MULTIDIM, Family
+from dgx_monarch.vae_decode_protocol import with_input
 from vae_decode_wire_helpers import destination
 
 
@@ -738,7 +740,7 @@ def test_a_reply_counts_only_with_the_census_the_driver_sent():
     told: list[str] = []
     accept = vae_decode_remote.acceptor(torch.float32, lambda unit: (1, 3, 8), census="abc", differs=told.append,
                                         **destination())
-    good = {"schema": 3, **destination(), "ok": True, "unit": 0, "host": "sibling", "census": "abc",
+    good = {"schema": 4, **destination(), "ok": True, "unit": 0, "host": "sibling", "census": "abc",
             "output": torch.zeros(1, 3, 8)}
     assert accept(good, 0) is None
     without = {key: value for key, value in good.items() if key != "census"}
@@ -774,8 +776,8 @@ class _WorkerRank:
     def sender(self, handle, token, base, inputs):
         def send(rank, unit):
             self.asked.append(unit)
-            request = {**base, "unit": unit, "input": inputs[unit]}
-            reply = {"schema": 3, "unit": unit, "host": "sibling",
+            request = with_input({**base, "unit": unit}, inputs[unit])
+            reply = {"schema": 4, "unit": unit, "host": "sibling",
                      **vae_decode_remote.address(handle, rank, base["context"])}
             try:
                 vae_decode._same_code(request, self.vae, reply)
@@ -836,12 +838,17 @@ def _tile_arguments(samples, function):
             "out_channels": 3, "output_device": "cpu", "downscale": False, "index_formulas": None, "pbar": None}
 
 
-def _slow_once(function, delay_s=0.3):
-    """Hold the driver on its first unit so the rank claims before the loop moves on."""
-    state = {"first": True}
+def _slow_once(function, rank, asked, before=0, delay_s=0.3, limit_s=20.0):
+    """Hold the driver on its first unit until ``rank`` was asked ``asked`` times, the test piece being
+    the first, and then a moment longer, so a slow machine does not leave every unit to the driver.
+    ``before`` counts the calls ahead of that unit."""
+    calls = itertools.count()
 
     def held(x):
-        if state.pop("first", False):
+        if next(calls) == before:
+            until = time.monotonic() + limit_s
+            while len(rank.asked) < asked and time.monotonic() < until:
+                time.sleep(0.005)
             time.sleep(delay_s)
         return function(x)
     return held
@@ -892,7 +899,7 @@ def test_a_class_patched_on_the_driver_alone_is_declined_by_the_worker_once_and_
 
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     assert route is not None and route.census == census(driver.vae)
-    operation = _slow_once(fsm.decode)
+    operation = _slow_once(fsm.decode, rank, 1)
     driver_example(monkeypatch, driver.vae, rank, _row_loop, operation)
     split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
     assert _same_bytes(split, expected_image)
@@ -916,7 +923,7 @@ def test_a_class_patched_on_the_driver_alone_is_declined_by_the_worker_once_and_
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     assert route is not None
     stock_image = _row_loop(**_tile_arguments(samples, fsm.decode))
-    operation = _slow_once(fsm.decode)
+    operation = _slow_once(fsm.decode, rank, asked + 2)
     driver_example(monkeypatch, driver.vae, rank, _row_loop, operation)
     assert _same_bytes(route.split_multidim(_row_loop, _tile_arguments(samples, operation)), stock_image)
     assert sum(route.record.remote.values()) >= 1 and not route.record.failures
@@ -936,7 +943,8 @@ def test_a_patch_below_the_h3_chunk_decode_on_the_driver_alone_decodes_here(driv
     driver_side(H3_CHUNK, rank)
     route = vae_decode_route._open(driver.vae, z, DECODE)
     assert route is not None
-    slow = _slow_once(functools.partial(driver.Model._adaptive_decode, fsm))
+    # The driver decodes the test piece with this method too, before any rank is asked.
+    slow = _slow_once(functools.partial(driver.Model._adaptive_decode, fsm), rank, 1, before=1)
     monkeypatch.setattr(driver.Model, "_adaptive_decode", lambda self, z, frames=slice(None): slow(z))
     h3_example(monkeypatch, driver.vae, rank)
     assert _same_bytes(route.split_h3(fsm, z), expected_image)
@@ -944,7 +952,9 @@ def test_a_patch_below_the_h3_chunk_decode_on_the_driver_alone_decodes_here(driv
     assert ".Model: a custom node changed it on one host only" in route.record.failures[0]
 
 
-def test_an_old_worker_that_echoes_the_census_but_ignores_attention_proof_supplies_no_unit(driver_side, monkeypatch):
+def test_an_old_workers_reply_is_refused_for_its_schema_whatever_census_it_echoes(driver_side, monkeypatch):
+    """It decodes with another attention than the driver and echoes the census of its own VAE: the schema
+    of its reply is read first, so neither is looked at and no unit of it counts."""
     from vae_decode_witness import driver_example
 
     def stock(x):
@@ -966,13 +976,11 @@ def test_an_old_worker_that_echoes_the_census_but_ignores_attention_proof_suppli
     samples = torch.ones(1, 6, 64)
     expected = _row_loop(**_tile_arguments(samples, fsm.decode))
     assert not _same_bytes(expected, worker.vae.first_stage_model.decode(samples))
-    claimed = threading.Event()
 
     class OldRank(_WorkerRank):
         def sender(self, handle, token, base, inputs):
             def send(rank, unit):
                 self.asked.append(unit)
-                claimed.set()
                 return {"schema": 1, "rank": rank, "unit": unit, "ok": True,
                         "census": digest(census(self.vae)), "output": self.vae.first_stage_model.decode(inputs[unit])}
             return send
@@ -984,16 +992,14 @@ def test_an_old_worker_that_echoes_the_census_but_ignores_attention_proof_suppli
         "vae_class": "x", "attention": vae_decode_env.attention_bindings(vae.first_stage_model),
     })
 
-    def local(x):
-        assert claimed.wait(5)
-        return fsm.decode(x)
-
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     assert route is not None
-    driver_example(monkeypatch, driver.vae, rank, _row_loop, local)
-    result = route.split_multidim(_row_loop, _tile_arguments(samples, local))
+    operation = _slow_once(fsm.decode, rank, 1)
+    driver_example(monkeypatch, driver.vae, rank, _row_loop, operation)
+    result = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
     assert rank.asked and _same_bytes(result, expected)
     assert not route.record.remote and route.record.local == route.record.units == 8
+    assert len(route.record.failures) == 1 and "without the current decode proof" in route.record.failures[0]
 
 
 def test_patched_h3_chunk_stays_on_its_driver_under_the_real_policy(driver_side):
@@ -1056,7 +1062,7 @@ def test_the_same_code_on_both_sides_splits_and_every_unit_carries_the_census(dr
     expected_image = _row_loop(**_tile_arguments(samples, fsm.decode))
     rank = _WorkerRank(worker.vae)
     driver_side(MULTIDIM, rank)
-    operation = _slow_once(fsm.decode)
+    operation = _slow_once(fsm.decode, rank, 2)
     reviewed_row_loop(driver, worker, operation)
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
     split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
@@ -1066,7 +1072,8 @@ def test_the_same_code_on_both_sides_splits_and_every_unit_carries_the_census(dr
 
 
 def test_a_worker_from_before_the_census_takes_no_unit(driver_side, monkeypatch):
-    """It would decode unchecked: its reply echoes no census, so the driver keeps the unit."""
+    """It would decode unchecked: its reply carries an older schema, which the driver reads first, so the
+    driver keeps the unit. A reply of today's schema without a census is held above."""
     from vae_decode_witness import driver_example
 
     driver = _family()
@@ -1085,9 +1092,9 @@ def test_a_worker_from_before_the_census_takes_no_unit(driver_side, monkeypatch)
     rank = _OldRank(_family().vae)
     driver_side(MULTIDIM, rank)
     route = vae_decode_route._open(driver.vae, samples, DECODE_TILED)
-    operation = _slow_once(fsm.decode)
+    operation = _slow_once(fsm.decode, rank, 1)
     driver_example(monkeypatch, driver.vae, rank, _row_loop, operation)
     split = route.split_multidim(_row_loop, _tile_arguments(samples, operation))
     assert _same_bytes(split, _row_loop(**_tile_arguments(samples, fsm.decode)))
-    assert not route.record.remote and "update the driver and the Workers together" in route.record.failures[0]
+    assert not route.record.remote and "without the current decode proof" in route.record.failures[0]
     assert vae_decode_route._open(driver.vae, samples, DECODE_TILED) is not None  # not a code difference: asked again

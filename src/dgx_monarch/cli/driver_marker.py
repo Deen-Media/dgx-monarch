@@ -115,6 +115,6 @@ def started_by_others(counts: dict[str, int], proc_root: str = pi.PROC_ROOT) -> 
         driver, _, planted = name.partition("/")
         owner = pi.parse_owner(driver)
         if (owner is not None and owner != own and planted == here
-                and pi.alive_and_not_zombie(owner[0], owner[1], proc_root)):
+                and pi.alive(owner[0], owner[1], proc_root)):
             found += count
     return found

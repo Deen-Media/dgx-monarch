@@ -2,7 +2,8 @@
 
 The templates follow ComfyUI master's widget order (DESIGN.md section 6.3).
 When ComfyUI inserts a widget in the middle of a stock node, an older ComfyUI
-reads the template's ``widgets_values`` one slot off from there on. Each row
+reads the template's ``widgets_values`` one slot off from there on, unless
+web/js/dgx_monarch_widgets.js restores the node by name (NAMED_STOCK). Each row
 names such a widget, the widget it follows, and the value every shipped
 template holds for it, which is its default. A row stays until every ComfyUI
 release this project supports declares the widget.
@@ -24,12 +25,6 @@ from typing import Any
 
 # node class -> ((widget, the widget it follows, the value a template holds), ...)
 NEWER: dict[str, tuple[tuple[str, str, Any], ...]] = {
-    # ComfyUI #17463, first released in 0.44.0. On 0.43 and older the
-    # frontend's positional restore puts "auto" in codec: Create Video encodes
-    # the clip at once, and Save Video copies the video and encodes the audio
-    # again (docs/MODELS.md). web/js/dgx_monarch_widgets.js restores Create
-    # Video by name, so codec stays "none".
-    "CreateVideo": (("chroma_subsampling", "color_space", "auto"),),
     # ComfyUI 7f20a415, first released in 0.48.0, appended alpha, the schedule's
     # resolution shift, whose default 0.5 is the constant it replaced. ComfyUI
     # 0.45.0 to 0.47 lack it; the slot is the last, so their positional restore

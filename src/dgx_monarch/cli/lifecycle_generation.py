@@ -30,6 +30,8 @@ GENERATION_FORMAT = "DGXM_WORKER_GENERATION_V1"
 SYSTEM_PYTHON = "/usr/bin/python3"
 # The oldest SYSTEM_PYTHON the helpers run on. dgxm doctor checks it per host.
 SYSTEM_PYTHON_MIN = (3, 9)
+# What ``settled_generation_shell`` prints once the host holds the record.
+GENERATION_SETTLED = "GENERATION_SETTLED"
 
 
 def validate_generation(value: str) -> str:
@@ -356,14 +358,20 @@ dgxm_quarantine_failed_start() {{ {quarantine}; }}
 '''
 
 
-def require_generation_shell(generation: str, pattern: str) -> str:
-    """Refuse changes unless the recorded Worker generation matches under its lock."""
+def match_generation_shell(generation: str, pattern: str) -> str:
+    """Set ``DGXM_GENERATION_MATCHED`` to true when the record names this generation, this boot and the one loop.
+
+    ``DGXM_GENERATION_PID`` and ``DGXM_GENERATION_START`` are the recorded process, empty unless the rest of
+    the record holds.
+    """
     rendered = shlex.quote(validate_generation(generation))
     quoted_pattern = shlex.quote(pattern)
     return loop_lookup_shell() + f'''\
 DGXM_GENERATION_FILE="$HOME/{GENERATION_MARKER_REL}"
 DGXM_EXPECTED_GENERATION={rendered}
 DGXM_GENERATION_MATCHED=false
+DGXM_GENERATION_PID=""
+DGXM_GENERATION_START=""
 if [ -f "$DGXM_GENERATION_FILE" ] && [ ! -L "$DGXM_GENERATION_FILE" ]; then
   mapfile -t DGXM_GENERATION_LINES < "$DGXM_GENERATION_FILE"
   DGXM_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
@@ -390,10 +398,43 @@ if [ -f "$DGXM_GENERATION_FILE" ] && [ ! -L "$DGXM_GENERATION_FILE" ]; then
     fi
   fi
 fi
+'''
+
+
+def require_generation_shell(generation: str, pattern: str) -> str:
+    """Refuse changes unless the recorded Worker generation matches under its lock."""
+    return match_generation_shell(generation, pattern) + '''\
 if [ "$DGXM_GENERATION_MATCHED" != true ]; then
   echo REFUSED_GENERATION
   exit 75
 fi
+'''
+
+
+def settled_generation_shell(generation: str, pattern: str, stand_in: str) -> str:
+    """Record the generation on a host where no Worker runs, and start nothing.
+
+    A stop by record refuses a host without one. A record that already holds
+    stays: it names the process of the Worker that this generation started. A
+    loop without such a record gets none, and ends this with 75, unless
+    ``stand_in``, the guard of the update's own stop, accepts it as it is. That
+    stop asks once more, under both locks, so nothing rests on this answer. The
+    helper runs only where there is no loop: beside one it removes any record,
+    and with it what ``stand_in`` and the stop refuse by.
+    """
+    return loop_lookup_shell() + f'''\
+if ! (
+{require_generation_shell(generation, pattern)}) >/dev/null; then
+  DGXM_LOOP_LOOK=0
+  dgxm_loop_pids {shlex.quote(pattern)} >/dev/null || DGXM_LOOP_LOOK=$?
+  case "$DGXM_LOOP_LOOK" in
+    0) (
+{stand_in}) >/dev/null || exit 75;;
+    1) {_helper_command("inactive", validate_generation(generation), pattern)} >/dev/null || exit 75;;
+    *) exit 75;;
+  esac
+fi
+echo {GENERATION_SETTLED}
 '''
 
 

@@ -29,7 +29,7 @@ from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from dgx_monarch.topology import Topology
 from preflight_fails_open_helpers import install_fake_folder_paths
 
-VISUAL = 0.999  # ComfyUI's VISUAL_COND_TIMESTEP; seam 52 holds it
+VISUAL = 0.999  # ComfyUI's VISUAL_COND_TIMESTEP; the canary's minimax h3 image forward seam holds it
 
 
 def _layout(*spans):
@@ -135,7 +135,7 @@ def test_a_dit_block_replacement_refuses_class_p_and_a_denoise_mask_does_not():
     with pytest.raises(UnsupportedModelError, match="block replacement"):
         _reject_unsupported_image_features(
             x, {"patches_replace": {"dit": {("double_block", 0): object()}}}, {})
-    # Stock's image forward ignores a mask (seam 53); so does this one.
+    # Stock's image forward ignores a mask (the canary's minimax h3 image layout seam); so does this one.
     assert _reject_unsupported_image_features(x, {}, {"denoise_mask": torch.zeros(1)}) is None
 
 

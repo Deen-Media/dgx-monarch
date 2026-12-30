@@ -168,7 +168,10 @@ def test_a_kill_between_write_and_rename_leaves_a_temp_the_next_write_removes(
     with subprocess.Popen([sys.executable, "-c", _KILLED_MID_WRITE, str(path)],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True) as child:
-        printed, errors = child.communicate(timeout=120)
+        try:
+            printed, errors = child.communicate(timeout=120)
+        finally:
+            child.kill()  # past the limit, the end of the with block would wait for it without one
     assert child.returncode == -signal.SIGKILL, errors
 
     starttime, ident = printed.split()

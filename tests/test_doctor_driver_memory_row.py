@@ -91,7 +91,7 @@ def test_fetch_puts_what_the_driver_published_beside_its_figures(monkeypatch):
     import json
 
     stats = _corrected()
-    answers = {"/system_stats": stats, "/dgxm/telemetry": {"workers": [], "driver_rules": {"vae_encode_item": "off"}}}
+    answers = {"/api/system_stats": stats, "/api/dgxm/telemetry": {"workers": [], "driver_rules": {"vae_encode_item": "off"}}}
     asked = []
 
     def urlopen(url, timeout=None):
@@ -101,11 +101,11 @@ def test_fetch_puts_what_the_driver_published_beside_its_figures(monkeypatch):
     monkeypatch.setattr(driver_memory_row.comfy_ports, "_confirmed_driver", lambda _candidate: True)
     monkeypatch.setattr(driver_memory_row.loopback_http, "urlopen", urlopen)
     ((_candidate, answer),) = driver_memory_row.fetch(("127.0.0.1:8188",))
-    assert asked == ["http://127.0.0.1:8188/system_stats", "http://127.0.0.1:8188/dgxm/telemetry"]
+    assert asked == ["http://127.0.0.1:8188/api/system_stats", "http://127.0.0.1:8188/api/dgxm/telemetry"]
     assert answer[driver_memory_row.RULES_KEY] == {"vae_encode_item": "off"}
     assert driver_memory_row.classify(answer)[0] == WARN
     # A telemetry route that fails, or answers without the block (a 503's body), leaves the rule unobserved.
-    answers["/dgxm/telemetry"] = {"t": 0, "workers": [], "telemetry_error": "TimeoutError"}
+    answers["/api/dgxm/telemetry"] = {"t": 0, "workers": [], "telemetry_error": "TimeoutError"}
     ((_candidate, answer),) = driver_memory_row.fetch(("127.0.0.1:8188",))
     assert answer[driver_memory_row.RULES_KEY] is None and driver_memory_row.classify(answer)[0] == OK
 
@@ -185,6 +185,23 @@ def test_the_row_never_raises_and_is_in_doctors_imports(monkeypatch):
 def test_fetch_skips_a_candidate_that_does_not_answer():
     # Port 9 (discard) on loopback: refused at once, so the probe returns nothing and does not raise.
     assert driver_memory_row.fetch(("127.0.0.1:9",)) == []
+
+
+def test_fetch_passes_over_a_driver_whose_figures_do_not_come(monkeypatch):
+    """One slow ComfyUI, confirmed or not to be told, must not hide the reading of the next."""
+    import io
+    import json
+
+    def urlopen(url, timeout=None):
+        if url.startswith("http://127.0.0.1:8188/"):
+            raise TimeoutError("timed out")
+        return io.BytesIO(json.dumps(_corrected() if url.endswith("/system_stats") else {}).encode())
+
+    monkeypatch.setattr(driver_memory_row.loopback_http, "urlopen", urlopen)
+    for confirmed in (True, None):
+        monkeypatch.setattr(driver_memory_row.comfy_ports, "_confirmed_driver", lambda _candidate, said=confirmed: said)
+        ((candidate, answer),) = driver_memory_row.fetch(("127.0.0.1:8188", "127.0.0.1:8189"))
+        assert candidate == "127.0.0.1:8189" and driver_memory_row.classify(answer)[0] == OK
 
 
 def _stub_the_other_probes(monkeypatch):

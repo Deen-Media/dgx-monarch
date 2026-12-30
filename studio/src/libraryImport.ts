@@ -1,4 +1,4 @@
-import { DEFAULT_REQUEST_BYTES, requireRecordIdentity } from './api.ts';
+import { ApiError, DEFAULT_REQUEST_BYTES, requireRecordIdentity } from './api.ts';
 import { readLibraryJSON, writeBody } from './exactJson.ts';
 
 /** A partial import response cannot establish completion of the retained request. */
@@ -13,7 +13,17 @@ export function requireLibraryReceipt(value: unknown): void {
     throw new Error('Library import receipt is incomplete. Reconcile the retained request.');
 }
 
-/** The companion's library limit: the size of a library's text without indentation. */
+/** Whether the companion refused a conflict choice because its record changed or is gone. */
+export const staleChoice = (cause: unknown) =>
+  cause instanceof ApiError && cause.code === 'revision_conflict';
+/** What the page says when a review comes back without the choices made before it. */
+export const CHOOSE_AGAIN =
+  'A record in conflict changed after you chose, so your choices were dropped. Choose again below.';
+
+/**
+ * The companion's library limit. It counts the text without indentation and with every character
+ * outside printable ASCII written as an escape, six bytes for each UTF-16 unit.
+ */
 export const LIBRARY_BYTES = 4 * 1024 * 1024;
 /**
  * The largest library file the page reads. Indentation can multiply a file's size, and the
@@ -28,7 +38,7 @@ const mib = (bytes: number) => `${Number((bytes / 1048576).toFixed(1))} MiB`;
 export function checkLibraryFile(size: number): void {
   if (size > LIBRARY_FILE_BYTES)
     throw new Error(
-      `This file is ${mib(size)}; library files above ${mib(LIBRARY_FILE_BYTES)} are not read. A library is limited to ${mib(LIBRARY_BYTES)} without indentation.`,
+      `This file is ${size} bytes; library files above ${mib(LIBRARY_FILE_BYTES)} (${LIBRARY_FILE_BYTES} bytes) are not read. A library is limited to ${mib(LIBRARY_BYTES)} without indentation.`,
     );
 }
 
@@ -54,10 +64,12 @@ export function checkLibraryRequest(body: unknown): void {
  */
 export function parseLibrary(text: string): unknown {
   const library = readLibraryJSON(text);
-  const size = new TextEncoder().encode(writeBody(library)).length;
+  const compact = writeBody(library);
+  let size = compact.length;
+  for (let i = 0; i < compact.length; i++) if (compact.charCodeAt(i) > 126) size += 5;
   if (size > LIBRARY_BYTES)
     throw new Error(
-      `This library is ${mib(size)} without indentation; library imports are limited to ${mib(LIBRARY_BYTES)}. Export one project at a time to split it.`,
+      `The companion counts this library as ${size} bytes, without indentation and with each character outside ASCII as at least six. The limit is ${mib(LIBRARY_BYTES)} (${LIBRARY_BYTES} bytes). Export one project at a time to split it.`,
     );
   return library;
 }

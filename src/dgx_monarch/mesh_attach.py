@@ -25,9 +25,19 @@ _LAST_DIALED: dict[str, str] = {}
 
 
 def last_dialed(address: str) -> str | None:
-    """The id this process last dialed at ``address``: the live mesh's, since
-    one transport serves one mesh at a time (restart_reattach.py reads it)."""
+    """The id this process last dialed at ``address``, by whichever fleet."""
     return _LAST_DIALED.get(address)
+
+
+def dialed_by(handle: Any, address: str) -> str | None:
+    """The id ``handle``'s own attach dialed at ``address`` (restart_reattach.py reads it).
+
+    Two cluster files can name the same loops, so one session can hold two fleets on
+    them. After a restart the first to attach again dials the new ids, and the other
+    fleet's actors are gone all the same. A handle that kept no ids reads the last dial.
+    """
+    own = getattr(handle, "dialed_ids", None)
+    return own.get(address) if own else last_dialed(address)
 
 
 def settings_refusal(config: ClusterConfig, bound: str | None) -> str | None:
@@ -204,7 +214,10 @@ def _traced_attach(runtime: dict[str, Any], config: ClusterConfig,
                 unprimed, worker_proc_id.ENTRY)
     dial = [worker_proc_id.proc_addr(host.address, value) for host, value in pairs]
     _stand_down_at_exit(runtime, trace, handoff=handoff)  # no dial once the exit began
-    _LAST_DIALED.update((host.address, value) for host, value in pairs)
+    dialed = {host.address: value for host, value in pairs}
+    _LAST_DIALED.update(dialed)
+    if handoff is not None:
+        handoff.dialed_ids = dialed
     with trace.phase("attach", attempt=attempt):
         return runtime["_attach_once"](dial)
 

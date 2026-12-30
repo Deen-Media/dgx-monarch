@@ -63,20 +63,51 @@ def test_the_headline_names_the_failed_actor_and_the_reason():
 
 
 def test_concurrent_reports_lose_no_repeat():
-    gate, log = fault_repeats.RepeatGate(), _Log()
-    whole: list[bool] = []
-    whole_lock = threading.Lock()
+    """One report is held between reading the count and writing it back until a second has
+    either come to wait for the lock or, with no lock to stop it, run to its end."""
+    inside, second_is_out = threading.Event(), threading.Event()
 
-    def report() -> None:
-        for _ in range(8):
-            verdict = gate.first_report(_FAULT, log)
-            with whole_lock:
-                whole.append(verdict)
+    class HeldGate(fault_repeats.RepeatGate):
+        @property
+        def _count(self) -> int:
+            count = self.__dict__["count"]
+            if threading.current_thread().name == "held" and not inside.is_set():
+                inside.set()
+                assert second_is_out.wait(30)
+            return count
 
-    threads = [threading.Thread(target=report) for _ in range(8)]
+        @_count.setter
+        def _count(self, value: int) -> None:
+            self.__dict__["count"] = value
+
+    class Watched:
+        """The gate's own lock, telling when a thread finds it taken."""
+
+        def __init__(self, lock) -> None:
+            self._lock = lock
+
+        def __enter__(self):
+            if getattr(self._lock, "locked", lambda: False)():
+                second_is_out.set()
+            return self._lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self._lock.__exit__(*exc)
+
+    gate, log = HeldGate(), _Log()
+    assert gate.first_report(_FAULT, log) is True
+    gate._lock = Watched(gate._lock)
+
+    def second() -> None:
+        gate.first_report(_FAULT, log)
+        second_is_out.set()
+
+    threads = [threading.Thread(target=gate.first_report, args=(_FAULT, log), name="held"),
+               threading.Thread(target=second)]
+    threads[0].start()
+    assert inside.wait(30)
+    threads[1].start()
     for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=10)
-    assert whole.count(True) == 1 and len(whole) == 64
-    assert sorted(int(line.split()[3]) for line in log.lines) == [2, 4, 8, 16, 32, 64]
+        thread.join(timeout=30)
+    assert gate._count == 3
+    assert [int(line.split()[3]) for line in log.lines] == [2]

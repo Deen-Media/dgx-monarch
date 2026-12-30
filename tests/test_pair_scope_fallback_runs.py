@@ -14,8 +14,7 @@ What each fallback row refuses that cfg2 admits:
   default. Plain Qwen-Image, Edit 2509 (index) and 2512 carry neither.
 - Chroma (rows 19 and 20 to 22 and the uly2 fallback): a regional mask that
   hides a key (ComfyUI passes the flux family a mask only beside
-  attention_mask_img_shape; a text keep-mask never reaches the forward), and
-  index_timestep_zero references.
+  attention_mask_img_shape; a text keep-mask never reaches the forward).
 - Boogu (row 79 to 78): a caption mask that masks a row (num_tokens then
   differs from the caption rows).
 - Krea2 (row 15 to 12): nothing a driver can see. Its references refuse cfg2
@@ -185,12 +184,12 @@ def test_chromas_rows_send_an_equal_pair_only_where_ulysses_runs_it(files, px, e
     assert resolved == route and f"table row {row}" in reason
 
 
-def test_chroma_keeps_an_equal_pair_with_timestep_zero_references_on_cfg2(files):
+def test_chroma_sends_an_equal_pair_with_references_to_ulysses(files):
+    """Its forward reads no references, so no method of theirs is refused there."""
     files("BF16")
-    resolved, reason = _route(_model("chroma"), *_pair(_refs("index_timestep_zero"),
-                                                       _refs("index_timestep_zero")), 1216,
-                              cfg=3.5)
-    assert resolved == "cfg2" and "table row 19" in reason
+    refs = _refs("index_timestep_zero")
+    resolved, reason = _route(_model("chroma"), *_pair(refs, refs), 1216, cfg=3.5)
+    assert resolved == "uly2" and "table row 22" in reason
 
 
 @pytest.mark.parametrize(("mask", "route", "row"), [
@@ -252,20 +251,20 @@ def test_a_lift_keeps_an_equal_pair_on_cfg2_only_where_the_row_runs(files, famil
 
 def test_a_refused_equal_pair_at_world_4_meets_the_refusal_that_names_what_runs_it(files):
     """At world 4, batch 1, the cfg2 row leaves two spare ranks, and every
-    sequence route refuses the pair's references, so no route runs it: auto
+    sequence route refuses the pair's regional mask, so no route runs it: auto
     refuses at once (where the Ulysses and ring route used to load the model
     and refuse in its forward) and names what does run it. A header the
     driver cannot read never gets this far: auto refuses it itself."""
     files("BF16")
-    refs = _refs("index_timestep_zero")
+    masked = {"attention_mask": _REGIONAL, "attention_mask_img_shape": (1, 2)}
     with pytest.raises(UnsupportedModelError) as caught:
-        _route(_model("chroma"), *_pair(refs, refs), 1216, cfg=3.5, world=4)
+        _route(_model("chroma"), *_pair(masked, masked), 1216, cfg=3.5, world=4)
     message = str(caught.value)
     assert "auto matched table row 19 for chroma" in message
     assert ("render at world 2 or on one GPU: every preset that tiles world 4 splits the "
             "sequence, and chroma's sharded forward refuses what this pair carries") in message
     assert "a multiple of 2" in message and "uly4, ring4" not in message
-    route, reason = _route(_model("chroma"), *_pair(refs, refs), 1216, cfg=3.5, world=4,
+    route, reason = _route(_model("chroma"), *_pair(masked, masked), 1216, cfg=3.5, world=4,
                            batch=2)
     assert route == "cfg2+dp2" and "table row 19" in reason
 

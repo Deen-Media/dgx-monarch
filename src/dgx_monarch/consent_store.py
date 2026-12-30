@@ -20,7 +20,8 @@ named with its file and the step that clears it. A memo read whole whose bytes
 are not a memo holds no grant anyone can honor: the next mutation keeps it as
 ``<memo>.corrupt-<n>``, logs at ERROR and starts empty, which drops every grant
 and so fails safe. Readers treat either as holding no grant and log it once.
-The directory is private (0700) and files are 0600.
+The files are private (0600). A directory this module has to make is 0700; one
+that exists keeps the mode it has.
 Consent never overrides quarantine or converts INCONCLUSIVE to PASS.
 """
 from __future__ import annotations
@@ -145,10 +146,13 @@ def _decode(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return _empty()
     if raw.get("schema") != SCHEMA:
-        log.warning(
-            "consent memo %s has schema %r, not %d, so it is ignored; the next write replaces it. "
-            "Grant every consent again, and turn the Auto-allow capacity rescue toggle back on if it was on",
-            MEMO_PATH, raw.get("schema"), SCHEMA)
+        seen = (memo_file.file_state(MEMO_PATH), str(raw.get("schema")))
+        if _REPORTED["schema"] != seen:
+            _REPORTED["schema"] = seen
+            log.warning(
+                "consent memo %s has schema %r, not %d, so it is ignored; the next write replaces it. "
+                "Grant every consent again, and turn the Auto-allow capacity rescue toggle back on if it was on",
+                MEMO_PATH, raw.get("schema"), SCHEMA)
         return _empty()
     consents = raw.get("consents")
     return {
@@ -159,9 +163,10 @@ def _decode(raw: object) -> dict[str, Any]:
     }
 
 
-# The problem a read-only caller last reported, and the file state it was seen on,
-# so a memo that stays broken is reported once rather than on every lookup.
-_REPORTED: dict[str, Any] = {"seen": None, "text": None}
+# The problem a read-only caller last reported, the file state it was seen on and the
+# state of a memo of another schema, so a memo that stays unusable is reported once
+# rather than on every lookup.
+_REPORTED: dict[str, Any] = {"seen": None, "text": None, "schema": None}
 
 
 def _load_strict() -> dict[str, Any]:
@@ -217,6 +222,7 @@ def _set_aside_undecodable(reason: MemoUndecodableError) -> None:
     log.error("%s; moved it to %s and started an empty memo, so every earlier grant is gone: "
               "grant each consent again, and turn the standing toggles back on if they were on",
               reason, aside)
+    memo_file.fsync_parent(MEMO_PATH)  # after the line: where the bytes went is said even if this fails
 
 
 def _prune(memo: dict[str, Any]) -> None:
@@ -387,13 +393,6 @@ def revoke_where(match: Callable[[str, ConsentRecord], bool]) -> list[tuple[str,
         exc.outcome = removed
         raise
     return removed
-
-
-def _current_identity(path: str) -> str | None:
-    try:
-        return file_identity(path)
-    except OSError:
-        return None
 
 
 def list_active(memo: dict[str, Any] | None = None) -> list[dict[str, Any]]:

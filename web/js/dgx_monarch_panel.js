@@ -28,7 +28,7 @@ import {
     railLineParts,
     railRows,
 } from "./dgx_monarch_fabric_model.js";
-import { button, el } from "./dgx_monarch_ui.js";
+import { button, el, originRefusal } from "./dgx_monarch_ui.js";
 import { brandHeader, brandMark, updateBrand } from "./dgx_monarch_brand.js";
 
 import { MEMORY, PRESENTATION, STATUS, formatMetric, availableMemoryStatus, slabReading } from "./dgx_monarch_presentation.js";
@@ -37,6 +37,11 @@ const POLL_MS = 2500;
 // The age at which a reading served again is stale: the rule dgxm top uses, for this panel's polls.
 const STALE_MS = Math.max(PRESENTATION.freshness.stale_after_intervals * POLL_MS,
     PRESENTATION.freshness.minimum_stale_s * 1000);
+// The route answers within 30 s, and a Worker busy with a render may take 10 s of
+// them. The panel waits longer, so a slow answer never reads as an unreachable driver.
+const TELEMETRY_TIMEOUT_MS = 35000;
+// The kinds drawn in red. The last two happen in a Worker, so its own events hold them.
+const ALERT_EVENTS = new Set(["quarantine", "audit_fail", "uma_reserve_breach"]);
 let refreshInFlight = false;
 let refreshPending = false;
 let refreshPendingForce = false;
@@ -47,7 +52,7 @@ let visibilityBound = false;
 const railRates = createRailRateTracker(STALE_MS);
 const actionState = {
     free: { busy: false, label: "Free driver memory" },
-    recycle: { busy: false, label: "Reset attached mesh" },
+    recycle: { busy: false, label: "Reset attached mesh", reason: null },
 };
 
 function dot(ok) {
@@ -274,15 +279,26 @@ function readinessCard(telemetry) {
     return card;
 }
 
-function replaceWithUnknown(root, zones) {
+// The driver's own events and the Workers' alerts, newest first. A Worker's other
+// events (loads, swaps, checks of every render) would push the driver's notices out.
+function recentEvents(telemetry) {
+    const alerts = (Array.isArray(telemetry.workers) ? telemetry.workers : []).flatMap((worker) =>
+        (Array.isArray(worker?.events) ? worker.events : [])
+            .filter((event) => ALERT_EVENTS.has(event?.kind))
+            .map((event) => ({ ...event, host: worker.host?.host ?? "unknown" })));
+    return [...(telemetry.events || []), ...alerts].sort((a, b) => a.t - b.t).slice(-5).reverse();
+}
+
+function replaceWithUnknown(root, zones, telemetry = null) {
     // Telemetry and consent fail independently, and a wedged mesh is when a
     // rescue card matters most, so both consent zones stay on this path.
     const down = document.createDocumentFragment();
     down.appendChild(brandHeader(root));
-    down.appendChild(el("div", "padding:10px;opacity:.7;",
-        "telemetry unreachable or malformed; current readiness is unknown"));
+    down.appendChild(el("div", "padding:10px;opacity:.7;", telemetry
+        ? "the driver answered, but did not finish reading its telemetry in time"
+        : "telemetry unreachable or malformed; current readiness is unknown"));
     down.appendChild(zones.pending);
-    down.appendChild(readinessCard(null));
+    down.appendChild(readinessCard(telemetry));
     down.appendChild(zones.active);
     root.replaceChildren(down);
 }
@@ -308,7 +324,7 @@ async function refresh(root, options) {
     try {
         await refreshOnce(root, zones);
     } catch (e) {
-        if (root === activeRoot) replaceWithUnknown(root, zones);
+        if (root === activeRoot) replaceWithUnknown(root, zones, e.telemetry);
     } finally {
         refreshInFlight = false;
         if (refreshPending && activeRoot) {
@@ -326,8 +342,14 @@ async function refresh(root, options) {
 
 async function refreshOnce(root, zones) {
     const resp = await api.fetchApi(
-        "/dgxm/telemetry", { signal: AbortSignal.timeout(5000) });
-    if (!resp.ok) throw new Error(`telemetry HTTP ${resp.status}`);
+        "/dgxm/telemetry", { signal: AbortSignal.timeout(TELEMETRY_TIMEOUT_MS) });
+    if (!resp.ok) {
+        const error = new Error(`telemetry HTTP ${resp.status}`);
+        // At its own time limit the route answers 503 and still sends the mesh's state.
+        const body = await resp.json().catch(() => null);
+        if (body?.telemetry_error) error.telemetry = body;
+        throw error;
+    }
     const t = await resp.json();
     if (sidebarManaged && root !== activeRoot) return;
     const frag = document.createDocumentFragment();
@@ -418,7 +440,7 @@ async function refreshOnce(root, zones) {
     }
 
     // recent events
-    const events = (t.events || []).slice(-5).reverse();
+    const events = recentEvents(t);
     if (events.length) {
         const box = el("div", "font-size:11px;opacity:.8;margin:6px 0;");
         for (const ev of events) {
@@ -426,9 +448,8 @@ async function refreshOnce(root, zones) {
             // render_ended_at is a clock time for the run summary of dgxm top, not a row to read.
             const body = Object.entries(ev).filter(([k]) => !["t", "kind", "render_ended_at"].includes(k))
                 .map(([k, v]) => `${k}=${v}`).join(" ");
-            box.appendChild(el("div", ev.kind === "quarantine" || ev.kind === "audit_fail" ||
-                ev.kind === "uma_reserve_breach"
-                ? "color:#f87171;" : "", `${when}  ${ev.kind}  ${body}`));
+            box.appendChild(el("div", ALERT_EVENTS.has(ev.kind) ? "color:#f87171;" : "",
+                `${when}  ${ev.kind}  ${body}`));
         }
         frag.appendChild(box);
     }
@@ -485,6 +506,7 @@ async function refreshOnce(root, zones) {
                 "without stopping the mesh.")) return;
         actionState.recycle.busy = true;
         actionState.recycle.label = "resetting mesh…";
+        actionState.recycle.reason = null;
         recycleBtn.disabled = true;
         recycleBtn.textContent = actionState.recycle.label;
         try {
@@ -495,7 +517,8 @@ async function refreshOnce(root, zones) {
                 // server-side 503 arrives before the client aborts unanswered.
                 signal: AbortSignal.timeout(270000),
             });
-            const body = await r.json().catch(() => ({}));
+            actionState.recycle.reason = await originRefusal(r);
+            const body = actionState.recycle.reason ? {} : await r.json().catch(() => ({}));
             if (r.ok && body.ok) {
                 actionState.recycle.label = body.others_attached
                     ? "mesh reset ✓; another stays attached" : "mesh reset ✓";
@@ -535,21 +558,25 @@ async function refreshOnce(root, zones) {
     };
     actions.appendChild(recycleBtn);
     frag.appendChild(actions);
+    if (actionState.recycle.reason) {
+        frag.appendChild(el("div", `font-size:11px;color:${STATUS.blocked};`, actionState.recycle.reason));
+    }
 
     if (sidebarManaged && root !== activeRoot) return;
     root.replaceChildren(frag);
 }
 
+const TAB_ID = "dgx-monarch";
 let decorateTimer = null;
 
 function decorateTabButton() {
     if (typeof document !== "undefined" && document.hidden === true) return;
     // Replace the tab button's contents while preserving its listeners and
-    // aria-label tooltip. Reapply after theme or tab redraws; the selector
-    // limits updates to this tab's buttons.
+    // aria-label tooltip. Reapply after theme or tab redraws. ComfyUI makes the
+    // test id from the tab's id; the label also holds the shortcut once a key is bound.
     const pending = consentPendingCount();
     for (const btn of document.querySelectorAll(
-            'button[aria-label="DGX Monarch cluster status"]')) {
+            `button[data-testid="${TAB_ID}-tab-button"]`)) {
         // A presence check, not a flag: an in-place strip redraw can restore
         // the default icon children on the same button element.
         let stack = btn.querySelector("[data-dgxm-stack]");
@@ -613,7 +640,7 @@ app.registerExtension({
         startTimelineRecording();
         setConsentRedrawHook(decorateTabButton);
         manager.registerSidebarTab({
-            id: "dgx-monarch",
+            id: TAB_ID,
             icon: "pi pi-server",
             title: "DGX Monarch",
             tooltip: "DGX Monarch cluster status",

@@ -28,6 +28,11 @@ export function layoutWorkflow(workflow: NonNullable<Draft['workflow']>, binding
   return { workflow: updated, rawWorkflow: showExactJSON(updated) };
 }
 
+/** The text of the JSON box while it is not the draft's own workflow: typed or pasted, and not checked yet. */
+export function typedJSON(text: string, workflow: Draft['workflow']): string {
+  return text.trim() && !(workflow && text === showExactJSON(workflow)) ? text : '';
+}
+
 /** Revalidating the unchanged source must not discard edits in the typed controls. */
 export function unchangedWorkflow(workflow: Draft['workflow'], edited: unknown): boolean {
   return writeBody(workflow) === writeBody(edited);

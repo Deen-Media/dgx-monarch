@@ -24,6 +24,7 @@ from dgx_monarch.vae_decode_census import census
 from dgx_monarch.vae_decode_code import NoCensus
 from dgx_monarch.vae_decode_env import Decline, weight_fingerprint
 from dgx_monarch.vae_decode_loader import dynamic_loader, handed
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_coverage import _model
 from test_vae_decode_driver_side import TILED, load_vae
 from test_vae_decode_driver_side import vae_file as vae_file
@@ -87,8 +88,8 @@ class _RealWorker(_Ranks):
 
     def sender(self, handle, token, base, inputs):
         def send(rank, index):
-            request = {**base, **vae_decode_remote.address(handle, rank, base["context"]),
-                       "unit": index, "input": inputs[index]}
+            request = with_input({**base, **vae_decode_remote.address(handle, rank, base["context"]),
+                                  "unit": index}, inputs[index])
 
             def run():
                 with self.gpu:

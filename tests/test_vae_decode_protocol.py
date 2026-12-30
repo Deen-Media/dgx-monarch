@@ -11,6 +11,7 @@ from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch.actor import vae_decode as actor
+from dgx_monarch.vae_decode_protocol import with_input
 from dgx_monarch.vae_decode_schedule import UnitBoard, pump
 from vae_decode_wire_helpers import destination, environment, evidence
 
@@ -50,7 +51,7 @@ def pair(monkeypatch):
 def test_a_unit_goes_to_the_selected_host_with_its_active_world(pair, monkeypatch, fleet, slot):
     from vae_decode_witness import worker_example
 
-    assert actor.SCHEMA == remote.SCHEMA == 3
+    assert actor.SCHEMA == remote.SCHEMA == 4
     hosts = [SimpleNamespace(name=name) for name in ("first", "second")]
     selected = []
 
@@ -92,7 +93,7 @@ def test_a_unit_goes_to_the_selected_host_with_its_active_world(pair, monkeypatc
     ("env", environment(attention={"global:test": {"name": "test.fn"}})),
 ])
 def test_an_incomplete_request_never_loads_weights(pair, key, value):
-    request = {**pair.base, **destination(), "unit": 0, "input": torch.ones(1), key: value}
+    request = with_input({**pair.base, **destination(), "unit": 0, key: value}, torch.ones(1))
     reply = actor.run(pair.worker, request)
     assert reply["ok"] is False and reply["reason"]
     assert pair.loads == []
@@ -108,7 +109,7 @@ def test_a_transform_on_the_worker_declines_before_decoding(pair, monkeypatch, p
     else:
         pair.vae.first_stage_model.weight_function = [scale]
     monkeypatch.setattr(actor, "_run_unit", lambda *_: pytest.fail("worker used an unverified transform"))
-    request = {**pair.base, **destination(), "unit": 0, "input": torch.ones(1)}
+    request = with_input({**pair.base, **destination(), "unit": 0}, torch.ones(1))
     reply = actor.run(pair.worker, request)
     assert pair.loads == [(1, 0)]
     assert reply["ok"] is False and "transform" in reply["reason"]
@@ -145,7 +146,7 @@ def test_unreadable_evidence_stops_before_a_latent_is_prepared(pair, change, mon
 
 def test_a_tensor_cannot_be_used_without_an_expected_census():
     accept = remote.acceptor(torch.float32, lambda _: (1,), census=None, **destination())
-    reply = {"schema": 3, **destination(), "unit": 0, "ok": True, "output": torch.ones(1)}
+    reply = {"schema": 4, **destination(), "unit": 0, "ok": True, "output": torch.ones(1)}
     assert accept(reply, 0)
 
 

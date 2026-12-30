@@ -130,7 +130,7 @@ def test_explicit_reference_still_uses_normal_fetch(tmp_path: Path):
     assert ops.resolve_target("origin/master") == "a" * 40
     assert len(calls) == 2
     assert calls[1][0][-1] == "origin/master^{commit}"
-    assert calls[0][1]["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert calls[1][1]["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"
 
 
 @pytest.mark.parametrize("advertisement", [
@@ -156,6 +156,109 @@ def test_default_rejects_remote_branch_change_during_fetch(tmp_path: Path):
     ops = SystemUpdateOps(tmp_path, ClusterConfig(), command_runner=run)
     with pytest.raises(RuntimeError, match="changed during"):
         ops.resolve_target(DEFAULT_TARGET)
+
+
+@pytest.fixture
+def behind_a_setting(tmp_path: Path, monkeypatch):
+    """A checkout whose origin answers only through the account's own git configuration, as behind a proxy."""
+    identity = ("-c", "user.name=Test", "-c", "user.email=test@example.test")
+    remote = tmp_path / "origin"
+    remote.mkdir()
+    git(remote, "init", "-b", "main")
+    (remote / "lines").write_bytes(b"one\ntwo\n")
+    git(remote, "add", ".")
+    git(remote, *identity, "commit", "-m", "base")
+    local = tmp_path / "local"
+    subprocess.run(["git", "clone", str(remote), str(local)], check=True, capture_output=True)
+    git(local, "remote", "set-url", "origin", "https://origin.invalid/repository.git")
+    home = tmp_path / "home"
+    home.mkdir()
+    # A checkout with the second setting would write other bytes than the commit holds.
+    (home / ".gitconfig").write_text(
+        f'[url "{remote}"]\n\tinsteadOf = https://origin.invalid/repository.git\n[core]\n\tautocrlf = true\n')
+    for name in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    return remote, local
+
+
+@pytest.mark.parametrize("ref", [DEFAULT_TARGET, "origin/main"])
+def test_the_fetch_reaches_origin_as_the_accounts_own_git_does(tmp_path: Path, behind_a_setting, ref: str):
+    remote, local = behind_a_setting
+    git(remote, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "new")
+    target = git(remote, "rev-parse", "HEAD")
+    ops = SystemUpdateOps(local, ClusterConfig())
+    assert ops.resolve_target(ref) == target
+    checkout = tmp_path / "staged"
+    assert ops._git("worktree", "add", "--detach", str(checkout), target).returncode == 0
+    assert (checkout / "lines").read_bytes() == b"one\ntwo\n"  # that setting has no say in what is checked out
+
+
+def test_only_the_commands_that_talk_to_origin_get_the_accounts_settings(tmp_path: Path, monkeypatch):
+    own = {"https_proxy": "http://proxy.invalid:3128", "NO_PROXY": "localhost", "SSH_AUTH_SOCK": "/agent",
+           "HOME": "/home/user", "SSL_CERT_FILE": "/ca.pem", "GIT_SSH_COMMAND": "ssh -i key", "PATH": "/own/bin"}
+    foreign = {"GIT_DIR": "/elsewhere", "GIT_WORK_TREE": "/elsewhere", "GIT_INDEX_FILE": "/elsewhere",
+               "GIT_CONFIG_COUNT": "1", "GIT_ASKPASS": "/bin/ask", "SSH_ASKPASS": "/bin/ask", "LD_PRELOAD": "x.so"}
+    for name, value in {**own, **foreign}.items():
+        monkeypatch.setenv(name, value)
+    seen = {}
+
+    def run(argv, **kwargs):
+        command = argv[argv.index("-C") + 2]
+        seen[command] = kwargs["env"]
+        head = "ref: refs/heads/main\tHEAD\n" + "a" * 40 + "\tHEAD\n"
+        return subprocess.CompletedProcess(argv, 0, head if command == "ls-remote" else "a" * 40 + "\n", "")
+
+    ops = SystemUpdateOps(tmp_path, ClusterConfig(), command_runner=run)
+    ops.resolve_target(DEFAULT_TARGET)
+    ops._git("merge", "--ff-only", "a" * 40)
+    ops._git("worktree", "add", "x")
+    assert set(seen) == {"ls-remote", "check-ref-format", "fetch", "rev-parse", "merge", "worktree"}
+    for command, env in seen.items():
+        assert not set(foreign) & set(env)
+        if command in ("ls-remote", "fetch"):
+            assert {name: env[name] for name in own if name != "PATH"} == {
+                name: value for name, value in own.items() if name != "PATH"}
+            assert env["PATH"].endswith(":/own/bin") and env["GIT_TERMINAL_PROMPT"] == "0"
+        else:
+            assert not (set(own) - {"PATH"}) & set(env) and "/own/bin" not in env["PATH"]
+            assert (env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"]) == ("/dev/null", "1")
+
+
+@pytest.mark.parametrize("ref", [DEFAULT_TARGET, "origin/main"])
+def test_an_origin_that_cannot_be_read_is_a_refusal_with_gits_own_words(tmp_path: Path, ref: str):
+    from dgx_monarch.cli.update_types import UpdatePreconditionError
+
+    local = tmp_path / "local"
+    local.mkdir()
+    git(local, "init", "-b", "main")
+    git(local, "remote", "add", "origin", str(tmp_path / "gone"))
+    with pytest.raises(UpdatePreconditionError) as refused:
+        SystemUpdateOps(local, ClusterConfig()).resolve_target(ref)
+    assert (refused.value.code, refused.value.exit_code) == ("target_fetch_failed", 2)
+    said = refused.value.message
+    assert "nothing was changed" in said and "does not appear to be a git repository" in said
+    assert "`git fetch origin`" in said
+
+
+def test_a_silent_origin_and_a_login_in_its_address_are_told_cleanly(tmp_path: Path):
+    from dgx_monarch.cli.update_types import UpdatePreconditionError
+
+    def silent(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    login = "someone:" + "pass" + "phrase"
+
+    def refused(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 128, "", (
+            f"fatal: unable to access 'https://{login}@origin.invalid/r.git/': \x1b[31mCould not resolve proxy\n"))
+
+    with pytest.raises(UpdatePreconditionError, match="git ls-remote did not end within 180 s"):
+        SystemUpdateOps(tmp_path, ClusterConfig(), command_runner=silent).resolve_target(DEFAULT_TARGET)
+    with pytest.raises(UpdatePreconditionError) as told:
+        SystemUpdateOps(tmp_path, ClusterConfig(), command_runner=refused).resolve_target(DEFAULT_TARGET)
+    assert "'https://origin.invalid/r.git/': ?[31mCould not resolve proxy" in told.value.message
+    assert "someone" not in told.value.message
 
 
 def test_plain_update_default_keeps_legacy_path(monkeypatch):

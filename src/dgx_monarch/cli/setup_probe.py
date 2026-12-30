@@ -7,12 +7,13 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Literal, TypeAlias, cast
 
-from ..config import ClusterConfig
+from ..config import ClusterConfig, HostConfig
 from ..operator_profiles import HardwareObservation
+from .receipt_sanitize import sanitize_note
 from .setup_probe_script import MARKER as _MARKER
 from .setup_probe_script import build_probe_script as _build_probe_script
 
@@ -77,17 +78,20 @@ class HostProbe:
     artifacts: tuple[ArtifactProbe, ...]
     comfy_runtime_marker: bool | None = None
     comfy_only_missing_examples: bool | None = None
+    # Why the probe failed: the last line of the host's error output, cleaned like a receipt's note.
+    error: str | None = None
 
     def hardware_observation(self) -> HardwareObservation:
         """Return the GPU-model fingerprint and UMA flag; operator_profiles owns the policy that reads them."""
         return HardwareObservation(model=self.model_fingerprint, uma=self.integrated)
 
     def as_dict(self) -> dict[str, object]:
-        """Name the host by ordinal only: never add a host name, address, path or error text."""
+        """Name the host by ordinal only: never add a host name, an address, a path or an error text not cleaned of them."""
         return {
             "ordinal": self.ordinal,
             "reachable": self.reachable,
             "failure": self.failure,
+            **({"error": self.error} if self.error else {}),
             "python_available": self.python_available,
             "python_version": self.python_version,
             "torch_version": self.torch_version,
@@ -182,7 +186,8 @@ def probe_hosts(
             results.append(_failed(ordinal, "transport_unavailable", len(selected)))
             continue
         if completed.returncode != 0:
-            results.append(_failed(ordinal, "probe_failed", len(selected)))
+            results.append(replace(_failed(ordinal, "probe_failed", len(selected)),
+                                   error=_last_error(completed.stderr, host, ordinal)))
             continue
         results.append(parse_probe_output(completed.stdout, ordinal, len(selected)))
     return tuple(results)
@@ -326,6 +331,19 @@ def _parse_artifacts(raw: object, count: int) -> tuple[ArtifactProbe, ...]:
             raise ValueError("incomplete artifact result")
         parsed.append(ArtifactProbe(ordinal, exists, regular, size, digest))
     return tuple(parsed)
+
+
+def _last_error(stderr: str | None, host: HostConfig, ordinal: int) -> str | None:
+    """The last line of a host's error output with nothing in it that names the host, its account or a path."""
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    # The names go last: a path is known by its whole form, which may hold one of them.
+    line = sanitize_note(re.sub(r"[^\s@'\"]+@(?=\S)", "", lines[-1]))
+    for name, shown in ((host.name, f"host {ordinal}"), (host.ssh_user, "[account redacted]")):
+        if name:
+            line = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", shown, line, flags=re.IGNORECASE)
+    return line
 
 
 def _failed(ordinal: int, failure: ProbeFailure, artifact_count: int) -> HostProbe:

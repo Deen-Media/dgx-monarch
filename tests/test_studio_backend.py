@@ -295,7 +295,9 @@ def test_invalid_artifact_store_cannot_break_reconciliation(store, kind):
 @pytest.mark.usefixtures("no_user_manager")
 def test_persisted_management_review_revalidates_current_authority(store, changed):
     old = Operations(store, FakeDriver(), allow_management=True, driver_service="comfy-first.service")
-    plan = old.preview({"action": "driver.stop"})
+    # The permission case reviews an action that reads no unit, so its stored plan is an available one.
+    plan = old.preview({"action": "actors.recycle" if changed == "permission" else "driver.stop"})
+    assert plan["available"] is (changed == "permission")
     current = Operations(store, FakeDriver(), allow_management=changed != "permission",
                          driver_service="comfy-second.service" if changed == "service" else "comfy-first.service")
     with pytest.raises(StudioError) as error:
@@ -366,8 +368,8 @@ def test_comfy_adapter_reads_complete_chunked_json_and_enforces_budget():
             return web.Response(body=b"x" * (MAX_BODY_BYTES + 1))
 
         app = web.Application()
-        app.router.add_get("/queue", chunked)
-        app.router.add_get("/history", oversized)
+        app.router.add_get("/api/queue", chunked)
+        app.router.add_get("/api/history", oversized)
         async with TestServer(app) as upstream:
             client = ComfyClient(str(upstream.make_url("/")).rstrip("/"))
             await client.start()

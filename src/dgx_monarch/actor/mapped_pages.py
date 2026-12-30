@@ -4,7 +4,7 @@ FSDP loads use stock safetensors mmap to avoid a full anonymous state dict.
 The shard builder copies local rows through a pinned bounce buffer, leaving
 reclaimable clean page cache. Copying directly to the device can instead pin
 mmap pages with write intent, break copy-on-write, and retain anonymous copies
-beside the shards. See measurement M6 in docs/VALIDATION.md.
+beside the shards. See the copy test in docs/VALIDATION.md, "FSDP calibration".
 
 After sharding, clone remaining file-backed parameters and buffers into
 anonymous memory, release their references, and then evict page cache with
@@ -14,8 +14,9 @@ modules, and buffers whose dtype already matched.
 
 For mappings still held elsewhere, ``madvise(MADV_DONTNEED)`` releases resident
 pages without removing the mapping; later reads fault the same bytes back in.
-Apply this only to regular files with no anonymous pages in ``/proc/self/smaps``.
-Anonymous pages may have changed and must be logged, never discarded. The
+Apply this only to regular files with no anonymous pages in ``/proc/self/smaps``,
+neither in memory (``Anonymous``) nor swapped out (``Swap``): ``MADV_DONTNEED``
+drops both. Such pages may have changed and must be logged, never discarded. The
 regular-file check also excludes pinned-memory device mappings, which can
 report zero anonymous bytes without containing checkpoint data.
 
@@ -110,7 +111,11 @@ class _Index:
 
 
 def resident(paths: frozenset[str]) -> list[tuple[FileMapping, int, int]]:
-    """``(mapping, resident bytes, anonymous bytes)`` for these paths.
+    """``(mapping, resident bytes, copied bytes)`` for these paths.
+
+    Copied bytes are the anonymous pages, those in memory and those out on
+    swap: the kernel counts a copied page that it swapped out under ``Swap``
+    and no longer under ``Anonymous`` or ``Rss``.
 
     ``/proc/self/smaps`` repeats each maps row and then names its counters, so
     one walk says both what a drop returns and whether it may happen. A path
@@ -137,8 +142,8 @@ def resident(paths: frozenset[str]) -> list[tuple[FileMapping, int, int]]:
                     continue
                 if line.startswith("Rss:"):
                     rss = int(line.split()[1]) * _KIB
-                elif line.startswith("Anonymous:"):
-                    anonymous = int(line.split()[1]) * _KIB
+                elif line.startswith(("Anonymous:", "Swap:")):
+                    anonymous += int(line.split()[1]) * _KIB
     except (OSError, ValueError, IndexError):
         return rows
     if current is not None:
@@ -208,7 +213,7 @@ def drop_mapped_pages(paths: frozenset[str]) -> int:
     broken under its pin), and a drop would discard pages this process cannot
     prove unmodified rather than cost a re-read.
     """
-    rows = [row for row in resident(paths) if row[1]]
+    rows = [row for row in resident(paths) if row[1] or row[2]]
     if not rows:
         return 0
     try:
@@ -221,7 +226,7 @@ def drop_mapped_pages(paths: frozenset[str]) -> int:
         if anonymous:
             safe_call(log.warning,
                       "mapped page drop skipped for %s at %#x: %.3f GiB of it is "
-                      "anonymous (copy-on-write rows) and a drop would discard it",
+                      "anonymous (copy-on-write rows, in memory or on swap) and a drop would discard it",
                       os.path.basename(mapping.path), mapping.start,
                       anonymous / (1 << 30))
             continue

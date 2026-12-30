@@ -112,6 +112,14 @@ def test_the_wrapper_passes_the_shellcheck_ci_runs_as_well_as_a_newer_one():
     assert WRAPPER.index(directive.group(0)) < WRAPPER.index("\nset -euo pipefail\n")
 
 
+def test_a_left_over_build_folder_is_not_the_build_module(tmp_path):
+    (tmp_path / "build" / "lib").mkdir(parents=True)
+    [probe] = re.findall(r"^  if ! \"\$test_python\" -c '(import build[^']*)' 2> /dev/null; then$", WRAPPER, flags=re.MULTILINE)
+    # Without site-packages only the folder can answer.
+    found = subprocess.run([sys.executable, "-S", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert found.returncode != 0 and "No module named 'build.__main__'" in found.stderr
+
+
 def test_the_source_archive_gate_applies_cis_census_rule():
     # CI holds the sdist to the tracked files plus the files the build writes.
     # The wrapper's gate runs the same comparison on a copy of the tracked tree.

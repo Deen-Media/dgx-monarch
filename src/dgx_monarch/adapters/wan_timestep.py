@@ -19,10 +19,11 @@ from typing import Any
 
 import torch
 
+from . import wan_norm_parity
 from .base import shard_seq
 from .flux3_adaln_parity import loads_global
+from .wan_norm_parity import MODULATE_GLOBAL, REPEAT_GLOBAL
 
-REPEAT_GLOBAL = "repeat_e"
 # A forward's frame count, and the frame each of this rank's rows belongs to.
 RankRows = tuple[int, torch.Tensor]
 
@@ -150,4 +151,7 @@ def _routed(forward: Any) -> Callable | None:
     names.update({name: copy(value) for name, value in module.items()
                   if isinstance(value, types.FunctionType) and value.__globals__ is module})
     names[REPEAT_GLOBAL] = _ranked(stock)
+    if loads_global(forward, MODULATE_GLOBAL) and wan_norm_parity.known(module.get(MODULATE_GLOBAL)):
+        names[MODULATE_GLOBAL] = wan_norm_parity.at_one_gpus_rows(
+            names[MODULATE_GLOBAL], names[REPEAT_GLOBAL])
     return copy(forward)

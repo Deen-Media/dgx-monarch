@@ -193,6 +193,28 @@ def test_bake_writes_the_shard_and_the_next_forward_sees_it(tmp_path, monkeypatc
         torch.distributed.destroy_process_group()
 
 
+def test_a_shard_that_misses_the_verify_is_counted_as_a_whole_weight_is(tmp_path, monkeypatch):
+    """Cluster Status, dgxm top and the metric read the store's count."""
+    if torch.distributed.is_initialized():
+        pytest.skip("a process group is already initialized in this session")
+    _install_comfy_stub(monkeypatch)
+    model = _Root()
+    pristine = torch.ones(4, 4, dtype=torch.bfloat16)
+    with torch.no_grad():
+        model.blocks[0].lin.weight.copy_(pristine)
+    key, path = "blocks.0.lin.weight", tmp_path / "m.safetensors"
+    _write_safetensors(path, {key: pristine})
+    monkeypatch.setattr(fsdp_lora, "bake_key", lambda *_args, **_kwargs: None)   # the shard keeps the file's rows
+    store = SimpleNamespace(swap_verify=-1, verify_failures=0)
+    try:
+        model = _one_rank_fsdp(tmp_path, model)
+        with pytest.raises(UnbakeError, match="MISMATCH"):
+            fsdp_lora.apply_stack(store, _Active(model, {key: ["patch"]}), str(path), None)
+    finally:
+        torch.distributed.destroy_process_group()
+    assert store.verify_failures == 1
+
+
 def test_verify_restores_the_identical_parameter_object(tmp_path, monkeypatch):
     import torch.distributed.fsdp
 
@@ -422,12 +444,12 @@ def test_bake_finds_a_key_comfy_renames_at_load_under_its_file_name(tmp_path, mo
 
 
 @pytest.mark.parametrize("own_name_holds", ["other bytes", "another dtype", "another shape"])
-def test_a_key_the_file_holds_under_both_names_binds_the_one_whose_bytes_match(tmp_path, monkeypatch, own_name_holds):
+def test_a_key_the_file_holds_under_both_names_binds_the_renamed_one(tmp_path, monkeypatch, own_name_holds):
     """ComfyUI loaded the renamed tensor; the file also holds one under the key's own name.
 
     The lookup used to stop at the first name the header has, bind the wrong
-    tensor and call the model not pristine. It now byte-checks each candidate,
-    as the resident capture does, and binds the tensor the model holds.
+    tensor and call the model not pristine. It now takes the rename from
+    ComfyUI's own load function and binds the renamed tensor.
     """
     import torch.distributed.fsdp
 
@@ -722,13 +744,13 @@ def _rename_big(state_dict):
     return {key.replace(".lin_file.", ".lin."): value for key, value in state_dict.items()}
 
 
-def test_two_candidates_that_agree_in_the_sampled_windows_bind_by_every_byte(tmp_path):
+def test_two_tensors_that_agree_in_the_sampled_windows_bind_the_renamed_one(tmp_path):
     """A file holds the key under its own name and under the name ComfyUI renames to it.
 
     The two tensors agree in every sampled window of this rank's rows and
     differ between them. The bake reads the bound tensor whole, so the first
-    sampled match bound the wrong one; with more than one candidate the
-    binding compares every byte of this rank's rows.
+    sampled match bound the wrong one; the rename alone now says which one the
+    model holds.
     """
     model = _BigRoot(_rename_big)
     weight = _big_weight()
@@ -881,8 +903,13 @@ def test_a_quantized_setter_refuses_before_a_leaving_key_is_restored(tmp_path, m
 
 def test_fsdp_load_plan_coordinates_pristine_check_before_any_write_across_all_paths(
         tmp_path, monkeypatch):
-    """Two-rank FSDP coordination across swap, reuse, reload, refusal, and commit failure."""
+    """Two-rank FSDP coordination across swap, reuse, reload, refusal, and commit failure.
+
+    The ranks are two threads; the vote is the real ``fsdp_plan_verdict`` over an
+    all-reduce that lets both meet."""
     import threading
+
+    import torch.distributed as dist
 
     from dgx_monarch.actor import (
         fsdp_load_plan,
@@ -979,21 +1006,21 @@ def test_fsdp_load_plan_coordinates_pristine_check_before_any_write_across_all_p
         lock = threading.Lock()
         round_vals: list[int] = []
 
-        def fake_plan_verdict(value: int) -> int:
+        def all_ranks_min(sent, op=None):
+            assert op == dist.ReduceOp.MIN
             with lock:
-                round_vals.append(value)
-                votes.append(value)
+                round_vals.append(int(sent.item()))
+                votes.append(int(sent.item()))
             barrier.wait()
             verdict = min(round_vals)
             barrier.wait()
             with lock:
                 round_vals.clear()
             barrier.wait()
-            if verdict < 0:
-                partial_load_guard._EXCHANGED.done = True
-            return verdict
+            sent.fill_(verdict)
 
-        monkeypatch.setattr(partial_load_guard, "fsdp_plan_verdict", fake_plan_verdict)
+        monkeypatch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
+        monkeypatch.setattr(dist, "all_reduce", all_ranks_min)
         results: list[object] = [None, None]
 
         def worker(idx, fn):
@@ -1145,6 +1172,54 @@ def test_fsdp_load_plan_coordinates_pristine_check_before_any_write_across_all_p
     assert res5[0][0] == "ok" and res5[0][2] is False
     assert res5[1][0] == "err" and isinstance(res5[1][1], UnbakeError) and res5[1][2] is False
     assert s1_c.current is None  # slot dropped cleanly, no partial model reuse
+
+
+def test_a_load_plan_one_rank_refuses_leaves_no_rank_to_vote_alone(monkeypatch):
+    """The refusing rank marked itself before the vote; the healthy one learns of the
+    refusal from the answer. Were it left unmarked, ``sample_fleet`` would have it cast
+    a vote its peer never joins."""
+    import threading
+
+    import torch.distributed as dist
+
+    from dgx_monarch.actor import fsdp_load_plan, partial_load_guard, sample_fleet, sample_protocol
+
+    barrier, sent_values, alone = threading.Barrier(2, timeout=10.0), {}, []
+
+    def all_ranks_min(sent, op=None):
+        assert op == dist.ReduceOp.MIN
+        sent_values[threading.current_thread().name] = int(sent.item())
+        barrier.wait()
+        sent.fill_(min(sent_values.values()))
+
+    def load(worker, *_args, **_kwargs):
+        plan = fsdp_load_plan.PLAN_REFUSE if worker.rank else fsdp_load_plan.PLAN_RELOAD
+        verdict = partial_load_guard.fsdp_plan_verdict(plan)
+        raise RuntimeError(f"rank {worker.rank} read {verdict}")
+
+    monkeypatch.setattr(partial_load_guard, "_distributed_world", lambda: 2)
+    monkeypatch.setattr(dist, "all_reduce", all_ranks_min)
+    monkeypatch.setattr(partial_load_guard, "vote_prepare_failed", lambda _agreeing: alone.append(
+        threading.current_thread().name))
+    monkeypatch.setattr(sample_fleet, "tell_driver", lambda *_a, **_k: None)
+    monkeypatch.setattr(sample_protocol, "run_sample", load)
+    errors: dict[int, str] = {}
+
+    def rank_body(rank):
+        worker = SimpleNamespace(rank=rank, world=2, topology={"fsdp": True})
+        try:
+            sample_fleet.run_sample_in_fleet(worker, {}, None, None)
+        except RuntimeError as exc:
+            errors[rank] = str(exc)
+
+    threads = [threading.Thread(target=rank_body, args=(rank,), name=f"rank{rank}") for rank in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20.0)
+    assert sent_values == {"rank0": fsdp_load_plan.PLAN_RELOAD, "rank1": fsdp_load_plan.PLAN_REFUSE}
+    assert errors == {rank: f"rank {rank} read {fsdp_load_plan.PLAN_REFUSE}" for rank in (0, 1)}
+    assert alone == []
 
 
 def test_fsdp_plan_collective_transport_failure_propagates_without_solo_reload(monkeypatch, tmp_path):

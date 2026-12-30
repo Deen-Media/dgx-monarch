@@ -9,6 +9,7 @@ import shlex
 import socket
 import subprocess
 from collections.abc import Callable, Iterable
+from itertools import pairwise
 from pathlib import Path
 
 from ..config import ClusterConfig, HostConfig
@@ -257,6 +258,11 @@ def is_local(host: HostConfig) -> bool | None:
 
 
 def _ip_is_local(ip: str) -> bool | None:
+    """Whether an interface of this machine has the address; ``None`` when that cannot be read.
+
+    Only what follows ``inet`` or ``inet6`` is this machine's. A point to point
+    link also names the other end, after ``peer``.
+    """
     try:
         result = subprocess.run(
             ["ip", "-o", "addr"], capture_output=True, text=True, timeout=5
@@ -265,7 +271,9 @@ def _ip_is_local(ip: str) -> bool | None:
         return None
     if result.returncode != 0:
         return None
-    return f" {ip}/" in result.stdout or f" {ip} " in result.stdout
+    words = result.stdout.split()
+    return any(word in {"inet", "inet6"} and address.partition("/")[0] == ip
+               for word, address in pairwise(words))
 
 
 def owned_listener_probe_shell(

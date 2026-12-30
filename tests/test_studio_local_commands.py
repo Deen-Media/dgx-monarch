@@ -63,7 +63,8 @@ def test_dispatch_uses_local_adapter_only_without_explicit_config(tmp_path, monk
         if selected_config:
             assert calls[0][5:7] == ["--config", str(config_path)]
         else:
-            assert calls[0][5] == action and "--config" not in calls[0]
+            grace = [] if action == "doctor" else ["--grace", "2.5"]  # lost on the way, it would spare no young actor
+            assert calls[0][5:] == [action, *grace]
         store.close()
 
     asyncio.run(scenario())

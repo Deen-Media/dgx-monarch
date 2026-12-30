@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.cli.setup_config_lock import SetupConfigLock
 from dgx_monarch.cli.update_lock import UpdateLock, UpdateLockUnavailable
 from dgx_monarch.cli.update_release import ReleaseMetadata
@@ -99,6 +100,30 @@ def test_init_review_is_exact_and_has_no_implicit_worker_start(tmp_path, monkeyp
     assert path.read_text() == "foreign replacement"
 
 
+def test_init_over_a_full_config_shows_what_changes_and_keeps_what_it_does_not_manage(tmp_path):
+    import tomllib
+
+    path = tmp_path / "cluster.toml"
+    earlier = ('[cluster]\ntransport_security = "trusted_fabric"\n\n[[hosts]]\nname = "old"\n'
+               'address = "tcp://127.0.0.1:26600"\n\n[fabric.lab-roce]\nNCCL_IB_HCA = "mlx5_0"\n\n'
+               '[monarch.rdma]\nallow_tcp_fallback = false\n\n[studio]\nport = 8190\n\n[colours]\nred = 1\n')
+    path.write_text(earlier)
+    path.chmod(0o600)
+    parameters = parse("init", initial_parameters())
+    plan = management_config.preview("init", path, parameters)
+    assert '-name = "old"' in plan["diff"] and '+name = "fake"' in plan["diff"]
+    assert plan["kept_tables"] == ["fabric.lab-roce", "monarch.rdma", "studio"]
+    assert plan["removed_tables"] == ["colours"]
+    assert any("[colours]" in note for note in plan["notes"]) and "stays beside the new one" in plan["scope"]
+    assert path.read_text() == earlier
+    status, receipt = management_config.execute("init", path, parameters, plan)
+    assert status == "succeeded"
+    old, new = tomllib.loads(earlier), tomllib.loads(path.read_text())
+    assert {name: new[name] for name in ("fabric", "monarch", "studio")} == {
+        name: old[name] for name in ("fabric", "monarch", "studio")}
+    assert (tmp_path / receipt["earlier_file"]).read_text() == earlier
+
+
 def test_launcher_rejects_changed_executable_after_review(config, tmp_path):
     executable = tmp_path / "dgxm-real"
     executable.write_text("#!/bin/sh\nexit 0\n")
@@ -167,8 +192,43 @@ def test_sol_exact_plan_and_partial_apply_never_restart(config, monkeypatch):
     cluster = load_cluster_config(config)
     reviewed = management_sol.preview("sol-install", cluster, parameters)
     state, receipt = management_sol.execute("sol-install", cluster, parameters, reviewed)
-    assert state == "unknown" and receipt["incomplete_host"] == 0
+    assert state == "unknown" and receipt["incomplete_host"] == 0 and receipt["reason"] == "observation_unknown"
     assert calls == [("plan", ""), ("read", ""), ("apply", "a" * 64)]
+
+
+@pytest.mark.parametrize("reason", ["active_comfy_or_actor", "pip failed; post-attempt readback retained; partial maintenance"])
+def test_a_host_that_refuses_the_sol_apply_has_its_reason_in_the_receipt(config, monkeypatch, reason):
+    """Close ComfyUI and try again, or look at the environment: the owner must see which of the two it is."""
+    plan = {"digest": "a" * 64, "allowed": [], "changes": []}
+    monkeypatch.setattr(management_sol.sol_install, "_host", lambda _config, _host, action, *_args: (
+        {"status": "failed", "reason": reason} if action == "apply" else {"status": "ok", "plan": deepcopy(plan)}))
+    parameters = parse("sol-install", {"idle_maintenance": True})
+    cluster = load_cluster_config(config)
+    state, receipt = management_sol.execute(
+        "sol-install", cluster, parameters, management_sol.preview("sol-install", cluster, parameters))
+    assert (state, receipt["reason"]) == ("unknown", reason)
+
+
+@pytest.mark.parametrize(("fault", "words"), [
+    (subprocess.TimeoutExpired("ssh", 60), "did not finish the smoke within"),
+    (OSError("no route"), "could not be reached"),
+    (subprocess.CompletedProcess([], 0, "no result line\n", ""), "could not be read as a smoke result"),
+])
+def test_a_smoke_without_an_answer_says_why(config, monkeypatch, fault, words):
+    from dgx_monarch.cli import sol_smoke
+
+    def run(*_args, **_kwargs):
+        if isinstance(fault, BaseException):
+            raise fault
+        return fault
+
+    monkeypatch.setattr(sol_smoke, "_worker_source", lambda host: f"/plain/{host.name}/src")
+    monkeypatch.setattr(sol_smoke, "run_on_host", run)
+    cluster = load_cluster_config(config)
+    parameters = parse("sol-smoke", {"idle_maintenance": True})
+    state, receipt = management_sol.execute(
+        "sol-smoke", cluster, parameters, management_sol.preview("sol-smoke", cluster, parameters))
+    assert state == "unknown" and words in receipt["reason"] and "remaining hosts were not tested" in receipt["reason"]
 
 
 def test_studio_sol_smoke_imports_each_hosts_worker_source(config, monkeypatch):
@@ -190,6 +250,10 @@ def test_studio_sol_smoke_imports_each_hosts_worker_source(config, monkeypatch):
     name = cluster.hosts[0].name
     assert scripts and scripts[0][0] == name and f"DGXM_SMOKE_SOURCE=/plain/{name}/src" in scripts[0][1]
     assert receipt["reason"].startswith("The Worker source check refused this host: FAILED_SOURCE_LAYOUT")
+    refused = subprocess.CompletedProcess([], 255, "", "connection lost")  # ssh's own exit: no answer from the kernel
+    state, receipt = management_sol.execute(
+        "sol-smoke", cluster, parameters, management_sol.preview("sol-smoke", cluster, parameters))
+    assert state == "unknown" and "could not be reached, or the connection to it was lost" in receipt["reason"]
 
 
 def test_sol_maintenance_requires_explicit_idle_authority(config):
@@ -342,8 +406,14 @@ def test_update_confirmation_compares_all_reviewed_release_hashes():
     staged, plan = update_plan()
     proxy = management_update.ReviewedUpdate(object(), plan["release"])
     assert proxy.confirm(staged)
+    assert set(plan["release"]) == {"target_sha", "version", "torchmonarch_pin", "source_manifest",
+                                    "dependency_manifest"}
+    for name, reviewed in list(plan["release"].items()):
+        plan["release"][name] = "e" * 64
+        assert not proxy.confirm(staged), name
+        plan["release"][name] = reviewed
+    assert proxy.confirm(staged)
     plan["release"]["source_manifest"] = "e" * 64
-    assert not proxy.confirm(staged)
     with pytest.raises(StudioError, match="target differs"):
         proxy.resolve_target("main")
 
@@ -467,6 +537,20 @@ def test_update_binds_selected_checkout_to_the_driver_import_source(config, tmp_
                       management_update.RepositoryOps)
 
 
+def test_a_receipt_below_a_shared_folder_is_refused_without_naming_the_folder_by_its_path(tmp_path):
+    """The page and the operation's receipt show this text; a terminal names the folder."""
+    shared, receipts = tmp_path / "shared", tmp_path / "shared" / "receipts"
+    shared.mkdir(mode=0o700)
+    receipts.mkdir(mode=0o700)
+    (receipts / "taken.json").write_text("an earlier receipt\n")
+    with pytest.raises(StudioError, match="already exists"):
+        management_update.receipt_destination(str(receipts / "taken.json"))
+    shared.chmod(0o775)
+    with pytest.raises(StudioError, match="the folder 2 levels above the receipt file has mode 0775") as refused:
+        management_update.receipt_destination(str(receipts / "update.json"))
+    assert refused.value.code == "update_receipt" and str(shared) not in str(refused.value)
+
+
 def test_update_rejects_unrelated_or_writable_checkout(tmp_path):
     repo = tmp_path / "other"
     repo.mkdir()
@@ -486,17 +570,12 @@ def test_update_checkout_owner_only_group_write_matches_existing_trust_rule(tmp_
     (repo / "pyproject.toml").write_text('[project]\nname="dgx-monarch"\n')
     repo.chmod(0o775)
     group_id = repo.stat().st_gid
-    owner = SimpleNamespace(pw_name="owner", pw_gid=group_id)
-    monkeypatch.setattr(management_update.pwd, "getpwuid", lambda uid: owner)
-    monkeypatch.setattr(management_update.pwd, "getpwall", lambda: [owner])
-    group = SimpleNamespace(gr_mem=["owner"])
-    monkeypatch.setattr(management_update.grp, "getgrgid", lambda gid: group)
+    only_group(monkeypatch, group_id)
     assert management_update.checkout_identity(repo)["path"] == str(repo)
-    group.gr_mem.append("other-owner")
+    only_group(monkeypatch, group_id, "other-owner")
     with pytest.raises(StudioError, match="owner-controlled"):
         management_update.checkout_identity(repo)
-    group.gr_mem.clear()
-    monkeypatch.setattr(management_update.pwd, "getpwall", lambda: [owner, SimpleNamespace(pw_name="other-owner", pw_gid=group_id)])
+    only_group(monkeypatch, group_id, others=("other-owner",))
     with pytest.raises(StudioError, match="owner-controlled"):
         management_update.checkout_identity(repo)
 

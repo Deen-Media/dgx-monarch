@@ -15,13 +15,22 @@ import pytest
 
 from dgx_monarch.cli import worker_loop, worker_process_env
 
+_SHORT_ROOT = worker_process_env._FALLBACK_RUNTIME_ROOT
+
 
 @pytest.fixture
 def short_tmp_path():
     # pytest's descriptive tmp_path itself can exceed the Unix socket budget.
-    with tempfile.TemporaryDirectory(dir=worker_process_env._FALLBACK_RUNTIME_ROOT,
-                                     prefix="dgxm-") as path:
+    with tempfile.TemporaryDirectory(dir=_SHORT_ROOT, prefix="dgxm-") as path:
         yield Path(path)
+
+
+@pytest.fixture(autouse=True)
+def _the_fallback_folder_is_the_tests_own(monkeypatch):
+    """A HOME under pytest's long tmp_path sends the runtime to the fallback, the folder a real Worker uses."""
+    with tempfile.TemporaryDirectory(dir=_SHORT_ROOT, prefix="dgxm-") as path:
+        monkeypatch.setattr(worker_process_env, "_FALLBACK_RUNTIME_ROOT", Path(path))
+        yield
 
 
 def test_worker_environment_preserves_reviewed_runtime_and_compute_names():
@@ -97,6 +106,32 @@ def test_worker_environment_preserves_reviewed_runtime_and_compute_names():
 ])
 def test_worker_environment_rejects_secrets_unrecognized_and_injection_names(name: str):
     assert not worker_process_env.worker_environment_key_allowed(name)
+
+
+@pytest.mark.parametrize("name", [
+    "UCX_CONFIG_DIR", "UCX_MODULE_DIR", "UCX_LOG_FILE", "UCX_STATS_DEST", "UCX_GDB_COMMAND",
+    "NCCL_IBVERBS_LIB", "NCCL_NET_PLUGIN", "NCCL_CONF_FILE", "NCCL_TOPO_FILE", "NCCL_PROTO",
+])
+def test_neither_the_shell_nor_cluster_toml_hands_a_worker_a_path_or_a_program(name: str):
+    """The service's environment and a [fabric] table are two ways to the same libraries."""
+    from dgx_monarch.config_schema import ClusterConfigError, validate_fabric_env
+
+    assert not worker_process_env.worker_environment_key_allowed(name)
+    with pytest.raises(ClusterConfigError, match=r"not permitted|must remain unset"):
+        validate_fabric_env({name: "x"}, "fabric_env")
+
+
+def test_the_scale_trace_set_on_one_host_reaches_its_actors_and_the_off_switch_does_not(monkeypatch, short_tmp_path):
+    from dgx_monarch.adapters import shared_scale_switch as switch
+
+    package = Path(worker_process_env.__file__).resolve().parents[1]
+    environment = {"HOME": str(short_tmp_path), switch.LOG_ENV: "1", switch.ENABLE_ENV: "0"}
+    monkeypatch.setattr(os, "umask", lambda mask: mask)
+    worker_process_env.prepare_worker_process_environment(package.parent, environment)
+    assert environment[switch.LOG_ENV] == "1" and switch.ENABLE_ENV not in environment
+    monkeypatch.setattr(os, "environ", environment)
+    switch.env_from_worker_args({}, {})  # an apply that names neither key leaves the trace on
+    assert environment[switch.LOG_ENV] == "1" and environment[switch.ENABLE_ENV] == "1"
 
 
 def test_filter_does_not_read_rejected_values():
@@ -276,7 +311,7 @@ def test_the_driver_only_purge_setting_reaches_no_worker(monkeypatch, tmp_path: 
             "MIMALLOC_PURGE_DELAY": "0"}
 
 
-def test_sanitized_environment_is_inherited_by_child_process(tmp_path: Path):
+def test_sanitized_environment_is_inherited_by_child_process(tmp_path: Path, short_tmp_path: Path):
     source = Path(__file__).parents[1] / "src"
     probe = """
 import os
@@ -313,6 +348,7 @@ raise SystemExit(0 if check and child.returncode == 0 else 1)
         text=True,
         env={
             "HOME": str(tmp_path),
+            "XDG_RUNTIME_DIR": str(short_tmp_path),  # else this child too would use the machine's fallback folder
             "PATH": "/usr/bin:/bin",
             "PYTHONPATH": str(source),
             "DGXM_PYTHONPATH": "/ambient/other",

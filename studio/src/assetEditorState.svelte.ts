@@ -123,6 +123,9 @@ export function maskCanvas(node: CanvasLike, state: AssetEditorState) {
 
 /** One editor state per browser tab. */
 export const assetEditor = new AssetEditorState();
-// The receipt names an asset of the session that uploaded it; the chosen image and the paint
-// are the user's own work and stay.
-onLeave(() => (assetEditor.receipt = null));
+// The receipt names an asset of the session that uploaded it, and so can the message about an
+// upload; the chosen image and the paint are the user's own work and stay.
+onLeave(() => {
+  assetEditor.receipt = null;
+  assetEditor.error = '';
+});

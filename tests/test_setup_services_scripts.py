@@ -57,10 +57,10 @@ case "$1" in
   state=""; [ -z "${DGXM_TEST_STATE_FILE:-}" ] || [ ! -f "$DGXM_TEST_STATE_FILE" ] || state=$(cat "$DGXM_TEST_STATE_FILE")
   if [ "$state" = activating ]; then echo ActiveState=activating; echo SubState=start-pre; echo MainPID=0
   elif $alive; then echo ActiveState=active; echo SubState=running; echo MainPID=123
-  else echo ActiveState=inactive; echo SubState=dead; echo MainPID=0; fi
+  else echo ActiveState=inactive; echo SubState=dead; echo MainPID=${DGXM_TEST_MAIN_PID-0}; fi
   if [ "$state" = activating ]; then echo Job=77; else echo Job="${DGXM_TEST_JOB:-0}"; fi;;
  is-enabled)
-  if [ ! -f "$unit" ] && [ -n "${DGXM_TEST_IS_ENABLED_RC:-}" ]; then echo "${DGXM_TEST_IS_ENABLED_TEXT:-}"; exit "$DGXM_TEST_IS_ENABLED_RC"
+  if [ ! -f "$unit" ] && [ -n "${DGXM_TEST_IS_ENABLED_RC:-}" ]; then echo "${DGXM_TEST_IS_ENABLED_TEXT:-}"; echo "${DGXM_TEST_IS_ENABLED_ERROR:-}" >&2; exit "$DGXM_TEST_IS_ENABLED_RC"
   elif [ -L "$HOME/.config/systemd/user/default.target.wants/dgxm-worker.service" ]; then echo enabled; exit 0
   else echo disabled; exit 1; fi;;
  show-environment|daemon-reload) exit 0;;
@@ -69,7 +69,8 @@ case "$1" in
   "$DGXM_TEST_HELPER" start
   (sleep .5; "$DGXM_TEST_HELPER" listen) >/dev/null 2>&1 &
   if [ -n "${DGXM_TEST_START_FENCE_READY:-}" ]; then
-   (exec 9<> "$generation_lock"; /usr/bin/flock --exclusive 9; touch "$DGXM_TEST_START_FENCE_READY"; sleep 1) >/dev/null 2>&1 &
+   (exec 9<> "$generation_lock"; /usr/bin/flock --exclusive 9; touch "$DGXM_TEST_START_FENCE_READY"
+    held=0; while [ ! -f "$DGXM_TEST_START_FENCE_READY.over" ] && [ $held -lt 1200 ]; do sleep .05; held=$((held + 1)); done) >/dev/null 2>&1 &
    while [ ! -f "$DGXM_TEST_START_FENCE_READY" ]; do sleep .01; done
   fi;;
  stop)
@@ -218,15 +219,21 @@ def test_generated_service_transaction_round_trips_exact_owned_state(tmp_path: P
     if not start and not local:
         holder = subprocess.Popen(["bash", "-s"], stdin=subprocess.PIPE, env=env)
         assert holder.stdin is not None
-        holder.stdin.write(locked_script(sys.executable, 'touch "$HOME/lock-ready"; sleep 1').encode())
+        holder.stdin.write(locked_script(
+            sys.executable, 'touch "$HOME/lock-ready"; held=0; while [ ! -f "$HOME/lock-ready.over" ] && '
+            '[ $held -lt 1200 ]; do sleep .05; held=$((held + 1)); done').encode())
         holder.stdin.close()
-        deadline = time.monotonic() + 2
-        while not (Path(env["HOME"]) / "lock-ready").exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        blocked = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env)
+        ready = Path(env["HOME"]) / "lock-ready"
+        try:
+            deadline = time.monotonic() + 30
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            blocked = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env)
+        finally:
+            Path(f"{ready}.over").touch()  # the lock is held until the compensation has ended
         assert blocked.stdout.strip() == "UNKNOWN"
         assert marker.is_file()
-        assert holder.wait(timeout=3) == 0
+        assert holder.wait(timeout=30) == 0
     compensated = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env)
     assert compensated.returncode == 0 and compensated.stdout.strip() == "COMPENSATED"
     assert not marker.exists()
@@ -352,7 +359,10 @@ def test_active_generation_publication_loses_to_a_busy_start_fence(tmp_path: Pat
     guarded = dict(env, DGXM_TEST_START_FENCE_READY=str(ready))
     prepared = (guarded, *prepared[1:])
 
-    published = _activate(prepared, start=True, local=False)
+    try:
+        published = _activate(prepared, start=True, local=False)
+    finally:
+        Path(f"{ready}.over").touch()  # the fence is held until the activation has ended
 
     home = Path(env["HOME"])
     assert published.returncode != 0 and ready.is_file()
@@ -509,10 +519,12 @@ def test_lost_stop_result_settles_only_after_complete_stable_readback(
         guarded["DGXM_TEST_STOP_NONZERO"] = "1"
     else:
         guarded["DGXM_TEST_STOP_DELAY"] = ".2"
-        script = script.replace(
+        shortened = script.replace(
             "run(['systemctl','--user','stop','dgxm-worker.service'],30)",
             "run(['systemctl','--user','stop','dgxm-worker.service'],.05)",
         )
+        assert shortened != script
+        script = shortened
 
     compensated = _run(script, guarded)
 
@@ -617,7 +629,7 @@ def test_explicit_other_user_local_target_is_rejected(tmp_path: Path) -> None:
         True,
         False,
     )
-    with pytest.raises(ValueError, match="different SSH user"):
+    with pytest.raises(ValueError, match="names another SSH user"):
         platform.SystemSetupServiceOps(request, activity_probe=lambda: ActivitySnapshot(False, False, 0))
 
 
@@ -727,6 +739,29 @@ def test_a_process_setup_cannot_read_is_unknown_and_never_absent(tmp_path: Path,
         assert probe.stdout.strip() == "UNKNOWN"
 
 
+@pytest.mark.parametrize("answer", ["", "none"])
+def test_a_manager_that_names_no_process_id_leaves_the_readback_unknown(tmp_path: Path, answer: str) -> None:
+    env, digest, _address, _candidate = _stage(tmp_path, start=False, local=False)
+    probe = _run(scripts.build_probe_activation_script(sys.executable, TOKEN, 1, digest),
+                 dict(env, DGXM_TEST_MAIN_PID=answer))
+    assert (probe.returncode, probe.stdout.strip(), probe.stderr) == (0, "UNKNOWN", "")
+
+
+@pytest.mark.parametrize("record", ["site marker", "reservation", "slot record"])
+def test_a_stage_record_that_is_no_plain_file_is_unknown(tmp_path: Path, record: str) -> None:
+    env, digest, _address, _candidate = _prepare(tmp_path, local=False)
+    home = Path(env["HOME"])
+    probe = scripts.build_stage_probe_script(sys.executable, TOKEN, 1, digest)
+    assert _run(probe, env).stdout.strip() == "OWNED"
+    transaction = home / f".local/state/dgx-monarch/setup/{TOKEN}-1"
+    path = {"site marker": home / scripts.release_rel(TOKEN, 1) / "setup.json",
+            "reservation": transaction / "reservation.json", "slot record": transaction / "slot.json"}[record]
+    path.unlink()
+    path.mkdir()
+    result = _run(probe, env)
+    assert (result.returncode, result.stdout.strip(), result.stderr) == (0, "UNKNOWN", "")
+
+
 def test_only_a_process_that_is_gone_reads_as_gone(tmp_path: Path) -> None:
     """The scans skip FileNotFoundError as an exited process and count any other error as unknown."""
     from dgx_monarch.cli.setup_process_inspection import _proc_identity_bytes
@@ -779,11 +814,12 @@ def test_pin_install_uses_the_same_full_mutation_lifecycle_lock(monkeypatch: pyt
 def test_reserve_exception_removes_only_exact_owned_bootstrap_state(tmp_path: Path) -> None:
     home = tmp_path / "home"
     foreign = home / scripts.release_rel(TOKEN, 1)
-    foreign.mkdir(parents=True, mode=0o700)
-    home.chmod(0o700)
+    foreign.mkdir(parents=True)
+    for folder in (home, *home.rglob("*")):
+        folder.chmod(0o700)  # under umask 0002 the refusal would be about the mode
     env = dict(os.environ, HOME=str(home))
     failed = _run(scripts.build_reserve_script(sys.executable, TOKEN, 1, "d" * 64), env)
-    assert failed.returncode != 0 and foreign.exists()
+    assert failed.returncode == 23 and foreign.exists()  # after the transaction folder was made
     assert not (home / f".local/state/dgx-monarch/setup/{TOKEN}-1").exists()
 
 
@@ -808,6 +844,8 @@ def test_reserve_takes_a_private_group_folder_but_not_a_shared_or_lock_one(
     assert (result.returncode == 0 and result.stdout.strip() == "RESERVED") is reserved
     if not reserved:
         assert result.returncode == 21
+        assert result.stdout == f"REFUSED folder {mode:04o} {home / folder}\n"
+        assert sorted(home.rglob("*")) == [home / folder]
 
 
 @pytest.mark.parametrize(("code", "text", "expected"), [
@@ -867,15 +905,21 @@ def test_ownership_sees_a_leftover_drop_in_before_setup_changes_anything(
 
 def test_the_ownership_reply_names_the_drop_ins_that_block_setup(capsys) -> None:
     from dgx_monarch.cli.setup_services_evidence import ownership_from_reply
+    from dgx_monarch.cli.setup_services_report import dropins_named
 
     names = ("unit_absent", "systemd_inactive", "worker_absent", "listener_absent", "actors_absent",
              "source_absent", "systemd_available", "enablement_absent")
     payload = {"ordinal": 1, **dict.fromkeys(names, True), "overrides_absent": False,
                "override_paths": ["~/.config/systemd/user/service.d/old.conf", "/etc/systemd/user/service.d/site.conf"],
                "override_not_owned": ["/etc/systemd/user/service.d/site.conf"]}
-    owned = ownership_from_reply(scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
+    with dropins_named() as rows:
+        for _look in range(2):  # setup looks before and after it stages
+            owned = ownership_from_reply(
+                scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
+    assert rows == [{"ordinal": 1, "path": "~/.config/systemd/user/service.d/old.conf", "owned": True},
+                    {"ordinal": 1, "path": "/etc/systemd/user/service.d/site.conf", "owned": False}]
     assert owned.overrides_absent is False
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "worker: drop-ins systemd would read" in out
     assert "remove it with: rm -- ~/.config/systemd/user/service.d/old.conf" in out
     assert ("only the machine's administrator can remove /etc/systemd/user/service.d/site.conf, "
@@ -890,7 +934,7 @@ def test_an_ownership_reply_whose_not_owned_list_strays_is_unknown(capsys) -> No
     payload = {"ordinal": 1, **dict.fromkeys(names, True), "overrides_absent": False,
                "override_paths": [], "override_not_owned": ["/etc/elsewhere.conf"]}
     owned = ownership_from_reply(scripts.STATE_MARKER + json.dumps(payload) + "\n", 1, "worker", scripts.STATE_MARKER)
-    assert owned.overrides_absent is None and capsys.readouterr().out == ""
+    assert owned.overrides_absent is None and capsys.readouterr() == ("", "")
 
 
 @pytest.mark.parametrize(("listed", "started"), [
@@ -977,6 +1021,39 @@ def test_compensation_retains_recovery_after_ambiguous_unit_removal(
     again = _run(script, guarded)
     assert again.stdout.strip() == "UNKNOWN"
     assert count.read_text() == "x"
+
+
+def test_an_older_systemds_words_for_an_absent_unit_and_a_kernel_without_ipv6_let_setup_install(tmp_path: Path) -> None:
+    """systemd before 253 exits 1 with only an error; without IPv6 there is no tcp6 table, so nothing listens on it."""
+    prepared = _prepare(tmp_path, local=False)
+    env, digest, address, _candidate = prepared
+    (Path(env["DGXM_TEST_PROC"]) / "net/tcp6").unlink()
+    env.update(DGXM_TEST_IS_ENABLED_RC="1", DGXM_TEST_IS_ENABLED_ERROR=(
+        "Failed to get unit file state for dgxm-worker.service: No such file or directory"))
+    seen = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=False), env)
+    payload = json.loads(seen.stdout.partition(scripts.STATE_MARKER)[2])
+    assert payload["enablement_absent"] is True and payload["listener_absent"] is True
+    published = _activate(prepared, start=False, local=False)
+    assert published.returncode == 0 and published.stdout.strip() == "PUBLISHED"
+    compensated = _run(scripts.build_compensate_script(sys.executable, TOKEN, 1, digest), env)
+    assert compensated.stdout.strip() == "COMPENSATED"
+    cleaned = _run(scripts.build_cleanup_script(sys.executable, TOKEN, 1, digest), env)
+    assert cleaned.stdout.strip() == "CLEANED"
+
+
+def test_a_manager_that_does_not_answer_or_a_closed_table_stays_unknown(tmp_path: Path) -> None:
+    env, _digest, address, _candidate = _prepare(tmp_path, local=False)
+    net = Path(env["DGXM_TEST_PROC"]) / "net"
+    (net / "tcp6").unlink()
+    (net / "tcp6").mkdir()  # a table that is there and cannot be read
+    env.update(DGXM_TEST_IS_ENABLED_RC="1", DGXM_TEST_IS_ENABLED_ERROR="Failed to connect to bus: No medium found")
+    seen = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=False), env)
+    payload = json.loads(seen.stdout.partition(scripts.STATE_MARKER)[2])
+    assert payload["enablement_absent"] is None and payload["listener_absent"] is None
+    (net / "tcp6").rmdir()
+    (net / "tcp").unlink()
+    seen = _run(scripts.build_ownership_script(sys.executable, address, 1, local_source=False), env)
+    assert json.loads(seen.stdout.partition(scripts.STATE_MARKER)[2])["listener_absent"] is None
 
 
 def _failing_stop_systemctl(root: Path, env: dict[str, str]) -> dict[str, str]:

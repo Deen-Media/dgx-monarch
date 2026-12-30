@@ -60,6 +60,48 @@ def test_nested_and_shared_instances_keep_separate_execution_identities():
     assert prompt[second]["inputs"]["value"] == "other"
 
 
+@pytest.mark.parametrize("wired", [(1,), (0,), (0, 1), ()])
+def test_two_inputs_of_one_name_each_take_their_own_wire(wired):
+    """A wire on the second socket went to both inner inputs, and one on the first too."""
+    info = {**INFO, "Two": {"input": {"required": {}, "optional": {
+        name: ["STRING", {"forceInput": True}] for name in ("a", "b")}}, "output": ["STRING"]}}
+    source = workflow()
+    child = source["definitions"]["subgraphs"][0]
+    child["inputs"].append({"name": "value", "type": "STRING"})
+    child["nodes"] = [{"id": 1, "type": "Two", "inputs": [{"name": "a", "link": 1}, {"name": "b", "link": 3}]}]
+    child["links"].append({"id": 3, "origin_id": -10, "origin_slot": 1, "target_id": 1, "target_slot": 1})
+    source["nodes"].insert(1, {"id": 4, "type": "Text", "widgets_values": ["second"]})
+    source["nodes"][2]["inputs"] = [{"name": "value", "link": [1, 3][slot] if slot in wired else None} for slot in (0, 1)]
+    source["links"] = [[2, 2, 0, 3, 0, "STRING"],
+                       *([[1, 1, 0, 2, 0, "STRING"], [3, 4, 0, 2, 1, "STRING"]][slot] for slot in wired)]
+    prompt = compile_workflow(source, info)
+    inner = prompt[prompt["3"]["inputs"]["value"][0]]
+    assert inner["inputs"] == {"ab"[slot]: [["1", "4"][slot], 0] for slot in wired}
+
+
+@pytest.mark.parametrize("names", [("x", "y"), ("x", "x")])
+@pytest.mark.parametrize("mode", [0, 4])
+def test_a_subgraph_with_two_inputs_hands_each_output_its_own_wire(names, mode):
+    """Bypassed, both outputs took the wire of the first input when the two had one name."""
+    info = {**INFO, "Two": {"input": {"required": {name: ["STRING", {"forceInput": True}] for name in ("a", "b")}},
+                            "output": [], "output_node": True}}
+    sockets = [{"name": name, "type": "STRING"} for name in names]
+    outputs = [{"name": name, "type": "STRING"} for name in ("o", "p")]
+    prompt = compile_workflow({
+        "id": "main",
+        "nodes": [{"id": 1, "type": "Text", "widgets_values": ["one"]}, {"id": 2, "type": "Text", "widgets_values": ["two"]},
+                  {"id": 3, "type": "child", "mode": mode, "outputs": outputs,
+                   "inputs": [{**socket, "link": link} for link, socket in enumerate(sockets, 1)]},
+                  {"id": 4, "type": "Two", "inputs": [{"name": "a", "link": 3}, {"name": "b", "link": 4}]}],
+        "links": [[1, 1, 0, 3, 0, "STRING"], [2, 2, 0, 3, 1, "STRING"], [3, 3, 0, 4, 0, "STRING"], [4, 3, 1, 4, 1, "STRING"]],
+        "definitions": {"subgraphs": [{
+            "id": "child", "nodes": [], "inputNode": {"id": -10}, "outputNode": {"id": -20}, "inputs": sockets, "outputs": outputs,
+            "links": [{"id": slot + 1, "origin_id": -10, "origin_slot": slot, "target_id": -20, "target_slot": slot}
+                      for slot in (0, 1)]}]},
+    }, info)
+    assert prompt["4"]["inputs"] == {"a": ["1", 0], "b": ["2", 0]}
+
+
 def test_missing_output_and_recursive_definition_refuse():
     source = workflow()
     source["definitions"]["subgraphs"][0]["links"].pop()
@@ -670,3 +712,123 @@ def test_a_primitive_on_an_instance_input_sends_its_value():
     source["nodes"][-1]["widgets_values"] = ["16:9", "fixed", "", "more"]
     with pytest.raises(WorkflowError, match="Custom primitive widgets require an explicit adapter"):
         compile_workflow(source, WIDE)
+
+
+# How ComfyUI's page exports a graph with muted and bypassed nodes, checked against comfyui_frontend_package 1.62.3
+# (ExecutableNodeDTO.resolveOutput, bypassInputIndex and graphToPrompt) by running that code on random graphs.
+SKIPPED = {
+    "Encode": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["CONDITIONING"]},
+    "Load": {"input": {"required": {"name": ["STRING", {}]}}, "output": ["IMAGE", "MASK"]},
+    # Two sockets of the outputs' type, as ControlNetApplyAdvanced has.
+    "Apply": {"input": {"required": {"positive": ["CONDITIONING"], "negative": ["CONDITIONING"],
+                                     "strength": ["FLOAT", {"default": 1.0}]}},
+              "output": ["CONDITIONING", "CONDITIONING"]},
+    "Blend": {"input": {"required": {}, "optional": {"first": ["IMAGE"], "second": ["IMAGE"]}}, "output": ["IMAGE"]},
+    # An input of another type stands at the output's place.
+    "Tint": {"input": {"required": {"mask": ["MASK"], "image": ["IMAGE"]}}, "output": ["IMAGE"]},
+    # The text widget stands before the socket, and a saved file leaves an unwired widget's socket out.
+    "Caption": {"input": {"required": {"text": ["STRING", {}], "extra": ["STRING", {"forceInput": True}]}},
+                "output": ["STRING"]},
+    "Words": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["STRING"]},
+    "Out": {"input": {"required": {"positive": ["CONDITIONING"], "negative": ["CONDITIONING"], "label": ["STRING", {}]},
+                      "optional": {"image": ["IMAGE"]}}, "output": [], "output_node": True},
+}
+
+
+def skipped_workflow(middle, wires, *, inside):
+    """Two encoders, a loader, a text node, the middle nodes, and the output node; ``wires`` are (from, slot, to, input)."""
+    nodes = [{"id": 1, "type": "Encode", "widgets_values": ["cat"]}, {"id": 2, "type": "Encode", "widgets_values": ["dog"]},
+             {"id": 3, "type": "Load", "widgets_values": ["a.png"]}, {"id": 4, "type": "Words", "widgets_values": ["wired"]},
+             *copy.deepcopy(middle), {"id": 9, "type": "Out", "widgets_values": ["own"]}]
+    links = []
+    for number, (source, slot, target, name) in enumerate(wires, 1):
+        node = next(node for node in nodes if node["id"] == target)
+        fields = SKIPPED[node["type"]]["input"]
+        kind, *options = {**fields["required"], **fields.get("optional", {})}[name]
+        socket = {"name": name, "type": kind, "link": number}
+        if kind == "STRING" and not (options and options[0].get("forceInput")):
+            socket["widget"] = {"name": name}
+        sockets = node.setdefault("inputs", [])
+        links.append([number, source, slot, target, len(sockets), kind])
+        sockets.append(socket)
+    graph = {"id": "main", "nodes": nodes, "links": links}
+    if not inside:
+        return graph, ""
+    return {"id": "main", "nodes": [{"id": 2, "type": "child"}], "links": [],
+            "definitions": {"subgraphs": [{**graph, "id": "child", "inputs": [], "outputs": []}]}}, "__studio_subgraph__2/"
+
+
+BOTH = [(1, 0, 5, "positive"), (2, 0, 5, "negative"), (5, 0, 9, "positive"), (5, 1, 9, "negative")]
+WIRED = [(1, 0, 9, "positive"), (2, 0, 9, "negative")]
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("middle, wires, sent", [
+    # Two wired inputs of the output's type: each output hands on the input at its own place.
+    ([{"id": 5, "type": "Apply", "mode": 4, "widgets_values": [1.0]}], BOTH, {"positive": (1, 0), "negative": (2, 0)}),
+    # The same through two bypassed nodes in a row.
+    ([{"id": 5, "type": "Apply", "mode": 4, "widgets_values": [1.0]},
+      {"id": 6, "type": "Apply", "mode": 4, "widgets_values": [1.0]}],
+     [*BOTH[:2], (5, 0, 6, "positive"), (5, 1, 6, "negative"), (6, 0, 9, "positive"), (6, 1, 9, "negative")],
+     {"positive": (1, 0), "negative": (2, 0)}),
+    # A muted node that feeds an optional input: the input is left out.
+    ([{"id": 5, "type": "Blend", "mode": 2}], [*WIRED, (3, 0, 5, "first"), (5, 0, 9, "image")],
+     {"positive": (1, 0), "negative": (2, 0)}),
+    # The input at the output's place has no wire: nothing is handed on, although a second input of the type has one.
+    ([{"id": 5, "type": "Blend", "mode": 4, "inputs": [{"name": "first", "type": "IMAGE", "link": None}]}],
+     [*WIRED, (3, 0, 5, "second"), (5, 0, 9, "image")], {"positive": (1, 0), "negative": (2, 0)}),
+    # No input of the type at the output's place: the first one of the type, wherever it stands.
+    ([{"id": 5, "type": "Tint", "mode": 4}], [*WIRED, (3, 1, 5, "mask"), (3, 0, 5, "image"), (5, 0, 9, "image")],
+     {"positive": (1, 0), "negative": (2, 0), "image": (3, 0)}),
+    # The first input is a widget that no wire feeds, so the file has no socket for it, and it is the one handed on.
+    ([{"id": 5, "type": "Caption", "mode": 4, "widgets_values": ["saved"]}],
+     [*WIRED, (4, 0, 5, "extra"), (5, 0, 9, "label")], {"positive": (1, 0), "negative": (2, 0)}),
+    # A muted node that feeds a widget: the widget's own value goes out.
+    ([{"id": 5, "type": "Words", "mode": 2, "widgets_values": ["muted"]}], [*WIRED, (5, 0, 9, "label")],
+     {"positive": (1, 0), "negative": (2, 0)}),
+])
+def test_muted_and_bypassed_nodes_leave_the_graph_that_comfyui_sends(middle, wires, sent, inside):
+    source, prefix = skipped_workflow(middle, wires, inside=inside)
+    prompt = compile_workflow(source, SKIPPED)
+    assert prompt[f"{prefix}9"]["inputs"] == {
+        "label": "own", **{name: [f"{prefix}{nid}", slot] for name, (nid, slot) in sent.items()}}
+    assert not {f"{prefix}5", f"{prefix}6"} & prompt.keys()
+
+
+@pytest.mark.parametrize("inside", [False, True])
+@pytest.mark.parametrize("middle, wires, reason", [
+    ([{"id": 5, "type": "Apply", "mode": 2, "widgets_values": [1.0]}], BOTH, r"node {}5 \(Apply\) is muted"),
+    ([{"id": 5, "type": "Apply", "mode": 4, "widgets_values": [1.0]}], [BOTH[1], (1, 0, 9, "negative"), BOTH[2]],
+     r"node {}5 \(Apply\) is bypassed and hands on its input positive, which has no wire"),
+    ([{"id": 5, "type": "Load", "mode": 4, "widgets_values": ["b.png"]}], [(2, 0, 9, "negative"), (5, 0, 9, "positive")],
+     r"node {}5 \(Load\) is bypassed and has no input of that type to hand on"),
+])
+def test_a_required_input_left_without_a_source_is_refused_by_name_with_the_repair(middle, wires, reason, inside):
+    source, _ = skipped_workflow(middle, wires, inside=inside)
+    path = "2/" if inside else ""
+    with pytest.raises(WorkflowError, match=rf"^node {path}9 \(Out\) needs its input positive, but {reason.format(path)}\. "
+                                            "In ComfyUI, make that node active again, wire another source or mute this"):
+        compile_workflow(source, SKIPPED)
+
+
+def test_a_bypassed_instance_hands_on_the_input_at_the_outputs_place():
+    source = workflow()
+    child = source["definitions"]["subgraphs"][0]
+    child["inputs"].insert(0, {"name": "other", "type": "STRING"})
+    source["nodes"][1].update(mode=4, inputs=[{"name": "other", "type": "STRING", "link": None},
+                                              {"name": "value", "type": "STRING", "link": 1}])
+    source["links"][0] = [1, 1, 0, 2, 1, "STRING"]
+    with pytest.raises(WorkflowError, match=r"node 2 \(a subgraph\) is bypassed and hands on its input other, which has"):
+        compile_workflow(source, INFO)
+
+
+@pytest.mark.parametrize("mode", [2, 4])
+def test_a_skipped_primitive_keeps_its_value_in_the_widget_it_feeds_and_passes_no_bypassed_node(mode):
+    source, _ = skipped_workflow([{"id": 5, "type": "Words", "mode": 4, "widgets_values": ["saved"]}],
+                                 [*WIRED, (6, 0, 9, "label")], inside=False)
+    source["nodes"].append({"id": 6, "type": "PrimitiveNode", "mode": mode, "widgets_values": ["typed"]})
+    assert compile_workflow(source, SKIPPED)["9"]["inputs"]["label"] == "typed"
+    source, _ = skipped_workflow([{"id": 5, "type": "Words", "mode": 4, "widgets_values": ["saved"]}],
+                                 [*WIRED, (6, 0, 5, "text"), (5, 0, 9, "label")], inside=False)
+    source["nodes"].append({"id": 6, "type": "PrimitiveNode", "widgets_values": ["typed"]})
+    assert compile_workflow(source, SKIPPED)["9"]["inputs"]["label"] == "own"

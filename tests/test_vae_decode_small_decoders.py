@@ -273,7 +273,112 @@ def halve(m):
 
 def same2(t):
     return t.clone()
+
+class Ran(tuple):
+    # What it holds is written by whichever of its methods Python runs.
+    def _write(self, *_):
+        tuple.__getitem__(self, 0).add_(1)
+        return 0
+
+class Walked(Ran):
+    def __iter__(self):
+        self._write()
+        return iter((1,))
+
+class Hashed(Ran):
+    def __hash__(self):
+        return self._write()
+
+class Ordered(Ran):
+    def __lt__(self, o):
+        return self._write()
+
+class Greater(Ran):
+    def __gt__(self, o):
+        return self._write()
+
+class Looked(Ran):
+    def __getitem__(self, k):
+        return self._write()
+
+class Asked(Ran):
+    def __abs__(self):
+        return self._write()
+    def __index__(self):
+        return self._write()
+    def __divmod__(self, o):
+        return self._write()
+    def __getattr__(self, k):
+        return self._write()
+
+class Shown(Ran):
+    @property
+    def prop(self):
+        return self._write()
+    def _other(self):
+        return self._write()
+    other = property(_other)
+
+class Mapped(Ran):
+    def keys(self):
+        self._write()
+        return ()
+
+class Copied(Ran):
+    def __deepcopy__(self, memo):
+        return self._write()
+
+class Ended(Ran):
+    def __del__(self):
+        self._write()
+
+class Reads(tuple):
+    def __iter__(self):
+        return iter((1,))
+    def __hash__(self):
+        return 1
+    def __abs__(self):
+        return 1
+    def __index__(self):
+        return 0
+    def __divmod__(self, o):
+        return 0
+    def __getattr__(self, k):
+        return 1
+    @property
+    def prop(self):
+        return 1
+    def _other(self):
+        return 1
+    other = property(_other)
 """
+# What Python runs without a name in the code, on ``{0}``: a class above that writes, or ``Reads``.
+UNNAMED = {
+    "unpack": ("Walked", "a, = {0}((self.counter,))"),
+    "unpack_star": ("Walked", "a, *b = {0}((self.counter,))"),
+    "star_list": ("Walked", "[*{0}((self.counter,))]"),
+    "star_set": ("Walked", "{{*{0}((self.counter,))}}"),
+    "to_list": ("Walked", "list({0}((self.counter,)))"),
+    "extend": ("Walked", "[].extend({0}((self.counter,)))"),
+    "yield_from": ("Walked", "def g(t):\n    yield from t\nnext(g({0}((self.counter,))))"),
+    "set_of": ("Hashed", "{{{0}((self.counter,))}}"),
+    "dict_of": ("Hashed", "{{{0}((self.counter,)): 1}}"),
+    "set_comp": ("Hashed", "{{t for t in [{0}((self.counter,))]}}"),
+    "dict_comp": ("Hashed", "{{t: 1 for t in [{0}((self.counter,))]}}"),
+    "set_minus": ("Hashed", "{{1}}.difference_update([{0}((self.counter,))])"),
+    "set_and": ("Hashed", "{{1}}.intersection_update([{0}((self.counter,))])"),
+    "set_xor": ("Hashed", "{{1}}.symmetric_difference_update([{0}((self.counter,))])"),
+    "sorted_in_place": ("Ordered", "[{0}((self.counter,)), {0}((self.counter,))].sort()"),
+    "abs": ("Asked", "abs({0}((self.counter,)))"),
+    "index": ("Asked", "[1][{0}((self.counter,))]"),
+    "divmod": ("Asked", "divmod({0}((self.counter,)), 1)"),
+    "repeated_list": ("Asked", "[1] * {0}((self.counter,))"),
+    "repeated_text": ("Asked", "'a' * {0}((self.counter,))"),
+    "number_in_text": ("Asked", "'%d' % ({0}((self.counter,)),)"),
+    "getattr": ("Asked", "{0}((self.counter,)).nothing_there"),
+    "prop": ("Shown", "{0}((self.counter,)).prop"),
+    "prop_renamed": ("Shown", "{0}((self.counter,)).other"),
+}
 # These only read, and the check says so. In a decoder whose name starts with w_ something else is written to, a tensor
 # that the block made, so there the check also turns down a buffer that it cannot follow to its end.
 READ = {
@@ -377,11 +482,22 @@ READ = {
     "type_read": "return x + self.counter if type(x) is torch.Tensor else x",
     "hand_read": "import torch.utils._pytree as pt\nreturn x + pt.tree_map(lambda t: t * 2, [self.counter])[0] + pt.tree_map(same2, [self.counter])[0]",
     "half_kept": "y = x.half()\nreturn y.float() + self.counter.half()",
+    **{f"un_{name}_read": body.format("Reads") + "\nreturn x" for name, (_, body) in UNNAMED.items()},
+    "un_made": "Asked((self.counter,))\nreturn x",
     "functional_read": "return torch.nn.functional.embedding(torch.tensor([0, 1]), self.counter[None]) + torch.nn.functional.normalize(self.counter, dim=0) + x",
 }
 # These the check turns down, with the reason above them.
 REFUSED = {
     "the decoder has an unverified buffer use": {
+        **{f"un_{name}": body.format(kind) + "\nreturn x" for name, (kind, body) in UNNAMED.items()},
+        "un_prop_by_text": "getattr(Shown((self.counter,)), 'prop')\nreturn x",
+        "un_sorted_beside": "[1, Greater((self.counter,))][::-1].sort()\nreturn x",
+        "un_format_map": "'{a}'.format_map(Looked((self.counter,)))\nreturn x",
+        "un_translate": "'a'.translate(Looked((self.counter,)))\nreturn x",
+        "un_star_call": "max(*Walked((self.counter,)), 2)\nreturn x",
+        "un_mapping": "{**Mapped((self.counter,))}\nreturn x",
+        "un_copied": "import copy\ncopy.deepcopy(Copied((self.counter,)))\nreturn x",
+        "un_ended": "Ended((self.counter,))\nreturn x",
         "idx_add": "self.counter[0].add_(1)\nreturn x",
         "idx_local_add": "c = self.counter[0]\nc.add_(1)\nreturn x",
         "slice_add": "self.counter[0:1].add_(1)\nreturn x",
@@ -888,7 +1004,7 @@ def test_every_part_buffer_and_weight_comes_back_also_after_an_error(monkeypatch
     block.last = torch.nn.Identity()
     parts = list(block.named_children())
     before = {name: (held, held.detach().clone()) for name, held in block.state_dict(keep_vars=True).items()}
-    with pytest.raises(ZeroDivisionError if fails else Changed, match="" if fails else f"its own {what} while"), decoder_kept(block, "a unit"):
+    with pytest.raises(ZeroDivisionError if fails else Changed, match=None if fails else f"its own {what} while"), decoder_kept(block, "a unit"):
         change(block)
         assert not fails or 1 / 0
     after = block.state_dict(keep_vars=True)

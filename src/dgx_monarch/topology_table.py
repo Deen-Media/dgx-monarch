@@ -21,6 +21,9 @@ class AutoRule:
     topology: dict[str, int | bool]
     sage: bool
     note: str
+    # Only for a render that the family's next row would refuse, because its
+    # degree does not divide a stream's rows; every other render passes this row by.
+    undivided_only: bool = False
 
 
 _INF = float("inf")
@@ -161,7 +164,7 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
              "dp2 and one GPU at 1024 and 1040 (was 1-step NRMS 0.088 at 1040 "
              "that day before the fix), and the shipped dual-model graph read bit-identical "
              "to one GPU on bf16, fp8 and int8; the 2026-08-11 fp8 hardware comparison "
-             "matched DP2 at 1-step NRMS 0.000 at 1024 and covers the tested fp8 pair only; "
+             "matched DP2 at 1-step NRMS 0.000 at 2048 square and covers the tested fp8 pair only; "
              "on 2026-08-21 the int8-convrot, mxfp8 and bf16 pairs passed and nvfp4 failed; "
              "never cfg2 (dual-model CFG runs a separate uncond model)"),
     # --- ltx (video DiT) ---------------------------------------------------
@@ -180,8 +183,8 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
     # --- minimax_h3 (packed AV DiT: video + audio in one token sequence) ---
     # One full-range row: no measurement splits H3 by megapixels. Auto reads H3
     # at its per-frame size, comfy's 16x ratio times the NestedTensor's video
-    # grid (latent_scale; docs/VALIDATION.md "Auto megapixels follow the model's
-    # latent ratio", 2026-10-05).
+    # grid (latent_scale; docs/VALIDATION.md, "Latent ratios and automatic
+    # topology").
     AutoRule(53, "minimax_h3", (), 0.0, _INF, 2, {"ulysses": 2}, False,
              "packed video+audio single sequence: USP always (56 heads tile "
              "uly2). No cfg2 row: stock cannot concatenate two H3 conditionings "
@@ -201,10 +204,16 @@ AUTO_TABLE: tuple[AutoRule, ...] = (
              "on the driver before dispatch. Pad-row exclusion is ulysses-only, so a "
              "padded ring refuses"),
     # --- omnigen2 (Lumina2-style single-stack; 21 q / 7 kv heads) ----------
+    AutoRule(81, "omnigen2", (), 0.0, 1.2, 2, {"cfg": 2}, False,
+             "cfg2 below 1.2 MP only where ring2 would refuse the render, because the text, "
+             "reference and image tokens of one of its two prompts add up to an odd number, and "
+             "only for two prompts of different length; cfg2 runs each prompt whole on one GPU",
+             undivided_only=True),
     AutoRule(80, "omnigen2", (), 0.0, _INF, 2, {"ring": 2}, False,
              "21 q and 7 kv heads do not divide by 2, so ulysses cannot split them; ring is "
-             "the only SP topology. Refiners local; cfg2 stays an explicit preset, since 2026-09-05 "
-             "on the per-cond dispatch rather than on a batch the num_tokens constant blocks"),
+             "the only SP topology. Refiners local; cfg2 is an explicit preset except on row 81, "
+             "since 2026-09-05 on the per-cond dispatch rather than on a batch the num_tokens "
+             "constant blocks"),
     # --- anima (cosmos MiniTrainDIT ~2B image DiT, H-axis shard) -----------
     # Row 47, cfg2 below 1.2 MP on BF16, was withdrawn on 2026-11-10 with the
     # text branch fix (TROUBLESHOOTING #151): its record was measured against a

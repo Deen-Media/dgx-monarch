@@ -29,7 +29,7 @@ LINK_LOCAL = ipaddress.ip_network("fe80::/10")[1]  # the kind of address that ca
 SHAPE = ("studio.driver must be an http or https origin with a host and no user, path, query, "
          "fragment or zone")
 LISTEN = ("studio.driver names a listen address; use the address a client connects to, "
-          "such as http://127.0.0.1:8191")
+          "such as http://127.0.0.1:8188")
 LOCAL = ("studio.driver must name this computer (127.0.0.1, [::1] or localhost); "
          "for a driver on another computer pass dgxm studio --driver")
 

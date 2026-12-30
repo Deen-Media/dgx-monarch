@@ -240,6 +240,8 @@ def test_release_boundary_interruption_owns_ambiguous_and_drains_later_parts(
 
 
 def test_release_recovery_interruption_poison_owns_all_without_masking(monkeypatch):
+    """The read never starts, so the parts are released: the release loop is interrupted
+    after its first drop, and then the recording of that interrupt is interrupted too."""
     class ReadFailure(BaseException):
         pass
 
@@ -263,7 +265,7 @@ def test_release_recovery_interruption_poison_owns_all_without_masking(monkeypat
             yield next(iterator)
             raise LoopStop("release loop interrupted")
 
-    primary = ReadFailure("read failed first")
+    primary = ReadFailure("read authority failed first")
     real_drop_failure = transfer._drop_failure
     recordings = 0
 
@@ -274,10 +276,10 @@ def test_release_recovery_interruption_poison_owns_all_without_masking(monkeypat
             raise RecordingStop("failure recording interrupted")
         return real_drop_failure(*args, **kwargs)
 
-    def fail_read(*_args, **_kwargs):
-        raise primary
+    class Guard:
+        def read_authority(self):
+            raise primary
 
-    monkeypatch.setattr(transfer, "_read_parts_concurrent", fail_read)
     monkeypatch.setattr(transfer, "_drop_failure", fail_first_recording)
     buffers = [Buffer(), Buffer()]
     parts = InterruptingParts([
@@ -287,10 +289,11 @@ def test_release_recovery_interruption_poison_owns_all_without_masking(monkeypat
     desc = {"kind": "rdma", "dtype": "uint8", "shape": [2], "parts": parts}
 
     with pytest.raises(ReadFailure) as exc_info:
-        read_latent_result(desc)
+        read_latent_result(desc, Guard())
 
     assert exc_info.value is primary
-    assert [buffer.dropped for buffer in buffers] == [0, 0]
+    assert [buffer.dropped for buffer in buffers] == [1, 0], "the loop ran and was cut after one drop"
+    assert recordings == 3, "the interrupted one, then each part once"
     owner = transfer._RDMA_POISONED_OWNERS[0]
     assert [part["buffer"] for part in owner.parts] == buffers
     assert any("failure recording interrupted" in note

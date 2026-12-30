@@ -33,23 +33,23 @@ UNIT_RUNS = ("The always-on Studio is running; its settings come from its unit. 
 TERMINAL_STUDIO = ("Studio already runs in another terminal on this account and printed its sign-in link or "
                    "token there. Stop it there with Ctrl+C, or use dgxm studio up for an always-on Studio.")
 NO_DRIVER_ORIGIN = ("No driver origin is set. Add driver to the [studio] table of cluster.toml, for example "
-                    "driver = \"http://127.0.0.1:8188\", or pass --driver. Studio keeps its records for the "
-                    "first driver address it uses.")
+                    "driver = \"http://127.0.0.1:8188\", or pass --driver with the address. Studio keeps "
+                    "its records for the first driver address it uses.")
 CONFIG_NOT_PRIVATE = ("Studio reads cluster.toml only when it is a regular file you own that no other account "
-                      "can write; fix its owner or mode, for example chmod 600.")
+                      "can write; fix its owner, or run chmod 600 on it.")
 NO_HOSTS_NOTE = "Note: this cluster.toml has no [[hosts]], so cluster actions stay unavailable in Studio."
 WORKDIR_CONFIG = ("dgxm studio up does not write a cluster.toml found in the working directory into a service; "
-                  "pass --config with its path, or keep it at ~/.config/dgx-monarch/cluster.toml.")
+                  "keep it at ~/.config/dgx-monarch/cluster.toml, or pass --config with its path.")
 # Filled at print time; TROUBLESHOOTING describes the two mismatch lines in prose.
 MOVE_STATE = ("To use the new driver with fresh records, move the old ones aside, then start Studio again: "
               "mv {state} {state}-{suffix}")
 BOUND_ELSEWHERE = "This state directory is bound to {bound}; this launch asked for {asked}."
 # The store's own driver binding refusal, which dgxm studio up and the companion read before they bind anything.
 OTHER_ORIGIN = ("This state directory belongs to a different driver origin. "
-                "Use its original driver or choose a separate --state-dir.")
+                "Use its original driver, or pass --state-dir with a separate directory.")
 # The dgxm-studio --check phrase for a missing extra; dgxm studio up refuses a service whose check prints it.
 EXTRA_MISSING = "studio extra not installed"
-XDG_STATE_RELATIVE = "XDG_STATE_HOME must be an absolute path; unset it or pass an absolute --state-dir."
+XDG_STATE_RELATIVE = "XDG_STATE_HOME must be an absolute path; unset it or pass --state-dir with an absolute path."
 STATE_DIR_RELATIVE = "--state-dir must be an absolute path"
 
 CONFIG_SOURCES = ("--config", "$DGXM_CLUSTER_TOML", "working directory", "user config")
@@ -199,7 +199,8 @@ def resolve_settings(args: argparse.Namespace, config: Path | None, source: str 
         driver, driver_source = DEFAULT_STUDIO_DRIVER, "default"
     typed_state = getattr(args, "state_dir", None)
     if typed_state is not None:
-        state_dir = Path(typed_state).expanduser()
+        # A ~name that no account has stays as typed here, so it reads as not absolute; Path.expanduser raises.
+        state_dir = Path(os.path.expanduser(typed_state))
         if not state_dir.is_absolute():
             raise ValueError(STATE_DIR_RELATIVE)
     else:

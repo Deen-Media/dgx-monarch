@@ -7,7 +7,12 @@ import re
 import shlex
 
 from .lifecycle_lock import lifecycle_lock_source
-from .setup_process_inspection import privileged_process_source, proc_identity_reader_source
+from .setup_process_inspection import (
+    enablement_reader_source,
+    privileged_process_source,
+    proc_identity_reader_source,
+    table_reader_source,
+)
 from .setup_services_compensation_script import build_compensation_script
 from .setup_services_generation import generation_reader_source, generation_recorder_source, start_writer_source
 from .setup_services_manifest_script import trusted_json_source, trusted_manifest_source
@@ -64,7 +69,7 @@ export DGXM_ADDRESS={shlex.quote(address)} DGXM_UNIT_B64={encoded} DGXM_START={i
 export DGXM_SOURCE_B64={source_encoded} DGXM_MANAGED={int(source_site is None)}
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX=/proc/self/fd/2147483647
 "$PYBIN" -I -S -B - <<'PY'
-import base64,fcntl,grp,hashlib,ipaddress,json,os,pathlib,pwd,stat,subprocess,time
+import base64,fcntl,hashlib,ipaddress,json,os,pathlib,stat,subprocess,time
 {verifier}
 {reader}
 {lifecycle_lock}
@@ -72,22 +77,18 @@ home=pathlib.Path.home(); token=os.environ['DGXM_TOKEN']; ordinal=int(os.environ
 {generation}
 {privileged_process_source(privileged_process_inspection)}
 {proc_identity_reader_source()}
+{table_reader_source()}
+{enablement_reader_source()}
 digest=os.environ['DGXM_DIGEST']; start=os.environ['DGXM_START']=='1'; address=os.environ['DGXM_ADDRESS']
 managed=os.environ['DGXM_MANAGED']=='1'
 {refusal_source()}
 {start_writer_source()}
 def unsafe(info,where):
- # has_access_list comes with the manifest verifier above (private_group's rule).
- if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
- if not info.st_mode&0o020: return False
- try:
-  current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
-  users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
- except KeyError: return True
- return bool(users-{{current}}) or has_access_list(where)
+ # others_can_write comes with the manifest verifier above (private_group's rule).
+ return info.st_uid!=os.geteuid() or others_can_write(info,where)
 def directory(path):
  info=path.lstat()
- if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info,str(path)): refuse(30,'folder',path)
+ if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or unsafe(info,str(path)): refuse(30,'folder',f'{{stat.S_IMODE(info.st_mode):04o}} {{path}}')
  return path,info
 base,base_info=directory(home/'.local/share/dgx-monarch'); releases,_=directory(base/'releases')
 slot,slot_info=directory(releases/f'{{token}}-{{ordinal}}'); slot_site,slot_site_info=directory(slot/'site')
@@ -133,7 +134,7 @@ try: globalfd=acquire_lifecycle_lock(home,True)
 except BlockingIOError: refuse(32,'busy')
 except (OSError,RuntimeError): refuse(32,'lock')
 def run(args,timeout=10):
- try: return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+ try: return subprocess.run(args,capture_output=True,text=True,errors='replace',timeout=timeout)
  except (OSError,subprocess.TimeoutExpired): return None
 def manager():
  row=run(['systemctl','--user','show','dgxm-worker.service','--property=LoadState','--property=ActiveState','--property=SubState','--property=FragmentPath','--property=MainPID','--property=Job','--no-pager'])
@@ -148,7 +149,7 @@ def endpoint_listener(pid=0):
   else:
    packed=b''.join(ip.packed[n:n+4][::-1] for n in range(0,16,4))
    matches=[('/proc/net/tcp6',{{packed.hex().upper(),'0'*32}})]
-  found={{p[9] for path,addresses in matches for row in pathlib.Path(path).read_text().splitlines()[1:]
+  found={{p[9] for path,addresses in matches for row in table_rows(path)
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses
          and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
@@ -191,7 +192,7 @@ linger=run(['loginctl','show-user',str(os.geteuid()),'--property=Linger','--valu
 unit=units/'dgxm-worker.service'; live=base/'src'; enable=wants/'dgxm-worker.service'
 if state is None or enabled is None: refuse(33,'manager')
 if linger is None or linger.returncode or linger.stdout.strip()!='yes': refuse(33,'linger')
-if (state.get('LoadState')!='not-found' or state.get('ActiveState')!='inactive' or not ((enabled.returncode==1 and enabled.stdout.strip() in ('disabled','not-found')) or (enabled.returncode==4 and enabled.stdout.strip()=='not-found'))
+if (state.get('LoadState')!='not-found' or state.get('ActiveState')!='inactive' or not unit_not_enabled(enabled)
     or any(os.path.lexists(p) for p in (unit,live,enable))): refuse(33,'present')
 if os.path.lexists(txn/'transaction.json'): refuse(33,'records')
 content=base64.b64decode(os.environ['DGXM_UNIT_B64']); target=f'releases/{{token}}-{{ordinal}}/site' if managed else str(site)
@@ -239,7 +240,7 @@ if row is None or row.returncode or shown.get('DropInPaths') is None or listed:
  for path in listed:
   try: mine=os.stat(path,follow_symlinks=False).st_uid==os.geteuid()
   except OSError: mine=False
-  print(('FOUND ' if mine else 'FOUND_NOT_OWNED ')+path)
+  print(('FOUND ' if mine else 'FOUND_NOT_OWNED ')+path.replace(str(home),'~',1))
  raise SystemExit(42)
 if shown.get('LoadState')!='loaded' or pathlib.Path(shown.get('FragmentPath') or '')!=unit:
  raise SystemExit(35)
@@ -314,20 +315,16 @@ if generationfd is None: print('UNKNOWN'); raise SystemExit(0)
         if lock
         else ""
     )
-    return f"""import fcntl,grp,hashlib,ipaddress,json,os,pathlib,pwd,stat,subprocess,time
+    return f"""import fcntl,hashlib,ipaddress,json,os,pathlib,stat,subprocess,time
 {reader}
 {verifier}
 {lifecycle_lock}
 {privileged_process_source(privileged_process_inspection)}
 {proc_identity_reader_source()}
+{table_reader_source()}
+{enablement_reader_source()}
 def unsafe(info,where):
- if info.st_uid!=os.geteuid() or info.st_mode&0o002: return True
- if not info.st_mode&0o020: return False
- try:
-  current=pwd.getpwuid(os.geteuid()).pw_name; group=grp.getgrgid(info.st_gid)
-  users={{entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}}|set(group.gr_mem)
- except KeyError: return True
- return bool(users-{{current}}) or has_access_list(where)
+ return info.st_uid!=os.geteuid() or others_can_write(info,where)
 home=pathlib.Path.home(); base=home/'.local/share/dgx-monarch'; unit=home/'.config/systemd/user/dgxm-worker.service'
 {generation}
 txn=home/'.local/state/dgx-monarch/setup/{token}-{ordinal}'
@@ -350,7 +347,7 @@ if (data.get('schema')!=1 or data.get('token')!={token!r} or data.get('ordinal')
     or data.get('txn_ino')!=ti.st_ino
     or data.get('privileged_process_inspection',False) is not {privileged_process_inspection!r}): print('UNKNOWN'); raise SystemExit(0)
 def run(args,timeout=10):
- try: return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+ try: return subprocess.run(args,capture_output=True,text=True,errors='replace',timeout=timeout)
  except (OSError,subprocess.TimeoutExpired): return None
 def temp(name,kind):
  path=txn/data[name]
@@ -391,7 +388,7 @@ def loaded(fields):
 def enabled():
  row=run(['systemctl','--user','is-enabled','dgxm-worker.service'])
  if row and row.returncode==0 and row.stdout.strip() in ('enabled','enabled-runtime'): return True
- if row and ((row.returncode==1 and row.stdout.strip() in ('disabled','not-found')) or (row.returncode==4 and row.stdout.strip()=='not-found')): return False
+ if row and unit_not_enabled(row): return False
  return None
 def processes(fields):
  if {privileged_process_inspection!r}:
@@ -399,6 +396,7 @@ def processes(fields):
   except (TypeError,ValueError): return None,None,None,0
   worker,actors,any_worker=_privileged_process_facts(DGXM_INSPECTOR_SHA,data.get('address',''),pid)
   return worker,actors,any_worker,pid
+ pid=0
  try: pid=int(fields.get('MainPID','')) if fields else 0; entries=tuple(pathlib.Path('/proc').iterdir())
  except (OSError,ValueError): return None,None,None,pid
  worker=False; actors=False; any_worker=False; uncertain=False
@@ -423,7 +421,7 @@ def listener(pid=0):
   if ip.version==4: matches=[('/proc/net/tcp',{{ip.packed[::-1].hex().upper(),'0'*8}}),('/proc/net/tcp6',{{'0'*32}})]
   else:
    packed=b''.join(ip.packed[n:n+4][::-1] for n in range(0,16,4)); matches=[('/proc/net/tcp6',{{packed.hex().upper(),'0'*32}})]
-  found={{p[9] for path,addresses in matches for row in pathlib.Path(path).read_text().splitlines()[1:]
+  found={{p[9] for path,addresses in matches for row in table_rows(path)
          if len(p:=row.split())>9 and p[3]=='0A' and p[1].split(':')[0] in addresses and p[1].split(':')[1]==wanted}}
   if not pid: return bool(found)
   owned=set()

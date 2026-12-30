@@ -8,13 +8,9 @@ instead (adapters/cfg_pad_rows.py).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import NoReturn
-
 import torch
 
-from ..refusal import RefusalClass, refusal
-from .base import UnsupportedModelError
+from .cfg_pad_rows import one_length, refuse_two_lengths
 
 
 def padded_text_lengths(text_len: int, attention_mask: torch.Tensor) -> torch.Tensor | None:
@@ -35,21 +31,6 @@ def padded_text_lengths(text_len: int, attention_mask: torch.Tensor) -> torch.Te
     return lengths if bool(is_prefix.all()) else None
 
 
-def one_length(lengths: Iterable[int | None]) -> bool:
-    """Whether one trim fits a rank's whole call: every row has the same length before the pad."""
-    return len(set(lengths)) < 2
-
-
-def refuse_two_lengths() -> NoReturn:
-    raise UnsupportedModelError(refusal(
-        RefusalClass.PHYSICS,
-        "chroma: this cfg-parallel rank's batch holds more than one real text "
-        "length after the trailing pad is removed, so no single trim reproduces "
-        "stock's unpadded call for every row. Use one prompt length across the "
-        "image batch, or a non-cfg topology.",
-    ))
-
-
 def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     """Undo the cfg2 equalizer's trailing text pad and joint-key bias.
 
@@ -60,7 +41,8 @@ def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
     minimum on pad rows. Each row's bias is a real-then-pad prefix, so its zero
     count is the row's real length. Trimming context to that length and
     dropping the bias hands stock's forward exactly the unpadded, maskless
-    tensors a one-GPU call for that cond builds.
+    tensors a one-GPU call for that cond builds. The cut is a dense copy, as
+    in ``cfg_pad_rows.trim``.
 
     Pad is a hard sentinel, at or below float16's minimum: ComfyUI casts the
     equalizer's cond-dtype minimum to the model dtype (-inf from float32 in
@@ -80,7 +62,7 @@ def _chroma_cfg_pad_trim(context: torch.Tensor, attention_mask):
         return context, attention_mask
     rows = int(lengths[0])
     if not one_length(lengths.tolist()):
-        refuse_two_lengths()
+        refuse_two_lengths("chroma")
     if rows == text_len:
         return context, None
-    return context[:, :rows], None
+    return context[:, :rows].contiguous(), None

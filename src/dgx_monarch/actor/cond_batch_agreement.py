@@ -8,7 +8,7 @@ pair of Sparks each rank reads its own box (``actor/comfy_bridge.py`` reports
 the host's MemAvailable), so a short head can run cond and uncond as two calls
 while the sibling runs them as one. Under Ulysses, ring, FSDP or cfg-parallel
 every model call is a set of collectives whose sizes follow the batch, and the
-ranks then wait on collectives that do not match until the sample deadline.
+ranks then wait on collectives that do not match until the stall guard ends the render.
 On 2026-11-04 the Wan 2.2 text-to-video gate stalled for 600 s with rank 1's
 all-to-all and all-gather carrying exactly twice rank 0's elements.
 

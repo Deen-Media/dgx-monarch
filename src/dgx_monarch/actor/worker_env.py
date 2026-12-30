@@ -15,7 +15,7 @@ from ..transfer_utils import (
     reconcile_error,
     safe_note,
 )
-from . import fabric_env, fsdp_checkpoint_pin, load_fault, rendezvous, vae_decode, xfuser_setup
+from . import fabric_env, fsdp_checkpoint_pin, load_fault, rendezvous, slab_posture, vae_decode, xfuser_setup
 from .attention_dispatch import _AttentionDispatch as _AttentionDispatch
 from .context_room import ensure_comfy  # comfy_bridge's, with room for the CUDA context
 from .model_store import SWAP_VERIFY_DEFAULT
@@ -57,6 +57,9 @@ def apply_worker_args_impl(worker, worker_args: dict) -> dict:
         )
 
     held = residency_doors.residents(worker.store)  # the reply names what this apply drops
+    # The switches below keep their new values where a drop then raises, so the next apply sees no change
+    # in them: this one owes the unload from here until it has finished (ModelStore.unload_owed).
+    owed, worker.store.unload_owed = getattr(worker.store, "unload_owed", False), True
     wa = _uma_memory_defaults(dict(worker_args or {}))
     _apply_worker_args(wa)
     compile_changed = (os.environ.get("DGXM_COMPILE_DIT") == "1") is not bool(wa.get("compile_dit"))
@@ -95,12 +98,13 @@ def apply_worker_args_impl(worker, worker_args: dict) -> dict:
     worker.fsdp_prefetch_depth = int(wa.get("fsdp_prefetch_depth", 1))
     worker.uma_reserve_gb = float(wa.get("uma_reserve_gb", 0.0))
     worker.store.uma_reserve_gb = worker.uma_reserve_gb
-    if compile_changed or family_changed or scale_changed or fp8_changed:
+    if owed or compile_changed or family_changed or scale_changed or fp8_changed:
         # Each binds at model load, so prior residents cannot serve this policy.
         worker.store.unload_all()
     else:
         worker.store.release_retained_cleanup()
     worker._active_worker_args = dict(worker_args or {})
+    worker.store.unload_owed = False
     return {"lora_low_rss": worker.store.lora_low_rss, "slab_weights": worker.store.slab_weights,
             residency_doors.DROPPED: residency_doors.dropped(held, residency_doors.residents(worker.store))}
 
@@ -126,12 +130,8 @@ def slab_mode_reason(wa: dict, topology: dict) -> str:
     if not wa.get("slab_weights"):
         return "slab_weights is off in the effective worker args"
     if topology.get("fsdp"):
-        return ("FSDP is active for this render and reshards weights into DTensors, "
-                "so a slab would be an unused extra copy")
-    if not wa.get("lora_low_rss"):
-        return ("lora_low_rss is off in the effective worker args, and slab residency "
-                "requires it")
-    return ""
+        return slab_posture.FSDP_REASON
+    return "" if wa.get("lora_low_rss") else slab_posture.LORA_OFF_REASON
 
 
 def slab_mode_effective(wa: dict, topology: dict) -> bool | str:
@@ -229,6 +229,7 @@ def setup_impl(worker, env: dict) -> dict:
 
     fabric = validate_fabric_env(env.get("fabric_env") or {}, "fabric_env")
     xfuser_setup.refuse_unsupported_xfuser()  # before any state change or xFuser import
+    xfuser_setup.refuse_yunchang_that_does_not_load()
     key = _setup_key(env, fabric)
     if worker._setup_key == key:
         return worker._setup_info()

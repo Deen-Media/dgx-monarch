@@ -54,7 +54,7 @@ class DGXMonarchInit:
                                     "advanced": True,
                                     "tooltip": "VRAM in GiB that ComfyUI keeps in reserve in each worker. "
                                     "0 keeps the default: cluster.toml [worker_args] if set, else 8 GiB "
-                                    "on unified memory (docs/VALIDATION.md) and ComfyUI's own on a "
+                                    "on unified memory (docs/MODELS.md) and ComfyUI's own on a "
                                     "discrete GPU."}),
                 "sync_ulysses": ("BOOLEAN", {"default": True, "advanced": True,
                                  "tooltip": "No effect on xfuser 0.7.0 or 0.8.0: its Ulysses "
@@ -85,8 +85,8 @@ class DGXMonarchInit:
                 "lora_low_rss": (["auto", "on", "off"], {"default": "auto", "advanced": True,
                                  "tooltip": "LoRA memory mode. auto (default): on for unified-memory GPUs (DGX "
                                  "Spark), off for discrete ones. on: bake at full render speed, then replace "
-                                 "comfy's original-weight backup with byte-verified references into the checkpoint "
-                                 "file. That frees about the LoRA-covered share of the model (24 GiB on Krea2 bf16, "
+                                 "comfy's original-weight backup with references into the checkpoint file, each "
+                                 "checked against the weights by samples. That frees about the LoRA-covered share of the model (24 GiB on Krea2 bf16, "
                                  "2026-07-07) for a co-resident LLM; output is bit-identical. A stack change "
                                  "un-bakes in place from the checkpoint, exact on every quant (fp8, int8, mxfp8 "
                                  "and nvfp4 included), in about 10-23 s (2026-07-07 and 2026-07-08); a checkpoint "
@@ -96,8 +96,8 @@ class DGXMonarchInit:
                 "slab_weights": (["auto", "on", "off"], {"default": "auto", "advanced": True,
                                  "tooltip": "Zero-copy weight residency (experimental). on: the DiT's "
                                  "weights live in a shared-memory slab the GPU reads directly "
-                                 "(GB10-class unified memory), with no cudaMalloc copy, no CPU staging "
-                                 "at load and no retained per-process arena. On Krea2 bf16 (24.5 GiB, "
+                                 "(GB10-class unified memory), with no cudaMalloc copy and no CPU "
+                                 "staging at load. On Krea2 bf16 (24.5 GiB, "
                                  "2026-07-08) the raw pread took 8.5 s and full load readiness 20.1 s; "
                                  "unloading returns the memory to the OS at once. Output is "
                                  "bit-identical; gate it. Needs lora_low_rss; ignored under FSDP, and "
@@ -141,7 +141,8 @@ class DGXMonarchInit:
                                    "a model load or swap leaves less MemAvailable than this for an "
                                    "LLM server or other tenants of the pool, and refuse a driver-side "
                                    "weight load that would eat into it (docs/TROUBLESHOOTING.md #52). "
-                                   "0 turns the warning off; the 5 GiB refusal floor still applies."}),
+                                   "0 keeps the default: cluster.toml [worker_args] if set, else no "
+                                   "warning. The refusal floor is this value, but never below 5 GiB."}),
                 "comfy_managed": (["off", "on"], {"default": "off", "advanced": True,
                                   "tooltip": "Experimental, opt-in, single-model renders only. "
                                   "Brings ComfyUI's own DynamicVRAM (comfy-aimdo) up inside the "

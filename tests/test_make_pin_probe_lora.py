@@ -115,6 +115,23 @@ def test_blocks_come_in_numeric_order_and_can_be_limited(tmp_path):
         "comfy_kitchen_int8"}
 
 
+@pytest.mark.parametrize(("prefix", "found"), [("", 12), ("model.", 12), ("net.", 12), ("model.model.", 12),
+                                              ("other.", 0)])
+def test_the_prefix_follows_comfyuis_rule(prefix, found):
+    keys = [f"{prefix}blocks.{n}.self_attn.q.weight" for n in range(12)]
+    assert len(probe.attention_paths("wan21", keys)) == found
+
+
+@pytest.mark.parametrize("blocks", ["0", "-1"])
+def test_a_limit_below_one_is_refused_for_what_it_is(tmp_path, capsys, blocks):
+    with pytest.raises(SystemExit) as refused:
+        probe.main([str(_checkpoint(tmp_path, "wan21")), str(tmp_path / "x.safetensors"), "--family", "wan21",
+                    "--kernel", "comfy_kitchen_int8", "--blocks", blocks])
+    error = capsys.readouterr().err
+    assert refused.value.code == 2 and "--blocks takes a number from 1 up" in error
+    assert "matched" not in error
+
+
 def test_cross_attention_joins_only_on_request_and_never_for_sol(tmp_path):
     keys = probe.read_header_keys(_checkpoint(tmp_path, "kandinsky5", blocks=2))
     assert len(probe.attention_paths("kandinsky5", keys)) == 4
@@ -182,6 +199,13 @@ def test_flux3_early_is_the_early_subset_and_a_fused_or_split_file_reads_alike(t
     filler = [f"model.diffusion_model.single_blocks.0.x{i}" for i in range(6)]
     assert probe.attention_paths("flux3", fused + filler) == probe.attention_paths(
         "flux3", split + filler) == ["single_blocks.0", "txt_mode_blocks.0"]
+
+
+def test_an_output_folder_that_does_not_exist_ends_in_one_error_line(tmp_path, capsys):
+    missing = tmp_path / "missing" / "pin.safetensors"
+    argv = [str(_checkpoint(tmp_path, "wan21")), str(missing), "--family", "wan21", "--kernel", "comfy_kitchen_int8"]
+    assert probe.main(argv) == 2
+    assert capsys.readouterr().err.startswith(f"error: cannot write {missing}: ")
 
 
 def test_moss_image_text_is_the_text_subset_and_a_fused_or_split_file_reads_alike(tmp_path):

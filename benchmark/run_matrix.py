@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -60,7 +61,7 @@ def _git_provenance(directory: str | Path) -> dict:
     provenance = {"commit": _git_commit(directory), "dirty": "unknown", "changes": []}
     try:
         result = subprocess.run(
-            ["git", "-C", str(directory), "status", "--porcelain=v1", "--untracked-files=all"],
+            ["git", "--no-optional-locks", "-C", str(directory), "status", "--porcelain=v1", "--untracked-files=all"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -83,15 +84,18 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _matrix_provenance(path_value: str) -> dict:
-    path = Path(path_value).expanduser().resolve()
+def _matrix_provenance(path_value: str | Path, raw: bytes) -> dict:
+    """The matrix as this run parsed it: ``raw`` is what main read before the first render.
+
+    The file can change or go while the cases render, so it is not read again.
+    """
     return {
-        "path": str(path),
-        "size_bytes": path.stat().st_size,
-        "sha256": _sha256_file(path),
+        "path": str(Path(path_value).resolve()),
+        "size_bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
         # Preserve comments, ordering, and every byte-significant setting. A
         # hash proves identity; embedded TOML remains useful if the file moves.
-        "content": path.read_bytes().decode("utf-8"),
+        "content": raw.decode("utf-8"),
     }
 
 
@@ -420,6 +424,25 @@ _ROUTE_UNREAD = {"flux2": ("cfg", "negative", "scheduler"), "ksampler": ("guidan
 _RECORDED_ONLY_KEYS = frozenset({"vae"})
 
 
+# What run_case reads without a default on either route. The ksampler route also
+# needs the keys that the flux2 route leaves unread.
+_REQUIRED_KEYS = ("unet", "te", "prompt", "topology", "width", "height", "steps", "sampler", "seed", "repeats")
+
+
+def _require_renderable(settings: dict) -> None:
+    """Refuse a case that lacks a key, a layout or a size its render needs."""
+    needed = (*_REQUIRED_KEYS, *(_ROUTE_UNREAD["flux2"] if _sampling_path(settings) == "ksampler" else ()))
+    if missing := [name for name in needed if name not in settings]:
+        raise ValueError(f"needs {', '.join(missing)}, in the case or in [defaults]")
+    from dgx_monarch.topology import PRESETS
+
+    if settings["topology"] not in ("auto", *PRESETS):
+        raise ValueError(f"topology must be one of: {', '.join(('auto', *PRESETS))}")
+    for name in ("width", "height", "repeats"):
+        _integer_setting(settings, name, 0, minimum=1)
+    _latent_shape(settings, 1)
+
+
 def _unapplied_keys(settings: dict) -> list[str]:
     """The keys a case sets that would ride into its row without reaching the render."""
     known = _CASE_KEYS | _RECORDED_ONLY_KEYS | set(_init_widgets())
@@ -477,7 +500,8 @@ def _matrix_problems(cases: list, defaults: dict) -> list[str]:
         # The value checks run_case applies before it renders, run here for
         # every case, so a bad value in a later case stops the matrix too.
         for check in (_sampling_path, _init_options, _lora_stack,
-                      _model_sampling_sd3_shift, _model_sampling_discrete, _skip_layer_guidance_settings):
+                      _model_sampling_sd3_shift, _model_sampling_discrete, _skip_layer_guidance_settings,
+                      _require_renderable):
             try:
                 check(merged)
             except ValueError as exc:
@@ -562,6 +586,8 @@ def _node_outputs(returned) -> tuple[tuple, list[str]]:
 
 
 def _topology_provenance(topology, *, sage: bool, reason: str, attention: str) -> dict:
+    from dgx_monarch.nodes.common import resolve_sample_attention
+
     return {
         "name": topology.describe(),
         "ulysses": int(topology.ulysses),
@@ -570,7 +596,7 @@ def _topology_provenance(topology, *, sage: bool, reason: str, attention: str) -
         "dp": int(topology.dp),
         "fsdp": bool(topology.fsdp),
         "world": int(topology.world),
-        "attention": "SAGE_AUTO" if sage else attention,
+        "attention": resolve_sample_attention(attention, sage),
         "reason": reason,
     }
 
@@ -692,21 +718,65 @@ def private_path_secrets(value: object, *, _key: str = "") -> list[str]:
     return sorted(set(found), key=lambda item: (-len(item), item))
 
 
-def _redact_value(value: object, *, path_secrets: tuple[str, ...] = ()) -> object:
+_HOST_REDACTED = "[hostname redacted]"
+
+
+def _host_names(payload: dict) -> list[str]:
+    """This box's host name as the report records it, and its first label."""
+    provenance = payload.get("provenance")
+    host = provenance.get("host") if isinstance(provenance, dict) else None
+    if not isinstance(host, str):
+        return []
+    names = {host, host.split(".")[0]} - {"", "localhost", _HOST_REDACTED}
+    return sorted(names, key=lambda name: (-len(name), name))
+
+
+def _whole_name(name: str) -> re.Pattern:
+    """``name`` as a whole name: no letter, digit, underscore or hyphen on either side.
+
+    A short host name is often a part of another word, such as the package's or
+    a kernel's, and that word names no machine. Case does not count.
+    """
+    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def _without_hosts(value: str, hosts: tuple[str, ...]) -> str:
+    for name in hosts:
+        value = _whole_name(name).sub(_HOST_REDACTED, value)
+    return value
+
+
+def string_values(value: object) -> Iterator[str]:
+    """Every string in a report but its keys, which are this runner's own words and the case names.
+
+    Without ``gpu_hardware``: its words name the GPU, and a host can be named after that.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key != "gpu_hardware":
+                yield from string_values(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from string_values(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def _redact_value(value: object, *, path_secrets: tuple[str, ...] = (), hosts: tuple[str, ...] = ()) -> object:
     if isinstance(value, dict):
         out = {}
         for key, sub in value.items():
             if key == "host" and isinstance(sub, str):
-                out[key] = "[hostname redacted]"
+                out[key] = _HOST_REDACTED
             elif _is_path_field(str(key)) and isinstance(sub, str):
-                out[key] = _redacted_path(sub)
+                out[key] = _without_hosts(_redacted_path(sub), hosts)
             elif key == "gpu_hardware":
                 out[key] = _redact_gpu_hardware(sub)
             else:
-                out[key] = _redact_value(sub, path_secrets=path_secrets)
+                out[key] = _redact_value(sub, path_secrets=path_secrets, hosts=hosts)
         return out
     if isinstance(value, list):
-        return [_redact_value(item, path_secrets=path_secrets) for item in value]
+        return [_redact_value(item, path_secrets=path_secrets, hosts=hosts) for item in value]
     if isinstance(value, str):
         # A path can be duplicated inside a diagnostic or embedded matrix
         # string under a non-path key. Redact every already-discovered private
@@ -714,19 +784,23 @@ def _redact_value(value: object, *, path_secrets: tuple[str, ...] = ()) -> objec
         for secret in path_secrets:
             value = value.replace(secret, _redacted_path(secret))
         if _looks_private_path(value, path_field=False):
-            return _redacted_path(value)
+            value = _redacted_path(value)
+        return _without_hosts(value, hosts)
     return value
 
 
 def sanitize_report(payload: dict) -> dict:
     """Deep-copy with hostname, GPU uuid, and private path values redacted.
 
+    The host name goes from every text value it stands in as a whole name, the
+    embedded matrix and a prompt included. Keys keep their words.
+
     This is applied automatically before any write to a report path that is not
     gitignored, unless --no-redact overrides it. The posture is canonical in
     docs/THREAT_MODEL.md. Never mutates the input.
     """
     secrets = tuple(private_path_secrets(payload))
-    redacted = _redact_value(copy.deepcopy(payload), path_secrets=secrets)
+    redacted = _redact_value(copy.deepcopy(payload), path_secrets=secrets, hosts=tuple(_host_names(payload)))
     redacted["sanitization"] = (
         "auto-redacted (host/uuid/private paths) before non-gitignored write"
     )
@@ -747,14 +821,18 @@ class ReportRedactionError(RuntimeError):
         self.count = count
 
 
-def _serialize_report(payload: dict, forbidden_secrets: list[str]) -> str:
+def _serialize_report(payload: dict, forbidden_secrets: list[str], hosts: Sequence[str] = ()) -> str:
+    """The report as strict JSON, or a refusal. ``hosts`` are looked for as whole names in values."""
     try:
         serialized = json.dumps(payload, indent=2, allow_nan=False)
     except ValueError as exc:
         raise ReportSerializationError(
             "report contains a non-finite numeric value"
         ) from exc
+    except TypeError as exc:
+        raise ReportSerializationError("report contains a value JSON has no form for") from exc
     leaked = leaked_secrets(serialized, forbidden_secrets)
+    leaked += [name for name in hosts if any(_whole_name(name).search(text) for text in string_values(payload))]
     if leaked:
         raise ReportRedactionError(len(leaked))
     return serialized
@@ -762,6 +840,33 @@ def _serialize_report(payload: dict, forbidden_secrets: list[str]) -> str:
 
 class ReportSerializationError(RuntimeError):
     """The report cannot be represented as strict JSON."""
+
+
+def _keep_private(payload: dict, out: Path) -> str:
+    """Write a report its destination must not or cannot hold where only its owner reads it.
+
+    Beside the destination when git ignores the name there, else in the pack's
+    own state folder. The renders are over by now and this is their only
+    record, so it is unredacted and complete: no check applies to it.
+    """
+    import secrets
+
+    text = json.dumps(payload, indent=2, default=str)
+    name = f"{out.stem}.{time.strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(3)}.unredacted.json"
+    folders = [Path.home() / ".local" / "state" / "dgx-monarch" / "benchmark-reports", Path(tempfile.gettempdir())]
+    if _is_gitignored(out.parent / name):
+        folders.insert(0, out.parent)
+    failure: OSError | None = None
+    for folder in folders:
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(folder / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(text + "\n")
+            return str(folder / name)
+        except OSError as exc:
+            failure = exc
+    raise OSError(f"no folder could take the report: {failure}")
 
 
 def _latent_statistics(samples) -> dict[str, float]:
@@ -1273,8 +1378,14 @@ def main() -> int:
         sys.path.insert(0, COMFY_DIR)
 
     sys.path.insert(0, str(REPO / "benchmark"))
-    with open(args.matrix, "rb") as f:
-        matrix = tomllib.load(f)
+    from dgx_monarch.config_schema import ClusterConfigError, home_path
+
+    try:
+        args.matrix = home_path(args.matrix, "--matrix")
+    except ClusterConfigError as exc:
+        parser.error(str(exc))
+    matrix_bytes = args.matrix.read_bytes()
+    matrix = tomllib.loads(matrix_bytes.decode("utf-8"))
 
     raw_defaults = matrix.get("defaults", {})
     if isinstance(raw_defaults, dict):
@@ -1302,6 +1413,7 @@ def main() -> int:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 2
+    interrupted: BaseException | None = None
     try:
         for case in cases:
             name = case["name"]
@@ -1315,8 +1427,12 @@ def main() -> int:
                 # diagnostics typed and content-free.
                 results[name] = _not_available_result(name, case, defaults, exc)
                 print(f"  N/A: {type(exc).__name__}", flush=True)
+    except BaseException as exc:  # Ctrl-C and the like: raised again once the finished rows are kept
+        interrupted = exc
     finally:
         mesh_cleanup = _recycle_mesh_handles(mesh_handles)
+    if interrupted is not None and not results:
+        raise interrupted  # nothing to keep, and an earlier report stays as it is
 
     latents_lost = False
     try:
@@ -1353,7 +1469,7 @@ def main() -> int:
             "platform": platform.platform(),
             "host": host,
             "comfy_dir": COMFY_DIR,
-            "matrix": _matrix_provenance(args.matrix),
+            "matrix": _matrix_provenance(args.matrix, matrix_bytes),
             "config": _config_provenance(args.config),
             "mode": args.mode,
             "gpu_hardware": gpu_hardware,
@@ -1364,47 +1480,61 @@ def main() -> int:
         },
         "results": list(results.values()),
     }
-
-    out_path = Path(args.out).resolve()
-    ignored = _is_gitignored(out_path)
-    to_write = payload
-    if ignored:
-        pass  # gitignored destination: full fidelity (docs/THREAT_MODEL.md)
-    elif args.no_redact:
-        print(f"WARNING: --no-redact: writing un-redacted hostname/UUID/paths to "
-              f"a non-gitignored path ({out_path})", file=sys.stderr)
-    else:
-        to_write = sanitize_report(payload)
-
-    forbidden_secrets: list[str] = []
-    if to_write is not payload:
-        forbidden_secrets = [
-            host,
-            *_gpu_uuids(gpu_hardware),
-            *private_path_secrets(payload),
-        ]
-    try:
-        serialized = _serialize_report(to_write, forbidden_secrets)
-    except (ReportRedactionError, ReportSerializationError) as exc:
-        if isinstance(exc, ReportRedactionError):
-            detail = (
-                f"{exc.count} secret value(s) remain despite sanitize_report"
-            )
-        else:
-            detail = "report contains non-finite numeric values"
-        print(f"REPORT FAILURE: {detail}; destination was not written", file=sys.stderr)
-        return 3
-
-    with open(args.out, "w") as f:
-        f.write(serialized)
-        f.write("\n")
-    print(f"\nwrote {args.out}")
+    if interrupted is not None:
+        payload["provenance"]["interrupted"] = {
+            "error_type": type(interrupted).__name__,
+            "cases_finished": len(results), "cases_planned": len(cases),
+        }
+    code = _write_report(payload, args.out, redact=not args.no_redact)
+    if interrupted is not None:
+        raise interrupted
+    if code:
+        return code
 
     failed = [r for r in results.values()
               if r.get("fidelity_gate", {}).get("pass") is False or r["status"] == "N/A"]
     if any(not outcome.get("recycled") for outcome in mesh_cleanup):
         failed.append({"status": "mesh cleanup failed"})
     return 1 if failed or latents_lost else 0
+
+
+def _write_report(payload: dict, out: str, *, redact: bool) -> int:
+    """Write the report and return 0, or keep it privately, say where and why, and return 3."""
+
+    out_path = Path(out).resolve()
+    ignored = _is_gitignored(out_path)
+    to_write = payload
+    if ignored:
+        pass  # gitignored destination: full fidelity (docs/THREAT_MODEL.md)
+    elif not redact:
+        print(f"WARNING: --no-redact: writing un-redacted hostname/UUID/paths to "
+              f"a non-gitignored path ({out_path})", file=sys.stderr)
+    else:
+        to_write = sanitize_report(payload)
+
+    forbidden_secrets: list[str] = []
+    hosts: list[str] = []
+    if to_write is not payload:
+        forbidden_secrets = [*_gpu_uuids(payload["provenance"]["gpu_hardware"]), *private_path_secrets(payload)]
+        hosts = _host_names(payload)
+    try:
+        serialized = _serialize_report(to_write, forbidden_secrets, hosts)
+    except ReportRedactionError as exc:
+        problem = f"{exc.count} secret value(s) remain despite sanitize_report; destination was not written"
+    except ReportSerializationError as exc:
+        problem = f"{exc}; destination was not written"
+    else:
+        try:
+            with open(out, "w") as f:
+                f.write(serialized)
+                f.write("\n")
+            print(f"\nwrote {out}")
+            return 0
+        except OSError as exc:
+            problem = f"{out} cannot be written: {type(exc).__name__}: {exc.strerror}"
+    print(f"REPORT FAILURE: {problem}. The report with every row, unredacted and readable only by "
+          f"you, is in {_keep_private(payload, out_path)}", file=sys.stderr)
+    return 3
 
 
 if __name__ == "__main__":

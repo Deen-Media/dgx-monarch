@@ -4,12 +4,14 @@
 The sample holds made-up readings for two boxes. It is not a benchmark result
 and names no real host, address, client or LoRA. Rendering needs the [tui]
 extra (Textual and Rich). The README's dgxm-top.png is a raster copy of this
-SVG at the same size.
+SVG at the same size. The tool draws for a terminal of its own, so the caller's
+colors, locale and time zone change nothing in the picture.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import math
 import os
@@ -67,7 +69,6 @@ def sample_ticks() -> list[dict]:
     events = {2: [{"t": START + 2, "kind": "notice", "phase": "deferred", "note": "NCCL bring-up on first render"}],
               6: [{"t": START + 6, "kind": "notice", "phase": "deferred", "note": "cold load on first render"},
                   {"t": START + 6.5, "kind": "load", "state": "resident"}],
-              18: [{"t": START + 18, "kind": "swap", "loras": 1}],
               ended + 1: [{"t": START + ended + 1, "kind": "gate", "verdict": "PASS"}],
               TICKS - 1: [{"t": START + TICKS - 1, "kind": "verify", "fails": 0}]}
     ticks = []
@@ -95,8 +96,7 @@ async def _render(recording: Path) -> str:
 
     app = DgxmTopApp(replay=str(recording), theme="spark")
     async with app.run_test(size=SIZE) as pilot:
-        app.motion = False
-        await pilot.pause(1.5)  # the header wings finish appearing within a second
+        await pilot.pause()
         app.redraw()
         await pilot.pause()
         svg = app.export_screenshot(title=TITLE)
@@ -104,9 +104,20 @@ async def _render(recording: Path) -> str:
     return "\n".join(line for line in svg.splitlines() if not line.strip().startswith("<!--")) + "\n"
 
 
-def render() -> str:
-    os.environ["TZ"] = "UTC"
+def _own_terminal() -> None:
+    """True color, UTF-8 and UTC, whatever the caller's terminal has; before Textual is imported."""
+    for name in [name for name in os.environ
+                 if name.startswith("TEXTUAL") or name in ("NO_COLOR", "FORCE_COLOR", "COLUMNS", "LINES")]:
+        del os.environ[name]
+    os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", TZ="UTC")
     time.tzset()
+    # dgxm top draws the ASCII butterfly where the output's encoding lacks the other one.
+    if isinstance(sys.__stdout__, io.TextIOWrapper):
+        sys.__stdout__.reconfigure(encoding="utf-8")
+
+
+def render() -> str:
+    _own_terminal()
     with tempfile.TemporaryDirectory() as directory:
         recording = Path(directory) / "sample.jsonl"
         recording.write_text("".join(json.dumps(tick) + "\n" for tick in sample_ticks()))

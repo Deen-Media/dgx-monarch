@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .. import mesh_setup
+from .. import mesh_setup, residency_mode
 from . import pending_load_relief
 from .setup_binding import render_setup_token
 
@@ -105,7 +105,6 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
     ``note_cycle(rows, swaps)``: the ceremony's retest classifies the retry's
     swap cycle as it returns, before any later call can fail (nodes/gate_retest.py).
     """
-    from ..actor.model_store import SLAB_VOUCHED_FAMILIES
     from .gate_identity import bind_request, copy_transaction
 
     frozen_request = request
@@ -130,7 +129,6 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
         return folded
 
     cycle, complete, conclusive, reasons, active, any_active, family = state(raw_cycle)
-    mode = worker_args.get("slab_weights")
     from ..compile_policy import compile_dit_blocks_slab
 
     compile_blocks_slab = compile_dit_blocks_slab(
@@ -139,17 +137,13 @@ def establish(model, model_request: dict, request: dict, artifact_binding: dict,
     def slab_expected(resident_family: str | None) -> bool:
         if fsdp or compile_dit_blocks_slab(resident_family, bool(worker_args.get("compile_dit"))):
             return False
-        auto = mode is not False and mode is not True
-        return mode is True or (auto and resident_family in SLAB_VOUCHED_FAMILIES)
-
-    auto = mode is not False and mode is not True
+        return residency_mode.slab_expected(worker_args, resident_family) is True
 
     def active_policy_mismatch() -> bool:
-        # Under FSDP the Worker turns slab off, so a rank reporting it disagrees
-        # about the topology, and its slab was never compared with stock.
-        return any_active and (
-            fsdp or mode is False or compile_blocks_slab
-            or (auto and family not in SLAB_VOUCHED_FAMILIES))
+        # Where the policy gives no slab (off, FSDP, compile_dit, auto outside its
+        # families), a rank that reports it disagrees about the policy or the
+        # topology, and its slab was never compared with stock.
+        return any_active and not slab_expected(family)
 
     policy_mismatch = active_policy_mismatch()
     expected = slab_expected(family)

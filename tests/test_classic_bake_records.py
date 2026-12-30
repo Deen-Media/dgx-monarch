@@ -2,7 +2,8 @@
 
 Each row is a load with ``lora_low_rss`` off that ran on a DGX Spark between
 2026-11-11 and 2026-11-12 (the first Spark under its clock cap, max 2100 MHz;
-one row is the second Spark's Worker of a pair). A row gives:
+one row is the second Spark's Worker of a pair, and one adds an earlier
+reading, which its comment dates). A row gives:
 
 - the stock price the Worker printed for the file with no stack;
 - the weights the stack patches, by class, as the build counts them from the
@@ -175,7 +176,7 @@ RECORDS = (
 )
 NAMES = [record.name for record in RECORDS]
 TAKEN = [record for record in RECORDS if record.took_gib is not None]
-# The rows whose price covers take plus floor by itself, and the one that leans on ComfyUI's condition.
+# The rows whose price covers take plus floor by itself, without the two that lean on ComfyUI's condition.
 COVERED = [record for record in TAKEN if record.whole_from_gib is None]
 INT8 = [record for record in TAKEN if any(kind == price.INT8_QUANTIZED for kind, _nbytes in record.weights)]
 

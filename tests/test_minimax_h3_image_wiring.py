@@ -129,7 +129,7 @@ def test_the_loader_site_charges_the_image_canvas():
     # A side left at 0 reads as the node's 2048 default, with no images.
     assert loader_graph.graph_activation_bytes(_image_graph(0, 0), 2, family=FAMILY)[0] == charged
     assert loader_graph.activation_sp_degree(
-        types.SimpleNamespace(topology_preset="uly2", world=2), FAMILY) >= 1
+        types.SimpleNamespace(topology_preset="uly2", world=2), FAMILY) == 2
 
 
 def test_each_family_reads_only_its_own_canvas_nodes():

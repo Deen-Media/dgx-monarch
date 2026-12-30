@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch import TORCHMONARCH_PIN
-from dgx_monarch.cli import setup_config_io, setup_probe, setup_probe_script
+from dgx_monarch.cli import lifecycle, setup_config_io, setup_probe, setup_probe_script
 from dgx_monarch.config import ClusterConfig, HostConfig
 
 # The setup probe asks the user manager whether it runs and about the Worker
@@ -237,6 +237,53 @@ def test_an_incoherent_artifact_row_still_refuses_the_reply(row: dict[str, objec
     assert _with_artifact(**row).failure == "invalid_response"
 
 
+@pytest.mark.parametrize(("stderr", "expected"), [
+    ("", None),
+    ("Traceback (most recent call last):\n  File \"<stdin>\", line 3\nPermissionError: [Errno 13] Permission denied\n\n",
+     "PermissionError: [Errno 13] Permission denied"),
+    ("oper@192.0.2.8: Permission denied (publickey).\n", "[network identity redacted]: Permission denied (publickey)."),
+    ("ssh: Could not resolve hostname Gate-Box: Name or service not known\n",
+     "ssh: Could not resolve hostname host 1: Name or service not known"),
+    ("no home for oper in /data/oper/venv\n", "no home for [account redacted] in [path redacted]"),
+])
+def test_a_probe_that_failed_names_its_last_error_line_without_the_hosts_identity(stderr: str, expected: str | None):
+    config = ClusterConfig(hosts=(HostConfig("gate-box", "tcp://192.0.2.8:26600", ssh_user="oper"),))
+    row = setup_probe.probe_hosts(
+        config, runner=lambda *_args, **_kwargs: subprocess.CompletedProcess([], 1, "", stderr))[0].as_dict()
+    assert (row["failure"], row.get("error")) == ("probe_failed", expected)
+
+
+def test_a_file_name_that_is_not_utf8_does_not_end_the_probe(tmp_path: Path):
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(comfy)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (comfy / "main.py").write_text("")
+    subprocess.run([*git, "add", "main.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
+    script = setup_probe.build_probe_script(sys.executable, str(comfy), ())
+
+    def probe():
+        completed = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, timeout=30)
+        assert completed.returncode == 0, completed.stderr
+        return setup_probe.parse_probe_output(completed.stdout, 1, 0)
+
+    clean = probe()
+    (comfy / os.fsdecode(b"caf\xe9.txt")).write_text("")
+    strange = probe()
+    assert (clean.comfy_dirty, strange.comfy_dirty) == (False, True)
+    assert strange.comfy_commit == clean.comfy_commit is not None
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_a_host_script_may_print_bytes_that_are_not_utf8(monkeypatch, local: bool):
+    monkeypatch.setattr(lifecycle, "_is_local", lambda host: local)
+    monkeypatch.setattr(lifecycle, "_ssh_base", lambda config, host: ["env"])
+    host = HostConfig("gate-box", "tcp://192.0.2.8:26600")
+    result = lifecycle.run_on_host(ClusterConfig(hosts=(host,)), host, r"printf 'caf\351\n'; printf 'err\351\n' >&2")
+    assert (result.stdout, result.stderr) == ("caf\N{REPLACEMENT CHARACTER}\n", "err\N{REPLACEMENT CHARACTER}\n")
+
+
 def test_fabric_recommendation_recognizes_the_validated_dual_spark_cohort():
     probes = tuple(
         setup_probe.parse_probe_output(setup_probe._MARKER + json.dumps(_payload()), ordinal, 1) for ordinal in (1, 2)
@@ -414,6 +461,20 @@ def test_generated_probe_treats_a_wildcard_bind_as_worker_port_activity(tmp_path
     assert completed.returncode == 0, completed.stderr
     assert parsed.worker_listener_active is True
     assert parsed.service_active is True
+
+
+@pytest.mark.parametrize(("tables", "active"), [(("tcp",), False), ((), None)], ids=["no-ipv6", "no-table"])
+def test_generated_probe_reads_a_kernel_without_ipv6_as_no_ipv6_listener(tmp_path: Path, tables, active):
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    for name in tables:
+        (tmp_path / name).write_text("  sl  local_address rem_address   st\n", encoding="utf-8")
+    script = setup_probe.build_probe_script(sys.executable, str(comfy), (), worker_address="tcp://127.0.0.1:26600")
+    script = script.replace('"/proc/net/', f'"{tmp_path}/')
+    completed = subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, timeout=30)
+
+    assert completed.returncode == 0, completed.stderr
+    assert setup_probe.parse_probe_output(completed.stdout, 1, 0).worker_listener_active is active
 
 
 def test_generated_probe_treats_dual_stack_wildcard_as_ipv4_activity(tmp_path: Path):

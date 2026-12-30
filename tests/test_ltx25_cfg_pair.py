@@ -226,7 +226,7 @@ def test_a_layout_that_cannot_be_read_keeps_one_clip():
 
 
 def test_video_packed_with_audio_keeps_one_clip():
-    """ComfyUI asks 8.1 GiB for that pair at this size and makes two calls where it is not free."""
+    """ComfyUI asks 8.2 GiB for that pair at this size and makes two calls where it is not free."""
     audio = {"frames_number": CLIP[2], "frame_rate": rig.FPS, "batch_size": 1}
     graph = _graph(("11", "LTXVEmptyLatentAudio", audio), masks._join("10"), latent="12")
     terms = _terms(graph)

@@ -4,7 +4,7 @@ Without a static ``input_scale`` an NVFP4 Linear quantizes its input against
 ``amax(abs(x)) / (448 * 6)``, and under sequence parallelism the shared scale
 reduces each rank's amax across the group (adapters/quant_activation_scale.py).
 A rank's input also holds the zero rows ``shard_seq`` added so a stream
-divides the shard. After a block's norm and modulation those rows are not
+splits evenly. After a block's norm and modulation those rows are not
 zero, and whenever one of them held the largest value of a call, the whole
 group would quantize against a scale one GPU never computes.
 
@@ -137,7 +137,7 @@ def real_count(original: int, local: int, rank: int | None = None,
 
     ``shard_seq`` pads ``original`` rows up to the degree and gives rank r the
     chunk starting at ``r * local``; only rows below ``original`` are real. A
-    stream that divides the degree has no pad, on any rank. ``rank`` and
+    stream that the degree divides has no pad, on any rank. ``rank`` and
     ``world`` default to the sequence-parallel group's; a forward that reads its
     own accessors passes them.
     """

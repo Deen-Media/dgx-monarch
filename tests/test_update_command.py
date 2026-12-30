@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import itertools
 import json
 import os
 import subprocess
@@ -12,9 +14,13 @@ import pytest
 
 from dgx_monarch import __version__
 from dgx_monarch.cli import lifecycle, lifecycle_scripts, update_command, update_entrypoint
+from dgx_monarch.cli.receipt_sanitize import sanitize_note
+from dgx_monarch.cli.update_end_state import END_STATES, NOT_SENT, activation_not_sent, activation_stop
 from dgx_monarch.cli.update_lock import UpdateLock
+from dgx_monarch.cli.update_receipt import interrupted_result
 from dgx_monarch.cli.update_release import ReleaseMetadata, ReleaseSlot
 from dgx_monarch.cli.update_transaction import (
+    FAILURE_CAUSES,
     ActivitySnapshot,
     Certainty,
     ExactReadback,
@@ -169,7 +175,7 @@ def test_exact_readback_requires_complete_typed_rank_coverage(
     ops._checkout = repo
     ops._prior_sha = sha
     ops._config_current = lambda: True
-    ops.repo_snapshot = lambda _target: RepoSnapshot(sha, True, True)
+    monkeypatch.setattr(update_command, "repository_snapshot", lambda *_: RepoSnapshot(sha, True, True))
     ops._releases = SimpleNamespace(readback_hosts=lambda: True)
     ops._target_site = lambda: repo / "src"
     ops._site_matches = lambda _site, _stage: True
@@ -292,6 +298,37 @@ def test_start_uses_target_subprocess_without_resyncing(
     assert environments[0]["PYTHONPATH"] == str(target_site)
     # The child starts one host after the other, so more hosts need more time.
     assert limits == [limit_s]
+
+
+@pytest.mark.parametrize(("ended", "certainty", "said"), [
+    (0, Certainty.SUCCEEDED, "  worker-1: worker listening"),
+    (1, Certainty.FAILED, "  worker-2: a drop-in changes this service; nothing was started"),
+    (75, Certainty.UNKNOWN, "  worker-2: UNKNOWN (lifecycle transport unavailable)"),
+    # What the child had said when its time ran out names the host it was at.
+    (subprocess.TimeoutExpired, Certainty.UNKNOWN, "  worker-2: starting the Worker (can take up to 60 s)"),
+])
+def test_what_the_start_child_says_of_each_host_reaches_the_terminal(
+    tmp_path: Path, capsys, ended, certainty: Certainty, said: str
+):
+    repo, _sha = _checkout(tmp_path)
+    config_path = tmp_path / "cluster.toml"
+    config_path.write_text("[cluster]\n", encoding="utf-8")
+    metadata = ReleaseMetadata("2" * 40, "0.5.0", "0.6.0", SOURCE, DEPS)
+    release = SimpleNamespace(
+        slot=ReleaseSlot(RELEASE_ID, tmp_path / "slot", tmp_path, metadata, remote_activated=True),
+        ensure_supported=lambda: None,
+    )
+
+    def runner(argv, **kwargs):
+        if isinstance(ended, int):
+            return subprocess.CompletedProcess(list(argv), ended, said + "\n", "")
+        raise ended(list(argv), kwargs["timeout"], output=(said + "\n").encode())
+
+    ops = update_command.SystemUpdateOps(repo, ClusterConfig(source=str(config_path)), command_runner=runner,
+                                         release_manager=release)
+    assert ops.start_target_workers(_stage(metadata)).certainty == certainty
+    streams = capsys.readouterr()
+    assert (streams.out, streams.err) == ("", said + "\n")
 
 
 @pytest.mark.parametrize(
@@ -565,7 +602,6 @@ class _HappyOps:
     def compensate(self, _stage): return OperationResult(Certainty.SUCCEEDED)
     def start_target_workers(self, _stage): return OperationResult(Certainty.SUCCEEDED)
     def start_prior_workers(self, _stage): return OperationResult(Certainty.SUCCEEDED)
-    def start_workers_without_sync(self): return OperationResult(Certainty.SUCCEEDED)
     def doctor(self): return OperationResult(Certainty.SUCCEEDED)
     def cluster_smoke(self, _stage): return OperationResult(Certainty.SUCCEEDED)
     def exact_readback(self, stage):
@@ -590,7 +626,88 @@ def test_command_publishes_sanitized_receipt(
     receipt = json.loads(destination.read_text(encoding="ascii"))
     assert receipt["operation"] == "update"
     assert receipt["status"] == "succeeded"
-    assert str(destination) in capsys.readouterr().out
+    assert receipt["notes"][:2] == ["updated", "verified update completed"]
+    assert capsys.readouterr().out == f"verified update completed\nreceipt: {destination}\n"
+
+
+_FAILED, _UNKNOWN = OperationResult(Certainty.FAILED), OperationResult(Certainty.UNKNOWN)
+
+
+def _raises(error: BaseException):
+    def operation(*_args):
+        raise error
+
+    return operation
+
+
+@pytest.mark.parametrize(("code", "operation", "answer"), [
+    ("cancelled", "confirm", lambda _stage: False),
+    *((code, "recheck_dependencies", _raises(UpdatePreconditionError(code, "a check before the first stop"))) for code in (
+        "worker_address_taken", "worker_address_unread", "worker_start_refused", "worker_start_unread")),
+    ("stop_unknown", "stop_workers", lambda: _UNKNOWN),
+    ("activation_not_sent", "activate", lambda _stage: activation_not_sent("config_changed", 1)),
+    ("activation_unknown", "activate", lambda _stage: _UNKNOWN),
+    ("start_failed", "start_target_workers", lambda _stage: _FAILED),
+    ("start_unknown", "start_target_workers", lambda _stage: _UNKNOWN),
+    ("cluster_smoke_unknown", "cluster_smoke", lambda _stage: _UNKNOWN),
+    ("finalize_unknown", "finalize", lambda _stage: _UNKNOWN),
+    ("operation_exception", "activate", _raises(RuntimeError("a fault"))),
+])
+def test_an_update_that_ends_short_shows_its_code_beside_the_message_and_in_the_receipt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], code: str, operation: str, answer
+):
+    """TROUBLESHOOTING entry 118 sorts its cases by this code, and the end sentence points there "for this code"."""
+    destination = tmp_path / "receipts" / "update.json"
+    ops = _HappyOps()
+    setattr(ops, operation, answer)
+
+    assert update_command.run_verified_update(
+        ClusterConfig(), repo=tmp_path, assume_yes=False, receipt_path=destination, ops=ops) != 0
+
+    notes = json.loads(destination.read_text(encoding="ascii"))["notes"]
+    printed = capsys.readouterr().err.splitlines()
+    assert notes[0] == code
+    assert printed[-2].startswith(f"{code}: {notes[1]}") and printed[-1] == f"receipt: {destination}"
+    entries = (Path(__file__).parents[1] / "docs" / "TROUBLESHOOTING.md").read_text(encoding="utf-8")
+    entry = entries.split("\n## 118. ", 1)[1].split("\n## ", 1)[0]
+    assert code == "cancelled" or f"`{code}`" in entry
+
+
+def _every_code_in_the_source() -> set[str]:
+    """The first argument of every refusal in the updater's files, and what they assign to ``code``."""
+    parts = {"name": ("doctor", "cluster_smoke"), "cause": tuple(FAILURE_CAUSES), "suffix": ("failed", "unknown")}
+    # What the source passes on by another name: its values, asked where they come from.
+    codes = {activation_stop(cause)[0] for cause in ("", *NOT_SENT)} | {
+        blocker for values in itertools.product((True, False, None), (True, False, None), (1, 0, None), (1, 0, None))
+        for blocker in ActivitySnapshot(*values).blockers()}
+    for path in Path(update_command.__file__).parent.glob("update_*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            code = None
+            if isinstance(node, ast.Call) and node.args and getattr(node.func, "id", "") in (
+                    "UpdatePreconditionError", "_Abort", "StageFailure"):
+                code = node.args[0]
+            elif isinstance(node, ast.Assign):
+                target, value = node.targets[0], node.value
+                if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+                    target, value = target.elts[0], value.elts[0]
+                code = value if getattr(target, "id", "") == "code" else None
+            if isinstance(code, ast.Constant):
+                codes.add(code.value)
+            elif isinstance(code, ast.JoinedStr):
+                pieces = [(piece.value,) if isinstance(piece, ast.Constant) else parts[piece.value.id]
+                          for piece in code.values]
+                codes.update(map("".join, itertools.product(*pieces)))
+    return codes
+
+
+def test_the_receipt_keeps_every_code_that_an_update_can_end_with_and_still_hides_a_host():
+    codes = _every_code_in_the_source()
+    assert {"updated", "worker_start_refused", "comfy_running", "activation_not_sent", "stop_unknown",
+            "cluster_smoke_timed_out", "operation_interrupted", "stage_failed"} <= codes and len(codes) > 50
+    assert {code: sanitize_note(code) for code in codes} == {code: code for code in codes}
+    for host in ("worker_1", "worker_start", "worker_start_refused_2", "worker_start_refused.lan", "Worker_Start_Refused",
+                 "node_worker_start_refused", "spark-worker_start_refused"):
+        assert sanitize_note(f"no answer from {host}") == "no answer from [network identity redacted]"
 
 
 class _TakenDuringUpdate(_HappyOps):
@@ -615,7 +732,7 @@ def test_command_returns_failure_when_receipt_is_taken_during_the_update(
 
     assert rc == 1
     assert destination.read_text(encoding="utf-8") == "keep"
-    assert "receipt publication failed" in capsys.readouterr().err
+    assert capsys.readouterr().err == "verified update completed; receipt publication failed: FileExistsError\n"
 
 
 def test_command_says_a_receipt_whose_folder_close_failed_may_be_on_disk(
@@ -703,6 +820,9 @@ def test_command_refuses_a_bad_receipt_path_before_any_operation(
     assert captured.out == ""
 
 
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root writes and reads whatever the mode says")
+
+
 def _occupied(tmp_path: Path) -> Path:
     path = tmp_path / "receipt.json"
     path.write_text("keep", encoding="utf-8")
@@ -742,8 +862,8 @@ def _symlink_parent(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("make_path", "refusal"),
     [(_occupied, "already exists"), (_dangling_link, "already exists"),
-     (_read_only_parent, "not writable"), (_file_parent, "real directory"),
-     (_shared_ancestor, "unsafe"), (_symlink_parent, "real directory")],
+     pytest.param(_read_only_parent, "not writable", marks=NOT_ROOT), (_file_parent, "real directory"),
+     (_shared_ancestor, "shared has mode 0777, so its group or others can write in it"), (_symlink_parent, "real directory")],
     ids=["occupied", "dangling-link", "read-only-parent", "file-parent", "shared-ancestor", "symlink-parent"],
 )
 def test_command_refuses_an_unusable_receipt_path_before_any_operation(
@@ -775,12 +895,13 @@ def test_command_refuses_an_unusable_receipt_path_before_any_operation(
     assert err.startswith("error: --receipt: ") and refusal in err
 
 
+@NOT_ROOT
 def test_command_refuses_a_receipt_under_an_unreadable_folder_before_any_operation(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ):
-    """Publication opens every folder of the path, so a folder it can search but not read refuses first."""
+    """Publication flushes the receipt's own folder, so one it can write but not read refuses first."""
     gate = tmp_path / "gate"
-    (gate / "receipts").mkdir(parents=True, mode=0o700)
+    gate.mkdir(mode=0o700)
     ops = _RecordingOps()
     lock_root = tmp_path / "locks"
     monkeypatch.setattr(update_entrypoint, "UpdateLock", lambda repo: UpdateLock(repo, state_root=lock_root))
@@ -788,7 +909,7 @@ def test_command_refuses_a_receipt_under_an_unreadable_folder_before_any_operati
     try:
         rc = update_command.run_verified_update(
             ClusterConfig(), repo=tmp_path, assume_yes=True,
-            receipt_path=gate / "receipts" / "update.json", ops=ops,
+            receipt_path=gate / "update.json", ops=ops,
         )
     finally:
         gate.chmod(0o700)
@@ -832,7 +953,7 @@ def test_command_names_why_its_lock_was_not_taken(
 
 
 def test_command_publishes_partial_receipt_and_preserves_interrupt_identity(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     destination = tmp_path / "receipts" / "interrupted-update.json"
     interrupt = KeyboardInterrupt()
@@ -850,7 +971,87 @@ def test_command_publishes_partial_receipt_and_preserves_interrupt_identity(
     assert raised.value is interrupt
     receipt = json.loads(destination.read_text(encoding="ascii"))
     assert receipt["status"] == "partial"
-    assert receipt["notes"][0].startswith("verified update was interrupted")
+    assert receipt["notes"][:2] == [
+        "operation_interrupted", "verified update was interrupted; fail-closed settlement was attempted"]
+    assert capsys.readouterr().err.splitlines()[-2:] == [
+        f"{receipt['notes'][0]}: {receipt['notes'][1]}. {END_STATES['new_stopped']}", f"receipt: {destination}"]
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), SystemExit(130)], ids=["ctrl-c", "exit"])
+@pytest.mark.parametrize(("operation", "said"), [
+    ("stage", "verified update was interrupted before any live change"),
+    ("stop_workers", f"verified update was interrupted. {END_STATES['old_some_stopped']}"),
+    ("activate", f"verified update was interrupted. {END_STATES['split']}"),
+])
+def test_an_interrupted_update_says_where_the_hosts_are_and_names_its_receipt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], operation: str, said: str, interrupt: BaseException
+):
+    destination = tmp_path / "receipts" / "update.json"
+    ops = _HappyOps()
+    setattr(ops, operation, _raises(interrupt))
+
+    with pytest.raises(type(interrupt)) as raised:
+        update_command.run_verified_update(
+            ClusterConfig(), repo=tmp_path, assume_yes=True, receipt_path=destination, ops=ops)
+
+    assert raised.value is interrupt and destination.is_file()
+    assert capsys.readouterr().err == f"operation_interrupted: {said}\nreceipt: {destination}\n"
+
+
+def test_an_interrupted_update_says_when_its_receipt_was_not_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    destination = tmp_path / "receipt.json"
+    interrupt = KeyboardInterrupt()
+    ops = _HappyOps()
+
+    def taken_then_interrupted(_stage):
+        destination.write_text("keep", encoding="utf-8")
+        raise interrupt
+
+    ops.activate = taken_then_interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt) as raised:
+        update_command.run_verified_update(
+            ClusterConfig(), repo=tmp_path, assume_yes=True, receipt_path=destination, ops=ops)
+
+    assert raised.value is interrupt and destination.read_text(encoding="utf-8") == "keep"
+    assert capsys.readouterr().err == (
+        f"operation_interrupted: verified update was interrupted. {END_STATES['split']}\n"
+        "receipt publication failed: FileExistsError\n")
+
+
+@pytest.mark.parametrize("phase", ["fsync", "link"])
+def test_an_interrupt_during_the_receipt_write_still_leaves_the_receipt_and_the_end_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, phase: str
+):
+    """The update has ended by then: only its last two lines and its receipt can still be lost."""
+    from dgx_monarch.cli import operator_receipt
+
+    destination = tmp_path / "receipts" / "update.json"
+    interrupt = KeyboardInterrupt()
+    real, calls = getattr(os, phase), []
+
+    def interrupted_once(*args, **kwargs):
+        calls.append(phase)
+        done = real(*args, **kwargs)
+        if len(calls) == 1:
+            raise interrupt
+        return done
+
+    ops = _HappyOps()
+    ops.start_target_workers = lambda _stage: _UNKNOWN  # type: ignore[method-assign]
+    monkeypatch.setattr(operator_receipt.os, phase, interrupted_once)
+    with pytest.raises(KeyboardInterrupt) as raised:
+        update_command.run_verified_update(
+            ClusterConfig(), repo=tmp_path, assume_yes=True, receipt_path=destination, ops=ops)
+
+    assert raised.value is interrupt and len(calls) > 1
+    assert interrupted_result(interrupt).code == "start_unknown"  # by which the controller knows that its end was said
+    assert json.loads(destination.read_text(encoding="ascii"))["notes"][0] == "start_unknown"
+    assert [item.name for item in destination.parent.iterdir()] == [destination.name]
+    printed = capsys.readouterr().err.splitlines()
+    assert printed[-2].startswith("start_unknown: ") and printed[-2].endswith(END_STATES["new_unconfirmed"])
+    assert printed[-1] == f"receipt: {destination}"
 
 
 def test_stage_cleanup_runs_both_finalizers_and_keeps_first_cancellation(
@@ -877,7 +1078,7 @@ def test_stage_cleanup_runs_both_finalizers_and_keeps_first_cancellation(
 
 
 def test_start_target_main_never_exits_1_on_a_fault_it_did_not_observe():
-    """Exit 1 must mean `up` returned False.
+    """Exit 1 must mean that `up` returned False or that the config did not load.
 
     Python exits 1 when a traceback escapes the host loop uncaught, and exit 1
     is the update transaction's authority to restore the prior release over

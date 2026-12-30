@@ -1,12 +1,9 @@
-import type { Binding } from './model.ts';
+import { BypassedInputs, drawnInputs, slotType } from './bypassedInputs.ts';
+import { keyOf } from './graphBindings.ts';
+import { declaredInputs, schemaTypes, type ObjectInfo } from './nodeSchemas.ts';
 
-/** The driver's node schemas, as the catalog carries them: inputs, outputs and output nodes. */
-export interface NodeSchema {
-  input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> };
-  output?: unknown[];
-  output_node?: boolean;
-}
-export type ObjectInfo = Record<string, NodeSchema>;
+export { bindingIndex, currentValue, nodeName } from './graphBindings.ts';
+export { declaredInputs, type NodeSchema, type ObjectInfo } from './nodeSchemas.ts';
 
 /** Where a wired input reads from: a running node's output slot, or a primitive's value. */
 export interface Source {
@@ -77,7 +74,6 @@ type Json = Record<string, any>;
 type Row = [string, number, string, number];
 const isObject = (value: unknown): value is Json =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-const keyOf = (path: string[], id: string) => JSON.stringify([...path, id]);
 const PASSIVE = new Set(['Reroute', 'Note', 'MarkdownNote']);
 const inactive = (node: Json) => node.mode === 2 || node.mode === 4;
 
@@ -90,23 +86,6 @@ function apiNodes(workflow: Json): [string, Json][] | null {
     entries.every(([, node]) => isObject(node) && typeof node.class_type === 'string')
     ? entries
     : null;
-}
-
-/** Every input the class declares, required and optional, with its raw schema. */
-export function declaredInputs(
-  info: ObjectInfo | undefined,
-  type: string,
-): Record<string, unknown> {
-  const schema = info?.[type]?.input;
-  return { ...(schema?.required ?? {}), ...(schema?.optional ?? {}) };
-}
-
-function schemaTypes(info: ObjectInfo | undefined, type: string) {
-  const inputs = Object.entries(declaredInputs(info, type)).flatMap(([name, spec]) =>
-    Array.isArray(spec) && typeof spec[0] === 'string' ? [[name, spec[0]] as [string, string]] : [],
-  );
-  const outputs = info?.[type]?.output ?? [];
-  return { inputTypes: new Map(inputs), outputTypes: outputs.map(String) };
 }
 
 function link(row: unknown): [string, Row] | null {
@@ -253,14 +232,17 @@ export function workflowGraph(workflow: Json | null | undefined, info?: ObjectIn
   };
   let opened = 0,
     wires = 0;
-  /** The definition an active node opens as an instance, or '' when it opens none. */
-  const opens = (gid: string, nid: string, node: Json, ancestry: Set<string>, depth: number) => {
-    if (inactive(node)) return '';
-    const child = isObject(node.subgraph)
+  /** The definition a node would use as an instance; a plain node's type names none. */
+  const childId = (gid: string, nid: string, node: Json): string =>
+    isObject(node.subgraph)
       ? node.subgraph.id === undefined
         ? `${gid}/node/${nid}`
         : String(node.subgraph.id)
       : node.type;
+  /** The definition an active node opens as an instance, or '' when it opens none. */
+  const opens = (gid: string, nid: string, node: Json, ancestry: Set<string>, depth: number) => {
+    if (inactive(node)) return '';
+    const child = childId(gid, nid, node);
     return graphs.has(child) && !ancestry.has(child) && child !== gid && depth < 32 ? child : '';
   };
   /**
@@ -326,83 +308,137 @@ export function workflowGraph(workflow: Json | null | undefined, info?: ObjectIn
     context: Context;
     nid: string;
     slot: number;
+    /** The type of the first input whose wire this way took since the last bypassed node. */
+    wanted?: unknown;
+    bypassed?: boolean;
   }
-  const hop = (context: Context, id: unknown): Hop | null => {
-    const row = context.links.get(String(id));
-    return row ? { context, nid: row[0], slot: row[1] } : null;
+  const entry = (context: Context) => String(context.graph.inputNode?.id ?? '-10');
+  /** Follow a socket's wire. `wanted` stays open while the wire only leads out of the instance. */
+  const hop = (
+    context: Context,
+    socket: { link: unknown },
+    way: { wanted?: unknown; bypassed?: boolean },
+    type: () => unknown,
+  ): Hop | null => {
+    const row = context.links.get(String(socket.link));
+    if (!row) return null;
+    const out = context.parent && row[0] === entry(context);
+    const wanted = way.wanted === undefined && !out ? type() : way.wanted;
+    return { context, nid: row[0], slot: row[1], wanted, bypassed: way.bypassed };
   };
-  // A host may be used by many slots. Keep its first socket for each name, even
-  // when that socket is unlinked. Other instances can have different bindings.
-  const hosts = new WeakMap<Json, Map<unknown, Json>>();
-  function hostInput(host: Json, name: unknown) {
-    let named = hosts.get(host);
+  const faces = (gid: string, side: 'inputs' | 'outputs'): Json[] => {
+    const rows = graphs.get(gid)?.[side];
+    return (Array.isArray(rows) ? rows : []).filter(isObject);
+  };
+  const inputSpecs = new Map<string, Map<string, unknown>>();
+  /** Every input a node of a class declares, by name. */
+  const specs = (context: Context, nid: string, node: Json) => {
+    const type = childId(context.gid, nid, node);
+    let known = inputSpecs.get(type);
+    if (!known) inputSpecs.set(type, (known = new Map(Object.entries(declaredInputs(info, type)))));
+    return known;
+  };
+  // As on ComfyUI's page, an instance's sockets of one name belong to the subgraph's inputs of that
+  // name in their order, wired or not. Both lists are read once: many slots may use one instance.
+  const sockets = new WeakMap<Json, Map<unknown, Json[]>>();
+  const turns = new WeakMap<Json, number[]>();
+  function hostInput(host: Json, graph: Json, slot: number) {
+    let named = sockets.get(host);
     if (!named) {
       named = new Map();
       for (const input of host.inputs ?? []) {
-        const key = input?.name;
-        if (!named.has(key)) named.set(key, input);
+        const name = input?.name,
+          rows = named.get(name);
+        if (rows) rows.push(input);
+        else named.set(name, [input]);
       }
-      hosts.set(host, named);
+      sockets.set(host, named);
     }
-    return named.get(name);
+    let turn = turns.get(graph);
+    if (!turn) {
+      const seen = new Map<unknown, number>();
+      turn = (graph.inputs as Json[]).map((face) => {
+        const before = seen.get(face?.name) ?? 0;
+        seen.set(face?.name, before + 1);
+        return before;
+      });
+      turns.set(graph, turn);
+    }
+    return named.get(graph.inputs[slot]?.name)?.[turn[slot]];
   }
-  // A bypass carries a type through only when exactly one matching input
-  // has a link. A third match must leave an ambiguous type unresolved.
-  const bypasses = new WeakMap<Json, Map<unknown, Json | null>>();
-  function bypassInput(node: Json, type: unknown) {
-    let typed = bypasses.get(node);
-    if (!typed) {
-      typed = new Map();
-      for (const input of node.inputs ?? []) {
-        if (input?.link == null) continue;
-        const key = input.type;
-        typed.set(key, typed.has(key) ? null : input);
-      }
-      bypasses.set(node, typed);
+  const bypasses = new WeakMap<Json, BypassedInputs>();
+  /** The input a bypassed node hands on, which may have no wire. */
+  function handedOn({ context, nid, slot, wanted }: Hop, node: Json) {
+    const child = childId(context.gid, nid, node);
+    let inputs = bypasses.get(node);
+    if (!inputs) {
+      const graph = graphs.get(child);
+      const sockets = (Array.isArray(node.inputs) ? node.inputs : []).filter(isObject);
+      // An instance has its interface's inputs and no other, whatever their names hold.
+      inputs = new BypassedInputs(
+        graph
+          ? faces(child, 'inputs').map((face, at) => {
+              const socket = hostInput(node, graph, at);
+              return { type: slotType([face.type], socket?.type), link: socket?.link ?? null };
+            })
+          : drawnInputs(sockets, [...specs(context, nid, node)]),
+      );
+      bypasses.set(node, inputs);
     }
-    return typed.get(type);
+    const output = graphs.has(child)
+      ? faces(child, 'outputs')[slot]?.type
+      : slotType(info?.[node.type]?.output?.[slot], node.outputs?.[slot]?.type);
+    return inputs.handedOn(output, slot, wanted);
   }
   // Where an output slot's value comes from next, as the compiler's own source lookup decides:
   // another slot to follow, the node that makes the value, or nothing.
-  const step = ({ context, nid, slot }: Hop): Hop | Source | null => {
-    if (context.parent && nid === String(context.graph.inputNode?.id ?? '-10')) {
+  const step = (at: Hop): Hop | Source | null => {
+    const { context, nid, slot } = at;
+    if (context.parent && nid === entry(context)) {
       const face = Array.isArray(context.graph.inputs) ? context.graph.inputs[slot] : undefined;
-      const socket = context.host && hostInput(context.host, face?.name);
-      return socket?.link != null ? hop(context.parent, socket.link) : null;
+      const socket = context.host && face && hostInput(context.host, context.graph, slot);
+      return socket?.link != null ? hop(context.parent, socket as any, at, () => face?.type) : null;
     }
     const node = context.nodes.get(nid);
-    if (!node || node.mode === 2) return null;
+    if (!node) return null;
+    // A primitive writes its value into the widget it feeds, muted or not, and into none behind a bypassed node.
+    if (node.type === 'PrimitiveNode')
+      return at.bypassed ? null : { key: keyOf(context.path, nid), slot, primitive: true };
+    if (node.mode === 2) return null;
     if (node.mode === 4) {
-      const type = node.outputs?.[slot]?.type;
-      const through = bypassInput(node, type);
-      return through ? hop(context, through.link) : null;
+      const through = handedOn(at, node);
+      return through?.link != null
+        ? hop(context, through, { bypassed: true }, () => through.type)
+        : null;
     }
     const child = context.children.get(nid);
     if (child) {
       const rows = child.exits.get(slot) ?? [];
-      return rows.length === 1 ? { context: child, nid: rows[0][0], slot: rows[0][1] } : null;
+      return rows.length === 1
+        ? { ...at, context: child, nid: rows[0][0], slot: rows[0][1] }
+        : null;
     }
     if (node.type === 'Reroute')
       return slot === 0 && node.inputs?.[0]?.link != null
-        ? hop(context, node.inputs[0].link)
+        ? hop(context, node.inputs[0], at, () => node.inputs[0].type)
         : null;
-    return {
-      key: keyOf(context.path, nid),
-      slot,
-      ...(node.type === 'PrimitiveNode' ? { primitive: true } : {}),
-    };
+    return { key: keyOf(context.path, nid), slot };
   };
-  // Each slot is followed once, however many wires read it: its source is remembered with the
-  // count of slots on the way, so a long row read by many inputs costs its length once.
+  // Each slot is followed once for each type of input that reads it, however many wires do: its
+  // source is remembered with the count of slots on the way, so a long row read by many inputs
+  // costs its length once.
   const found = new Map<string, { source: Source | null; hops: number }>();
   /** A wire's source. A way of more than WIRE_HOPS slots, or one that turns back, reads nothing. */
-  const linked = (context: Context, id: unknown): Source | null => {
+  const linked = (context: Context, nid: string, node: Json, socket: Json): Source | null => {
     const way: string[] = [];
     const seen = new Set<string>();
     let known: { source: Source | null; hops: number } | undefined;
-    let at: Hop | Source | null = hop(context, id);
+    let at: Hop | Source | null = hop(context, socket as any, {}, () =>
+      slotType(specs(context, nid, node).get(String(socket.name)), socket.type),
+    );
     while (at && 'context' in at) {
-      const tag = keyOf(at.context.path, `${at.nid}#${at.slot}`);
+      const read = `${at.bypassed ? 1 : 0}${typeof at.wanted}${at.wanted}`;
+      const tag = keyOf([...at.context.path, `${at.nid}#${at.slot}`], read);
       known = found.get(tag);
       if (known) break;
       if (seen.has(tag)) {
@@ -446,7 +482,7 @@ export function workflowGraph(workflow: Json | null | undefined, info?: ObjectIn
         key: keyOf(context.path, nid),
         type: node.type,
         sources: new Map(
-          shape.wired.map((socket) => [String(socket.name), linked(context, socket.link)]),
+          shape.wired.map((socket) => [String(socket.name), linked(context, nid, node, socket)]),
         ),
         used: new Set(),
         inputTypes: shape.inputTypes,
@@ -459,32 +495,4 @@ export function workflowGraph(workflow: Json | null | undefined, info?: ObjectIn
 /** The running nodes of a workflow; see workflowGraph. */
 export function graphNodes(workflow: Json | null | undefined, info?: ObjectInfo): GraphNode[] {
   return workflowGraph(workflow, info).nodes;
-}
-
-/**
- * A lookup of each node's bindings by input name. A binding names its node by graph id, subgraph
- * instance path and node id, so each instance of a repeated subgraph keeps its own bindings.
- */
-export function bindingIndex(bindings: Binding[]): (node: GraphNode) => Map<string, Binding> {
-  const index = new Map<string, Map<string, Binding>>();
-  for (const binding of bindings) {
-    if (!binding.node_id || !binding.input_name) continue;
-    const key = `${binding.graph_id ?? ''}\u0000${keyOf(binding.instance_path ?? [], binding.node_id)}`;
-    const own = index.get(key) ?? new Map<string, Binding>();
-    if (!own.has(binding.input_name)) own.set(binding.input_name, binding);
-    index.set(key, own);
-  }
-  const none = new Map<string, Binding>();
-  return (node) =>
-    index.get(`${node.graphId}\u0000${node.key}`) ?? index.get(`\u0000${node.key}`) ?? none;
-}
-
-/** The value a binding holds in the draft, or its graph value when the draft has none. */
-export function currentValue(binding: Binding | undefined, values: Record<string, unknown>) {
-  return binding ? (values[binding.id] ?? binding.value) : undefined;
-}
-
-/** A node's name for people: its id, after the subgraph instances that hold it. */
-export function nodeName(node: GraphNode): string {
-  return [...node.path, node.id].join('/');
 }

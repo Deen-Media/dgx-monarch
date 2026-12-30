@@ -2,8 +2,8 @@
 plants the driver identity and starts the tracker.
 
 The ledger runs against a synthetic ``/proc`` built in ``tmp_path``, and the
-wiring tests read source, so no process is ever signalled and no thread is
-ever started.
+wiring tests read source: no thread is ever started, and no process is
+signalled but the child that one test starts itself.
 """
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import inspect
 import json
 import os
 import stat
+import subprocess
+import sys
 
 import pytest
 
@@ -78,6 +80,29 @@ def test_process_identity_survives_a_comm_with_spaces_and_parentheses(proc_root)
     assert proc_identity.read_stat(200, str(proc_root)) == (7, 4242)
     assert proc_identity.alive(200, 4242, str(proc_root)) is True
     assert proc_identity.alive(200, 4243, str(proc_root)) is False
+
+
+def test_an_actor_that_ended_but_was_not_waited_for_leaves_the_ledger(tmp_path):
+    """A real child, killed and left uncollected: its number is still listed, and it holds nothing."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("procfs is Linux only")
+    child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+    try:
+        starttime = proc_identity.read_stat(child.pid)[1]
+        row = {"pid": child.pid, "starttime": starttime, "address": "tcp://192.0.2.1:26600",
+               "loop_pid": 0, "loop_starttime": 0, "orphan_since": None}
+        path = str(tmp_path / "ledger.json")
+        actor_ledger.write_ledger({**actor_ledger.empty_ledger(proc_identity.boot_id()), "actors": [row]}, path)
+        actor_ledger.prune_dead_rows(path)
+        assert [kept["pid"] for kept in actor_ledger.read_ledger(path)["actors"]] == [child.pid]
+        child.kill()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # ended, and still not collected
+        assert proc_identity.read_stat(child.pid) is not None
+        actor_ledger.prune_dead_rows(path)
+        assert actor_ledger.read_ledger(path)["actors"] == []
+    finally:
+        child.kill()
+        child.wait(timeout=10)
 
 
 def test_the_ledger_file_is_atomic_and_private(proc_root, tmp_path):

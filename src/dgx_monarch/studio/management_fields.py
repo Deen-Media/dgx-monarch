@@ -7,8 +7,8 @@ from .contracts import StudioError, finite
 
 # A hung gate run holds Studio's execution and operations locks for as long as
 # its timeout. One day is many times the longest gated render on record (a
-# one-rank 362-frame render: 3990.7 s, then 637.4 s of gate proof renders,
-# VALIDATION.md) and still frees the locks.
+# one-rank 362-frame render: 6351.0 s, VALIDATION.md) and still frees the
+# locks.
 GATE_TIMEOUT_MAX = 86400
 # A reap spares actors orphaned for less than its grace. A day is far past any
 # grace a sweep needs; a larger number would only make the reap spare everything.

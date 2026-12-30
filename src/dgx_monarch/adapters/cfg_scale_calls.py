@@ -98,13 +98,24 @@ def ranks_hold_whole_scales(lengths: Sequence[int | None], world: int) -> bool:
                                      and len(set().union(*held)) == world)
 
 
+def ranks_hold_one_length(lengths: Sequence[int | None], world: int) -> bool:
+    """Whether each rank's share of a split call held one text length before the pad."""
+    each = len(lengths) // world
+    return all(cfg_pad_rows.one_length(lengths[rank * each:(rank + 1) * each]) for rank in range(world))
+
+
 @contextlib.contextmanager
 def split_call(model: Any, adapter: Adapter, arguments: Mapping[str, Any], world: int) -> Iterator[None]:
     """Hold the scale rule of one call the ranks split while each runs its rows.
-    ``arguments`` are the whole call's, by name."""
+    ``arguments`` are the whole call's, by name, so a call that one rank could not run is
+    refused on every rank, and none waits for it in the gather."""
+    family, x = getattr(adapter, "family", "model"), arguments.get("x")
+    if (getattr(adapter, "cfg_pad_cuts_one_length", False) and torch.is_tensor(x) and x.shape[0] > world
+            and not ranks_hold_one_length(_lengths_before_the_pad(adapter, arguments), world)):
+        cfg_pad_rows.refuse_two_lengths(family)
     lengths = _lengths_before_the_pad(adapter, arguments) if shares_scale(model) else []
     if not ranks_hold_whole_scales(lengths, world):
-        refuse_scale(getattr(adapter, "family", "model"))
+        refuse_scale(family)
     cfg_dispatch.record_cfg_pair_lengths(lengths)
     try:
         yield

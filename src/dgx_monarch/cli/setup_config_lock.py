@@ -49,6 +49,8 @@ class SetupConfigLock:
                 os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
                 0o600,
             )
+        except SetupConfigLockUnavailable:
+            raise
         except OSError as exc:
             raise SetupConfigLockUnavailable("setup config lock is unavailable") from exc
         try:
@@ -74,7 +76,7 @@ class SetupConfigLock:
                 pass
             if isinstance(exc, OSError):
                 raise SetupConfigLockUnavailable(
-                    "another setup config operation is active, or the lock could not be taken safely"
+                    "another dgxm command holds this configuration's lock, or the lock could not be taken safely"
                 ) from exc
             raise
         self._descriptor = descriptor
@@ -84,7 +86,8 @@ class SetupConfigLock:
         try:
             prepare_config_parent(self._root)
         except OSError as exc:
-            raise SetupConfigLockUnavailable("setup config lock parent is unsafe") from exc
+            raise SetupConfigLockUnavailable(
+                f"the folder of the config lock, {self._root}, cannot be used: {exc}") from exc
 
     def __exit__(self, _kind: object, _error: object, _traceback: object) -> None:
         descriptor, self._descriptor = self._descriptor, None

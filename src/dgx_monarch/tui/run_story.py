@@ -87,8 +87,10 @@ def _number(value: object) -> float | None:
     """Return a finite numeric value as float, or None for invalid input."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
-    return number if math.isfinite(number) else None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:  # an integer beyond the range of a float
+        return None
 
 
 def _proof_index(note: str, fallback: int) -> int:
@@ -157,7 +159,8 @@ class RunStory:
         last, end = self._legs[-1], self._last_end
         if last.measured and last.seconds is not None:
             end = last.start + last.seconds  # its end stamp moves when the driver's clock is set
-        total = None if end is None else max(0.0, end - self._legs[0].start)
+        # No run is shorter than its stages: a clock set back in between makes the stamps say so.
+        total = None if end is None else max(end - self._legs[0].start, sum(leg.seconds or 0.0 for leg in self._legs))
         return Story(legs=tuple(self._legs), total_s=total, complete=self._complete,
                      ceremony=self._saw_gate, truncated=self._truncated,
                      gate_note=self._gate_note, unobserved=self._unobserved,
@@ -176,8 +179,7 @@ class RunStory:
         # No open phase identifies this render. The ceremony flag also covers
         # the requested image after validation, so require an open gate before
         # labeling it as a gate render.
-        return ("gate render"
-                if self._gate_open and render.get("ceremony") is not False else "render")
+        return "gate render" if self._gate_open and render.get("ceremony") is not False else "render"
 
     def observe(self, tick: object) -> None:
         """Fold one tick in. Malformed shapes are dropped, never raised on."""
@@ -191,8 +193,7 @@ class RunStory:
         # reading: it neither ends a render nor starts one.
         self._unobserved = tick.get("driver_up") is False
         if self._unobserved:
-            if self._gap_from is None:
-                self._gap_from = self._stamp(None, tick)
+            self._gap_from = self._stamp(None, tick) if self._gap_from is None else self._gap_from
             return
         render = tick.get("render")
         render = render if isinstance(render, dict) else {}
@@ -223,10 +224,9 @@ class RunStory:
         if not isinstance(event, dict) or event.get("kind") != "notice":
             return
         phase = event.get("phase")
-        if phase not in _PHASES:
+        if not isinstance(phase, str) or phase not in _PHASES:
             return
-        at = self._stamp(event.get("t"), tick)
-        note = str(event.get("note") or "")
+        at, note = self._stamp(event.get("t"), tick), str(event.get("note") or "")
         if (phase in ("deferred", "gate") and not self._gate_open and self._legs
                 and (self._legs[-1].kind == "render" or self._ended_after_notices(event.get("render_ended_at")))):
             self._begin()  # a run ends with its render, so the stages so far were for an earlier one

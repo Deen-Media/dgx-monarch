@@ -18,46 +18,52 @@
   }
 </script>
 
-{#if textInputs.length}<div class="surface">
+<!-- The draft sends its styles to every workflow, so they show wherever they can be removed. -->
+{#if textInputs.length || draft.styles.length}<div class="surface">
     <h3>Ordered prompt styles</h3>
-    <p class="muted">
-      Styles apply from top to bottom, to the prompt and the negative prompt separately. {'{prompt}'}
-      in a style stands for the text so far; a style without it adds its text at the end, after a comma.
-    </p>
-    <p class="muted">
-      For example, "a red fox" with "oil painting" then "(({'{prompt}'}))" gives "((a red fox, oil
-      painting))"; the other order gives "((a red fox)), oil painting".
-    </p>
-    <p class="muted">Make styles in Library under styles, then add one here with Append style.</p>
-    <label for="style-positive">Prompt input</label><select
-      id="style-positive"
-      value={draft.style_bindings?.prompt ?? ''}
-      onchange={(e) =>
-        changeDraft({
-          style_bindings: {
-            ...draft.style_bindings,
-            prompt: e.currentTarget.value,
-          },
-        })}
-      ><option value="">Choose the prompt binding</option>{#each textInputs as field}<option
-          value={field.id}>{fieldLabel(field)} · {field.node_id}</option
-        >{/each}</select
-    ><label for="style-negative">Negative prompt input · optional</label><select
-      id="style-negative"
-      value={draft.style_bindings?.negative_prompt ?? ''}
-      onchange={(e) =>
-        changeDraft({
-          style_bindings: Object.fromEntries(
-            Object.entries({
+    <!-- Until an inspection lists the workflow's inputs, nothing is known about its prompt. -->
+    {#if !textInputs.length}{#if bindings.length}<p class="warning" role="status">
+          This workflow has no prompt input that a style could change. Remove the styles, or choose
+          a workflow with a prompt.
+        </p>{/if}{:else}
+      <p class="muted">
+        Styles apply from top to bottom, to the prompt and the negative prompt separately. {'{prompt}'}
+        in a style stands for the text so far; a style without it adds its text at the end, after a comma.
+      </p>
+      <p class="muted">
+        For example, "a red fox" with "oil painting" then "(({'{prompt}'}))" gives "((a red fox, oil
+        painting))"; the other order gives "((a red fox)), oil painting".
+      </p>
+      <p class="muted">Make styles in Library under styles, then add one here with Append style.</p>
+      <label for="style-positive">Prompt input</label><select
+        id="style-positive"
+        value={draft.style_bindings?.prompt ?? ''}
+        onchange={(e) =>
+          changeDraft({
+            style_bindings: {
               ...draft.style_bindings,
-              negative_prompt: e.currentTarget.value,
-            }).filter(([, value]) => !!value),
-          ),
-        })}
-      ><option value="">No negative input</option>{#each textInputs as field}<option
-          value={field.id}>{fieldLabel(field)} · {field.node_id}</option
-        >{/each}</select
-    >{#each draft.styles as style, i}{@const note = styleEndNote(i, draft.styles.length)}
+              prompt: e.currentTarget.value,
+            },
+          })}
+        ><option value="">Choose the prompt binding</option>{#each textInputs as field}<option
+            value={field.id}>{fieldLabel(field)} · {field.node_id}</option
+          >{/each}</select
+      ><label for="style-negative">Negative prompt input · optional</label><select
+        id="style-negative"
+        value={draft.style_bindings?.negative_prompt ?? ''}
+        onchange={(e) =>
+          changeDraft({
+            style_bindings: Object.fromEntries(
+              Object.entries({
+                ...draft.style_bindings,
+                negative_prompt: e.currentTarget.value,
+              }).filter(([, value]) => !!value),
+            ),
+          })}
+        ><option value="">No negative input</option>{#each textInputs as field}<option
+            value={field.id}>{fieldLabel(field)} · {field.node_id}</option
+          >{/each}</select
+      >{/if}{#each draft.styles as style, i}{@const note = styleEndNote(i, draft.styles.length)}
       <div class="style-card">
         <div class="stack-row">
           <span>{i + 1}. {styleName(style, i)}</span><button

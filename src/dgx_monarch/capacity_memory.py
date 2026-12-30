@@ -3,7 +3,8 @@
 Linux keeps Shmem folios on the anonymous LRU, while ``si_mem_available()``
 credits the file LRU. Subtracting Shmem again double-charges a resident slab.
 In the recorded sample this produced negative availability on 97 of 110
-slab-resident rows, reaching -51.91 GiB (docs/VALIDATION.md, 2026-09-03).
+slab-resident rows, reaching -51.91 GiB (tests/test_capacity_memory.py, over the
+rows in tests/fixtures/meminfo_credit_corpus.jsonl).
 
 ``shmem_credited`` checks that assumption on each ``telemetry.host_stats``
 reading, including masked meminfo and possible kernel changes. Fixture tests
@@ -23,9 +24,8 @@ log = get_logger(__name__)
 
 PROC_MEMINFO = "/proc/meminfo"
 
-# The predicate's inputs. The four LRU counters are absent from a masked or
-# minimal meminfo, and the sweep's per-cell sampler records only two fields,
-# so "cannot tell" must be a real answer here.
+# The predicate's inputs. A masked or minimal meminfo has no LRU counters, and
+# neither have the sweep's older reports, so "cannot tell" must be a real answer here.
 CREDIT_FIELDS: tuple[str, ...] = (
     "Active(file)", "Inactive(file)", "Active(anon)", "Inactive(anon)",
     "Cached", "Buffers", "Shmem",
@@ -81,7 +81,7 @@ def shmem_credited(meminfo: Mapping[str, float] | None) -> ShmemCredit:
 
     The file LRU counters and `Cached + Buffers - Shmem` describe the same
     pages on a kernel that keeps shmem on the anon LRU, so the difference sits
-    near zero (0.02 to 0.03 percent of the sum, docs/VALIDATION.md, 2026-09-03).
+    near zero (0.02 percent of the sum in tests/fixtures/meminfo_gb10.txt).
     A kernel that moved shmem across would raise that difference by the whole
     of Shmem, so half of Shmem is a threshold no rounding or accounting drift
     reaches.

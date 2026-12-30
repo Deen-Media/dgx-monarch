@@ -221,10 +221,10 @@ test('Use this seed refuses when no seed field fits, naming both counts', () => 
   assert.deepEqual(seedChange(draft(), fields, {}), { error: 'This output has no recorded seed.' });
 });
 
-test('Use this seed refuses a seed a draft field cannot hold exactly, and never rounds it', () => {
+test('Use this seed refuses a seed above the largest safe one, and never rounds it', () => {
   const fields = [seedField('8'), steps];
   const limit =
-    'is too large for a draft field, which holds whole numbers exactly only up to 9007199254740991. The draft is unchanged.';
+    'is above 9007199254740991, the largest that Use this seed takes. The draft is unchanged.';
   for (const seed of ['18446744073709551615', '9007199254740992'])
     assert.deepEqual(seedChange(draft(), fields, { '8.seed': seed }), {
       error: `Seed ${seed} ${limit}`,
@@ -257,7 +257,8 @@ const appHarness = new Function(
   const $state = { snapshot: (value) => value };
   const guard = { edit() {} };
   const submission = { preview: { id: 'stale review' } };
-  let draft = start, undoDraft = null, undoWorkflowId = '', dirty = false, notice = '', error = '', workflowId = 'kroma';
+  let draft = start, undoDraft = null, undoWorkflowId = '', undoText = '', dirty = false, notice = '', error = '', workflowId = 'kroma';
+  const typedJSON = () => ''; // these tests type no JSON
   let bindings = fields, connections = [], bindingErrors = [], rawWorkflow = '';
   // Undo inspects the restored workflow again, which lists the same bindings.
   const inspect = async () => { bindings = fields; };
@@ -379,32 +380,31 @@ test('under Random the seed field reads Random each run and says how to set it',
     rebind: async () => {},
     refreshCatalog: async () => {},
   });
-  const random = visibleText(await renderComponent('./views/Generation.svelte', props('random')));
+  const page = await renderComponent('./views/Generation.svelte', props('random'));
+  // The locked field shows the words as its value, which the visible text leaves out.
+  const locked = /<input[^>]* value="Random each run" disabled/;
+  assert.match(page, locked);
+  const random = visibleText(page);
   assert.ok(
     random.includes(
       'Random: each job gets new seeds. Review settings shows them, and any seed another node keeps the same.',
     ),
   );
   assert.equal(random.split('Choose the Fixed seed policy to set this seed.').length, 2);
-  const fixed = visibleText(await renderComponent('./views/Generation.svelte', props('fixed')));
+  const own = await renderComponent('./views/Generation.svelte', props('fixed'));
+  assert.doesNotMatch(own, locked);
+  const fixed = visibleText(own);
   assert.ok(fixed.includes('Fixed: jobs use the seed fields as they are.'));
   assert.doesNotMatch(fixed, /Chosen for each job|Choose the Fixed seed policy/);
   // The Int node that feeds the seed takes no typed value under Random either.
   const graph = fedBy('PrimitiveInt', [['3', 'seed']]);
-  const fed = async (seed_policy: string) =>
-    visibleText(
-      await renderComponent('./views/Generation.svelte', {
-        ...props(seed_policy),
-        draft: {
-          ...emptyDraft(),
-          workflow: graph.graph,
-          values: { 'main:5:value': 7 },
-          seed_policy,
-        },
-        bindings: graph.bindings,
-        controlTab: 'advanced',
-      }),
-    );
+  const fed = (seed_policy: string) =>
+    renderComponent('./views/Generation.svelte', {
+      ...props(seed_policy),
+      draft: { ...emptyDraft(), workflow: graph.graph, values: { 'main:5:value': 7 }, seed_policy },
+      bindings: graph.bindings,
+      controlTab: 'advanced',
+    });
   assert.equal((await fed('random')).split('Choose the Fixed seed policy to set').length, 2);
   assert.doesNotMatch(await fed('fixed'), /Random each run|Choose the Fixed seed policy/);
 });

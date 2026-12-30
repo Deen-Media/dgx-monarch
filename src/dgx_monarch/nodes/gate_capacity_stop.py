@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .. import residency_mode
+from ..compile_policy import compile_dit_blocks_slab
 from ..driver_unload import CAPACITY_REFUSALS
 from ..error_utils import failure_text, safe_call
 from ..fsdp_reload_price import (
@@ -61,6 +62,7 @@ def ceremony_activation_preflight(model: Any, request: dict, latent: dict) -> No
 def stop_unless_request_fits(
     model: Any, request: dict, latent: dict, capacity_row: tuple[Any, ...], *,
     origin: str, run_id: str, loras: int, worker_args: Mapping[str, Any] | None,
+    fsdp: bool = False,
 ) -> None:
     """Raise :class:`CeremonyCapacityStop` when ``request`` cannot fit.
 
@@ -74,20 +76,33 @@ def stop_unless_request_fits(
     try:
         ceremony_activation_preflight(model, request, latent)
     except CAPACITY_REFUSALS as refused:
+        from .gate_nothing_to_gate import _family
+
         raise record_capacity_stop(
             *capacity_row, origin=origin, run_id=run_id, loras=loras,
-            worker_args=worker_args, refused=refused) from refused
+            worker_args=worker_args, fsdp=fsdp, family=_family(model)[0], refused=refused) from refused
     except Exception as unpriced:
         safe_call(log.warning, "identity gate: the capacity check before the "
                   "proof render failed open (%r)", unpriced)
 
 
-def proved_path(worker_args: Mapping[str, Any] | None) -> str:
-    """The residency path a ceremony under ``worker_args`` would prove."""
+def proved_path(worker_args: Mapping[str, Any] | None, fsdp: bool = False,
+                family: str | None = None, loras: int = 0) -> str:
+    """The residency path a ceremony under ``worker_args`` would prove.
+
+    ``fsdp`` is the resolved topology's: a sharded load runs neither the slab
+    nor the lazy-swap path, whatever the worker policy asks for. ``family`` is
+    the checkpoint's: ``auto`` and ``compile_dit`` give some families no slab.
+    With no slab and no lazy LoRA swap, the proof runs on stock residency.
+    """
+    if fsdp:
+        return "the sharded FSDP path"
     if residency_mode.requested(worker_args):
         return "comfy-managed residency"
-    if dict(worker_args or {}).get("slab_weights") is False:
-        return "the lazy-swap path"
+    policy = worker_args or {}
+    if (residency_mode.slab_expected(policy, family) is False
+            or compile_dit_blocks_slab(family, bool(policy.get("compile_dit")))):
+        return "the lazy-swap path" if loras and policy.get("lora_low_rss", True) else "stock residency"
     return "the slab path"
 
 
@@ -103,6 +118,8 @@ def record_capacity_stop(
     run_id: str,
     loras: int,
     worker_args: Mapping[str, Any] | None,
+    fsdp: bool = False,
+    family: str | None = None,
     refused: BaseException,
 ) -> CeremonyCapacityStop:
     """Record the stop's one INCONCLUSIVE row and return the error to raise.
@@ -112,7 +129,7 @@ def record_capacity_stop(
     operator reads that text in the error and the driver log. A failed append
     is logged and the stop still stands: the next request prices again.
     """
-    path = proved_path(worker_args)
+    path = proved_path(worker_args, fsdp, family, loras)
     row = {
         "model": unet_name,
         "loras": int(loras),

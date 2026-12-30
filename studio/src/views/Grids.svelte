@@ -9,15 +9,19 @@
   import GridDefinition from '../components/GridDefinition.svelte';
   import GridGuide from '../components/GridGuide.svelte';
   import GridRetry from '../components/GridRetry.svelte';
+  import SavedGrids from '../components/SavedGrids.svelte';
   import { GridReviewGuard, staleReview } from '../gridReview';
   import ExperimentLibrary from '../components/ExperimentLibrary.svelte';
   import { experimentDefinition } from '../experimentRecords';
   import { submissionRefused } from '../submissionRefusal';
-  import type { Artifact, RecordData, ReuseArtifact } from '../contracts';
+  import type { Artifact, RecordData, ReportError, ReuseArtifact } from '../contracts';
+  import { secondSide } from '../artifactDraft';
   import { exportText } from '../files';
   import { readExactJSON, showExactJSON, writeExactJSON } from '../exactJson';
   import { dispatchAbsent, GridPassivePoll } from '../gridPassivePoll';
   import * as gridState from '../gridState';
+  import { cellsWarning, jobWarnings, warningText } from '../nodeFaults';
+  import { stackedInputs } from '../stackAxis';
   import type { Grid, GridFields } from '../gridState';
   let {
     client,
@@ -25,12 +29,15 @@
     bindings,
     reuse,
     restoreDraft,
+    fail: report,
   }: {
     client: StudioClient;
     draft: Draft;
     bindings: Binding[];
     reuse: ReuseArtifact;
     restoreDraft: (draft: Draft) => Promise<void>;
+    /** The page's own error line; this view's errors stand in the view. */
+    fail: ReportError;
   } = $props();
   let fields = $state<GridFields>(gridState.defaultGridFields()),
     reviewedFields: GridFields | null = null,
@@ -50,15 +57,13 @@
   let dispatchPending = $state(false),
     recoveryBlocked = $state(false);
   let retryPending = $state(false);
-  let savedGrids = $state<Grid[]>([]),
-    savedCursor = $state<string | null>(null),
-    savedLoading = $state(false),
-    cellPage = $state(0),
+  let cellPage = $state(0),
     output = $state<Artifact | null>(null),
     compare = $state<Artifact | null>(null);
   const mutationBlocked = $derived(recoveryBlocked || busy || dispatchPending || retryPending);
   const storage = 'dgxm.studio.grid.v1';
   const editable = $derived(bindings.filter((binding) => binding.resolved !== false));
+  const stacked = $derived(stackedInputs(draft, bindings));
   const definition = $derived(gridState.gridDefinitionKey(draft, fields));
   const reviewGuard = new GridReviewGuard();
   $effect(() => {
@@ -147,7 +152,8 @@
     }
   }
   async function dispatch() {
-    if (recoveryBlocked || !preview || !confirmed) return;
+    // A pending retry belongs to the grid on screen, which a submit would replace.
+    if (recoveryBlocked || retryPending || !preview || !confirmed) return;
     loadGeneration++;
     busy = true;
     error = '';
@@ -277,21 +283,6 @@
       fail(cause);
     }
   }
-  async function loadSavedGrids() {
-    if (savedLoading) return;
-    savedLoading = true;
-    try {
-      const result = await client.request<{ items: Grid[]; next_cursor: string | null }>(
-        `/grids${savedCursor ? '?cursor=' + encodeURIComponent(savedCursor) : ''}`,
-      );
-      savedGrids = savedGrids.length >= 2000 ? result.items : [...savedGrids, ...result.items];
-      savedCursor = result.next_cursor;
-    } catch (cause) {
-      fail(cause);
-    } finally {
-      savedLoading = false;
-    }
-  }
   /** Restore a saved session. A review made from another draft is dropped unless its dispatch is pending. */
   function restoreSaved(saved: GridRecovery & { definition?: unknown; reviewed?: unknown }) {
     preview = gridState.gridIdentity(saved.preview);
@@ -313,7 +304,6 @@
     reviewGuard.restore(current);
   }
   onMount(() => {
-    void loadSavedGrids();
     const restored = restoreSession(storage, validGrid);
     recoveryBlocked = restored.blocked;
     if (restored.value) restoreSaved(restored.value);
@@ -355,6 +345,7 @@
     gridId={grid?.id}
     disabled={mutationBlocked}
     onload={loadExperiment}
+    fail={report}
     onresume={async (id) => {
       cellPage = 0;
       await refresh(id);
@@ -363,6 +354,7 @@
   <GridDefinition
     {client}
     {editable}
+    {stacked}
     bind:axisA={fields.axisA}
     bind:axisB={fields.axisB}
     bind:valuesA={fields.valuesA}
@@ -376,9 +368,6 @@
     blocked={mutationBlocked}
     onvalidate={prepare}
   />
-  {#if savedCursor}<button disabled={savedLoading} onclick={loadSavedGrids}
-      >{savedGrids.length >= 2000 ? 'Next saved-grid window' : 'Load more saved grids'}</button
-    >{/if}
   {#if error}<p class="error" role="alert">{error}</p>
     {#if dispatchPending || retryPending}<p class="muted">
         An uncertain dispatch retains its request ID. Retry the same action to reconcile; do not
@@ -391,7 +380,7 @@
     </p>{/if}
   {#if retryPending}<p role="status">
       Retry outcome is pending for cells {retryIndices.map((index) => index + 1).join(', ')}. Retry
-      the retained selection to reconcile the same request.
+      the retained selection to reconcile the same request. Submit waits for it.
     </p>{/if}
   {#if preview}<div class="surface">
       <h2>
@@ -409,26 +398,21 @@
       >
       <button
         class="primary"
-        disabled={recoveryBlocked || busy || !confirmed || !preview.ready}
+        disabled={recoveryBlocked || busy || retryPending || !confirmed || !preview.ready}
         onclick={dispatch}>Submit reviewed grid</button
       >
       <button onclick={() => void exportGrid(preview!, true)}>Export complete preview</button>
     </div>{/if}
   <div class="filter-bar">
-    <label
-      >Saved experiments<select
-        value=""
-        disabled={busy || dispatchPending || retryPending}
-        onchange={(event) => {
-          resumeId = event.currentTarget.value;
-          cellPage = 0;
-          void refresh(resumeId);
-        }}
-        ><option value="">Choose a saved grid</option>{#each savedGrids as saved}<option
-            value={saved.id}>{saved.id} · {saved.state}</option
-          >{/each}</select
-      ></label
-    >
+    <SavedGrids
+      {client}
+      disabled={busy || dispatchPending || retryPending}
+      onchoose={(id) => {
+        resumeId = id;
+        cellPage = 0;
+        void refresh(id);
+      }}
+    />
     <label>Resume durable grid ID<input bind:value={resumeId} /></label><button
       disabled={!resumeId || busy}
       onclick={() => void refresh(resumeId)}>Load grid</button
@@ -444,13 +428,14 @@
         {retryPending}
         disabled={recoveryBlocked || busy || (!retryPending && !selected.length)}
         onretry={retry}
-      />
+      />{#if cellsWarning(grid.cells)}<p class="warning">{cellsWarning(grid.cells)}</p>{/if}
     </div>{/if}
   <div class="grid-cells">
     {#each ((grid ?? preview)?.cells ?? []).slice(cellPage * 40, (cellPage + 1) * 40) as cell (cell.job_id ?? cell.preview_id ?? `${(grid ?? preview)?.id}:${cell.index}`)}<article
         class="surface"
       >
         <h3>Cell {cell.index + 1} · {cell.excluded ? 'Excluded' : (cell.state ?? 'Preview')}</h3>
+        {#if cell.driver_warnings}<p class="warning">{warningText(jobWarnings(cell))}</p>{/if}
         <pre>{showExactJSON(cell.coordinates)}</pre>
         {#if cell.errors?.length}<p class="error">{cell.errors.join('; ')}</p>{/if}
         {#if grid && ['failed', 'cancelled', 'lost'].includes(cell.state ?? '')}<label
@@ -470,7 +455,7 @@
           jobId={cell.job_id}
           onview={(artifact) => (output = artifact)}
           oncompare={(artifact) => {
-            if (output) compare = artifact;
+            if (output && output.id !== artifact.id) compare = artifact;
             else output = artifact;
           }}
         />
@@ -490,7 +475,7 @@
     </div>{/if}
   {#if output}<Viewer
       artifact={output}
-      {compare}
+      compare={secondSide(output, compare)}
       {client}
       onreuse={reuse}
       onselect={(artifact) => (compare = artifact)}

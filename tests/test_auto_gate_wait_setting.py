@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import threading
 
 import pytest
 
@@ -38,6 +39,18 @@ def test_a_good_wait_is_read_at_use(monkeypatch, caplog, raw, seconds):
     monkeypatch.setenv("DGXM_AUTO_GATE_WAIT", raw)
     with caplog.at_level(logging.WARNING):
         assert gate_process_state.auto_gate_wait_s() == seconds
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("raw", ["1e10", "1e300"])
+def test_a_wait_meant_as_for_ever_is_one_a_condition_can_take(monkeypatch, caplog, raw):
+    monkeypatch.setenv("DGXM_AUTO_GATE_WAIT", raw)
+    condition = threading.Condition()
+    answers = iter([False, True])
+    waker = threading.Timer(0.05, lambda: condition.acquire() and (condition.notify_all(), condition.release()))
+    with condition:
+        waker.start()
+        assert condition.wait_for(lambda: next(answers), timeout=gate_process_state.auto_gate_wait_s())
     assert not caplog.records
 
 

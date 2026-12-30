@@ -23,8 +23,8 @@ from dataclasses import dataclass, replace
 
 from .. import driver_footprint, h3_activation, ltx25_activation
 from . import driver_model_charge, guide_canvas, guide_order, h3_context_windows
+from .graph_live import distinct_runs, live_nodes
 from .graph_live import is_link as _is_link
-from .graph_live import live_nodes
 
 _GIB = 2 ** 30
 
@@ -317,7 +317,7 @@ def driver_stack_terms(prompt: object, *, family: str = "",
     video_refs = image_refs = 0
     guide_latents: list[tuple[object, int]] = []
     guide_nodes: list[str] = []
-    for key, node in active.items():
+    for key, node in distinct_runs(active).items():    # a repeated loader loads nothing
         inputs = node.get("inputs") if isinstance(node, Mapping) else None
         if not isinstance(inputs, Mapping):
             continue
@@ -381,8 +381,8 @@ def driver_stack_terms(prompt: object, *, family: str = "",
         vae_bytes=vae_bytes,
         ref_bytes=(REF_VIDEO_ENCODE_BYTES if video_refs
                    else IMAGE_REF_BYTES * image_refs),
-        te_artifacts=tuple(te_names), vae_artifacts=tuple(vae_names),
-        model_bytes=model_bytes, model_artifacts=tuple(model_names),
+        te_artifacts=tuple(dict.fromkeys(te_names)), vae_artifacts=tuple(dict.fromkeys(vae_names)),
+        model_bytes=model_bytes, model_artifacts=tuple(dict.fromkeys(model_names)),
         video_refs=video_refs, image_refs=image_refs, resolved=True,
         guide_refs=len(guide_latents), guide_bytes=guide_bytes,
         guide_note=guide_note,

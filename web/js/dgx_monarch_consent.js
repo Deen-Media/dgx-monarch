@@ -7,12 +7,13 @@ import { api } from "../../scripts/api.js";
 import {
     ACCEPTED_TTL_MS, cardIsRenderable, consentPanelModel, consentSignature, servedKeys,
 } from "./dgx_monarch_consent_model.js";
-import { button, el } from "./dgx_monarch_ui.js";
+import { button, el, originRefusal } from "./dgx_monarch_ui.js";
 
 const POLL_MS = 2500;
-const GET_TIMEOUT_MS = 5000;
-// The route answers a click within 20 s and can save it until then, so the panel
-// waits longer: the server's answer arrives before the panel gives up.
+// The route answers a read within 5 s and a click within 20 s, and can save the
+// click until then. The panel waits longer, so the server's answer arrives before
+// the panel gives up.
+const GET_TIMEOUT_MS = 10000;
 const POST_TIMEOUT_MS = 30000;
 const CAPACITY = "#facc15";
 const ACCURACY = "#f87171";
@@ -97,7 +98,8 @@ async function postConsent(body, timeoutMs = POST_TIMEOUT_MS) {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
     });
-    const payload = await response.json().catch(() => ({}));
+    const refusal = await originRefusal(response);
+    const payload = refusal ? { detail: refusal } : await response.json().catch(() => ({}));
     if (!response.ok || !payload.ok) {
         const err = new Error(payload.detail || `HTTP ${response.status}`);
         err.answered = true;
@@ -400,8 +402,8 @@ function toggleNode(model) {
         checked: model.autoRescue, busy: model.autoRescueBusy, env: model.autoRescueEnv,
         unknown: model.storedStateUnknown,
         title: "When stock residency cannot fit a checkpoint, load it with slab residency "
-            + "without asking. Every rescue is still byte-verified, and the ledger records each "
-            + "checkpoint it rescues. Accuracy waivers are never automatic.",
+            + "without asking. The load still compares a sample of every tensor with the "
+            + "checkpoint, and the ledger records each checkpoint it rescues. Accuracy waivers are never automatic.",
         text: "Auto-allow capacity rescue (slab residency)",
         envNote: "DGXM_AUTO_RESCUE turns this on for the driver process; the panel cannot turn it off",
     }));

@@ -11,7 +11,7 @@ import dis
 import functools
 import sys
 from collections import deque
-from types import BuiltinFunctionType, BuiltinMethodType, FunctionType, MethodType, MethodWrapperType, ModuleType
+from types import BuiltinFunctionType, FunctionType, MethodType, MethodWrapperType, ModuleType
 from typing import Any
 
 from .vae_decode_code import NoCensus, qualified
@@ -384,7 +384,12 @@ _STORE_METHOD_NAMES = frozenset({
 
 
 def is_store_callable(val: Any) -> bool:
-    """True for container store descriptors, stdlib container inserters, or wrapped/bound aliases."""
+    """True for container store descriptors, and for any builtin that has a container inserter's name.
+
+    The name alone decides for a builtin function or bound method, so one that
+    stores nothing, such as ``torch.add``, counts too. That error is on the safe
+    side: the decode stays on the driver.
+    """
     v = val
     for _ in range(8):
         if type(v) is staticmethod or type(v) is classmethod:
@@ -399,8 +404,7 @@ def is_store_callable(val: Any) -> bool:
             break
     if id(v) in _STORE_METHOD_IDS:
         return True
-    return (v.__name__ in _STORE_METHOD_NAMES if type(v) is BuiltinMethodType
-            else type(v) is BuiltinFunctionType and v.__module__ in ("_heapq", "heapq", "_bisect", "bisect") and v.__name__ in _STORE_METHOD_NAMES)
+    return type(v) is BuiltinFunctionType and v.__name__ in _STORE_METHOD_NAMES
 
 
 def callable_slot_name(val: Any) -> str | None:

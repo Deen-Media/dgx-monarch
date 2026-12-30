@@ -21,9 +21,15 @@ reimplements it. Two kinds of decode loop are split:
 A unit whose input differs from the plan is decoded here, and so is every unit
 after it. That costs speed and never changes an output.
 
+A unit goes out in the memory order that ComfyUI's own copy to the decode
+device gives it (``in_its_order``), since torch picks a convolution's kernel by
+that order and two kernels can round differently. A latent whose values share
+memory has no such order, so its decode stays here (``require_own_memory``).
+
 A unit's input for a Worker is built when a rank claims the unit, by that
 rank's pump, and is not kept (``AtClaim``): the driver builds none for a unit
-it decodes itself, and at most the pump's window of inputs exists for a rank.
+it decodes itself, except the first one's, once, for the size of the test piece
+(vae_decode_piece.py), and at most the pump's window of inputs exists for a rank.
 A pump does no device work. A latent that lives on a device is copied to host
 memory once, by the decode thread, before the pumps start (``host_latent``),
 and its units are cut from that copy.
@@ -42,7 +48,7 @@ from .vae_decode_schedule import AfterPoll, UnitBoard
 
 
 class PlanError(RuntimeError):
-    """The stock loop's plan could not be read; the decode runs unsplit."""
+    """The stock loop's plan could not be read, or not be sent; the decode runs unsplit."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,28 @@ def host_latent(latent: Any, dtype: Any = None) -> Any:
     out.zero_()
     out.copy_(values)
     return out
+
+
+def require_own_memory(latent: Any) -> None:
+    """Refuse the plan of a latent whose values can lie on the same memory, as in an expanded one.
+
+    A copy of such a latent has another order than the latent, so no Worker can be given its order.
+    """
+    reach = 0  # from the first to the last value along the finer axes
+    for step, size in sorted((int(step), int(size)) for size, step in zip(latent.shape, latent.stride(), strict=True)
+                             if size > 1):
+        if step <= reach:
+            raise PlanError("values of the latent share memory, so its memory order cannot be sent to a Worker")
+        reach += (size - 1) * step
+
+
+def in_its_order(view: Any, dtype: Any) -> Any:
+    """A copy of ``view`` in ``dtype`` with no gaps and the memory order that ``Tensor.to`` keeps.
+
+    The stock decode reads its unit through ``Tensor.to``, so a unit copied here has the order that the
+    same unit has on the driver's device: plain, channels last, or that of a latent that a node permuted.
+    """
+    return view.to(dtype=dtype, copy=True)
 
 
 class AtClaim:
@@ -156,6 +184,7 @@ def multidim_plan(original: Callable[..., Any], samples: Any, *, tile: Sequence[
     """Every tile the stock loop will ask for, in its order, from a meta dry run."""
     import torch
 
+    require_own_memory(samples)
     dims = len(tile)
     factors = _factors(upscale_amount, dims)
     meta = torch.empty_strided(tuple(samples.shape), tuple(samples.stride()),
@@ -194,7 +223,7 @@ def multidim_input(samples: Any, geometry: Geometry, dtype: Any) -> Any:
     # The stock decode function starts with ``a.to(vae_dtype)`` on the
     # latent's own device; doing that here first keeps the cast identical and
     # halves the bytes on the wire.
-    return view.to(dtype).contiguous().cpu()
+    return in_its_order(view, dtype).cpu()
 
 
 class _Replay:
@@ -304,6 +333,7 @@ def h3_units(fsm: Any, z: Any) -> tuple[list[Any], AtClaim]:
     import torch
 
     pad_tokens, chunks = fsm._decode_temporal_chunks(int(z.shape[2]))
+    require_own_memory(z)
     padded = z
     if pad_tokens > 0:
         padded = torch.cat([z, z[:, :, -1:, :, :].repeat(1, 1, pad_tokens, 1, 1)], dim=2)
@@ -314,7 +344,7 @@ def h3_units(fsm: Any, z: Any) -> tuple[list[Any], AtClaim]:
         return [latent[:, :, index * step:index * step + span, :, :] for index in range(int(chunks))]
 
     host = windows(host_latent(padded))
-    return windows(padded), AtClaim(len(host), lambda unit: host[unit].contiguous())
+    return windows(padded), AtClaim(len(host), lambda unit: in_its_order(host[unit], padded.dtype))
 
 
 def h3_canvas_shape(fsm: Any, window: Any) -> tuple[int, ...]:
@@ -343,7 +373,7 @@ class H3Replay(_Replay):
 
         def matches(unit: int) -> bool:
             planned = self._plan[unit]
-            return (frames == slice(None) and z.shape == planned.shape
+            return (frames == slice(None) and z.shape == planned.shape and z.stride() == planned.stride()
                     and z.dtype == planned.dtype and bool(torch.equal(z, planned)))
 
         remote, value = self._turn(matches, lambda: h3_tiles.changed(self._fsm, z, self._tiles))

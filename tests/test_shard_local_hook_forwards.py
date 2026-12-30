@@ -8,9 +8,11 @@ at toy size on the CPU: each family whose stock forward runs such a hook
 (Wan, SCAIL, SCAIL 2 and WanDancer ``attn1_patch`` and ``attn2_patch``, Anima
 the same two through Cosmos's attention, Qwen-Image ``attn1_patch``) takes a
 marked hook that changes nothing, runs its sharded forward to the end on two
-rank threads, calls the hook on every rank as often as stock calls it, hands
-it that rank's rows and not the whole sequence, and returns stock's output.
-An odd token count pads the stream, and the pad rows are NaN, so a hook the
+rank threads (WanDancer on three: its valid geometries never pad on two),
+calls the hook on every rank as often as stock calls it, hands it that rank's
+rows and not the whole sequence, and returns stock's output. Anima's hook also
+reads stock's ``block_index`` at each call. Every case has a
+token count its ranks do not divide, and the pad rows are NaN, so a hook the
 forward ran on a pad row it then attended could not hide.
 
 The file skips where no ComfyUI is importable; the comfy-canary job runs it
@@ -41,6 +43,7 @@ class _Hooks:
 
     def __init__(self, names: tuple[str, ...], row_axis: int | None = None) -> None:
         self.rows: dict[int, dict[str, list[int]]] = {}
+        self.blocks: dict[int, list[int | None]] = {}   # per thread, Cosmos's block_index at each call
         self._lock = threading.Lock()
         self.names = names
         self._hooks = {name: self._make(name, row_axis) for name in names}
@@ -55,8 +58,11 @@ class _Hooks:
                 self._note(name, args["x"].shape[1])
                 return args["x"]
         else:   # Cosmos and Qwen-Image: hook(q, k, v, ...) returns what it changes
-            def hook(q, _k, _v, **_options):
+            def hook(q, _k, _v, **options):
                 self._note(name, q.shape[row_axis])
+                with self._lock:
+                    self.blocks.setdefault(threading.get_ident(), []).append(
+                        (options.get("extra_options") or {}).get("block_index"))
                 return {}
         setattr(hook, attention_patches.ATTENTION_PATCH_CAPABILITIES_ATTR,
                 frozenset({attention_patches.SEQUENCE_SHARD_LOCAL_CAPABILITY}))
@@ -71,9 +77,9 @@ class _Hooks:
         return list(rows.values())
 
 
-def _check(hooks: _Hooks, stock_rows: dict[str, list[int]], outputs, expected) -> None:
+def _check(hooks: _Hooks, stock_rows: dict[str, list[int]], outputs, expected, *, world: int = WORLD) -> None:
     ranks = hooks.take()
-    assert len(ranks) == WORLD, f"the hooks ran on {len(ranks)} of {WORLD} ranks"
+    assert len(ranks) == world, f"the hooks ran on {len(ranks)} of {world} ranks"
     for name in hooks.names:
         assert stock_rows.get(name), f"stock never ran {name}, so this case shows nothing for it"
     for rank, rows in enumerate(ranks):
@@ -87,11 +93,12 @@ def _check(hooks: _Hooks, stock_rows: dict[str, list[int]], outputs, expected) -
         assert same(output, expected), rank
 
 
-@pytest.mark.parametrize("kind,latent", [("wan", (3, 6, 10)), ("scail", (1, 12, 12)),
-                                         ("scail2", (1, 12, 12)), ("wan_dancer", (1, 8, 8))])
+@pytest.mark.parametrize("kind,latent,world", [("wan", (3, 6, 10), 2), ("scail", (1, 12, 12), 2),
+                                               ("scail2", (1, 12, 12), 2), ("wan_dancer", (1, 8, 8), 3)])
 def test_the_wan_family_runs_marked_hooks_on_local_rows_to_stocks_output(
-    monkeypatch, comfy_wan, kind, latent  # noqa: F811
+    monkeypatch, comfy_wan, kind, latent, world  # noqa: F811
 ):
+    assert wan._tokens(kind, latent) % world, "this case pads nothing"
     model = wan._model(comfy_wan, kind)
     args, kwargs = wan._inputs(kind, latent, 1)
     hooks = _Hooks(("attn1_patch", "attn2_patch"))
@@ -104,8 +111,8 @@ def test_the_wan_family_runs_marked_hooks_on_local_rows_to_stocks_output(
     monkeypatch.setattr("dgx_monarch.adapters.wan_variants._requested_ring_degree", lambda: 1)
     outputs = families._generic_ranks(
         monkeypatch, wan.ADAPTERS[kind](), model, comfy_wan[1].optimized_attention,
-        lambda m: m._forward(*args, transformer_options=hooks.options(), **kwargs))
-    _check(hooks, stock_rows, outputs, expected)
+        lambda m: m._forward(*args, transformer_options=hooks.options(), **kwargs), world=world)
+    _check(hooks, stock_rows, outputs, expected, world=world)
 
 
 def test_anima_runs_marked_hooks_on_local_rows_to_stocks_output(monkeypatch, comfy_cosmos):  # noqa: F811
@@ -116,11 +123,15 @@ def test_anima_runs_marked_hooks_on_local_rows_to_stocks_output(monkeypatch, com
     with torch.no_grad():
         expected = type(stock)._forward(stock, *inputs, transformer_options=hooks.options())
     (stock_rows,) = hooks.take()
+    (stock_blocks,) = hooks.blocks.values()
+    hooks.blocks = {}
     nan_pads(monkeypatch)
     outputs = families._generic_ranks(
         monkeypatch, AnimaAdapter(), model, anima._kernel(comfy_cosmos[1]),
         lambda m: m._forward(*inputs, transformer_options=hooks.options()))
     _check(hooks, stock_rows, outputs, expected)
+    assert set(stock_blocks) == set(range(len(model.blocks)))
+    assert list(hooks.blocks.values()) == [stock_blocks] * WORLD
 
 
 def test_qwen_image_runs_a_marked_hook_on_local_rows_to_stocks_output(monkeypatch):

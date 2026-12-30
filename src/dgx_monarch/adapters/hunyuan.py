@@ -1,14 +1,18 @@
 """HunyuanImage 2.1 and HunyuanVideo 1.5 sequence-parallel adapter.
 
 The image, refiner, video, and SR variants share a double-stream/single-stream
-DiT. TokenRefiner remains replicated because it attends only over text and may
-use a text mask. Additional text tokens join before sharding. Image and text
+DiT. TokenRefiner remains replicated because it attends only over text.
+Additional text tokens join before sharding. Image and text
 streams shard separately with matching local position IDs, then the joined
 single stream is reshared. Gathering precedes the output head and all trims.
 
-USP rejects nontrivial attention masks, global guiding-frame modulation, and a
-text mask combined with byt5 tokens because those contracts cannot be expressed
-on the sharded sequence.
+USP rejects a text attention mask and global guiding-frame modulation, because
+those contracts cannot be expressed on the sharded sequence. A text mask beside
+byt5 glyph tokens has its own words: ComfyUI's forward cannot run the two
+together either.
+
+The blocks are ComfyUI's Flux blocks, so each fused norm call runs at one GPU's
+row count, as in the Flux family (adapters/adaln_parity_blocks.py).
 """
 from __future__ import annotations
 
@@ -17,7 +21,9 @@ from typing import Any
 import torch
 
 from ..log import get_logger
+from ..refusal import RefusalClass
 from . import scale_rows
+from .adaln_parity_blocks import bind_blocks, bind_flux_norm_parity, with_norm_rows
 from .attention_patches import assert_usp_attention_patches_safe
 from .base import (
     Adapter,
@@ -27,6 +33,7 @@ from .base import (
     shard_seq,
     sp_gather,
     sp_rank,
+    step_refusal,
     usp_options,
 )
 from .chroma_text import full_row_text_projections
@@ -112,31 +119,44 @@ class HunyuanAdapter(Adapter):
                              disable_time_r=False, control=None, transformer_options={}):
             # Guards precede ComfyUI imports so lightweight contract tests reach them.
             if guiding_frame_index is not None:
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     "hunyuan: guiding_frame_index modulates GLOBAL [start, end) token "
-                    "ranges, which do not survive sequence sharding. Run this i2v "
-                    "workflow on a cfg2 or single topology ("
-                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
-                )
+                    "ranges, which do not survive sequence sharding. Run this workflow "
+                    "on a cfg2 or single topology ("
+                    "mode=local with gpus_per_host=1; docs/MODELS.md).",
+                ))
             byt5_present = self.byt5_in is not None and txt_byt5 is not None
             if txt_mask is not None:
                 # model_base removes all-ones masks, so this mask is nontrivial.
+                if clip_fea is not None:
+                    # ComfyUI writes the mask over the text and the vision rows together, which are more.
+                    raise UnsupportedModelError(step_refusal(
+                        RefusalClass.PHYSICS,
+                        "hunyuan: this render carries a text attention mask together with the "
+                        "CLIP vision tokens of an image. ComfyUI's own forward cannot run the "
+                        "two together, on any topology: the mask does not cover the vision "
+                        "tokens. ComfyUI's text encoder adds no such mask to a prompt. Take out "
+                        "the node that adds the mask, or use the text without the image instead.",
+                    ))
                 if byt5_present:
-                    # The context-width mask does not cover the byt5-grown stream.
-                    raise UnsupportedModelError(
-                        "hunyuan: a real attention mask together with byt5 glyph tokens "
-                        "hits an upstream mask-width mismatch (model.py:388) AND the "
-                        "sharded USP kernel cannot apply a mask. Make the byt5 conds "
-                        "equal-length between cond/uncond (drops the mask), or run "
-                        "this workflow on a cfg2 or single topology ("
-                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
-                    )
-                raise UnsupportedModelError(
+                    # ComfyUI writes the mask over the text and the byt5 rows together, which are more.
+                    raise UnsupportedModelError(step_refusal(
+                        RefusalClass.PHYSICS,
+                        "hunyuan: this render carries a text attention mask together with "
+                        "byt5 glyph tokens, which ComfyUI makes from quoted words in the "
+                        "prompt. ComfyUI's own forward cannot run the two together, on any "
+                        "topology: the mask does not cover the glyph tokens. ComfyUI's text "
+                        "encoder adds no such mask to a prompt. Use a prompt without quotation "
+                        "marks, or take out the node that adds the mask.",
+                    ))
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     "hunyuan: this render carries a real attention mask, which the "
-                    "sharded USP attention kernel has no way to apply. Run masked "
-                    "workflows on a cfg2 or single topology ("
-                    "mode=local with gpus_per_host=1; docs/MODELS.md)."
-                )
+                    "sharded USP attention kernel has no way to apply. Run this workflow "
+                    "on a cfg2 or single topology ("
+                    "mode=local with gpus_per_host=1; docs/MODELS.md).",
+                ))
             assert_usp_attention_patches_safe(transformer_options, family)
 
             from comfy.ldm.flux.layers import timestep_embedding
@@ -177,13 +197,9 @@ class HunyuanAdapter(Adapter):
                 if guidance is not None:
                     vec = vec + self.guidance_in(timestep_embedding(guidance, 256).to(img.dtype))
 
-            # Preserve the TokenRefiner's integer-to-additive mask conversion.
-            if txt_mask is not None and not torch.is_floating_point(txt_mask):
-                txt_mask = (txt_mask - 1).to(img.dtype) * torch.finfo(img.dtype).max
-
             # TokenRefiner attends only over replicated text, outside USP, and
-            # its stock attention ignores a block's pinned kernel.
-            txt = self.txt_in(txt, timesteps, txt_mask,
+            # its stock attention ignores a block's pinned kernel. A text mask was refused above.
+            txt = self.txt_in(txt, timesteps, None,
                               transformer_options=stock_attention_options(transformer_options))
 
             if self.cond_type_embedding is not None:
@@ -228,7 +244,7 @@ class HunyuanAdapter(Adapter):
             # pair rank-major, but stock attends [all text, all image] and flash
             # rounding depends on key order. Pure Ulysses restores stock order at
             # its full-axis point; with no text rows the order is already stock's.
-            # The zero row each odd stream took to divide the shard is a real key
+            # The zero row each odd stream took to split evenly is a real key
             # after modulation, so it is named on every topology: the same point
             # drops it, and ring or hybrid, which cannot exclude it, refuses
             # (class K, ring_pad waiver).
@@ -237,8 +253,9 @@ class HunyuanAdapter(Adapter):
                 sequence_order = RankMajorJointOrder(txt.shape[1], img.shape[1])
             drop_rows = padded_row_indices(
                 [(txt_orig_len, txt.shape[1]), (img_orig_len, img.shape[1])])
-            usp_opts = usp_options(transformer_options, attn, drop_rows=drop_rows,
-                                   sequence_order=sequence_order)
+            usp_opts = with_norm_rows(
+                usp_options(transformer_options, attn, drop_rows=drop_rows, sequence_order=sequence_order),
+                txt=txt_orig_len, img=img_orig_len)
 
             blocks_replace = patches_replace.get("dit", {})
             usp_opts["total_blocks"] = len(self.double_blocks)
@@ -294,9 +311,10 @@ class HunyuanAdapter(Adapter):
             # the single loop takes no order, and its pad is the stream's tail,
             # named on every topology as in the double loop. Copying the
             # double-loop options keeps what stock's one shared dict carries
-            # between the loops.
+            # between the loops; the norm's row counts are this loop's own.
             single_drop = padded_row_indices([(joint_orig_len, img.shape[1])])
-            single_opts = usp_options(usp_opts, attn, drop_rows=single_drop)
+            single_opts = with_norm_rows(usp_options(usp_opts, attn, drop_rows=single_drop),
+                                         joint=joint_orig_len)
             single_opts["total_blocks"] = len(self.single_blocks)
             single_opts["block_type"] = "single"
             # Record the full [text, image] split; the block tensors are shards.
@@ -349,6 +367,8 @@ class HunyuanAdapter(Adapter):
             return img
 
         self.bind(diffusion_model, "forward_orig", usp_forward_orig)
+        bind_blocks((*diffusion_model.double_blocks, *diffusion_model.single_blocks),
+                    bind_flux_norm_parity, family)
         log.info(
             "hunyuan USP injected: %d double + %d single blocks, sp=%d",
             len(diffusion_model.double_blocks), len(diffusion_model.single_blocks), ctx.topology_sp,

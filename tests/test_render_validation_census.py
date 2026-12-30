@@ -5,9 +5,10 @@ indivisible dp2 batch before loading weights. Missing a provider defers the
 refusal until sampling, after the checkpoint has loaded.
 
 Every Empty*Latent and NATIVE_LITERAL_PROVIDERS node in shipped or testing-only
-templates must be classified in LITERAL_BATCH_LATENT_CLASSES (priced) or
-NO_LITERAL_BATCH_LATENT_CLASSES (knowingly unpriced). New providers require an
-explicit choice.
+templates, and every other node wired into a DGX Monarch sampler's latent_image
+there, must be classified: in LITERAL_BATCH_LATENT_CLASSES (priced), in
+NO_LITERAL_BATCH_LATENT_CLASSES (knowingly unpriced), or in this file's
+ANSWERED_AT_THE_SAMPLER. New providers require an explicit choice.
 
 The census reads shipped UI graphs (a nodes list keyed by type). Behavior tests
 build API prompts (a mapping keyed by class_type), which the runtime check reads.
@@ -35,9 +36,37 @@ NEWLY_PRICED = (
 )
 
 NATIVE_LITERAL_PROVIDERS = (
+    "BerniniConditioning",
     "TextEncodeQwenImage21",
+    "Wan22ImageToVideoLatent",
     "WanAnimate2ToVideo",
+    "WanImageToVideo",
+    "WanSCAILToVideo",
 )
+
+# Each native node with a batch_size widget, and the output its latent is on.
+WIDGET_BATCH_OUTPUTS = {
+    "BerniniConditioning": 2,
+    "TextEncodeMageFlowEdit": 2,
+    "Wan22ImageToVideoLatent": 0,
+    "WanAnimate2ToVideo": 2,
+    "WanImageToVideo": 2,
+    "WanSCAILToVideo": 2,
+}
+
+# What else feeds a sampler in a template. The loader makes no claim for these,
+# so their batch is checked at the sampler, after the checkpoint has loaded. None
+# has a batch_size widget: the batch is the node's own rule or comes from its inputs.
+ANSWERED_AT_THE_SAMPLER = frozenset({
+    "DGXMonarchKSamplerAdvanced",
+    "HunyuanRefinerLatent",
+    "LTXVConcatAVLatent",
+    "LatentMultiply",
+    "MiniMaxH3ImageConditioning",
+    "PH3ImageConditioning",
+    "VAEEncode",
+    "WanDancerVideo",
+})
 
 
 def _template_paths() -> list[Path]:
@@ -46,7 +75,8 @@ def _template_paths() -> list[Path]:
 
 
 def _latent_classes(path: Path) -> set[str]:
-    """Literal-latent node types this template uses, from the UI graph.
+    """The node types this template takes latents from, from the UI graph: every
+    literal-latent node in it, and whatever is wired into a DGX Monarch sampler.
 
     Assert the shape: ``graph.get("nodes") or ()`` over anything else walks
     nothing, so a template saved as an API prompt would pass this census with
@@ -59,10 +89,15 @@ def _latent_classes(path: Path) -> set[str]:
         "this census reads no latent class out of it at all. Teach this walk "
         "the shape the file is in rather than leaving it walking nothing.")
     found = set()
+    types = {node.get("id"): node.get("type") for node in nodes if isinstance(node, dict)}
+    sources = {link[0]: types.get(link[1]) for link in graph.get("links", [])}
     for node in nodes:
         if not isinstance(node, dict):
             continue
         name = node.get("type")
+        if isinstance(name, str) and name.startswith("DGXMonarch"):
+            found.update(str(sources.get(slot["link"])) for slot in node.get("inputs", [])
+                         if slot.get("name") == "latent_image" and slot.get("link") is not None)
         if (isinstance(name, str)
                 and ((name.startswith("Empty") and "Latent" in name)
                      or name in NATIVE_LITERAL_PROVIDERS)):
@@ -98,12 +133,12 @@ def test_every_template_latent_class_is_censused():
     uncensused: dict[str, list[str]] = {}
     for path in _template_paths():
         for name in sorted(_latent_classes(path)):
-            if name not in render_validation.CENSUSED_LATENT_CLASSES:
+            if name not in render_validation.CENSUSED_LATENT_CLASSES | ANSWERED_AT_THE_SAMPLER:
                 uncensused.setdefault(name, []).append(path.name)
     assert not uncensused, (
-        "these empty-latent classes are used by a shipped template and are in "
-        "neither LITERAL_BATCH_LATENT_CLASSES nor "
-        f"NO_LITERAL_BATCH_LATENT_CLASSES: {uncensused}. A class that is not "
+        "these latent sources are used by a template and are in none of "
+        "LITERAL_BATCH_LATENT_CLASSES, NO_LITERAL_BATCH_LATENT_CLASSES and "
+        f"ANSWERED_AT_THE_SAMPLER: {uncensused}. A class that is not "
         "censused makes the loader-site batch check a no-op for its templates, "
         "so an indivisible batch costs a full checkpoint load before the "
         "sampler site answers.")
@@ -200,9 +235,10 @@ def test_qwen21_fixed_batch_one_refuses_at_the_loader_only_from_its_latent_outpu
     render_validation.preflight_graph_batch_divides_dp(_mesh(), prompt, LOADER_ID)
 
 
-def test_wan_animate2_reads_only_a_literal_batch_size_from_its_latent_output():
-    prompt = _prompt("WanAnimate2ToVideo", 1)
-    prompt["9"]["inputs"]["latent_image"] = ["8", 2]
+@pytest.mark.parametrize(("latent_class", "output"), WIDGET_BATCH_OUTPUTS.items())
+def test_a_native_node_reads_only_a_literal_batch_size_from_its_latent_output(latent_class, output):
+    prompt = _prompt(latent_class, 1)
+    prompt["9"]["inputs"]["latent_image"] = ["8", output]
     with pytest.raises(ValueError, match="latent batch 1 is not divisible by 2"):
         render_validation.preflight_graph_batch_divides_dp(_mesh(), prompt, LOADER_ID)
 
@@ -212,10 +248,27 @@ def test_wan_animate2_reads_only_a_literal_batch_size_from_its_latent_output():
     prompt["8"]["inputs"]["batch_size"] = ["other", 0]
     render_validation.preflight_graph_batch_divides_dp(_mesh(), prompt, LOADER_ID)
 
-    # Output zero is positive conditioning, never the Animate2 latent.
+    # Any other output is no latent, or no output of the node at all.
     prompt["8"]["inputs"]["batch_size"] = 1
-    prompt["9"]["inputs"]["latent_image"] = ["8", 0]
-    render_validation.preflight_graph_batch_divides_dp(_mesh(), prompt, LOADER_ID)
+    for other in {0, 1, 2, 3} - {output}:
+        prompt["9"]["inputs"]["latent_image"] = ["8", other]
+        render_validation.preflight_graph_batch_divides_dp(_mesh(), prompt, LOADER_ID)
+
+
+def test_every_template_wires_the_output_the_loader_reads():
+    """A template's own link into the sampler is on the priced output, so its shipped batch is read."""
+    seen = set()
+    for path in _template_paths():
+        graph = json.loads(path.read_text())
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        for _id, source, output, target, slot, _type in graph["links"]:
+            taker, name = nodes[target], nodes[source]["type"]
+            if (taker["type"].startswith("DGXMonarch")
+                    and taker["inputs"][slot]["name"] == "latent_image"
+                    and name in render_validation.LITERAL_BATCH_LATENT_CLASSES):
+                seen.add(name)
+                assert output == render_validation._LITERAL_BATCH_LATENT_OUTPUT_SLOTS[name], path.name
+    assert set(NATIVE_LITERAL_PROVIDERS) <= seen
 
 
 def test_the_unpriced_class_still_makes_no_claim_at_the_loader():

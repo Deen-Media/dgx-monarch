@@ -77,7 +77,10 @@ test('a confirmation during review cannot approve a new list of repairs', async 
   assert.equal(view.state().busy, true);
   assert.equal(view.state().confirmed, false);
   view.confirm();
-  const changed = { ...reviewed('plan-b'), repair_list: [{ id: 'missing-source' }] };
+  const changed = {
+    ...reviewed('plan-b'),
+    repair_list: [{ artifact_id: 'missing', reason: 'source_artifact_missing' }],
+  };
   calls[1].answer(changed);
   await reviewing;
   assert.deepEqual(view.state().plan, changed);
@@ -133,7 +136,9 @@ test('Import sends nothing while a review or another import is in flight', async
     view.confirm();
     const duplicate = view.apply();
     assert.equal(calls.length, 2, action);
-    calls[1].answer(action === 'review' ? reviewed('new') : { id: 'ok', imported: 1, repair_list: [] });
+    calls[1].answer(
+      action === 'review' ? reviewed('new') : { id: 'ok', imported: 1, repair_list: [] },
+    );
     await Promise.all([running, duplicate]);
   }
 });
@@ -174,6 +179,118 @@ test('a refused import takes its plan and tick with it, so Import is off until a
   assert.equal(saved.has('pending'), false);
   await view.apply();
   assert.equal(calls.length, 2, 'a second click sends nothing');
+});
+
+const conflict = (id: string, revision: number) => ({
+  ...reviewed(id),
+  ready: false,
+  conflicts: [
+    { key: 'presets:p1', kind: 'presets', id: 'p1', revision, current: {}, incoming: {} },
+  ],
+});
+const changed = () => new ApiError(409, 'Conflict resolution is stale', 'revision_conflict');
+const sent = (call: { body?: Record<string, unknown> }) => call.body?.choices;
+
+test('an import refused over a changed record asks for each choice anew at the next review', async () => {
+  const { view, calls } = transfer();
+  await view.read(file('{"records":{"presets":[]}}', 'a.json'));
+  let step = view.review();
+  calls[0].answer(conflict('plan-a', 3));
+  await step;
+  view.resolve('presets:p1', 'replace', 3);
+  step = view.review();
+  assert.deepEqual(sent(calls[1]), { 'presets:p1': { action: 'replace', revision: 3 } });
+  calls[1].answer(reviewed('plan-b'));
+  await step;
+  view.confirm();
+  step = view.apply();
+  calls[2].refuse(changed());
+  await step;
+  assert.match(view.state().error, /Review the import again/);
+  step = view.review();
+  assert.deepEqual(sent(calls[3]), {}, 'the old revision is not sent again');
+  calls[3].answer(conflict('plan-c', 4));
+  await step;
+  assert.equal(view.state().error, '');
+  assert.equal(view.state().plan.conflicts[0].revision, 4);
+});
+
+test('a conflict set back to the blank option sends no choice at the next review', async () => {
+  const { view, calls } = await confirmedImport();
+  view.resolve('presets:p1', 'skip', 3);
+  view.resolve('styles:s1', 'replace', 2);
+  view.confirm();
+  view.resolve('presets:p1', '', 3);
+  assert.equal(view.state().confirmed, false);
+  const reviewing = view.review();
+  assert.deepEqual(sent(calls[1]), { 'styles:s1': { action: 'replace', revision: 2 } });
+  calls[1].answer(conflict('plan-b', 3));
+  await reviewing;
+  assert.equal(view.state().plan.conflicts.length, 1, 'the conflict is offered again');
+});
+
+test('an import refused for another reason keeps the choices that were made', async () => {
+  const { view, calls } = await confirmedImport();
+  view.resolve('presets:p1', 'skip', 3);
+  view.confirm();
+  const applying = view.apply();
+  calls[1].refuse(new ApiError(409, 'The reviewed plan expired', 'library_preview'));
+  await applying;
+  assert.deepEqual(view.state().choices, { 'presets:p1': { action: 'skip', revision: 3 } });
+});
+
+test('a review refused over a changed record is made again without the choices, once', async () => {
+  const answered = [
+    () => conflict('plan-b', 4),
+    () => {
+      throw changed();
+    },
+  ];
+  for (const [index, second] of answered.entries()) {
+    const { view, calls } = await confirmedImport();
+    view.resolve('presets:p1', 'replace', 3);
+    const reviewing = view.review();
+    calls[1].refuse(changed());
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(sent(calls[2]), {});
+    try {
+      calls[2].answer(second());
+    } catch (cause) {
+      calls[2].refuse(cause);
+    }
+    await reviewing;
+    const state = view.state();
+    assert.equal(calls.length, 3, 'never a third time');
+    assert.deepEqual(state.choices, {});
+    assert.equal(state.busy, false);
+    if (index) assert.match(state.error, /stale/);
+    else {
+      assert.equal(state.error, '');
+      assert.equal(state.notice, library.CHOOSE_AGAIN);
+      assert.equal(state.plan.conflicts[0].revision, 4);
+    }
+  }
+});
+
+test('a download that works takes the message of a failed one away, but not that of an open import', async () => {
+  const { view, calls, exported } = transfer();
+  let step = view.download(false);
+  calls[0].refuse(new Error('no answer'));
+  await step;
+  assert.match(view.state().error, /no answer/);
+  step = view.download(false);
+  calls[1].answer({ records: {} });
+  await step;
+  assert.equal(exported.length, 1);
+  assert.equal(view.state().error, '');
+  const open = await confirmedImport();
+  step = open.view.apply();
+  open.calls[1].refuse(new Error('no answer'));
+  await step;
+  step = open.view.download(false);
+  open.calls[2].answer({ records: {} });
+  await step;
+  assert.match(open.view.state().error, /Retry uses the same import identity/);
 });
 
 test('the notice of an earlier import does not stay beside the next file', async () => {

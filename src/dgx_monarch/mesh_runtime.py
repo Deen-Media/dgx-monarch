@@ -173,7 +173,8 @@ def bootstrap_proc() -> None:
     # runs inside every spawned proc. Imported function-locally and after the
     # path insertion above so the driver-advertised source wins, and from a
     # stdlib-only leaf so SetupActor never pulls torch or comfy in ahead of
-    # CUDA init. It stays inert until a client lease arrives.
+    # CUDA init. Without any lease it can still end this process: when its parent
+    # is lost, and at the first-lease deadline of the start command.
     from . import actor_lifetime
 
     actor_lifetime.install()

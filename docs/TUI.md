@@ -153,9 +153,9 @@ Illustrative dashboard using sample data, not a benchmark result.
 * **low_rss state per box:** LoRA mode, unbake file-backed GiB and the
   ambient-verify failure count (red when nonzero), while its Worker holds a
   model.
-* **Event ticker and markers:** swaps (with phase timings), loads, gate
-  verdicts, and quarantines appear as events in the ticker and as a marker glyph
-  (S, G, L, Q) under the rail graphs. The ticker shows the newest four events,
+* **Event ticker and markers:** loads, gate verdicts, and quarantines appear as
+  events in the ticker and as a marker glyph (L, G, Q) under the rail graphs; a red `!` there marks a
+  weight that a LoRA change left in another dtype than recorded. The ticker shows the newest four events,
   one row each; a row that does not fit ends in `...`. A `notice` event also
   carries `render_ended_at`, when the driver's last render before it ended,
   finished or not (null before the first). The run summary reads it to tell one
@@ -250,12 +250,14 @@ output encoding use an ASCII butterfly; `TERM=dumb` also disables its animation.
 Arrow keys scrub from `LIVE` (`←` auto-pauses; scrubbing `→` past the newest
 tick resumes `LIVE`); `space` toggles pause. `s` saves the ring to a
 timestamped JSONL file. `dgxm top --replay` reproduces the recorded dashboard
-state. A recording is a full-fidelity private diagnostic, not a
-disclosure-reduced receipt: it can contain host and network identity, worker
-endpoints, model and render detail, events, and ledger summaries. Do not
-attach it unreviewed to a public bug report. Redact it to the narrow evidence
-needed, or use the private security-reporting path when disclosure is
-sensitive. Recording writes require one owner-held, non-symlink regular file
+state from the last 36,000 samples of a file, the most the ring can hold, so
+a history that `s` saved replays whole. For a longer `--record` file the header
+counts the earlier samples left out. A recording is a full-fidelity
+private diagnostic, not a disclosure-reduced receipt: it can contain host and
+network identity, worker endpoints, model and render detail, events, and
+ledger summaries. Do not attach it unreviewed to a public bug report. Redact
+it to the narrow evidence needed, or use the private security-reporting path
+when disclosure is sensitive. Recording writes require one owner-held, non-symlink regular file
 with mode `0600`; an existing target that does not meet these requirements is
 refused. The run block and render label follow the selected tick, also once
 the one-hour history is full and new ticks push old ones out. The

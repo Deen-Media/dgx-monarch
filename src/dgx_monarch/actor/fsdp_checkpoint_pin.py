@@ -221,7 +221,8 @@ def pin_fsdp_checkpoint(
         directory_owner = tempfile.TemporaryDirectory(prefix="dgxm-fsdp-pin-")
         directory = directory_owner.name
         suffix = Path(path).suffix.lower()
-        alias = os.path.join(directory, f"checkpoint{suffix}")
+        # The file's own name, as in stock_pin.py: ComfyUI prints this path in its load errors.
+        alias = os.path.join(directory, f"{Path(path).stem}{suffix}")
         pin = PinnedFsdpCheckpoint(
             quant_kind=proof.quant_kind,
             file_identity=expected,

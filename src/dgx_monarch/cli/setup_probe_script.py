@@ -7,6 +7,8 @@ import json
 import shlex
 from collections.abc import Sequence
 
+from .setup_process_inspection import table_reader_source
+
 MARKER = "DGXM_SETUP_PROBE="
 
 
@@ -40,7 +42,8 @@ os.environ["GIT_OPTIONAL_LOCKS"] = "0"
 
 def run(argv, cwd=None, env=None):
     try:
-        return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
+        # git prints a file's name as the bytes on disk, which need not be UTF-8.
+        return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, errors="surrogateescape", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -89,6 +92,7 @@ def exact_worker_process(address):
             return True
     return None if unknown else False
 
+{table_reader_source()}
 def exact_listener(address):
     expected = endpoint(address)
     if expected is None:
@@ -106,7 +110,7 @@ def exact_listener(address):
     unknown = False
     for table, endpoints in tables:
         try:
-            rows = pathlib.Path(table).read_text().splitlines()[1:]
+            rows = table_rows(table)
         except OSError:
             unknown = True
             continue
@@ -135,7 +139,7 @@ try:
 except importlib.metadata.PackageNotFoundError:
     pass
 
-root = pathlib.Path(os.environ["DGXM_SETUP_COMFY"]).expanduser()
+root = pathlib.Path(os.path.expanduser(os.environ["DGXM_SETUP_COMFY"]))
 payload["comfy_exists"] = root.is_dir()
 payload["comfy_runtime_marker"] = payload["comfy_exists"] and (root / "comfy" / "sd.py").is_file()
 if payload["comfy_exists"]:

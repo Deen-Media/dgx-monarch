@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 import shlex
 
-from .setup_process_inspection import privileged_process_source, proc_identity_reader_source
+from .setup_process_inspection import (
+    enablement_reader_source,
+    privileged_process_source,
+    proc_identity_reader_source,
+    table_reader_source,
+)
 from .setup_services_activation_scripts import (
     build_activate_script,
     build_compensate_script,
@@ -80,8 +85,10 @@ exec "$PYBIN" -I -S -B - <<'PY'
 import ipaddress,json,os,pathlib,stat,subprocess
 {privileged_process_source(privileged_process_inspection)}
 {proc_identity_reader_source()}
+{table_reader_source()}
+{enablement_reader_source()}
 def run(args):
- try: return subprocess.run(args,capture_output=True,text=True,timeout=5)
+ try: return subprocess.run(args,capture_output=True,text=True,errors='replace',timeout=5)
  except (OSError,subprocess.TimeoutExpired): return None
 def endpoint(value):
  try:
@@ -97,7 +104,7 @@ def listener_absent(address):
  if ip.version==4: matches=[('/proc/net/tcp',{{ip.packed[::-1].hex().upper(),'0'*8}}),('/proc/net/tcp6',{{'0'*32}})]
  else:
   packed=b''.join(ip.packed[n:n+4][::-1] for n in range(0,16,4)); matches=[('/proc/net/tcp6',{{packed.hex().upper(),'0'*32}})]
- try: rows=[(row,addresses) for table,addresses in matches for row in pathlib.Path(table).read_text().splitlines()[1:]]
+ try: rows=[(row,addresses) for table,addresses in matches for row in table_rows(table)]
  except OSError: return None
  return not any(len(parts:=row.split())>3 and parts[3]=='0A' and parts[1].split(':')[0] in addresses
                 and parts[1].split(':')[1]==wanted_port for row,addresses in rows)
@@ -129,7 +136,7 @@ systemd_available=None if available is None else available.returncode==0
 enabled=run(['systemctl','--user','is-enabled','dgxm-worker.service'])
 enable=pathlib.Path.home()/'.config/systemd/user/default.target.wants/dgxm-worker.service'
 if os.path.lexists(enable): enablement_absent=False
-elif enabled and ((enabled.returncode==1 and enabled.stdout.strip() in ('disabled','not-found')) or (enabled.returncode==4 and enabled.stdout.strip()=='not-found')): enablement_absent=True
+elif enabled and unit_not_enabled(enabled): enablement_absent=True
 else: enablement_absent=None
 shown=run(['systemctl','--user','show','dgxm-worker.service','--property=LoadState','--property=ActiveState','--property=FragmentPath','--no-pager'])
 loaded=None; inactive=None

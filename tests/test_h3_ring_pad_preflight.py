@@ -9,7 +9,7 @@ with the table empty. And where a ring layout remains (a typed ring preset,
 or ``auto`` at an odd world or above 4), the driver counts each model call's
 packed total and refuses a padded one before the gate, setup and the load,
 with the Worker's own card (nodes/h3_ring_pad.py). The count is pinned to
-stock's ``PackedLayout`` by canary seam 63; this file pins it by hand.
+stock's ``PackedLayout`` by canary seam 64; this file pins it by hand.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import torch
 
 import dgx_monarch.topology as topology_mod
 from dgx_monarch import h3_rows
+from dgx_monarch.adapters import stream_rows
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.detect import detect_family_from_header
 from dgx_monarch.nodes import common, h3_ring_pad, render_preflight
@@ -801,6 +802,129 @@ def test_run_render_refuses_scails_auto_fold_before_the_gate(monkeypatch):
     latent = {"samples": torch.zeros(1, 16, 21, 64, 112)}
     with pytest.raises(UnsupportedModelError, match="wan_scail: `auto` resolved uly2\\+ring2"):
         common.run_render(_model(4), {"kind": "ksampler", "cfg": 5.0}, latent, 5.0, 8)
+
+
+# --- WanDancer: the picture sizes its audio takes --------------------------------
+
+
+def _dancer(monkeypatch, height, width, *, positive=None, negative=None):
+    """A WanDancer render of this picture size: (request, latent), each side with these extras."""
+    monkeypatch.setattr(h3_ring_pad, "_family_and_path",
+                        lambda _model: ("wan_dancer", "/models/dancer.safetensors"))
+    monkeypatch.setattr(h3_ring_pad.latent_scale, "rendered_latent_shape",
+                        lambda _path, samples, *_tags: tuple(samples.shape))
+    request = {"kind": "ksampler", "positive": [_entry(4, **(positive or {}))],
+               "negative": [_entry(4, **(negative or {}))]}
+    return request, {"samples": torch.zeros(1, 16, 38, height // 8, width // 8)}
+
+
+AUDIO = {"audio_embed": torch.zeros(1, 149, 35)}
+
+
+@pytest.mark.parametrize("world", [1, 2])
+def test_run_render_refuses_a_wandancer_size_before_the_gate(monkeypatch, world):
+    """30 by 53 patches do not split into eight audio groups, on one GPU as on two (#162)."""
+    request, latent = _dancer(monkeypatch, 848, 480, positive=AUDIO, negative=AUDIO)
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request",
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(common, "_bind_packed_render_model",
+                        lambda model, _latent, _cfg, **_kw: (model, None))
+    _forbid(monkeypatch, common, "_auto_gate_context", "_quarantine_unproven_paths", "submit_render")
+    with pytest.raises(UnsupportedModelError, match="a picture 480 wide and 848 high has 1590 patches") as caught:
+        common.run_render(_model(world), {**request, "cfg": 5.0}, latent, 5.0, 8)
+    tag = _refusal(caught)
+    assert tag.refusal_class is RefusalClass.PHYSICS and tag.guard is None
+
+
+@pytest.mark.parametrize(("height", "width", "cfg", "positive", "negative", "refuses"), [
+    pytest.param(848, 480, 1.0, AUDIO, None, True, id="audio on the positive"),
+    pytest.param(848, 480, 5.0, None, AUDIO, True, id="audio on a negative that runs"),
+    pytest.param(848, 480, 1.0, None, AUDIO, False, id="audio on a negative that CFG 1 skips"),
+    pytest.param(848, 480, 5.0, None, None, False, id="no audio"),
+    pytest.param(848, 480, 5.0, {"audio_embed": None}, None, False, id="an empty audio input"),
+    pytest.param(832, 480, 5.0, AUDIO, AUDIO, False, id="a size that divides"),
+    # 105 by 60 latent rows and columns: ComfyUI pads to 53 by 30 patches.
+    pytest.param(840, 480, 5.0, AUDIO, AUDIO, True, id="an odd latent side is rounded up"),
+    pytest.param(824, 480, 5.0, AUDIO, AUDIO, False, id="an odd latent side that divides when rounded up"),
+])
+def test_only_a_wandancer_call_with_audio_asks_for_the_size(
+        monkeypatch, height, width, cfg, positive, negative, refuses):
+    request, latent = _dancer(monkeypatch, height, width, positive=positive, negative=negative)
+
+    def resolve(*_args, **_kwargs):
+        pytest.fail("the size does not depend on the layout")
+
+    render = lambda: h3_ring_pad.preflight_for_render(  # noqa: E731
+        _model(2), request, latent, cfg, resolve_topology=resolve)
+    if refuses:
+        with pytest.raises(UnsupportedModelError, match="WanDancer needs a multiple of 8"):
+            render()
+    else:
+        render()
+
+
+@pytest.mark.parametrize("latent", [{}, {"samples": None}])
+def test_a_wandancer_latent_that_cannot_be_read_goes_to_the_worker(monkeypatch, latent):
+    request, _built = _dancer(monkeypatch, 848, 480, positive=AUDIO)
+    h3_ring_pad.preflight_for_render(_model(2), request, latent, 1.0)
+
+
+# --- Wan-Animate 2 and OmniGen2: what the GPUs cannot share evenly ---------------
+
+
+def _shared_render(monkeypatch, family, shape, text=(4, 4), cfg=5.0, **extra):
+    """A render of this family on a pair, tagged as the sampler nodes tag it: (request, latent)."""
+    monkeypatch.setattr(h3_ring_pad, "_family_and_path", lambda _model: (family, f"/models/{family}.safetensors"))
+    monkeypatch.setattr(h3_ring_pad.latent_scale, "rendered_latent_shape",
+                        lambda _path, samples, *_tags: tuple(samples.shape))
+    monkeypatch.setattr(stream_rows, "unet_config", lambda _path: {"patch_size": 2})
+    request = {"kind": "ksampler", "positive": [_entry(text[0], **extra)], "negative": [_entry(text[1], **extra)]}
+    latent = render_preflight.sampler_latent(
+        {"samples": torch.zeros(shape)}, "euler", text[0] != text[1], calls=request, cfg_value=cfg)
+    return request, latent
+
+
+ANIMATE2, OMNIGEN2 = ("wan_animate2", (1, 16, 5, 90, 154)), ("omnigen2", (1, 16, 64, 64))
+
+
+@pytest.mark.parametrize(("render", "text", "says"), [
+    (ANIMATE2, (4, 4), "wan_animate2: a picture 1232 wide and 720 high has 3465 patches a frame"),
+    (OMNIGEN2, (5, 5), "omnigen2: .* one model call add up to 1029, .* Use cfg2 as the Init node"),
+    (OMNIGEN2, (4, 7), "omnigen2: .* one model call add up to 1031, .* Use cfg2 as the Init node"),
+], ids=["wan_animate2", "omnigen2-both", "omnigen2-negative"])
+def test_run_render_refuses_what_a_pair_cannot_share_before_the_gate(monkeypatch, render, text, says):
+    request, latent = _shared_render(monkeypatch, *render, text)
+    monkeypatch.setattr(render_preflight, "activation_footprint_preflight_for_request",
+                        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(common, "_bind_packed_render_model", lambda model, _latent, _cfg, **_kw: (model, None))
+    monkeypatch.setattr(common, "_resolve_topology_for_latent",
+                        lambda *_a, **_k: (topology_from_preset("ring2", 2), False, ""))
+    _forbid(monkeypatch, common, "_auto_gate_context", "_quarantine_unproven_paths", "submit_render")
+    with pytest.raises(UnsupportedModelError, match=says) as caught:
+        common.run_render(_model(2), {**request, "cfg": 5.0}, latent, 5.0, 8)
+    tag = _refusal(caught)
+    assert tag.refusal_class is RefusalClass.PHYSICS and tag.guard is None and "#77" in str(caught.value)
+
+
+@pytest.mark.parametrize(("render", "text", "cfg", "preset"), [
+    (ANIMATE2, (4, 4), 5.0, "cfg2"),
+    (("wan_animate2", (1, 16, 5, 90, 152)), (4, 4), 5.0, "uly2"),
+    (OMNIGEN2, (4, 8), 5.0, "ring2"),
+    (OMNIGEN2, (4, 7), 1.0, "ring2"),   # CFG 1 skips the negative
+    (OMNIGEN2, (5, 7), 5.0, "cfg2"),
+], ids=["animate2-whole", "animate2-even", "omnigen2-even", "omnigen2-cfg1", "omnigen2-whole"])
+def test_what_the_layout_can_share_goes_on(monkeypatch, render, text, cfg, preset):
+    request, latent = _shared_render(monkeypatch, *render, text, cfg)
+    h3_ring_pad.preflight_for_render(
+        _model(2), request, latent, cfg,
+        resolve_topology=lambda *_a, **_k: (topology_from_preset(preset, 2), False, ""))
+
+
+def test_an_omnigen2_prompt_that_runs_on_some_steps_goes_to_the_worker(monkeypatch):
+    request, latent = _shared_render(monkeypatch, *OMNIGEN2, (5, 5), start_percent=0.2, end_percent=0.8)
+    h3_ring_pad.preflight_for_render(
+        _model(2), request, latent, 5.0,
+        resolve_topology=lambda *_a, **_k: (topology_from_preset("ring2", 2), False, ""))
 
 
 # --- the Identity Gate node, and the head count at injection ------------------

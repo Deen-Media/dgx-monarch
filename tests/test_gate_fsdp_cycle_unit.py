@@ -9,7 +9,9 @@ from dgx_monarch.actor import gate_fsdp_cycle, model_store
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence
 
 
-def _worker(expected, transition="load", *, ready=True, slab=None):
+def _worker(expected, transition="load", *, ready=True, slab=None, baseline=None):
+    """``ready`` and ``slab`` describe the reloaded shard set; ``baseline`` gives the
+    set before it other values."""
     events = []
     precision = LivePrecisionEvidence(
         quant_kind="bf16",
@@ -17,7 +19,7 @@ def _worker(expected, transition="load", *, ready=True, slab=None):
         checkpoint_kind="bf16",
     )
 
-    def resident():
+    def resident(ready=ready, slab=slab):
         return types.SimpleNamespace(
             family="wan",
             slab=slab,
@@ -27,7 +29,7 @@ def _worker(expected, transition="load", *, ready=True, slab=None):
             base_patcher=types.SimpleNamespace(_dgxm_fsdp_ready=ready),
         )
 
-    store = types.SimpleNamespace(current=resident())
+    store = types.SimpleNamespace(current=resident(**(baseline or {})))
 
     def unload_all():
         events.append("unload")
@@ -107,6 +109,7 @@ def test_fsdp_reload_cycle_rejects_incomplete_evidence(
         transition=transition,
         ready=ready,
         slab=slab,
+        baseline={"ready": True, "slab": None},
     )
     monkeypatch.setattr(
         model_store,
@@ -121,5 +124,6 @@ def test_fsdp_reload_cycle_rejects_incomplete_evidence(
         expected_artifact_identity=expected,
     )
 
+    assert result["baseline_verified"] is True
     assert result["conclusive"] is False
     assert "fresh, matching, ready shard set" in result["reason"]

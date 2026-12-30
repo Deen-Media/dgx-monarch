@@ -6,7 +6,7 @@ one action that clears it. These tests hold the card's condition at both
 sites from synthetic price rows, the Worker facts it reads, the memo flag and
 the env var, the consent accept, and the Always flow against a fake mesh.
 
-CPU only: no torch, no CUDA, no ComfyUI beyond a stub folder_paths.
+CPU only: no CUDA, no ComfyUI beyond a stub folder_paths.
 """
 from __future__ import annotations
 
@@ -799,7 +799,7 @@ def attached(monkeypatch):
     handle = _LiveHandle()
     monkeypatch.setattr(mesh, "_MESHES", {"key": handle})
     drained: list[int] = []
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: drained.append(1))
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: drained.append(1))
     monkeypatch.setattr(routes, "_RECYCLE_RATE", {"active": False,
                                                  "last_finished": float("-inf")})
     handle.drained = drained
@@ -999,7 +999,7 @@ def test_the_sample_path_clears_once_then_retries_once(monkeypatch):
 
     consent_store.set_standing("auto_clear", True)
     handle = _LiveHandle()
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     monkeypatch.setattr(render_submit, "_claim_adoption_context", lambda: None)
     monkeypatch.setattr(render_submit, "_consume_adoption_context_claim", lambda claim: None)
     outcomes = [_refusal(), "pending"]
@@ -1050,7 +1050,7 @@ def test_the_loader_clears_once_then_prices_again(monkeypatch):
     from dgx_monarch.nodes.common import MeshSpec
 
     consent_store.set_standing("auto_clear", True)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     old = _LiveHandle()
     fresh = _LiveHandle()
     loaded: list[str] = []
@@ -1321,7 +1321,7 @@ def _loader_seams(monkeypatch, old, fresh, *, agree=None, prompt_seen=None):
     from dgx_monarch import mesh_setup
     from dgx_monarch.nodes import loaders, render_preflight, render_session
 
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     for handle in (old, fresh):
         handle.call_all = lambda endpoint, *_a, _h=handle, **_k: (
             _h.__dict__.setdefault("loaded", []).append(endpoint)
@@ -1525,7 +1525,7 @@ def test_after_a_clear_a_later_loader_refusal_binds_the_fresh_fleet(monkeypatch,
     (card,) = consent_pending.pending_cards()
     assert old_model_clear.bound_fleet(card["key"]) is fresh
     consent_store.set_standing("auto_clear", True)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     assert old_model_clear.clear_for_retry(cached.handle, raised.value) is True
     assert fresh.recycles == 1 and retired.recycles == 0
     monkeypatch.setattr(mesh, "_MESHES", {})            # nothing attached: no question asked
@@ -1539,7 +1539,7 @@ def test_a_card_for_the_second_attached_mesh_resets_that_mesh(monkeypatch):
 
     first, second = _LiveHandle(), _LiveHandle()
     monkeypatch.setattr(mesh, "_MESHES", {"a": first, "b": second})
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     card = _card(second)
     status, payload = consent_routes.handle_action(
         {"action": "accept", "key": card["key"], "id": card["id"]})

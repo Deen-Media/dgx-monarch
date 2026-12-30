@@ -4,12 +4,13 @@ Adopting the driver's float32 matmul precision keeps torch's state readable.
 
 ``torch.backends.cuda.matmul.allow_tf32`` is a legacy alias of the precision
 that ``torch.set_float32_matmul_precision`` sets. A write to the alias after
-the new setter, of a value the precision does not imply, leaves the backends
-mixed, and ``torch.get_float32_matmul_precision()`` then raises; a write of
-the value the alias already reads changes nothing (measured on torch 2.12.0
-and 2.15.0). The adoption writes the
-precision last, both when it adopts the driver's flags and when it puts this
-host's back, and reads every adopted flag back.
+the new setter can change the precision or leave the backends mixed, and
+``torch.get_float32_matmul_precision()`` then raises. On torch 2.15.0, after
+"highest" the value True makes it "high"; after "high" the value False leaves
+it mixed; after "medium" both values do, also the True that the alias already
+reads. The adoption writes the precision last, both when it adopts the
+driver's flags and when it puts this host's back, and reads every adopted flag
+back.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from dgx_monarch import vae_decode_census, vae_decode_env, vae_decode_flags, vae_decode_stock
+from dgx_monarch import vae_decode_census, vae_decode_env, vae_decode_flags, vae_decode_instance, vae_decode_stock
 from dgx_monarch.vae_decode_code import NoCensus
 
 PRECISIONS = ("highest", "high", "medium")
@@ -33,6 +34,18 @@ PRECISIONS = ("highest", "high", "medium")
 class _NoModules:
     def named_modules(self):
         return []
+
+
+def test_a_stand_in_whose_function_gets_other_code_is_empty_no_longer():
+    """The kept list of instructions belongs to a code object, never to the function that holds one now."""
+    class Changing:
+        def named_modules(self):
+            return []
+
+    stand_in = Changing()
+    assert vae_decode_instance._empty(stand_in)
+    Changing.named_modules.__code__ = (lambda self: [1]).__code__
+    assert not vae_decode_instance._empty(stand_in)
 
 
 @pytest.fixture(autouse=True)
@@ -240,10 +253,69 @@ def test_a_cublas_for_another_cuda_release_in_the_process_does_not_count(monkeyp
             assert vae_decode_flags._cublas() == found
         loaded.write_text("\n".join([*others, *(line for line in real if "libcublasLt" not in line), ""]))
         vae_decode_flags._cublas.cache_clear()
-        with pytest.raises(vae_decode_env.Decline, match=r"cuBLAS cannot be named \(libcublas\.so\S* is loaded without libcublasLt"):
+        with pytest.raises(vae_decode_env.Decline, match=r"cuBLAS cannot be named \(OSError: libcublas\.so\S* is loaded without libcublasLt"):
             vae_decode_env.describe(vae)
     finally:
         vae_decode_flags._cublas.cache_clear()
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["replaced by pip", "not the one this process loaded"])
+def test_a_cublas_that_cannot_be_read_is_named_without_its_folder(monkeypatch, tmp_path, there):
+    """The reason goes into the log, the render's snapshot and telemetry, and the folder holds the account's name."""
+    if not torch.backends.cuda.is_built():
+        pytest.skip("this torch has no cuBLAS")
+    folder = tmp_path / "account" / "site-packages"
+    folder.mkdir(parents=True)
+    files = [folder / f"lib{name}.so.{torch.version.cuda.partition('.')[0]}" for name in ("cublas", "cublasLt")]
+    if there:
+        for file in files:
+            file.write_bytes(b"no library")
+    loaded = tmp_path / "maps"
+    loaded.write_text("".join(f"7000-8000 r-xp 00000000 00:00 1  {file}{'' if there else ' (deleted)'}\n" for file in files))
+    monkeypatch.setattr(vae_decode_flags, "_LOADED", loaded)
+    vae_decode_flags._cublas.cache_clear()
+    try:
+        with pytest.raises(vae_decode_env.Decline, match="cuBLAS cannot be named") as declined:
+            vae_decode_env.describe(types.SimpleNamespace(first_stage_model=_NoModules(), device=None))
+    finally:
+        vae_decode_flags._cublas.cache_clear()
+    assert "/" not in str(declined.value) and "account" not in str(declined.value)
+    assert ("libcublasLt.so" if there else "No such file") in str(declined.value)
+
+
+@pytest.mark.parametrize("path", ["/home/user/my models/vae/a.bin", "/srv/one two/three four five/a.bin", "/account/a.bin"])
+def test_a_reported_reason_holds_no_folder_even_one_with_spaces(path):
+    text = vae_decode_env.said(ValueError(f"cannot read {path}: bad magic at 3/4 of it"))
+    assert text == "ValueError: cannot read a.bin: bad magic at 3/4 of it"
+
+
+_FOLDERS = ["/srv/models/vae", "/home/user/my models/vae", "/srv/a, b (old)/new [2], {x}/vae", "/srv/v1.5 files/J.R two",
+            "/media/user's disk/vae", "/srv/old.bin/vae", "/srv//models/vae"]
+
+
+@pytest.mark.parametrize("folder", _FOLDERS)
+@pytest.mark.parametrize("said, kept", [
+    ("cannot read {}/a.bin, bad magic at 3/4 of it", "cannot read a.bin, bad magic at 3/4 of it"),
+    ("cannot read {}/a.bin (read/write error)", "cannot read a.bin (read/write error)"),
+    ("bad header of {}/my vae.safetensors at 1.2 GiB/s", "bad header of my vae.safetensors at 1.2 GiB/s"),
+    ("no map of <{}/a.bin> and/or its copy", "no map of <a.bin> and/or its copy"),
+    ("cannot read {}/a.safetensors.index.json. Read/write it", "cannot read a.safetensors.index.json. Read/write it"),
+    ("{0}/a.bin and {0}/b.pt differ at 3/4", "a.bin and b.pt differ at 3/4"),
+    ("{0}/a.bin,{0}/b.pt ({0}/libc.so.6) and/or", "a.bin,b.pt (libc.so.6) and/or"),
+    ("{0}/weights and {0}/b.pt differ at 3/4", "weights and b.pt differ at 3/4"),
+])
+def test_a_reported_reason_keeps_the_file_and_every_word_after_it_and_no_folder(folder, said, kept):
+    assert vae_decode_env.said(ValueError(said.format(folder))) == f"ValueError: {kept}"
+
+
+@pytest.mark.parametrize("said, kept", [
+    ("cannot list /srv/my models/vae two", "cannot list vae two"),
+    ("cannot read /srv/my models/weights at 3/4 of it", "cannot read 4 of it"),
+    ("no answer from https://host/a/b.bin at 3/4", "no answer from https://host/a/b.bin at 3/4"),
+    ("loaded 3 / 4 shards of a.bin", "loaded 3 / 4 shards of a.bin"),
+])
+def test_a_path_with_no_known_file_ending_loses_words_before_it_shows_a_folder(said, kept):
+    assert vae_decode_env.said(ValueError(said)) == f"ValueError: {kept}"
 
 
 def test_an_installed_cuda_without_the_package_for_nvrtc_does_not_end_the_split(monkeypatch):

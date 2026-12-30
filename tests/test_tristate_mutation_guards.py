@@ -22,17 +22,16 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "dgx_monarch"
 # The two probes that answer "is the driver up" and "is this loop up".
 _ACTIVITY_MODULES = ("cli/comfy_ports.py", "cli/worker_health.py")
 
-# Modules scanned for a collapsing call before a pull, pin or restart.
-# `cli/lifecycle.py` is here because it owns `restart`, the third sink above;
-# the modules that call it are on the list too. `cli/studio_command.py`
-# installs, restarts and removes the Studio user service.
-_MUTATION_SINKS = (
-    "automatic_restart.py", "cli/legacy_update.py", "cli/lifecycle.py", "cli/main.py", "cli/studio_command.py",
-    "mesh_attach.py")
+# Studio drives stop, restart, update and package changes from a browser. Every
+# module in it is a sink, and what its commands report is read as they document.
+_STUDIO = "studio/"
 
-# Studio drives the same mutations from a browser: driver stop and restart,
-# Worker lifecycle, update and package changes. Every module in it is a sink.
-_MUTATION_SINK_TREES = ("studio/",)
+# The folders scanned for a collapsing call before a stop, pull, pin, install or
+# restart. Everything that changes a machine lives in one of the two: the
+# updater, the setup services, the Worker lifecycle and the actor reaper in
+# `cli/`. Whole folders, so a new module is scanned from its first day; a module
+# elsewhere is scanned once it imports from `cli/`, as the automatic restart does.
+_MUTATION_SINK_TREES = ("cli/", _STUDIO)
 
 # A helper spelled this way answers a yes/no question about a live thing.
 _COLLAPSING = re.compile(r"^_?(running_\w+|is_\w+|healthy)$")
@@ -53,15 +52,41 @@ _NON_MUTATION_READERS = frozenset({
     "_is_widget",      # studio.widget_values: whether a schema row draws a widget
     "_is_combo",       # studio.widget_values: whether a schema row is a list of choices
     "is_widget",       # studio.subgraph_compile: whether a saved inner socket is marked as a widget
+    "is_integer",      # float: whether a number is whole
+    "is_set",          # threading.Event: a flag this process sets itself
+    "is_available",    # torch.cuda: whether this process has a CUDA device
+    "is_literal_ip",   # config: the spelling of an address
+    "_is_loopback",    # cli.advertised_address: the range an address lies in
+    "is_value",        # worker_proc_id: the spelling of an id
+    "_is_inert",       # cli.gate_repair: the kind of a ledger row
+    "_is_safe_dotted",   # cli.receipt_sanitize: the spelling of a version number
+    "_is_plain_name",    # cli.receipt_sanitize: the spelling of a name
+    "_is_model_file",    # cli.receipt_sanitize: the spelling of a model file's name
+    "_is_model_folder",  # cli.receipt_sanitize: the spelling of a folder's name
 })
 
-_TRI_STATE_READERS = ("driver_probe", "passive_unhealthy_workers")
+# Calls that do ask about a live process, each read and allowed at its one place.
+_REVIEWED_LIVE_READERS = frozenset({
+    # Compares two numbers of a parent that was read already; one that could not
+    # be read holds the actor before this is asked.
+    ("cli/actor_reaper.py", "is_driver"),
+    # Raises where a record cannot be read, and the caller then proves nothing.
+    ("cli/update_retire_proof.py", "is_ssh_agent"),
+    # None is a unit the manager says is stopped; anything unclear raises.
+    ("cli/update_retire_remote.py", "running_source"),
+    # A thread of this process, which always answers.
+    ("client_lease.py", "is_alive"),
+    ("mesh_liveness.py", "is_alive"),
+})
+
+# `_driver_probe` is cli.main's wrapper, which returns the same pair.
+_TRI_STATE_READERS = ("driver_probe", "_driver_probe", "passive_unhealthy_workers")
 
 
 @functools.cache
 def _modules() -> tuple[tuple[str, ast.Module], ...]:
-    # Parsed once per run: five checks read the same source tree and none of
-    # them mutates a node, so one parse of every module serves them all.
+    # Parsed once per run: the checks below read the same source tree and none
+    # of them mutates a node, so one parse of every module serves them all.
     trees = []
     for path in sorted(SRC.rglob("*.py")):
         trees.append((
@@ -74,7 +99,7 @@ def _modules() -> tuple[tuple[str, ast.Module], ...]:
 @pytest.fixture(scope="module", autouse=True)
 def _parsed_tree_ends_with_this_module():
     # The cached trees hold every node of the source; let them go once the
-    # five checks are done rather than carry them through the rest of the run.
+    # checks are done rather than carry them through the rest of the run.
     yield
     _modules.cache_clear()
 
@@ -142,8 +167,34 @@ def test_running_driver_is_gone_and_stays_gone():
         assert "running_driver" not in defined, relative
 
 
+def _asks_the_cli(tree: ast.Module) -> bool:
+    """Whether a module imports from the command line package, anywhere in its code."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = (node.module or "").removeprefix("dgx_monarch").removeprefix(".")
+            if module.split(".")[0] == "cli" or (not module and any(name.name == "cli" for name in node.names)):
+                return True
+    return False
+
+
+def _collapsing_calls(relative: str, tree: ast.Module) -> list[tuple[int, str]]:
+    """The yes/no helpers a module calls, in its own code and in the scripts it sends as text."""
+    calls = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            names = [_called_name(node)]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names = re.findall(r"\b([A-Za-z_]\w*)\(", node.value)
+        else:
+            continue
+        calls += [(node.lineno, name) for name in names
+                  if _COLLAPSING.fullmatch(name) and name not in _NON_MUTATION_READERS
+                  and (relative, name) not in _REVIEWED_LIVE_READERS]
+    return calls
+
+
 def test_no_collapsing_helper_is_called_on_a_mutation_path():
-    """A yes/no helper cannot reach pull, pin, or restart.
+    """A yes/no helper cannot reach a stop, pull, pin, install or restart.
 
     The names say so: `running_*`, `is_*`, and `healthy` answer with one
     bit, and one bit cannot carry "the probe never answered". A new
@@ -152,6 +203,7 @@ def test_no_collapsing_helper_is_called_on_a_mutation_path():
     """
     offenders = []
     exported = []
+    outside = set()
     for relative, tree in _modules():
         if relative in _ACTIVITY_MODULES:
             exported.extend(
@@ -161,18 +213,29 @@ def test_no_collapsing_helper_is_called_on_a_mutation_path():
                 and _COLLAPSING.fullmatch(node.name)
                 and node.name not in _NON_MUTATION_READERS
             )
-        if relative not in _MUTATION_SINKS and not relative.startswith(_MUTATION_SINK_TREES):
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = _called_name(node)
-            if _COLLAPSING.fullmatch(name) and name not in _NON_MUTATION_READERS:
-                offenders.append(f"{relative}:{node.lineno} {name}")
+        inside = relative.startswith(_MUTATION_SINK_TREES)
+        if not inside and _asks_the_cli(tree):
+            outside.add(relative)
+        if inside or relative in outside:
+            offenders += [f"{relative}:{line} {name}" for line, name in _collapsing_calls(relative, tree)]
     # Nothing calls one on a mutation path, and the probe modules do not offer
     # one to call. The second half is why the rule says delete, not annotate.
     assert offenders == []
     assert exported == []
+    # The two outside the folders that stop or start a Worker themselves.
+    assert {"automatic_restart.py", "mesh_attach.py"} <= outside
+
+
+@pytest.mark.parametrize("module,line", [
+    ("cli/update_driver_pin.py", "if not is_up(host): install()"),
+    ("cli/update_worker_lifecycle.py", "if running_loop(host): stop()"),
+    ("cli/setup_services_activation_scripts.py", "SCRIPT = 'if not is_up(unit): start(unit)'"),
+    ("cli/actor_reaper.py", "if not running_driver(parent): kill(pid)"),
+    ("cli/actor_reaper.py", "running_source(unit)"),   # reviewed for another module
+])
+def test_the_scan_sees_a_collapse_in_every_module_that_changes_a_machine(module, line):
+    assert module in dict(_modules()) and module.startswith(_MUTATION_SINK_TREES)
+    assert len(_collapsing_calls(module, ast.parse(line))) == 1
 
 
 def test_driver_activity_and_worker_health_reach_callers_as_tri_states():
@@ -308,7 +371,7 @@ def test_studio_reads_child_exit_codes_only_through_documented_values():
     """
     offenders = []
     for relative, tree in _modules():
-        if not relative.startswith(_MUTATION_SINK_TREES):
+        if not relative.startswith(_STUDIO):
             continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.Compare):

@@ -31,6 +31,14 @@
   );
   const rate = $derived(clipRate(group, values));
   const seconds = $derived(shared !== null && rate.fps ? clipSeconds(shared, rate.fps) : null);
+  // While the members differ the boxes are blank, but the draft holds a count for each.
+  const counts = $derived(
+    frames.some((count) => count !== null)
+      ? frames.map((count) => count ?? 'no count').join(' and ')
+      : null,
+  );
+  const heldFrames = $derived(shared ?? counts);
+  const heldSeconds = $derived(seconds ?? (counts && `${counts} frames`));
   const key = $derived(group.key);
   const names = $derived(
     group.members
@@ -64,12 +72,12 @@
     onunsettled?.(`duration:${key}:frames`, null);
     onunsettled?.(`duration:${key}:seconds`, null);
   });
-  const framesError = $derived(numberBoxBlocker('Frames', framesShown, shared, true));
-  const framesNote = $derived(numberBoxNote('Frames', framesLeft, shared));
+  const framesError = $derived(numberBoxBlocker('Frames', framesShown, heldFrames, true));
+  const framesNote = $derived(numberBoxNote('Frames', framesLeft, heldFrames));
   const secondsError = $derived(
-    rate.fps ? numberBoxBlocker('Seconds', secondsShown, seconds, false, 0) : '',
+    rate.fps ? numberBoxBlocker('Seconds', secondsShown, heldSeconds, false, 0) : '',
   );
-  const secondsNote = $derived(rate.fps ? numberBoxNote('Seconds', secondsLeft, seconds) : '');
+  const secondsNote = $derived(rate.fps ? numberBoxNote('Seconds', secondsLeft, heldSeconds) : '');
   function write(count: number) {
     framesLeft = null;
     secondsLeft = null;
@@ -81,7 +89,7 @@
     framesShown = text;
     onunsettled?.(
       `duration:${key}:frames`,
-      text === null ? null : numberBoxBlocker('Frames', text, shared, true),
+      text === null ? null : numberBoxBlocker('Frames', text, heldFrames, true),
     );
   }
   function onSecondsState(text: string | null, left: boolean) {
@@ -96,7 +104,7 @@
     secondsShown = text;
     onunsettled?.(
       `duration:${key}:seconds`,
-      text === null ? null : numberBoxBlocker('Seconds', text, seconds, false, 0),
+      text === null ? null : numberBoxBlocker('Seconds', text, heldSeconds, false, 0),
     );
   }
 </script>

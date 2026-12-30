@@ -375,7 +375,7 @@ def test_lazy_swap_recovery_diagnostics_cannot_mask_or_bypass_discard(
         )
     else:
         monkeypatch.setattr(
-            ms.slab_lifetime, "_clear_exception_frames",
+            ms.slab_lifetime, "clear_exception_frames",
             lambda *_args: (_ for _ in ()).throw(
                 DiagnosticAbort("frame clearing interrupted recovery")
             ),
@@ -547,7 +547,7 @@ def test_lazy_swap_double_failure_survives_all_broken_diagnostics(
     monkeypatch.setattr(ModelStore, "_drop", abort_drop)
     monkeypatch.setattr(ms.log, "warning", abort_diagnostic)
     monkeypatch.setattr(
-        ms.slab_lifetime, "_clear_exception_frames", abort_diagnostic)
+        ms.slab_lifetime, "clear_exception_frames", abort_diagnostic)
     store.swap_verify = 0
 
     with pytest.raises(SwapAbort) as caught:

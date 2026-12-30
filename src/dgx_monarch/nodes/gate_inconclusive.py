@@ -155,15 +155,13 @@ def record_inconclusive(
     if kind == KIND_NO_MATERIAL:
         log_nothing_to_gate(origin, model)
         return kind
-    reasons = "; ".join(result.get("inconclusive_reasons") or ())
-    if result.get("proof_kind") == "slab_cross_residency":
-        # No swap ran: the slab-against-stock comparison is the proof here.
-        log.warning("identity gate INCONCLUSIVE (%s, %s): %s", origin, model,
-                    reasons or "see cross_mode")
-        return kind
-    log.warning("identity gate INCONCLUSIVE (%s, %s): %s; the swaps did not take "
-                "the lazy path, so there is nothing to compare",
-                origin, model, reasons or "see swap_transitions")
+    reasons = "; ".join(result.get("inconclusive_reasons") or ()) or (
+        "see cross_mode" if result.get("proof_kind") == "slab_cross_residency" else "see swap_transitions")
+    # Only where a Worker ran the swaps and one reloaded: a check can also stay open
+    # because its stock reference would not load, after swaps that were all lazy.
+    if any(row.get("transitions") and row.get("conclusive") is not True for row in slab_proof.cycle):
+        reasons += "; the swaps did not take the lazy path, so there is nothing to compare"
+    log.warning("identity gate INCONCLUSIVE (%s, %s): %s", origin, model, reasons)
     return kind
 
 

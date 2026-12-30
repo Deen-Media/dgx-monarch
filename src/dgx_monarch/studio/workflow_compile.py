@@ -28,8 +28,11 @@ _VIRTUAL = {"PrimitiveNode", "Reroute"}
 
 
 def _link_rows(graph: Mapping[str, Any]) -> dict[str, tuple[str, int, str, int]]:
-    links = {}
-    for row in graph.get("links", []):
+    links: dict[str, tuple[str, int, str, int]] = {}
+    rows = graph.get("links", [])
+    if not isinstance(rows, list):
+        raise WorkflowError("Graph links must be an array")
+    for row in rows:
         if isinstance(row, dict):
             values = [row.get(key) for key in ("id", "origin_id", "origin_slot", "target_id", "target_slot")]
         elif isinstance(row, list) and len(row) >= 5:
@@ -77,18 +80,40 @@ def _cycle_check(prompt: Mapping[str, Any]) -> None:
         raise WorkflowError("Workflow dependency depth is unsupported") from exc
 
 
-def _validate_prompt(prompt: dict[str, Any], info: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate as ComfyUI's validate_inputs does, on its finalized declared inputs.
+def _running(prompt: Mapping[str, Any], info: Mapping[str, Any]) -> dict[str, Any]:
+    """The nodes that ComfyUI would run: the output nodes and all that feeds them, in the prompt's order."""
+    for node in prompt.values():
+        if node["class_type"] not in info:
+            raise WorkflowError(f"Node type unavailable: {node['class_type']}")
+    pending = [nid for nid, node in prompt.items() if info[node["class_type"]].get("output_node", False)]
+    if not pending:
+        raise WorkflowError("Workflow has no available output node")
+    reached = set(pending)
+    while pending:
+        for value in prompt[pending.pop()]["inputs"].values():
+            if is_link(value) and value[0] in prompt and value[0] not in reached:
+                reached.add(value[0])
+                pending.append(value[0])
+    return {nid: node for nid, node in prompt.items() if nid in reached}
+
+
+def _validate_prompt(prompt: dict[str, Any], info: Mapping[str, Any],
+                     refused: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Validate as ComfyUI does: every node's type, and the inputs of the nodes that would run.
+
+    A node that no output node reaches, such as a spare one on the canvas, stays in the prompt with
+    what it holds, and ComfyUI does not run it. ``refused`` gives, by node, why the conversion could
+    not complete it; that counts only for a node that would run.
 
     ComfyUI skips inputs a node does not declare and still passes them to the
     node, as rgthree's Power Lora Loader relies on for ``lora_1..N``. Studio
     keeps them in the prompt and checks only that a link among them names a node.
     """
-    for nid, node in prompt.items():
-        definition = info.get(node["class_type"])
-        if definition is None:
-            raise WorkflowError(f"Node type unavailable: {node['class_type']}")
-        fields = finalize_inputs(definition, node["inputs"])
+    running = _running(prompt, info)
+    for nid, node in running.items():
+        if refused and nid in refused:
+            raise WorkflowError(refused[nid])
+        fields = finalize_inputs(info[node["class_type"]], node["inputs"])
         declared = {name for name, _, _ in fields}
         for name, value in node["inputs"].items():
             if name not in declared and is_link(value) and value[0] not in prompt:
@@ -119,9 +144,7 @@ def _validate_prompt(prompt: dict[str, Any], info: Mapping[str, Any]) -> dict[st
                     validate_value(value, field_schema(name, spec))
                 except DraftError as exc:
                     raise WorkflowError(f"{nid}.{name}: {exc}") from exc
-    _cycle_check(prompt)
-    if not any(info[node["class_type"]].get("output_node", False) for node in prompt.values()):
-        raise WorkflowError("Workflow has no available output node")
+    _cycle_check(running)
     return prompt
 
 
@@ -158,6 +181,7 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
         return compile_subgraphs(dict(workflow), dict(info), dict(values))
     links = _link_rows(root["graph"])
     prompt = {}
+    refused: dict[str, str] = {}
 
     def source_value(source_id: str, slot: int, seen: frozenset[str]) -> Any:
         if len(seen) > 256:
@@ -176,9 +200,11 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
                 raise WorkflowError("Unsupported primitive serialization")
             return primitive_value(values.get(binding_id(gid, source_id, "value"), saved_primitive(source)))
         if kind == "Reroute":
-            sockets = source.get("inputs", [])
-            if slot != 0 or len(sockets) != 1 or sockets[0].get("link") is None:
+            sockets = source.get("inputs") or []
+            if slot != 0 or len(sockets) != 1:
                 raise WorkflowError("Reroute has no unique connected source")
+            if sockets[0].get("link") is None:
+                return MISSING
             link = links.get(str(sockets[0]["link"]))
             if link is None or link[2:] != (source_id, 0):
                 raise WorkflowError("Reroute link endpoint mismatch")
@@ -198,11 +224,9 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
             raise WorkflowError(f"Node type unavailable: {kind}")
         serialized = layout_values(node, definition)
         inputs = {}
-        sockets = node.get("inputs", [])
-        if not isinstance(sockets, list):
-            raise WorkflowError("UI workflow inputs must be an array")
-        names = [socket.get("name") for socket in sockets if isinstance(socket, dict)]
-        if len(set(names)) != len(sockets):
+        sockets = node.get("inputs") or []
+        if (any(not isinstance(socket.get("name"), str) for socket in sockets)
+                or len({socket["name"] for socket in sockets}) != len(sockets)):
             raise WorkflowError("Duplicate or malformed input sockets")
         by_name = {socket["name"]: (index, socket) for index, socket in enumerate(sockets)}
         linked = {name for name, (_, socket) in by_name.items() if socket.get("link") is not None}
@@ -215,25 +239,31 @@ def compile_graph(workflow: Mapping[str, Any], info: Mapping[str, Any],
         # Unlinked helper sockets (upload buttons, media players) carry nothing;
         # a link into an input the schema does not declare cannot be typed.
         if linked - {name for name, _, _ in fields}:
-            raise WorkflowError("Custom input sockets require an explicit typed adapter")
-        for name, spec, _ in fields:
+            refused[nid] = "Custom input sockets require an explicit typed adapter"
+        for name, spec, required in fields:
             schema = field_schema(name, spec)
             identity = binding_id(gid, nid, name)
             socket_index, socket = by_name.get(name, (-1, {}))
+            value = MISSING
             if socket.get("link") is not None:
                 if identity in values:
                     raise WorkflowError("Connected input cannot be overridden; edit its source")
                 link = links.get(str(socket["link"]))
                 if link is None or link[2:] != (nid, socket_index):
                     raise WorkflowError("Input link endpoint mismatch")
-                inputs[name] = source_value(link[0], link[1], frozenset())
+                value = source_value(link[0], link[1], frozenset())
             elif identity in values:
                 if is_link(values[identity]) and schema["type"] in SCALAR_TYPES:
                     raise WorkflowError(f"{nid}.{name}: A scalar widget cannot supply a link")
-                inputs[name] = copy.deepcopy(values[identity])
+                value = copy.deepcopy(values[identity])
+            # ComfyUI's page sends the widget's own value too when the wire's Reroute has no source.
+            if value is not MISSING:
+                inputs[name] = value
             elif name in serialized:
                 inputs[name] = serialized[name]
             elif "default" in schema and schema["type"] in SCALAR_TYPES:
                 inputs[name] = copy.deepcopy(schema["default"])
+            elif required and name in linked:
+                refused.setdefault(nid, f"{nid}.{name}: Reroute has no unique connected source")
         prompt[nid] = {"class_type": kind, "inputs": inputs}
-    return _validate_prompt(prompt, info)
+    return _validate_prompt(prompt, info, refused)

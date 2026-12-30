@@ -21,6 +21,7 @@ from ..cli.update_bootstrap import _LOADER, _regular_bytes, _snapshot, _write_pr
 from ..cli.update_types import UpdateResult
 from ..runtime_provenance import dgx_source_manifest_sha256
 from .contracts import StudioError
+from .operation_receipts import FAULTS
 
 # Reuse the existing source/hash verifier with one fixed, typed entrypoint.
 LOADER = _LOADER.replace("from dgx_monarch.cli.update_bootstrap import _child",
@@ -317,7 +318,7 @@ def child(root: Path, manifest: dict[str, Any]) -> int:
     request, reviewed = manifest["request"], manifest["request"]["reviewed"]
     try:
         repo, config, ops = _admit(request, reviewed)
-    except (KeyError, TypeError, OSError, RuntimeError, ValueError) as exc:
+    except (KeyError, TypeError, *FAULTS) as exc:
         # Admission only reads, so its refusal is a definite no-change result.
         code, message = ((exc.code, str(exc)) if isinstance(exc, StudioError) else
                          ("controller_admission", "The isolated controller could not read its reviewed inputs."))

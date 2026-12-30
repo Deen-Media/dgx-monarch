@@ -106,8 +106,9 @@ class Library:
 
     def _missing_projects(self, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The project memberships an import would write without their project."""
+        changes = [row for row in changes if row["action"] != "skip"]
         projects = {row["id"] for row in self.store.all("projects")} | {
-            row["id"] for row in changes if row["kind"] == "projects" and row["action"] != "skip"}
+            row["id"] for row in changes if row["kind"] == "projects"}
         return [{"kind": row["kind"], "id": row["id"], "project_id": project,
                  "project_ids": project_ids(row["data"]), "reason": "project_missing"}
                 for row in changes for project in project_ids(row["data"]) if project not in projects]
@@ -318,6 +319,8 @@ class Library:
                     if project_ids(reference) != project_ids(artifact):
                         missing.append({**retained, "reason": "source_membership_review"})
             for change in changes:
+                if change["action"] == "skip":  # nothing of it is written, so it leaves nothing to repair
+                    continue
                 data = change["data"]
                 draft = data.get("draft", {})
                 assets = ([data["selected_artifact_id"]] if data.get("selected_artifact_id") else [])

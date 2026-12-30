@@ -36,6 +36,7 @@ from dgx_monarch.studio.tunnel import (
     SAME_ADDRESS,
     SIGN_IN_BY_FORM,
     SIGN_IN_BY_OPEN,
+    SIGN_IN_FROM_TERMINAL,
     run_tunnel,
 )
 
@@ -171,6 +172,10 @@ def test_the_printed_lines_keep_their_text():
                                "Studio host.")
     assert SIGN_IN_BY_FORM == ("Sign in by pasting the owner token that dgxm studio token --value prints on "
                                "the Studio host.")
+    assert SIGN_IN_FROM_TERMINAL == (
+        "A Studio runs here without a sign-in page this command can read, as one started in a terminal does: only "
+        "that terminal shows its port and its sign-in link or token. If its port is not the one above, run this "
+        "again with --port, then sign in with what it printed.")
     assert CONFIG_NOTE.format(error="x") == "Note: x"
     assert NO_SSH == "ssh was not found on PATH."
 
@@ -373,8 +378,7 @@ def test_a_management_unit_signs_in_by_its_form(rig):
     assert FAKE_TOKEN not in "\n".join(out)
 
 
-@pytest.mark.parametrize("case", ["not a terminal", "lock free", "stopped unit", "unit unknown", "no page",
-                                  "page of another shape"])
+@pytest.mark.parametrize("case", ["not a terminal", "lock free", "stopped unit", "unit unknown"])
 def test_no_link_without_a_live_companion_on_a_terminal(rig, case):
     port, source = 8220, FROM_DEFAULT
     if case == "not a terminal":
@@ -385,29 +389,38 @@ def test_no_link_without_a_live_companion_on_a_terminal(rig, case):
     elif case == "stopped unit":
         rig.service(port=8231, active="inactive")
         rig.companion(port=8231, lock=False)
-    elif case == "unit unknown":
+    else:
         rig.service(port=8231)
         rig.status = None
         rig.companion(port=8231, lock=False)
-    elif case == "no page":
-        rig.companion(port=8232, page=False)
-    else:
-        rig.companion(port=8232)
-        (rig.state / sign_in.SIGN_IN_FILE).write_text("<p>another page</p>\n")
     code, out, err = rig.call(environ=SESSION, terminal=case != "not a terminal")
     assert (code, err) == (0, [])
     assert FAKE_TOKEN not in "\n".join(out)
     assert out == block(port, source, sign_in.forward_line(SESSION_HOST, port), [SIGN_IN_BY_OPEN])
 
 
-def test_a_page_naming_port_0_is_no_live_studio(rig):
-    # The link pattern lets one to five digits through and a URL parser reads 0 as a port, but no
-    # companion binds port 0, so such a page names no Studio to forward to.
-    rig.companion(port=0)
+@pytest.mark.parametrize("page", ["none", "of another shape", "naming port 0"])
+@pytest.mark.parametrize("configured", [None, 8230])
+def test_a_live_studio_whose_page_gives_no_port_sends_the_reader_to_its_terminal(rig, page, configured):
+    """A Studio started in an SSH terminal writes no page, and dgxm studio open has no link for it either.
+
+    The link pattern lets one to five digits through and a URL parser reads 0 as a port, but no companion
+    binds port 0, so a page naming it gives no port to forward.
+    """
+    rig.companion(port=0 if page == "naming port 0" else 8232, page=page != "none")
+    if page == "of another shape":
+        (rig.state / sign_in.SIGN_IN_FILE).write_text("<p>another page</p>\n")
+    if configured:
+        rig.config(f"[studio]\nport = {configured}\n")
+    port, source = (configured, FROM_CONFIG) if configured else (8220, FROM_DEFAULT)
     code, out, err = rig.call(environ=SESSION)
     assert (code, err) == (0, [])
     assert FAKE_TOKEN not in "\n".join(out)
-    assert out == block(8220, FROM_DEFAULT, sign_in.forward_line(SESSION_HOST, 8220), [SIGN_IN_BY_OPEN])
+    assert out == block(port, source, sign_in.forward_line(SESSION_HOST, port), [SIGN_IN_FROM_TERMINAL])
+    # With the port its terminal shows, the forward is right and the link is still there to fetch.
+    code, out, err = rig.call(port=8232, environ=SESSION)
+    assert (code, err) == (0, [])
+    assert out == block(8232, FROM_FLAG, sign_in.forward_line(SESSION_HOST, 8232), [SIGN_IN_FROM_TERMINAL])
 
 
 def test_an_unsafe_state_directory_reads_as_no_live_studio(rig):

@@ -124,8 +124,10 @@ def activate_accuracy_waivers(request: dict) -> int:
     """Install this dispatch's class-K waivers before any sample work.
 
     Activation first clears the prior dispatch's thread state, so an authorization
-    cannot outlive its dispatch. The worker reads only id, kind and consent_source
-    of the driver's stamp; an invalid stamp installs nothing and the guard refuses.
+    cannot outlive its dispatch. Of the driver's stamp the worker reads the id, the
+    kind and the consent source, and the kernel, the slot and the model's name, which
+    decide which guard the grant opens; an invalid stamp installs nothing and the
+    guard refuses.
     """
     from .. import accuracy_waiver
 

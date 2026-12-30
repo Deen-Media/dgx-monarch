@@ -41,6 +41,8 @@ def _aggregate_render_outputs(outputs: list[dict], path: str) -> dict:
             if is_direct_nested_tensor(samples, f"{path}[{index}] samples"):
                 samples = samples.unbind()[0]
             sample_batch = int(samples.shape[0])
+            if len(value) == 1:  # one noise for every row, as where ComfyUI's LatentCutToBatch cut one latent
+                value = value * sample_batch
             if len(value) != sample_batch:
                 raise RuntimeError(
                     f"{path}[{index}] batch_index length {len(value)} does not "

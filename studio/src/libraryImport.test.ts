@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { snapshot } from 'svelte/internal/client';
 import { ApiError } from './api.ts';
 import { settleAttempt } from './attemptStorage.ts';
-import { checkLibraryRequest, requireLibraryReceipt } from './libraryImport.ts';
+import { checkLibraryRequest, requireLibraryReceipt, staleChoice } from './libraryImport.ts';
 import { submissionRefused } from './submissionRefusal.ts';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
@@ -154,6 +154,7 @@ const runRefused = new Function(
   '$state',
   'failure',
   'submissionRefused',
+  'staleChoice',
   `'use strict';
   return (async () => {
     let recoveryBlocked = false, plan = { id: 'plan', digest: 'digest', ready: true },
@@ -171,14 +172,14 @@ const runRefused = new Function(
 ).bind(null, settleAttempt, checkLibraryRequest, { snapshot });
 test('a catalog that grew past the browser window after review clears the pending import', async () => {
   const refusal = new ApiError(413, 'No records were imported.', 'record_window_limit');
-  const state = await runRefused(refusal, submissionRefused);
+  const state = await runRefused(refusal, submissionRefused, staleChoice);
   assert.deepEqual(
     { uncertain: state.uncertain, sent: state.sent, busy: state.busy, retained: state.retained },
     { uncertain: false, sent: 1, busy: false, retained: false },
   );
   assert.match(state.error, /Review the import again before retrying\./);
   // A lost answer still keeps the retained identity for a retry.
-  const lost = await runRefused(new Error('response lost'), submissionRefused);
+  const lost = await runRefused(new Error('response lost'), submissionRefused, staleChoice);
   assert.equal(lost.uncertain, true);
   assert.equal(lost.retained, true);
   assert.match(lost.error, /Retry uses the same import identity\./);

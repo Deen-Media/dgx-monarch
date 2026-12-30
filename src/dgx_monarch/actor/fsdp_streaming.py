@@ -156,7 +156,7 @@ def release_materialize_window(model: Any, path: str) -> int:
                 "FSDP load: %.3f GiB of the checkpoint mapping is anonymous: this load "
                 "bypassed the bounce copy in fsdp_shard_build.py, so rows were copied to "
                 "the device straight from the mmap and the CUDA driver broke copy-on-write "
-                "(docs/VALIDATION.md, 2026-09-07; issue #406)", anonymous / 2**30)
+                "(docs/VALIDATION.md, FSDP calibration)", anonymous / 2**30)
         return before
     except Exception as exc:  # never turn an accounting step into a failed load
         safe_call(log.warning, "checkpoint mapping release skipped for %s (%s)",

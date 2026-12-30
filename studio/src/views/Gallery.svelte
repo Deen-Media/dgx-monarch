@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Artifact, Job, ReuseArtifact, Snapshot } from '../contracts';
+  import type { Artifact, Job, ReportError, ReuseArtifact, Snapshot } from '../contracts';
   import type { StudioClient } from '../api';
   import { exactJob, jobSummary } from '../jobProvenance';
   import { recordedSeeds, recordedSettings } from '../recordedSettings';
@@ -29,6 +29,7 @@
     oncompare,
     reuse,
     setNotice,
+    fail,
     client,
   }: {
     snapshot: Snapshot;
@@ -41,6 +42,7 @@
     oncompare: (artifact: Artifact) => void;
     reuse: ReuseArtifact;
     setNotice: (message: string) => void;
+    fail: ReportError;
   } = $props();
   let filter = $state<GalleryFilter>({
     query: '',
@@ -99,7 +101,10 @@
       nextCursor = page.next_cursor;
       if (replace && scroller) scroller.scrollTop = 0;
     } catch (cause) {
-      if (ticket === generation) loadError = cause instanceof Error ? cause.message : String(cause);
+      if (ticket !== generation) return;
+      loadError = cause instanceof Error ? cause.message : String(cause);
+      // The outputs on show are of the earlier read, so nothing goes on from them.
+      if (reset) nextCursor = null;
     } finally {
       if (ticket === generation) loading = false;
     }
@@ -150,6 +155,16 @@
       );
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+  /** Compare an output with the one in view, which cannot be its own second choice. */
+  function compareWith(artifact: Artifact) {
+    if (!selected || selected.id === artifact.id) {
+      onselect(artifact);
+      setNotice('Choose the second comparison output.');
+    } else {
+      oncompare(artifact);
+      navigate('workspace');
     }
   }
 </script>
@@ -218,7 +233,8 @@
   {#if loadError}<p class="error" role="alert">{loadError}</p>{/if}
   <p class="muted">
     {loaded.length} loaded records (maximum 2,000 per window). Thumbnail browsing mounts only visible
-    rows. Full media loads when selected.
+    rows. An image loads in full when selected. A video loads in full when its tile comes near the view,
+    to draw its first frame.
   </p>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard scrolling of the virtual library) -->
   <div
@@ -251,15 +267,7 @@
           <p>{formatTime(artifact.created_at)} · {entry.operation} · {entry.status}</p>
           <div class="workflow-actions">
             <button onclick={() => void reuse(artifact)}>Reuse</button><button
-              onclick={() => {
-                if (!selected) {
-                  onselect(artifact);
-                  setNotice('Choose the second comparison output.');
-                } else {
-                  oncompare(artifact);
-                  navigate('workspace');
-                }
-              }}>Compare</button
+              onclick={() => compareWith(artifact)}>Compare</button
             >
             <details
               ontoggle={(event) => {
@@ -273,6 +281,7 @@
                 {#if openActions.includes(artifact.id)}<ArtifactProjects
                     {client}
                     {artifact}
+                    {fail}
                     onsave={(value) => {
                       loaded = loaded.map((item) => (item.id === value.id ? value : item));
                       setNotice('Output project membership saved.');

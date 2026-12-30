@@ -208,6 +208,11 @@ test('a restored grid review is dropped when the draft changed, unless its dispa
   assert.equal(same.view().requestKey, saved.requestKey);
   assert.equal(same.view().error, '');
   assert.equal(same.guard.invalidate(same.definition(), false), false);
+  const edited = gridState.gridDefinitionKey(reviewedDraft, {
+    ...same.view().fields,
+    valuesA: '[30]',
+  });
+  assert.equal(same.guard.invalidate(edited, false), true);
   // Changed draft: the old preview would run the earlier prompt, so it is dropped.
   const changed = restoreHarness(client, gridState, GridReviewGuard, storage, editedDraft);
   changed.restoreSaved(saved);

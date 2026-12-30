@@ -16,7 +16,8 @@ class DistributionInventoryError(ValueError):
 
 
 def _name(distribution: md.Distribution) -> str:
-    name = re.sub(r"[-_.]+", "-", distribution.metadata["Name"]).lower()
+    metadata = distribution.metadata
+    name = re.sub(r"[-_.]+", "-", metadata["Name"] if "Name" in metadata else "").lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", name):
         raise DistributionInventoryError("invalid distribution inventory name")
     return name

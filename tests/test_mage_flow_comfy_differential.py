@@ -2,9 +2,9 @@
 
 Two rank threads share a lock-step collective simulation; comfy's stock
 MageFlowTransformer2DModel supplies every projection, modulation, RoPE and
-attention block, at toy sizes to keep CPU cost low. Skips unless COMFY_DIR or
-COMFYUI_DIR names a ComfyUI with the Mage model; the comfy-canary workflow
-runs it.
+attention block, at toy sizes to keep CPU cost low. It runs on the ComfyUI that
+COMFY_DIR or COMFYUI_DIR names, or on ~/ComfyUI where neither is set, and skips
+where neither is set and ~/ComfyUI is missing. The comfy-canary workflow runs it.
 """
 from __future__ import annotations
 
@@ -17,21 +17,11 @@ from pathlib import Path
 import pytest
 import torch
 
-from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
+from checkout_dir_helpers import optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters.cfg_pad_rows import TEXT_ROWS
 from module_location_helpers import from_checkout
 from rank_thread_helpers import take_torch_thread_count
-
-
-def _comfy_dir() -> Path | None:
-    path = optional_comfy_dir()
-    if path is None:
-        return None
-    if not (path / "comfy" / "ldm" / "mage_flow" / "model.py").is_file():
-        if comfy_dir_configured() and not (path / "comfy" / "options.py").is_file():
-            pytest.fail(f"COMFYUI_DIR or COMFY_DIR names no ComfyUI checkout: {path}")
-        return None
-    return path
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -56,9 +46,9 @@ def _isolate_comfy_modules():
     snapshot goes back exactly: present names return, everything imported
     here goes.
     """
-    comfy_dir = _comfy_dir()
+    comfy_dir = optional_comfy_dir()
     if comfy_dir is None:
-        pytest.skip("current ComfyUI Mage source is unavailable")
+        pytest.skip("no ComfyUI checkout (comfy-canary job covers it)")
     preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
     for name in preserved:
         sys.modules.pop(name, None)
@@ -79,7 +69,7 @@ def _isolate_comfy_modules():
 
 
 def _prepare_comfy() -> None:
-    comfy_dir = _comfy_dir()
+    comfy_dir = optional_comfy_dir()
     assert comfy_dir is not None
     if str(comfy_dir) not in sys.path:
         sys.path.insert(0, str(comfy_dir))
@@ -87,6 +77,7 @@ def _prepare_comfy() -> None:
     import comfy.options
 
     comfy.options.enable_args_parsing()
+    stock_module("comfy.ldm.mage_flow.model")
 
 
 def _pad_rows(segments: list[tuple[int, int]]) -> list[int]:

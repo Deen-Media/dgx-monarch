@@ -19,6 +19,7 @@ from dgx_monarch import vae_decode_pythons, vae_decode_remote, vae_decode_route
 from dgx_monarch.actor import vae_decode as actor
 from dgx_monarch.vae_decode_census import digest
 from dgx_monarch.vae_decode_families import DECODE_TILED, MULTIDIM
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_census import _family, _lines
 from test_vae_decode_census import driver_side as driver_side
 from test_vae_decode_protocol import pair as pair
@@ -69,8 +70,8 @@ def test_turning_the_split_on_with_another_python_warns_and_promises_nothing(run
 
 def _ask(pair, driver, before=lambda _request: None):
     """One unit from a driver on the Python ``driver``: the reply, what the driver makes of it, and what it keeps."""
-    request = {**pair.base, **destination(), "unit": 0, "input": torch.ones(1),
-               "census": {**pair.base["census"], "python": driver}}
+    request = with_input({**pair.base, **destination(), "unit": 0,
+                          "census": {**pair.base["census"], "python": driver}}, torch.ones(1))
     before(request)
     told: list[str] = []
     accept = vae_decode_remote.acceptor(torch.float32, lambda _: (1,), census=digest(request["census"]),

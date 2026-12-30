@@ -54,7 +54,7 @@ SKIP_SLAB_DTYPE_CAST = (
     "a loader dtype cast adds a second shared-memory arena, the annex, whose "
     "size this probe does not measure"
 )
-_SKIP_SLAB_UNSUPPORTED_DTYPE = (
+SKIP_SLAB_UNSUPPORTED_DTYPE = (
     "the slab loader cannot wrap a dtype this checkpoint stores, so this load "
     "falls back to the stock loader and takes the stock price"
 )
@@ -252,7 +252,7 @@ class SlabFit:
 # The retained load arena a stock cudaMalloc load leaves behind, as a share of
 # the file. Measured: a legacy load retained 20.7 GiB for a 24.5 GiB model, or
 # 0.845, rounded up here so the charge is never under the measurement
-# (docs/VALIDATION.md, the retained allocator pool entry).
+# (docs/CONCEPTS.md, the slab section).
 # ``slab_floor_bytes`` caps the slab's rest-of-box floor at this share.
 LEGACY_ARENA_RATIO = 0.85
 
@@ -376,7 +376,7 @@ def cast_resident_bytes(path: str, dtype: object, *, lower: bool = False) -> int
 # unknown, or the checkpoint is not bf16 or fp16 (a quantized direct wrap or an
 # unproven kind), the 1.2x full-copy bound applies. Replicated modules are not
 # priced one by one; their bytes fall inside the flat fraction
-# (docs/VALIDATION.md, 2026-09-09).
+# (docs/VALIDATION.md, FSDP calibration, has the measured peak).
 FSDP_MATERIALIZE_FACTOR = 1.2
 FSDP_STREAM_TRANSIENT_FRACTION = 0.08
 FSDP_STREAMING_CHECKPOINT_KINDS = frozenset({"bf16", "fp16"})
@@ -482,7 +482,7 @@ def slab_load_fit(path: str, model_options: dict, *, reserve_bytes: int | None =
             # The same read WeightSlab.__init__ makes before it sizes its arena.
             header = read_safetensors_header(path)
         except UnsupportedSafetensorsDtypeError:
-            return SlabFit(True, False, size, None, 0, _SKIP_SLAB_UNSUPPORTED_DTYPE)
+            return SlabFit(True, False, size, None, 0, SKIP_SLAB_UNSUPPORTED_DTYPE)
         except SafetensorsHeaderError:
             # A container this parser rejects outright is not a capability miss.
             # The slab load fails on its own terms; the price still holds.

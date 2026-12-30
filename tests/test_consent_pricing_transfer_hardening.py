@@ -63,11 +63,10 @@ def test_consent_revoke_raises_when_memo_is_unreadable_and_sets_a_corrupt_one_as
             raise PermissionError("temporary unreadability")
         return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("builtins.open", unreadable)
-    with pytest.raises(consent_store.ConsentStoreError):
-        consent_store.revoke(key)
-    monkeypatch.undo()
-    monkeypatch.setattr(consent_store, "MEMO_PATH", str(memo))
+    with monkeypatch.context() as patched:
+        patched.setattr("builtins.open", unreadable)
+        with pytest.raises(consent_store.ConsentStoreError):
+            consent_store.revoke(key)
     assert consent_store.lookup("rescue-slab", str(ckpt), {"combo_key": "c" * 24, "weight_dtype": "default"}) is not None
 
     # Bytes read whole that are not a memo hold no grant: the revoke sets them aside.
@@ -217,16 +216,16 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
     monkeypatch.setattr("dgx_monarch.actor.comfy_bridge.resolve_model_path", lambda _f, _n: str(vae_file))
     monkeypatch.setattr("dgx_monarch.gate_artifacts.artifact_signature", lambda _p: "sig-same")
 
-    from tests.vae_decode_wire_helpers import destination, environment, evidence
+    from dgx_monarch.vae_decode_protocol import with_input
+    from vae_decode_wire_helpers import destination, environment, evidence
 
-    spec = vae_decode._validated({
+    spec = vae_decode._validated(with_input({
         **evidence(), **destination(), "kind": "multidim", "unit": 0,
-        "input": torch.zeros(1, 4, 1, 2, 2),
         "vae": {"folder": "vae", "name": "demo.safetensors", "signature": "sig-same",
                 "metadata": None, "dtype": "torch.float32", "weight_fingerprint": fp_driver},
         "output_dtype": "torch.float32",
         "env": environment(vae_class=f"{Net.__module__}.{Net.__qualname__}"),
-    })
+    }, torch.zeros(1, 4, 1, 2, 2)))
     worker = SimpleNamespace(uma_reserve_gb=0.0)
     with pytest.raises(vae_decode.Decline, match="differ from the driver's VAE"):
         vae_decode._load(worker, spec)
@@ -240,6 +239,14 @@ def test_split_vae_detects_driver_cache_mismatch_and_worker_swap(tmp_path, monke
     comfy_utils.load_torch_file = swap_during_load
     with pytest.raises(vae_decode.Decline, match="changed between signature check and load"):
         vae_decode._load(worker, spec)
+
+    # A file that goes away: the reason travels to the driver's log and telemetry without the host's folders.
+    comfy_utils.load_torch_file = lambda path: os.unlink(path)
+    with pytest.raises(vae_decode.Decline, match=r"changed during load: .*No such file") as gone:
+        vae_decode._load(worker, spec)
+    with pytest.raises(vae_decode.Decline, match=r"could not stat vae/demo\.safetensors: .*No such file") as missing:
+        vae_decode._load(worker, spec)
+    assert str(tmp_path) not in f"{gone.value}{missing.value}"
 
 
 def test_vae_weight_fingerprint_hashes_all_interior_bytes(tmp_path):

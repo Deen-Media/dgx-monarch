@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from dgx_monarch.cli import doctor, json_report, mesh_health_row
+import pytest
+
+from dgx_monarch.cli import doctor, json_report, mesh_health_row, probe_certainty
 from dgx_monarch.cli import main as cli
 from dgx_monarch.config import ClusterConfig
 
@@ -295,14 +297,19 @@ def test_doctor_exits_75_when_its_only_non_ok_rows_are_blind_probes(monkeypatch,
 def test_a_blind_probe_refuses_the_run_doctor_gate_without_claiming_failure(
     monkeypatch, capsys
 ):
-    """Setup gates a mutation on `run_doctor`, so unobserved must refuse there."""
+    """Setup gates a mutation on `run_doctor`, so unobserved is neither its pass nor its failure."""
     monkeypatch.setattr(doctor, "_doctor_rows", _rows_with_prose(BLIND))
-    assert doctor.run_doctor(None) is False
+    with pytest.raises(probe_certainty.Unanswered) as unanswered:
+        doctor.run_doctor(None)
+    assert unanswered.value.names == (BLIND[1]["name"],)
     capsys.readouterr()
 
     payload = json_report.doctor_payload(BLIND, 0)
     assert payload["summary"] == {"checks": 2, "failures": 0}
     assert payload["checks"][1]["state"] == "warn"
+    # The detail alone does not say it: the row carries why the run exits 75.
+    assert payload["checks"][1]["reason"] == "unobserved" and payload["checks"][1]["critical"] is True
+    assert set(payload["checks"][0]) == {"check", "state", "detail"}
 
 
 def test_the_doctor_command_returns_the_unknown_exit_to_the_shell(monkeypatch, capsys):

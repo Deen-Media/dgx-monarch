@@ -11,12 +11,14 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Protocol
 
+from .. import TORCHMONARCH_PIN
 from ..config import ClusterConfig
 from . import lifecycle, probe_certainty
 from .legacy_update_dependencies import preflight as dependency_preflight
 from .release_slot import TROUBLESHOOTING as SLOT_TROUBLESHOOTING
 from .release_slot import release_slot_hosts
 from .update_lock import UpdateLock, UpdateLockUnavailable
+from .update_pin_diagnostic import driver_pin_command
 
 DriverProbe = Callable[[str | None], tuple[str | None, bool]]
 
@@ -93,7 +95,7 @@ def _contract_edited(repo: Path) -> bool:
     (assume-unchanged or skip-worktree) all refuse; other tracked files are the
     editable tree itself, live before and after the update, and never checked.
     """
-    git = ["git", "-C", str(repo)]
+    git = ["git", "--no-optional-locks", "-C", str(repo)]
     for name in _CONTRACT_FILES:
         status = subprocess.run([*git, "status", "--porcelain=v1", "--untracked-files=no",
                                  "--", name], capture_output=True, text=True)
@@ -153,6 +155,14 @@ def _fetch_candidate(repo: Path) -> tuple[str, bool] | None:
     return heads[0], True
 
 
+def _driver_torchmonarch() -> str:
+    """The version this interpreter has; empty when it has none."""
+    try:
+        return importlib.metadata.version("torchmonarch")
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
 def _release_slot_refusal(config: ClusterConfig) -> int | None:
     """Refuse before the fetch when any Worker runs from a release slot, or when one went unread.
 
@@ -172,6 +182,11 @@ def _release_slot_refusal(config: ClusterConfig) -> int | None:
             file=sys.stderr,
         )
     if slots:
+        installed = _driver_torchmonarch()
+        if installed != TORCHMONARCH_PIN:
+            print(f"This driver has torchmonarch {installed or 'missing'} and its checkout pins {TORCHMONARCH_PIN}; the "
+                  f"verified update refuses that too, so first run `{driver_pin_command(TORCHMONARCH_PIN)}`.",
+                  file=sys.stderr)
         return 2
     for host in unobserved:
         print(
@@ -288,18 +303,17 @@ def _run_locked(
             print("git merge --ff-only failed after dependency admission, before any pin or "
                   "Worker change; resolve it by hand, then rerun `dgxm update`", file=sys.stderr)
             return 1
+    # What stands after a step that failed from here on, and how to go on.
+    halted = (f"workers were not restarted and keep the code they run, while the next ComfyUI start loads what {repo} "
+              "holds now. Correct what pip names above, then run `dgxm update` again")
 
-    try:
-        installed_pin = importlib.metadata.version("torchmonarch")
-    except importlib.metadata.PackageNotFoundError:
-        installed_pin = ""
-    if installed_pin != pin:
+    if _driver_torchmonarch() != pin:
         print(f"installing exact torchmonarch pin {pin} in the driver interpreter (--no-deps)")
         if subprocess.run(
             [sys.executable, "-m", "pip", "install", f"torchmonarch=={pin}", "--no-deps", "-q"],
             text=True,
         ).returncode:
-            print("driver torchmonarch pin install failed; workers were not restarted", file=sys.stderr)
+            print(f"driver torchmonarch pin install failed; {halted}", file=sys.stderr)
             return 1
 
     print("pip install -e (package only, --no-deps: torch and NCCL stay as installed)")
@@ -307,6 +321,7 @@ def _run_locked(
         [sys.executable, "-m", "pip", "install", "-e", str(repo), "--no-deps", "-q"],
         text=True,
     ).returncode:
+        print(f"pip install -e failed; {halted}", file=sys.stderr)
         return 1
     if expected_source_manifest is not None and subprocess.run(
         _installed_command(repo, [], expected_source_manifest), text=True,
@@ -315,7 +330,7 @@ def _run_locked(
         return 1
     if config is not None and config.hosts:
         if not lifecycle.ensure_torchmonarch_pin(config, pin):
-            print("worker torchmonarch pin install failed; workers were not restarted", file=sys.stderr)
+            print(f"worker torchmonarch pin install failed; {halted}", file=sys.stderr)
             return 1
         config_args = ["--config", str(config.source)] if config.source else []
         for verb in ("restart", "doctor"):

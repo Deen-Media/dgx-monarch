@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import capacity_fit, residency_mode
+from ..memory_amounts import shortfall_gib
 from ..refusal import untagged
 from . import capacity_quote
 
@@ -19,8 +20,8 @@ _GIB = 1 << 30
 
 
 def _more(block: dict) -> str:
-    short = capacity_fit.gib(max(0, -int(block["headroom_bytes"])))
-    return (f"{short} GiB more" if short else "a little more") + (
+    short = max(0, -int(block["headroom_bytes"]))
+    return (f"{shortfall_gib(short)} GiB more" if 20 * short >= _GIB else "a little more") + (
         " free memory (stop co-resident LLM servers, dgxm reap)")
 
 

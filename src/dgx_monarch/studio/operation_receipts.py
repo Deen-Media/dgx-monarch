@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -10,6 +11,8 @@ from ..cli.receipt_sanitize import sanitize_note
 from .contracts import StudioError
 
 REFUSED = "Refused before any change; review again."
+# What a check or a backend ends in when it fails; a command that ran into its time limit is none of the first three.
+FAULTS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 OUTPUT_BYTES = 262144
 OUTPUT_LINES = 200
 # Far more of one line than a cleaned note keeps, and little enough to clean at once.
@@ -39,7 +42,7 @@ def last_check() -> Iterator[None]:
         yield
     except StudioError:
         raise
-    except (OSError, ValueError, RuntimeError) as exc:
+    except FAULTS as exc:
         raise not_checked(exc) from exc
 
 

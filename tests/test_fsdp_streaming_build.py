@@ -195,15 +195,14 @@ def test_the_factor_is_the_measured_transient_above_the_shards():
 
 
 def test_a_60_gib_checkpoint_reloads_beside_its_shards_on_the_pair():
-    """The first shard set left 47 GiB free on the pair for the clean reload
-    (2026-08-25, docs/TROUBLESHOOTING.md #88)."""
+    """The identity check's clean reload of a 60 GiB file fits in 42 GiB free, at
+    the price of a streaming build (docs/TROUBLESHOOTING.md #88)."""
     from dgx_monarch.capacity_fit import ABSOLUTE_HOST_FLOOR_BYTES
 
     required = adapters_fsdp.fsdp_required_bytes(60 * GIB, world=2, checkpoint_kind="bf16")
     assert required == (
         int(60 * GIB * (0.5 + adapters_fsdp.FSDP_STREAM_TRANSIENT_FRACTION))
         + ABSOLUTE_HOST_FLOOR_BYTES)
-    # The ceremony's clean reload had 42 GiB free on the head at the price (leg 4 of 2026-08-26).
     assert required <= 42 * GIB
     assert adapters_fsdp.fsdp_required_bytes(60 * GIB, checkpoint_kind="bf16") > 42 * GIB  # the full-copy bound does not
 
@@ -320,7 +319,7 @@ def test_stubbed_wrap_leaves_parameters_exactly_as_loaded(monkeypatch):
             seen.append(f"{n}:{p.device.type}")
 
     assert build_shards(dm, wrap) == 0
-    assert seen == ["blocks.0.lin.weight:meta"] if False else all(s.endswith(":meta") for s in seen)
+    assert seen == ["blocks.0.weight:meta", "blocks.0.bias:meta"]
     for n, p in dm.named_parameters():
         assert p.device.type == "cpu" and torch.equal(p.data, before[n])
 
@@ -380,7 +379,7 @@ def test_real_fsdp2_build_moves_only_this_ranks_rows_and_computes_right(tmp_path
         # Every row reaches its shard through the copier, and the shard is a
         # tensor of its own. A plain `.to(device)` hands the driver the host
         # rows themselves, which breaks the mapping's copy-on-write
-        # (docs/VALIDATION.md, 2026-09-07); on cpu it hands back the same storage.
+        # (docs/VALIDATION.md, FSDP calibration); on cpu it hands back the same storage.
         from dgx_monarch.adapters.fsdp_shard_build import DeviceCopier
 
         copier = DeviceCopier()
@@ -640,7 +639,7 @@ def test_a_refused_build_frees_the_pinned_bounce_buffer(monkeypatch):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the mechanism is the driver's pin of a pageable source")
 def test_a_plain_device_copy_breaks_copy_on_write_and_the_bounce_does_not(tmp_path):
-    """The 2026-09-07 measurement (docs/VALIDATION.md), pinned on the hardware that showed it.
+    """The copy test of docs/VALIDATION.md, FSDP calibration, pinned on the hardware that showed it.
 
     Copying rows to the device straight from the mmap leaves them anonymous
     inside the checkpoint's mapping; through the bounce the mapping stays

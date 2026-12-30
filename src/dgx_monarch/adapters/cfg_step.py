@@ -12,12 +12,11 @@ from typing import Any, NamedTuple, NoReturn
 
 import torch
 
-from . import cfg_dispatch, cfg_scale_calls
-from .chroma_cfg_pad import one_length, refuse_two_lengths
+from . import cfg_dispatch, cfg_pad_rows, cfg_scale_calls
 
 SPLIT = "split"              # a call that the ranks cannot share out evenly
 SCALE = "scale"              # a rank would take an NVFP4 scale that no call of one GPU has
-LENGTHS = "lengths"          # Chroma's forward cuts one text length off a rank's whole call
+LENGTHS = "lengths"          # the family's forward cuts one text length off a rank's whole call
 HOOK_GROUPS = "hook groups"  # two groups patch one set of sharded weights
 
 
@@ -28,7 +27,7 @@ class Rules(NamedTuple):
     world: int           # the cfg degree
     sharded: bool        # fsdp
     shares_scale: bool   # NVFP4 layers that take one activation scale over each call
-    trims_a_call: bool   # the family's pad is "pad+mask", which its forward trims per call
+    trims_a_call: bool   # the family's ``cfg_pad_cuts_one_length``
 
 
 class Step(NamedTuple):
@@ -38,8 +37,7 @@ class Step(NamedTuple):
 
 def rules_of(adapter: Any, model: Any, world: int, sharded: bool) -> Rules:
     return Rules(getattr(adapter, "cfg_batch_constant", None), world, sharded, cfg_scale_calls.shares_scale(model),
-                 getattr(adapter, "cfg_cond_padding", None) == "pad+mask"
-                 and bool(getattr(adapter, "cfg_pad_restores_stock_call", False)))
+                 bool(getattr(adapter, "cfg_pad_cuts_one_length", False)))
 
 
 def step(model: Any, running: list[list[dict]], x_in: torch.Tensor, rules: Rules,
@@ -49,7 +47,7 @@ def step(model: Any, running: list[list[dict]], x_in: torch.Tensor, rules: Rules
     Worker's pad, None where it was not padded. Entries that ``comfy_calls`` does not read
     refuse nothing here: the call itself then answers."""
     def mixed(call: list[dict]) -> bool:
-        return rules.trims_a_call and len(call) > 1 and not one_length(map(length_of, call))
+        return rules.trims_a_call and len(call) > 1 and not cfg_pad_rows.one_length(map(length_of, call))
 
     if cfg_dispatch.takes_dispatch(model, running, x_in, rules.key, rules.world, rules.sharded):
         if rules.shares_scale and not cfg_scale_calls.ranks_run_own_calls(
@@ -84,5 +82,5 @@ def refuse(answer: Step, family: str) -> NoReturn:
     if answer.refused == SCALE:
         cfg_scale_calls.refuse_scale(family)
     if answer.refused == LENGTHS:
-        refuse_two_lengths()
+        cfg_pad_rows.refuse_two_lengths(family)
     cfg_dispatch.refuse_split_hook_groups(family)

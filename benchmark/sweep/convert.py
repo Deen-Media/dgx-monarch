@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dgx_monarch import stock_widget_drift
+from dgx_monarch.studio.widget_values import bypassed_input, saved_primitive
 
 REPO = Path(__file__).resolve().parents[2]
 CONTROL = frozenset({"fixed", "increment", "decrement", "randomize"})
@@ -26,6 +27,11 @@ CONTROL = frozenset({"fixed", "increment", "decrement", "randomize"})
 SKIP_TYPES = frozenset({"Note", "MarkdownNote", "Reroute", "PrimitiveNode"})
 SEED_NAMES = ("seed", "noise_seed")
 WIDGET_KINDS = frozenset({"INT", "FLOAT", "STRING", "BOOLEAN"})
+# The frontend draws one widget for each of these too and stores its value in
+# one slot, so one read as a socket would shift every later widget. Its other
+# widget types fill several slots or none, or reach the prompt changed: no
+# template here holds one, and this table does not read them.
+WIDGET_KINDS |= {"COLOR", "CURVE", "RANGE"}
 # Comfy io types that draw a widget under a name of their own. A dynamic combo
 # (COMFY_DYNAMICCOMBO_V3, comfy_api/latest/_io.py) draws a combo whose chosen
 # key can reveal further inputs. The frontend stores those child widgets right
@@ -74,7 +80,7 @@ class DynamicName(str):
 # The widget each node type keeps its step count in. A KSampler-style node
 # names it `steps`. A scheduler of a family's own carries the count instead of
 # the sampler, under its own first widget (Ideogram4Scheduler is
-# [steps, width, height, mu, std]; LTXVScheduler is
+# [steps, width, height, mu, std], and alpha last since ComfyUI 0.48.0; LTXVScheduler is
 # [steps, max_shift, base_shift, stretch, terminal]). The LTX pack writes the
 # schedule out in full, so ManualSigmas holds a sigma list rather than a
 # number and its step count is the number of intervals in it.
@@ -100,6 +106,14 @@ STEP_WIDGET_NAMES = frozenset(STEP_WIDGETS.values())
 # A sampler that renders one slice of a shared schedule. A graph carrying
 # these runs two stages off one step count, so the probe cuts the windows too.
 STEP_WINDOW = ("start_at_step", "end_at_step")
+
+# With one step these samplers hand the scaled starting noise back whatever the
+# model answered: UniPC only corrects from the second step on, and the DPM
+# solvers integrate to the last sigma above zero, which is then the first one.
+# Two legs of such a probe agree however the model was split, so the probe
+# samples with euler instead (tests/canary/comfy_seam_contracts.py runs all).
+ONE_STEP_BLIND_SAMPLERS = frozenset({"uni_pc", "uni_pc_bh2", "dpm_fast", "dpm_adaptive"})
+PROBE_SAMPLER = "euler"
 
 WidgetNames = Callable[[str], list[str]]
 
@@ -183,9 +197,9 @@ def driver_widget_names(driver: str) -> WidgetNames:
     def names(node_class: str) -> list[str]:
         if node_class not in cache:
             # The sweep's one reader of a driver answer: one urllib cannot parse is a ConnectionError.
-            from .driver import get
+            from .driver import address, get
 
-            info = get(f"{driver}/object_info/{node_class}", timeout=30)[node_class]
+            info = get(address(driver, f"/object_info/{node_class}"), timeout=30)[node_class]
             cache[node_class] = object_info_widget_names(info["input"])
         return cache[node_class]
 
@@ -242,9 +256,10 @@ SOURCE_DEPTH = 256
 
 
 def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
-                   seen: frozenset) -> object:
+                   seen: frozenset, reader: object = None) -> object:
     """What the link into ``socket`` reads in the prompt: [node id, output slot],
-    or the value of a PrimitiveNode folded in."""
+    or the value of a PrimitiveNode folded in. ``reader`` is the type of the input
+    that asked, where a Reroute stands between."""
     link_id = socket["link"]
     if not isinstance(link_id, (int, str)) or isinstance(link_id, bool):
         raise ValueError(f"node {node_id} input {socket.get('name')!r} has malformed link id")
@@ -252,18 +267,21 @@ def _linked_source(nodes: dict, links: dict, node_id: str, socket: dict,
     if link is None:
         raise ValueError(f"node {node_id} input {socket.get('name')!r} names link "
                          f"{link_id}, which the workflow does not hold")
-    return _edge_source(nodes, links, str(link[1]), link[2], seen)
+    return _edge_source(nodes, links, str(link[1]), link[2], seen, reader or socket.get("type"))
 
 
-def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset) -> object:
+def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozenset,
+                 reader: object) -> object:
     """Output ``slot`` of ``node_id`` as the prompt reads it, past Reroutes and bypasses.
 
-    The rule is Studio's (studio/subgraph_compile.py and workflow_compile.py),
-    so the sweep and Studio read one workflow alike: a Reroute passes on its one
-    input, a bypassed node passes on its one linked input of the output's type,
-    a PrimitiveNode hands over its value, and a muted node that feeds a node
-    which runs, or a bypass with no such input or with several, is named here
-    rather than sent to ComfyUI as an edge to a node it never sees.
+    A Reroute passes on its one input, a bypassed node the one input that fits
+    its output and the reader, and a PrimitiveNode hands over its value. ComfyUI's page and
+    Studio (studio/subgraph_compile.py) go further: they pick one of several
+    inputs by the node's schema, and leave the wire out where a muted node or an
+    input with no wire stands behind it. The sweep has no schema of every node,
+    so it names each of those shapes here and leaves the graph out, rather than
+    render another graph than the page does. An output of type ``*`` or an input
+    that takes several types (``IMAGE,MASK``) often leaves several inputs to pick from.
     """
     if (node_id, slot) in seen or len(seen) > SOURCE_DEPTH:
         raise ValueError(f"node {node_id}: the links through it loop or run too deep")
@@ -284,20 +302,26 @@ def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozen
             raise ValueError(f"node {node_id} ({kind}) has malformed sockets")
         wanted = (outputs[slot].get("type")
                   if 0 <= slot < len(outputs) and isinstance(outputs[slot], dict) else None)
-        through = [socket for socket in sockets
-                   if isinstance(socket, dict) and wanted is not None
-                   and socket.get("type") == wanted and socket.get("link") is not None]
-        if len(through) != 1:
-            raise ValueError(f"node {node_id} ({kind}) is bypassed, and its output {slot} has "
-                             f"{len(through)} linked inputs of type {wanted} to pass on, not one")
-        return _linked_source(nodes, links, node_id, through[0], seen)
+        # Studio's rule, asked of each input alone, tells which of them the page could hand on. To a reader of
+        # any type it hands the input at the output's place, so there the output's own type is asked for.
+        by_place = reader in ("*", "")
+        through = [place for place, socket in enumerate(sockets)
+                   if isinstance(socket, dict) and wanted is not None and bypassed_input(
+                       [(None, socket.get("type"))], wanted, 1, wanted if by_place else reader) is not None]
+        if len(through) != 1 or sockets[through[0]].get("link") is None or (by_place and through != [slot]):
+            raise ValueError(f"node {node_id} ({kind}) is bypassed, and its output {slot} has no "
+                             f"one linked input of type {wanted} that alone can be passed on")
+        source = _linked_source(nodes, links, node_id, sockets[through[0]], seen)
+        if not isinstance(source, list):
+            raise ValueError(f"node {node_id} ({kind}) is bypassed, and a PrimitiveNode's value does not pass it")
+        return source
     if kind == "Reroute":
         raw_sockets = node.get("inputs")
         sockets = [] if raw_sockets is None else raw_sockets
         if (slot != 0 or not isinstance(sockets, list) or len(sockets) != 1
                 or not isinstance(sockets[0], dict) or sockets[0].get("link") is None):
             raise ValueError(f"node {node_id} (Reroute) has no one connected input to pass on")
-        return _linked_source(nodes, links, node_id, sockets[0], seen)
+        return _linked_source(nodes, links, node_id, sockets[0], seen, reader)
     if kind == "PrimitiveNode":
         return _primitive_value(node_id, node, slot)
     return [node_id, slot]
@@ -306,18 +330,19 @@ def _edge_source(nodes: dict, links: dict, node_id: str, slot: int, seen: frozen
 def _primitive_value(node_id: str, node: dict, slot: int) -> object:
     """The value a PrimitiveNode hands the widget it feeds, folded in as Studio folds it.
 
-    The node stores its value first in ``widgets_values``, then at most a seed
-    control word (studio/workflow_compile.py reads it the same way). Anything
+    The node stores its value first in ``widgets_values``, then at most its
+    control word and, for a combo, the text that filters the choices. Anything
     else, or a value that is not a scalar and would read as a link, is named
     rather than guessed.
     """
-    values = node.get("widgets_values")
-    if (slot != 0 or not isinstance(values, list) or not 1 <= len(values) <= 2
-            or (len(values) == 2 and values[1] not in CONTROL)
-            or isinstance(values[0], list | dict)):
+    try:
+        value = saved_primitive(node)
+    except ValueError:
+        value = []
+    if slot != 0 or isinstance(value, list | dict):
         raise ValueError(f"node {node_id} (PrimitiveNode) does not hold one value and at most "
-                         "a seed control, so the converter cannot fold it into its widget")
-    return values[0]
+                         "its control and a filter, so the converter cannot fold it into its widget")
+    return value
 
 
 def convert(ui: dict, names: WidgetNames) -> dict:
@@ -496,6 +521,13 @@ def probe_sigmas(text: str, steps: int) -> str:
     return ", ".join(values[index] for index in picks)
 
 
+def blind_samplers(graph: dict) -> list[str]:
+    """The samplers this graph names that show nothing of the model in one step."""
+    return sorted({name for node in graph.values()
+                   if isinstance(name := node["inputs"].get("sampler_name"), str)
+                   and name in ONE_STEP_BLIND_SAMPLERS})
+
+
 def set_probe_steps(graph: dict, steps: int) -> None:
     """Rewrite every sampler stage to take ``steps`` steps.
 
@@ -506,7 +538,15 @@ def set_probe_steps(graph: dict, steps: int) -> None:
     ``probe_support`` rejects graphs with step counts this rewrite cannot reach.
     A staged probe takes more than ``steps`` total sampler steps; the one-step
     NRMS floor needs separate calibration for that case (see sweep.example.toml).
+
+    At one step a sampler that shows nothing of the model there gives way to
+    PROBE_SAMPLER. Both legs of a compare are rewritten the same way.
     """
+    if steps == 1 and blind_samplers(graph):
+        for node in graph.values():
+            name = node["inputs"].get("sampler_name")
+            if isinstance(name, str) and name in ONE_STEP_BLIND_SAMPLERS:
+                node["inputs"]["sampler_name"] = PROBE_SAMPLER
     known = step_nodes(graph)[0]
     windowed = [node_id for node_id, widget in known
                 if widget == "steps"
@@ -568,9 +608,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="where widget order comes from: driver (its /object_info), repo "
                              "(tools/gen_templates.py), or auto (the driver if it answers, else repo)")
     args = parser.parse_args(argv)
-    from .matrix import load_config
+    from .matrix import read_config
 
-    config = load_config(Path(args.config))
+    config = read_config(parser, args.config)
     names, source = widget_source(None if args.source == "repo" else config["driver"])
     if args.source == "driver" and source != "driver":
         parser.error(f"driver {config['driver']} did not answer /object_info for DGXMonarchInit")

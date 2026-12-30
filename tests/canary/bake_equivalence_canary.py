@@ -343,8 +343,9 @@ def _choice_model():
     BF16 rows ``p62`` to ``p66`` over 128 inputs (15872 to 16896 bytes), a BF16
     layer ``pb`` whose bias carries it past the cut-off and gets its own bias
     patch, INT8 ConvRot rows ``q58`` to ``q66`` over 256 inputs (the scale and the
-    layer record add to the INT8 bytes), and a 32 KiB layer ``r`` whose LoRA
-    resizes it. Returns (root, patches).
+    layer record add to the INT8 bytes), and two 32 KiB layers whose LoRA resizes
+    them, ``r`` without a bias and ``rb`` with one that has its own patch. Returns
+    (root, patches).
     """
     import json
 
@@ -363,7 +364,8 @@ def _choice_model():
     root = _Root()
     layout = json.dumps({"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 256})
     shapes = {f"p{rows}": (rows, 128, False) for rows in range(62, 67)}
-    shapes.update({f"q{rows}": (rows, 256, False) for rows in range(58, 67)}, pb=(64, 128, True), r=(128, 128, False))
+    shapes.update({f"q{rows}": (rows, 256, False) for rows in range(58, 67)}, pb=(64, 128, True), r=(128, 128, False),
+                  rb=(128, 128, True))
     for name, (rows, inputs, bias) in shapes.items():
         layer = ops.Linear(inputs, rows, bias=bias)
         root.add_module(name, layer)
@@ -382,10 +384,12 @@ def _choice_model():
         lora[f"{name}.lora_up.weight"] = torch.randn(rows, 2, generator=gen) * 0.01
         lora[f"{name}.lora_down.weight"] = torch.randn(2, inputs, generator=gen) * 0.01
         key_map[name] = f"{name}.weight"
-    lora["pb.diff_b"] = torch.randn(64, generator=gen).to(torch.bfloat16) * 0.01
+    for name, rows in (("pb", 64), ("rb", 128)):
+        lora[f"{name}.diff_b"] = torch.randn(rows, generator=gen).to(torch.bfloat16) * 0.01
     patches = comfy.lora.load_lora(lora, key_map)
-    patches["r.weight"] = ("diff", ((torch.randn(160, 128, generator=gen) * 0.01).to(torch.bfloat16),
-                                    {"pad_weight": True}))
+    for name in ("r", "rb"):
+        patches[f"{name}.weight"] = ("diff", ((torch.randn(160, 128, generator=gen) * 0.01).to(torch.bfloat16),
+                                              {"pad_weight": True}))
     return root, patches
 
 
@@ -393,7 +397,9 @@ def stock_load_choice(root, patches) -> dict:
     """Run stock's ModelPatcherDynamic.load on CPU; return each patched key's path.
 
     "cast" is a key the load gave a cast-time LowVramPatch, "classic" one it
-    force-loaded through patch_weight_to_device. aimdo's host buffer is stood
+    force-loaded through patch_weight_to_device. A key can be both: where the
+    LoRA resizes a weight, the load attaches the bias's patch and then
+    force-loads the whole module, so the bake is asked first. aimdo's host buffer is stood
     in for the call: on CPU the load makes no vbar and pins nothing.
     """
     import comfy.model_patcher
@@ -429,10 +435,10 @@ def stock_load_choice(root, patches) -> dict:
     for key in patches:
         module_key, _, param = key.rpartition(".")
         patch = getattr(comfy.utils.get_attr(root, module_key), f"{param}_lowvram_function", None)
-        if isinstance(patch, comfy.model_patcher.LowVramPatch):
-            choice[key] = "cast"
-        elif key in forced:
+        if key in forced:
             choice[key] = "classic"
+        elif isinstance(patch, comfy.model_patcher.LowVramPatch):
+            choice[key] = "cast"
     return choice
 
 
@@ -469,6 +475,7 @@ def check_stock_choice() -> int:
         print(f"stock's cut-off ({prefix}): classic up to {max(sizes['classic'])} bytes, "
               f"cast time from {min(sizes['cast'])}")
     assert stock["pb.bias"] == "cast" and stock["r.weight"] == "classic", stock
+    assert stock["rb.weight"] == stock["rb.bias"] == "classic", stock
     print(f"equivalent: stock's cast-time choice on {len(patches)} keys across the 16 KiB cut-off")
     return len(patches)
 

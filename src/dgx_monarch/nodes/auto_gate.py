@@ -35,7 +35,7 @@ from .gate_process_verdicts import (  # noqa: F401 - published from here
     process_gate_verdict_locked,
     record_process_gate_verdicts,
 )
-from .gate_proof_request import AUTO_GATED_KINDS, proof_request
+from .gate_proof_request import AUTO_GATED_KINDS, proof_latent, proof_request
 from .render_validation import PACKED_TOPOLOGY_REFUSALS
 
 # read-only after import: one reason per automatic-FSDP denial source
@@ -120,14 +120,14 @@ def auto_gate_context(
         return None  # authorization answers it: stock, or the FSDP refusal
     stacked = bool(model.loras or (uncond_model or {}).get("loras"))
     lora_risk = stacked and effective.get("lora_low_rss") is not False
+    from .. import residency_mode
+
     # Omitted slab_weights means worker-side auto and remains risky.
-    slab_risk = effective.get("slab_weights") is not False
+    slab_risk = residency_mode.slab_expected(effective) is not False
     # comfy_managed forces lora_low_rss and slab_weights off, so without this
     # the render would read as risk-free here while authorization still demands
     # a PASS for the comfy-managed capability context. The rung is itself the
     # risky lever, so it triggers the ceremony.
-    from .. import residency_mode
-
     comfy_risk = residency_mode.requested(effective)
     # Resolved no-LoRA FSDP is independently risky even though both residency levers
     # are required off: it needs its exact clean-reload proof before execution.
@@ -340,12 +340,15 @@ def maybe_auto_gate(
                 if completed is None and _gate_retest.waited_on_withdrawal(
                         token, fsdp=fsdp_proof_required or fsdp_resolved, model=model):
                     return gate_inconclusive.FLEET_FAULT_DISPATCH_VERDICT  # it recorded nothing
+                if completed is None and token in _state._LEFT_OPEN:
+                    return _state.left_open(token)
                 completed = completed or "ERROR"
                 if fsdp_proof_required and completed != "PASS":
                     _deny_automatic_fsdp("completed", completed, model)
                 return gate_inconclusive.cached_verdict(token, completed)
             claimed_token = token
             _state._AUTO_GATE_RUNNING.add(token)
+            _state._LEFT_OPEN.pop(token, None)
             _gate_retest.forget_withdrawal(token)  # its waiters read this ceremony
         from ..first_render import gate_finished, gate_started
         from ..gate_runtime import torch_change
@@ -353,6 +356,7 @@ def maybe_auto_gate(
 
         built = proof_request(request)
         if built is None:  # a one-sigma schedule renders nothing to compare
+            _state.leave_open(claimed_token, None)
             return None
         light, light_steps = built
         gate_was_active = getattr(_state._AUTO_GATE_ACTIVE, "on", False)
@@ -365,7 +369,7 @@ def maybe_auto_gate(
             result = run_identity_ceremony(
                 model,
                 light,
-                dict(latent),
+                proof_latent(latent),
                 float(1.0 if cfg_value is None else cfg_value),
                 light_steps,
                 origin="auto_first_use",
@@ -381,22 +385,14 @@ def maybe_auto_gate(
                 token_matches = (actual_token == token and current is not None
                                  and current[1] == actual_token)
                 if not token_matches:
-                    log.error(
-                        "auto-gate artifact/context changed across the ceremony; "
-                        "discarding PASS")
+                    log.error("auto-gate artifact/context changed across the ceremony; discarding PASS")
                     result["verdict"] = "ERROR"
                 elif current[0] not in ("pass", "unknown", "stale"):
-                    log.error(
-                        "auto-gate PASS cannot be used in the current %s ledger state; caching "
-                        "ERROR, so the render gets no Gate grant from it",
-                        current[0],
-                    )
+                    log.error("auto-gate PASS cannot be used in the current %s ledger state; caching "
+                              "ERROR, so the render gets no Gate grant from it", current[0])
                     result["verdict"] = "ERROR"
             if fsdp_proof_required != result_is_fsdp:
-                log.error(
-                    "auto-gate FSDP proof scope/result mismatch; denying the "
-                    "automatic render"
-                )
+                log.error("auto-gate FSDP proof scope/result mismatch; denying the automatic render")
                 result["verdict"] = "ERROR"
             result_tokens = [
                 tuple(item) for item in result.get("_gate_tokens", ())]
@@ -458,12 +454,15 @@ def maybe_auto_gate(
                 _raise_cleanup_cancellation(
                     active_primary, active_cleanup_error,
                     "auto-gate active-context restoration was interrupted")
-    except (FsdpGateProofError, WorkerRuntimeMismatch, DriverExitingError):
+    except (FsdpGateProofError, WorkerRuntimeMismatch, DriverExitingError) as refused:
+        if isinstance(refused, FsdpGateProofError):
+            _state.leave_open(claimed_token, refused)
         raise  # two torch builds hold no Gate authority (worker_runtime.py); an exit is no verdict
     except PACKED_TOPOLOGY_REFUSALS:
         raise
     except CeremonyCapacityStop as stop:
         if fsdp_proof_required or fsdp_resolved:
+            _state.leave_open(claimed_token, stop)
             raise  # FSDP has no stock fallback: the typed refusal answers this render
         from .gate_quarantine_scope import combination_label
 
@@ -473,6 +472,7 @@ def maybe_auto_gate(
                   "identity gate skipped for %s, and this render runs on stock "
                   "residency; the next request of this combination meets the "
                   "same check: %s", combination_label(model, uncond), stop)
+        _state.leave_open(claimed_token, gate_inconclusive.CAPACITY_STOP_DISPATCH_VERDICT)
         return gate_inconclusive.CAPACITY_STOP_DISPATCH_VERDICT
     except Exception as exc:
         from .consent_waiver import ceremony_abort_reason, settle_aborted_ceremony

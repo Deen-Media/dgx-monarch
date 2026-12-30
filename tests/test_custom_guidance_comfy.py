@@ -13,6 +13,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import require_comfy_dir
+from comfy_version_helpers import AB3_RELEASE, skip_or_fail
 from dgx_monarch import h3_rows, sample_deadline
 from dgx_monarch.adapters import stream_rows
 from dgx_monarch.adapters.base import UnsupportedModelError
@@ -455,7 +456,7 @@ def _solver_request(monkeypatch, solver, schedule, *, windows=False, text=False)
 
     name = solver.removeprefix("override_")
     if name == "ab3" and name not in KSAMPLER_NAMES:
-        pytest.skip("This ComfyUI has no AB3 sampler.")
+        skip_or_fail(sys.modules["comfy.samplers"], "the AB3 sampler", AB3_RELEASE)
     target = sampler_object(name)
     sampler = target
     if name != solver:

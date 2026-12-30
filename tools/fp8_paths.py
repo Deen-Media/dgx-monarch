@@ -77,6 +77,7 @@ _ADDED_SRC = _SRC not in sys.path
 if _ADDED_SRC:
     sys.path.insert(0, _SRC)
 try:
+    from dgx_monarch.config_schema import ClusterConfigError, home_path
     from dgx_monarch.safetensors_header import read_safetensors_header
     from dgx_monarch.stock_prefix_drift import keeps_sensenova_whole
     from dgx_monarch.upstream_gate import comfy_load_keys
@@ -421,20 +422,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     fp8_compute = not args.no_fp8_compute
     rows: list[tuple[Facts, list[Pick] | None]] = []
-    comfy_dir = args.comfy_dir.expanduser() if args.comfy_dir else None
-    for path in iter_files([t.expanduser() for t in args.targets]):
+    try:
+        comfy_dir = home_path(args.comfy_dir, "--comfy-dir") if args.comfy_dir else None
+        targets = [home_path(target, "targets") for target in args.targets]
+    except ClusterConfigError as exc:
+        parser.error(str(exc))
+    for path in iter_files(targets):
         facts = read_facts(path, comfy_dir)
         # A file nobody could read keeps its row and gets no prediction: a pick
         # needs the header's facts, and a guess beside the error would read as one.
         rows.append((facts, None if facts.error else [
             predict(facts, fast, loader_fast, fp8_compute) for _, fast, loader_fast in SETTINGS]))
     unread = [facts.name for facts, picks in rows if picks is None]
-    drift = check_rule(args.comfy_dir.expanduser()) if args.comfy_dir else None
+    drift = check_rule(comfy_dir) if comfy_dir else None
     if args.json:
         print(json.dumps({
             "fp8_compute": fp8_compute,
-            "comfy": None if args.comfy_dir is None else {"version": comfy_version(args.comfy_dir.expanduser()),
-                                                          "missing_clauses": drift},
+            "comfy": None if comfy_dir is None else {"version": comfy_version(comfy_dir), "missing_clauses": drift},
             "files": [{**asdict(facts), "kitchen_label": kitchen_label(facts) if facts.kitchen else None,
                        "picks": None if picks is None else {
                            name: asdict(pick) for (name, _, _), pick in zip(SETTINGS, picks, strict=True)}}
@@ -446,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
                  for (name, _, _), pick in zip(SETTINGS, picks, strict=True) for note in pick.notes]
         if noted:
             print("\n* " + "\n* ".join(f"{name}, {setting}: {note}" for name, setting, note in noted))
-        if args.comfy_dir:
-            version = comfy_version(args.comfy_dir.expanduser())
+        if comfy_dir:
+            version = comfy_version(comfy_dir)
             print(f"\nComfyUI {version}: " + ("the reproduced rule holds." if not drift else
                   "these clauses are gone, so the table may be wrong: " + "; ".join(drift)))
     if unread:

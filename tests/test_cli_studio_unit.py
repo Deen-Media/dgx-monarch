@@ -2,7 +2,7 @@
 
 Every systemctl, journalctl and loginctl call goes to a fake runner, and a
 live subprocess fails the test. The unit directory lives under a temporary
-XDG_CONFIG_HOME, the unit lock under a temporary XDG_STATE_HOME, and the
+XDG_CONFIG_HOME, the unit lock beside it in the same folder, and the
 clocks, control groups and process table are replaced in unit_state.
 Nothing here imports aiohttp or Pillow.
 """
@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 import dgx_monarch
+from account_helpers import only_group
 from dgx_monarch.studio import driver_service, sign_in, unit, unit_paths, unit_state
 from dgx_monarch.studio.launch import StudioSettings
 from dgx_monarch.studio.unit_paths import UnitRuntime
@@ -371,14 +372,14 @@ def test_unit_runtime_refuses_a_missing_or_split_extra(tree, monkeypatch):
         submodule_search_locations=[str(tree.site / name)], origin=None))
     with pytest.raises(SystemExit) as refused:
         unit_paths.unit_runtime({})
-    assert str(refused.value) == f"The studio extra is not installed for {tree.interpreter}. {INSTALL_HINT}"
+    assert str(refused.value) == f"The interpreter {tree.interpreter} does not have the studio extra. {INSTALL_HINT}"
     other = tree.base / "elsewhere"
     monkeypatch.setattr(unit_paths, "find_spec", lambda name: SimpleNamespace(
         submodule_search_locations=[str((tree.site if name == "aiohttp" else other) / name)], origin=None))
     with pytest.raises(SystemExit) as refused:
         unit_paths.unit_runtime({})
     assert str(refused.value) == ("Studio's dependencies must be in one site-packages directory: "
-                                  f"aiohttp in {tree.site}, Pillow in {other}.")
+                                  f"aiohttp in {tree.site}, Pillow in {other}")
 
 
 def test_unit_runtime_refuses_paths_another_account_can_write(tree):
@@ -411,18 +412,45 @@ def test_unit_runtime_refuses_paths_another_account_can_write(tree):
     assert str(refused.value) == f"{unit_paths.UNIT_PATH_OWNER} {target}"
 
 
-def test_unit_runtime_accepts_a_group_writable_path_whose_group_holds_only_the_owner(tree, monkeypatch):
-    import pwd
+@pytest.mark.parametrize("relative", [True, False], ids=["relative links", "absolute links"])
+@pytest.mark.parametrize("via", ["interpreter", "dependencies"])
+def test_unit_runtime_refuses_a_link_on_the_way_in_a_folder_another_account_can_write(tree, monkeypatch, via, relative):
+    """Neither the named path nor the resolved one names the folder that holds the middle link."""
+    shared, real = tree.base / "shared", tree.base / "real"
+    named = tree.interpreter if via == "interpreter" else tree.base / "venv" / "deps"
+    (tree.interpreter if via == "interpreter" else tree.site).rename(real)
+    shared.mkdir(mode=0o755)
+    up = Path("../..") if via == "interpreter" else Path("..")
+    (shared / "middle").symlink_to(Path("../real") if relative else real)
+    named.symlink_to(up / "shared/middle" if relative else shared / "middle")
+    if via == "dependencies":
+        monkeypatch.setattr(unit_paths, "find_spec", lambda name: SimpleNamespace(
+            submodule_search_locations=[str(named / name)], origin=None))
+    runtime = unit_paths.unit_runtime({})  # links alone are no reason to refuse
+    assert (runtime.interpreter if via == "interpreter" else runtime.dependencies) == named
+    shared.chmod(0o777)
+    with pytest.raises(SystemExit) as refused:
+        unit_paths.unit_runtime({})
+    assert str(refused.value) == f"{unit_paths.UNIT_PATH_OWNER} {shared}"
 
+
+def test_unit_runtime_refuses_an_interpreter_link_that_leads_nowhere_or_in_a_circle(tree):
+    for target in ("missing", "python"):
+        tree.interpreter.unlink()
+        tree.interpreter.symlink_to(target)
+        with pytest.raises(SystemExit) as refused:
+            unit_paths.unit_runtime({})
+        assert str(refused.value) == f"{unit_paths.UNIT_PATH_OWNER} {tree.interpreter}"
+
+
+def test_unit_runtime_accepts_a_group_writable_path_whose_group_holds_only_the_owner(tree, monkeypatch):
     checkout = tree.base / "checkout"
     for path in (checkout, tree.source):
         path.chmod(0o775)  # the head's umask 002 checkout
-    owner = pwd.getpwuid(os.geteuid()).pw_name
     group = checkout.stat().st_gid
-    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group)])
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[]))
+    only_group(monkeypatch, group)
     assert unit_paths.unit_runtime({}).source == tree.source
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, "worker"]))
+    only_group(monkeypatch, group, "worker")
     with pytest.raises(SystemExit) as refused:
         unit_paths.unit_runtime({})
     assert str(refused.value) == f"{unit_paths.UNIT_PATH_OWNER} {checkout}"
@@ -456,7 +484,7 @@ def test_unit_directory_check_refuses_an_unsafe_systemd_user_directory(tmp_path,
     for path in (linked, a_file):
         with pytest.raises(SystemExit) as refused:
             unit_paths.check_unit_directory(path, create=True)
-        assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+        assert str(refused.value) == f"{unit_paths.UNIT_DIR_UNSAFE} {path}"
 
 
 # Ownership, drop-ins and the readback
@@ -499,19 +527,15 @@ def test_ownership_probe_verdicts(home, monkeypatch):
 
 
 def test_ownership_probe_refuses_a_unit_another_account_can_write(home, monkeypatch):
-    import pwd
-
     path = home.unit
     path.parent.mkdir(parents=True)
     ours = unit.render_unit(settings(), RUNTIME, source_digest=DIGEST)
     write_private(path, ours)
-    owner = pwd.getpwuid(os.geteuid()).pw_name
     group = path.stat().st_gid
-    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group)])
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[]))
+    only_group(monkeypatch, group)
     path.chmod(0o664)  # group write, but the group holds only this user
     assert unit.owned_unit_state() == "ours" and unit.read_owned_unit() == ours
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, "worker"]))
+    only_group(monkeypatch, group, "worker")
     path.chmod(0o660)  # group write for a group that holds another account
     assert unit.owned_unit_state() == "foreign" and unit.read_owned_unit() is None
     path.chmod(0o602)  # write for every account
@@ -760,12 +784,7 @@ def test_unit_lock_refuses_a_lock_another_account_can_change(home, tmp_path):
 
 def private_group(monkeypatch, path, *members):
     """The group of path, holding only this user unless members names others."""
-    import pwd
-
-    owner = pwd.getpwuid(os.getuid()).pw_name
-    group_id = path.stat().st_gid
-    monkeypatch.setattr(driver_service.pwd, "getpwall", lambda: [SimpleNamespace(pw_name=owner, pw_gid=group_id)])
-    monkeypatch.setattr(driver_service.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=[owner, *members]))
+    only_group(monkeypatch, path.stat().st_gid, *members)
 
 
 @pytest.mark.parametrize("others", [(), ("another-user",)])
@@ -785,7 +804,7 @@ def test_unit_checks_take_a_private_group_directory_as_the_rest_of_studio_does(h
         for check in (lambda: unit_paths.check_unit_directory(home.units, create=False), lambda: unit.publish_unit(text)):
             with pytest.raises(SystemExit) as refused:
                 check()
-            assert str(refused.value) == unit_paths.UNIT_DIR_UNSAFE
+            assert str(refused.value) == f"{unit_paths.UNIT_DIR_UNSAFE} {home.units}"  # below $XDG_CONFIG_HOME here
         assert not home.unit.exists()
         return
     with unit_state.unit_lock():
@@ -1264,6 +1283,25 @@ def test_driver_inspect_ignores_the_wanted_by_and_before_the_studio_unit_gives_i
 # The user manager, the journal, linger and the port
 
 
+@pytest.mark.parametrize("mark", ["\u0085", "\u2028", "\u2029"])
+def test_a_line_mark_that_systemd_does_not_know_cuts_no_path(monkeypatch, mark):
+    """str.splitlines ends a line there; systemd, systemctl and Python's reader of pyvenv.cfg do not."""
+    from dgx_monarch.studio import interpreter_trust
+
+    odd = f"/home/user/a{mark}b"
+    text = unit.render_unit(settings(state_dir=Path(odd)), RUNTIME, source_digest=DIGEST)
+    assert unit.unit_settings(text)["state"] == odd
+    shown = unit_state.show_unit(("FragmentPath", "Id"),
+                                 run=lambda argv, **_kw: completed(f"FragmentPath={odd}\nId=x\n"))
+    assert shown == {"FragmentPath": odd, "Id": "x"}
+    walked = []
+    monkeypatch.setattr(interpreter_trust, "_walk_trusted_path",
+                        lambda target, *_a, **_kw: walked.append(str(target)) or (target, None))
+    interpreter_trust._verify_pyvenv_paths(f"home = {odd}/bin\r\nversion = 3\r".encode(), frozenset(),
+                                           others_can_write=lambda *_a: False, config_error=ValueError)
+    assert walked == [odd, f"{odd}/bin"]
+
+
 def test_user_manager_status_journal_and_linger_keep_no_answer_apart(monkeypatch):
     calls = []
 
@@ -1330,3 +1368,8 @@ def test_port_probe_binds_only_studio_loopback_port():
         port = held.getsockname()[1]
         assert unit_state.port_in_use(port) is True
     assert unit_state.port_in_use(port) is False
+    # A listener on another address of this machine leaves Studio's own port free; a probe of every address meets it.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as other:
+        other.bind(("127.0.0.2", port))
+        other.listen(1)
+        assert unit_state.port_in_use(port) is False

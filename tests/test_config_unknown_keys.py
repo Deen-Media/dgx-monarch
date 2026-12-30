@@ -21,7 +21,7 @@ def _write(tmp_path: Path, text: str) -> Path:
             'transport_security = "trusted_fabric"\n'
             '[cluster]\nclient_bind = "tcp://192.0.2.1:0"\n'
             f"{_HOST}",
-            ("top level", "transport_security", "cluster"),
+            ("top level", "transport_security", "Allowed keys: cluster"),
         ),
         (
             '[cluster]\nclient_bnd = "tcp://192.0.2.1:0"\n'

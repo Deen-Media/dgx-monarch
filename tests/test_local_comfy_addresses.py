@@ -123,11 +123,11 @@ def serving(monkeypatch):
             if address not in drivers:
                 raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
             return io.BytesIO(json.dumps({
-                "object_info/DGXMonarchInit": {"DGXMonarchInit": {
+                "api/object_info/DGXMonarchInit": {"DGXMonarchInit": {
                     "name": "DGXMonarchInit", "category": "DGX Monarch", "output": ["DGXM_MESH"]}},
-                "dgxm/telemetry": {"workers": [{}] * drivers[address],
-                                   "mesh": {"state": "dirty" if address in dirty else "ok"}},
-                "system_stats": {"system": {
+                "api/dgxm/telemetry": {"workers": [{}] * drivers[address],
+                                       "mesh": {"state": "dirty" if address in dirty else "ok"}},
+                "api/system_stats": {"system": {
                     "required_frontend_version": "1.45.20", "argv": ["/srv/ComfyUI/main.py"],
                     "comfy_package_versions": [{"name": "comfyui-frontend-package", "installed": "1.45.20"}]}},
             }.get(path, {})).encode())
@@ -277,7 +277,7 @@ def test_gate_takes_the_driver_of_this_account(running, serving, processes, driv
     running(*processes)
     asked = serving({f"127.0.0.1:{port}": workers for port, workers in drivers.items()})
     assert cli.main(["gate"]) == 2  # an empty history, or no answer: it stops before it posts
-    assert [address for address, path in asked if path.startswith("history")] == [f"127.0.0.1:{chosen}"]
+    assert [address for address, path in asked if path.startswith("api/history")] == [f"127.0.0.1:{chosen}"]
     unread = any(process is THEIRS for process in processes)
     assert chosen == 8189 or not unread or not [path for address, path in asked if address == "127.0.0.1:8189"]
 
@@ -287,7 +287,7 @@ def gated(running, serving, processes, drivers):
     running(*processes)
     asked = serving({f"127.0.0.1:{port}": workers for port, workers in drivers.items()})
     assert cli.main(["gate"]) == 2
-    return [int(address.rpartition(":")[2]) for address, path in asked if path.startswith("history")]
+    return [int(address.rpartition(":")[2]) for address, path in asked if path.startswith("api/history")]
 
 
 @pytest.mark.parametrize("make", [
@@ -385,9 +385,9 @@ def test_status_and_doctor_still_see_a_driver_of_another_account_that_can_be_rea
     assert comfy_ports.driver_candidates() == ("127.0.0.1:8188", "127.0.0.1:8189", "127.0.0.1:8191", "127.0.0.1:8195")
     assert mesh_health_row.status_line(mesh_health_row.fetch_mesh_block()).startswith("DIRTY")
     assert doctor._mesh_health_row()["status"] == doctor._FAIL
-    assert "127.0.0.1:8189" in {host for host, path in asked if path == "dgxm/telemetry"}
+    assert "127.0.0.1:8189" in {host for host, path in asked if path == "api/dgxm/telemetry"}
     doctor._frontend_skew_row()
-    assert ("127.0.0.1:8189", "system_stats") in asked
+    assert ("127.0.0.1:8189", "api/system_stats") in asked
 
 
 @pytest.mark.parametrize("make", [
@@ -430,7 +430,7 @@ def test_another_accounts_driver_is_still_gated_by_name_and_still_stops_an_updat
     running(comfy(1, [("127.0.0.1", 8195)], "--port", "8195"), THEIRS)
     asked = serving({"127.0.0.1:8195": 1, "127.0.0.1:8189": 1})
     assert cli.main(["gate", "--host", "127.0.0.1:8189"]) == 2
-    assert asked == [("127.0.0.1:8189", "history?max_items=1")]
+    assert asked == [("127.0.0.1:8189", "api/history?max_items=200")]
     assert plain_update("127.0.0.1:8189") == 2
 
 
@@ -542,7 +542,7 @@ def test_doctor_reads_the_served_frontend_at_the_drivers_own_address(monkeypatch
         {"127.0.0.1:8188": None, "192.0.2.10:8195": 4321}))
     row = doctor._frontend_skew_row()
     assert row["status"] == doctor._FAIL and row["detail"].startswith("192.0.2.10:8195: serving frontend 1.48.0")
-    assert asked == ["http://127.0.0.1:8188/system_stats", "http://192.0.2.10:8195/system_stats"]
+    assert asked == ["http://127.0.0.1:8188/api/system_stats", "http://192.0.2.10:8195/api/system_stats"]
 
     missed = comfy_ports.ComfyAddresses({"127.0.0.1:8188": None})
     missed.gap = "the process list could not be read (ImportError)"

@@ -5,9 +5,10 @@ U (unproven correctness) and K (known-wrong math). dgx_monarch.refusal.refusal
 encodes the class in the message so it survives worker-to-driver wrapping.
 
 The ledger pins classified sites and per-module unclassified counts. A
-reclassification requires a reviewed update; new untagged refusals fail the
-check, and the grandfathered backlog can only shrink. Guard names must also
-agree with the consent subsystem's waiver registry.
+reclassification requires a reviewed update; a new untagged refusal fails the
+check, and the total of the grandfathered backlog can only shrink. --write takes
+a module's higher count within that total, so its rise shows in the ledger's
+diff. Guard names must also agree with the consent subsystem's waiver registry.
 
 Run as a script, this file checks the ledger against the tree, prints any
 difference and writes nothing; CI and scripts/test_cpu.sh run it so:
@@ -135,6 +136,18 @@ NOT_REFUSAL_CLASSES = frozenset({
     # studio/update_queue.py: internal update-stop queue check refusal converted
     # into a StudioError at the update controller boundary.
     "QueueRefusal",
+    # cli/setup_config_types.py: an existing cluster config that setup neither reads
+    # nor replaces. Setup prints its reason and remedy; no render is asked about.
+    "ConfigFileRefused",
+    # cli/receipt_files.py: a folder above an operator receipt that its group or others can write
+    # in. The command or Studio catches it and keeps its own result; no render is asked about.
+    "SharedReceiptFolder",
+    # cli/probe_certainty.py: a critical doctor check got no answer, so setup's own
+    # verification has no verdict; cli/setup_verification.py catches it.
+    "Unanswered",
+    # actor/comfy_custom_nodes.py: this ComfyUI build's pack policy could not be asked.
+    # The preload catches it, logs it and loads no further pack.
+    "_PolicyUnavailable",
     # The entry at a token file path is not the file Studio read
     # (studio/private_file.py): the writer turns it into a StudioError; the
     # exit cleanup, `dgxm studio down` and a start's removal of a killed
@@ -302,6 +315,10 @@ ALTERNATIVE_TOKENS = (
     "Use ",
     "use a ",
     "Run this workflow on",
+    "run this workflow on topology",
+    "Run it on a cfg2 or single topology",
+    "run on a cfg2 or single topology",
+    "Set the width to",
     "Run reference-image renders on",
     "run on topology",
     "instead",
@@ -373,7 +390,8 @@ def _read_refusal_call(node: ast.Call, names: dict[str, str] | None = None,
                        package: dict[str, dict[str, str]] | None = None) -> _Decl | None:
     func = node.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    if name != "refusal" or not node.args:
+    # adapters/base.step_refusal drops the class where only some ranks run the call.
+    if name not in ("refusal", "step_refusal") or not node.args:
         return None
     cls_arg = node.args[0]
     cls_value = None
@@ -503,7 +521,7 @@ def _package_strings(walks: dict[str, _ModuleWalk]) -> dict[str, dict[str, str]]
 
 
 def _walk_tree() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    # Four checks read the same walk of the source tree. Walk it once per run
+    # Several checks read the same walk of the source tree. Walk it once per run
     # and hand each caller its own copy, so no check can see another's edits.
     return copy.deepcopy(_walk_tree_once())
 
@@ -580,6 +598,12 @@ def _untagged_by_module(untagged: list[dict[str, object]]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+def _backlog(by_module: dict[str, int], ledger: dict[str, object]) -> int:
+    """The untagged sites, without the modules whose new sites wait for a class."""
+    pending = ledger.get("new_sites_awaiting_a_class", {})
+    return sum(count for module, count in by_module.items() if module not in pending)
+
+
 def _base_names(node: ast.ClassDef) -> set[str]:
     names: set[str] = set()
     for base in node.bases:
@@ -643,14 +667,38 @@ def test_untagged_refusal_sites_never_grow():
         "gained a tag decrements its module's count here.\n"
         f"actual={actual}\nledger={expected}"
     )
-    pending = ledger.get("new_sites_awaiting_a_class", {})
-    backlog = sum(count for module, count in actual.items() if module not in pending)
-    assert backlog <= ledger["grandfathered_ceiling"], (
-        f"the grandfathered backlog is {backlog}, over the dated ceiling "
-        f"{ledger['grandfathered_ceiling']} in DESIGN.md section 7. That number "
-        "may only fall: sites added on this branch belong in "
+    backlog, ceiling = _backlog(actual, ledger), ledger["grandfathered_ceiling"]
+    assert backlog <= ceiling, (
+        f"the grandfathered backlog is {backlog}, over its ceiling {ceiling}. That "
+        "number may only fall: sites added on this branch belong in "
         "new_sites_awaiting_a_class, not in the backlog."
     )
+    assert backlog == ceiling, (
+        f"the ceiling {ceiling} stands above the backlog of {backlog} and leaves "
+        "room for new untagged refusals; --write lowers it"
+    )
+
+
+def test_write_lowers_the_ceiling_and_refuses_a_new_untagged_refusal(monkeypatch, tmp_path, capsys):
+    """With one site classified, --write lowers the ceiling with the backlog. Put
+    back, that site is one more than the ceiling: --write and --check both name
+    its module and fail, and the ledger stays as it was."""
+    here = sys.modules[__name__]
+    tagged, untagged = _walk_tree()
+    module = str(untagged[0]["site"]).split("::", 1)[0]
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(LEDGER.read_text())
+    monkeypatch.setattr(here, "LEDGER", ledger)
+    monkeypatch.setattr(here, "_walk_tree", lambda: (tagged, untagged[1:]))
+    assert main(["--write"]) == 0
+    assert _ledger()["grandfathered_ceiling"] == len(untagged) - 1
+    lowered = ledger.read_text()
+    monkeypatch.setattr(here, "_walk_tree", lambda: (tagged, untagged))
+    for mode in ("--write", "--check"):
+        capsys.readouterr()
+        assert main([mode]) == 1
+        assert f"{module}: " in capsys.readouterr().out
+        assert ledger.read_text() == lowered
 
 
 def test_no_new_refusal_site_is_waiting_for_a_class():
@@ -705,6 +753,52 @@ def test_class_rules_hold_at_every_classified_site():
         if guard is not None and waivable and not GUARDS[guard].waivable_now:
             failures.append(f"{site}: guard {guard!r} has no consent wired in this release")
     assert not failures, "refusal class rule violations:\n" + "\n".join(failures)
+
+
+def _tags_behind_text(arg: ast.expr, walk: _ModuleWalk, walks: dict[str, _ModuleWalk],
+                      package: dict[str, dict[str, str]]) -> list[str]:
+    """Each tagged text that a message holds anywhere but at its start, by its source."""
+    first: ast.expr = arg
+    while isinstance(first, (ast.BinOp, ast.JoinedStr, ast.FormattedValue)):
+        first = (first.left if isinstance(first, ast.BinOp) else first.value if isinstance(first, ast.FormattedValue)
+                 else first.values[0])
+    inner = {id(part) for call in ast.walk(arg) if isinstance(call, ast.Call) and call is not first
+             and _read_refusal_call(call, walk.strings, package) for part in ast.walk(call) if part is not call}
+    return [ast.unparse(node)[:80] for node in ast.walk(arg)
+            if node is not first and id(node) not in inner and isinstance(node, (ast.Call, ast.Name))
+            and _decl_for(node, walk, walks, package) is not None]
+
+
+def _walked(sources: dict[str, str]) -> tuple[dict[str, _ModuleWalk], dict[str, dict[str, str]]]:
+    walks = {}
+    for name, source in sources.items():
+        walk = walks[name] = _ModuleWalk(SRC / name, ast.parse(source))
+        walk.collect_strings()
+    package = _package_strings(walks)
+    for walk in walks.values():
+        walk.collect_constants(package)
+        walk.collect_raises()
+    return walks, package
+
+
+def test_a_class_tag_opens_its_text():
+    """A tag behind other words is no typed refusal to the driver, which then recycles the fleet (nodes/pending.py)."""
+    walks, package = _walked({
+        "probe.py": "PLAIN = 'no batch'\nCAPPED = refusal(RefusalClass.PHYSICS, PLAIN)\n"
+                    "def a(): raise UnsupportedModelError('batch 2. ' + CAPPED)\n"
+                    "def b(): raise UnsupportedModelError(f'batch 2. {CAPPED}')\n"
+                    "def c(): raise UnsupportedModelError('x ' + refusal(RefusalClass.PHYSICS, PLAIN))\n"
+                    "def d(): raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, 'x ' + CAPPED))\n"
+                    "def e(): raise UnsupportedModelError(refusal(RefusalClass.PHYSICS, PLAIN) + tail)\n"
+                    "def f(): raise UnsupportedModelError(CAPPED + ' more ' + PLAIN)\n"})
+    probe = walks["probe.py"]
+    found = [bool(_tags_behind_text(site["arg"], probe, walks, package)) for site in probe.raises]
+    assert found == [True, True, True, True, False, False]
+
+    walks, package = _walked({_module_name(path): path.read_text() for path in sorted(SRC.rglob("*.py"))})
+    behind = [f"{walk.module}:{site['line']}: {text}" for walk in walks.values() for site in walk.raises
+              if site["arg"] is not None for text in _tags_behind_text(site["arg"], walk, walks, package)]
+    assert not behind, "put the tag in front, around the whole text:\n" + "\n".join(behind)
 
 
 def test_guard_vocabulary_is_claimed_or_explicitly_reserved():
@@ -872,10 +966,11 @@ def _regenerated() -> tuple[str, str]:
     tagged, untagged = _walk_tree()
     existing = _ledger() if LEDGER.exists() else {}
     claimed = {row["guard"] for row in tagged if row["guard"]}
+    backlog = _backlog(_untagged_by_module(untagged), existing)
     payload = {
         "note": existing.get("note", ""),
         "regenerate": "PYTHONPATH=src python tests/test_refusal_classes.py --write",
-        "grandfathered_ceiling": existing.get("grandfathered_ceiling", len(untagged)),
+        "grandfathered_ceiling": min(existing.get("grandfathered_ceiling", backlog), backlog),
         "grandfathered_dated": existing.get("grandfathered_dated", ""),
         "new_sites_awaiting_a_class": existing.get("new_sites_awaiting_a_class", {}),
         "reserved_guards": {
@@ -901,6 +996,15 @@ def main(argv: list[str] | None = None) -> int:
                       help="compare the ledger with this tree, print any difference and write nothing (default)")
     args = parser.parse_args(argv)
     wanted, counts = _regenerated()
+    asked = json.loads(wanted)
+    if _backlog(asked["untagged_by_module"], asked) > asked["grandfathered_ceiling"]:
+        known = _ledger()["untagged_by_module"]
+        print(f"{counts}: more untagged refusals than the ceiling of {asked['grandfathered_ceiling']} "
+              "allows. Give each new one its class through dgx_monarch.refusal.refusal(...):")
+        for module, count in asked["untagged_by_module"].items():
+            if count > known.get(module, 0):
+                print(f"  {module}: {count} untagged, {known.get(module, 0)} in the ledger")
+        return 1
     if args.write:
         LEDGER.write_text(wanted)
         print(f"wrote {LEDGER} ({counts})")

@@ -364,8 +364,8 @@ def test_a_slab_loras_bake_is_priced_as_the_worker_prices_it(monkeypatch, checkp
 
 def test_slab_asked_for_with_lora_low_rss_off_is_priced_stock(monkeypatch, checkpoint):
     """The Worker turns slab off without lora_low_rss (actor/comfy_bridge.py), so
-    the load is priced stock, not at the slab price, and short at 90 GiB less
-    the stack's classic bake, which only the Worker prices: it is asked."""
+    the load is priced stock, not at the slab price. The stock price fits here, but
+    it leaves out the stack's classic bake, which only the Worker prices: it is asked."""
     driver = Driver(monkeypatch, reading_gib=100.1, workers_admit=True)
     priced = _slab_price(monkeypatch, driver)
     _relieve(_model(Handle(driver), worker_args=dict(SLAB_ON, lora_low_rss=False), loras=STACK),
@@ -677,6 +677,7 @@ FLOOR_ROWS = {
     "slab on, compile off": ({"slab_weights": True}, "minimax_h3", "slab"),
     "slab on, compile on": ({"slab_weights": True, "compile_dit": True}, "flux2", "slab"),
     "auto, vouched family": ({}, "krea2", "slab"),
+    "auto, forced family": ({"family_override": "krea2"}, "krea2", "stock"),
     "auto, other known family": ({"slab_weights": "auto"}, "minimax_h3", "stock"),
     "unknown spelling": ({"slab_weights": "sometimes"}, "krea2", None),
     "auto, unknown family": ({}, "unknown", None),
@@ -1121,14 +1122,15 @@ def test_an_explicit_presets_eager_placement_frees_nothing(monkeypatch, tmp_path
     still to come at the render site, however short the box reads."""
     from first_use_gate_helpers import queue
 
-    _handle, _dispatched, driver, graph, model = _first_use(
+    _handle, dispatched, driver, graph, model = _first_use(
         monkeypatch, tmp_path, checkpoint, widgets={"topology": "uly2", "auto_gate": "off"})
     _loaded(UNET)
     driver.reading = 40.0 * _GIB  # the placed DiT is inside this reading
-    try:
-        queue(graph, model)
-    except Exception:
-        pass
+    asked, relieve = [], pending_load_relief.relieve
+    monkeypatch.setattr(pending_load_relief, "relieve",
+                        lambda *args, **kwargs: asked.append(args) or relieve(*args, **kwargs))
+    queue(graph, model)
+    assert asked and len(dispatched) == 1, "the render went past the relief to its dispatch"
     assert "comfy-unload" not in driver.steps
 
 

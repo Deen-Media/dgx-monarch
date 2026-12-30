@@ -26,6 +26,7 @@ from . import (
     transport_security_row,
     vae_decode_row,
     xfuser_row,
+    yunchang_row,
 )
 from .advertised_address import hostname_row, unresolved_row
 from .comfy_ports import driver_candidates, port_of, scan_gap
@@ -42,6 +43,7 @@ from .hwmon import board_hotspot_verdict
 from .lifecycle import _pybin_shell, run_on_host
 from .lifecycle_host import local_other_account
 from .probe_certainty import probe_row as _row
+from .update_pin_diagnostic import driver_pin_command
 from .worker_health import passive_worker_health, worker_service_row
 
 _OK, _WARN, _FAIL = probe_certainty.OK, probe_certainty.WARN, probe_certainty.FAIL
@@ -193,7 +195,7 @@ def _frontend_skew_row() -> dict:
     for candidate, pid in sorted(probed.items(), key=lambda item: (port_of(item[0]), item[0])):
         port = port_of(candidate)
         try:
-            with loopback_http.urlopen(f"http://{candidate}/system_stats", timeout=2) as r:
+            with loopback_http.urlopen(loopback_http.api_url(candidate, "/system_stats"), timeout=2) as r:
                 payload = json.load(r)
         except Exception as exc:
             payload, error = None, type(exc).__name__
@@ -216,24 +218,19 @@ def _frontend_skew_row() -> dict:
                              "field doctor cannot read, so the served frontend is unknown; if the "
                              "canvas is blank, suspect frontend/backend skew (docs/TROUBLESHOOTING.md #19)"))
             continue
-        argv = _argv(system)
-        comfy_dir = ""
-        if argv:
-            argv0 = argv[0]
-            if not os.path.isabs(argv0) and pid is not None:
-                # `python main.py` from the checkout gives a relative argv[0]:
-                # resolve it against that process's cwd to find its actual
-                # frontend version and avoid misclassifying version skew.
-                try:
-                    import psutil
+        argv0 = (_argv(system) or [""])[0]
+        if not os.path.isabs(argv0):
+            # `python main.py` from the checkout gives a relative argv[0]: only that
+            # process's cwd tells which checkout. With no process seen, or a cwd that
+            # may not be read, the folder is unknown, never doctor's own.
+            try:
+                import psutil
 
-                    argv0 = os.path.join(psutil.Process(pid).cwd(), argv0)
-                except Exception:
-                    argv0 = ""
-            if argv0:
-                comfy_dir = os.path.dirname(os.path.abspath(argv0))
+                argv0 = os.path.join(psutil.Process(pid).cwd(), argv0) if pid is not None and argv0 else ""
+            except Exception:
+                argv0 = ""
         status, detail = classify_frontend_skew(
-            system, resolve_latest=_resolve_latest_frontend(comfy_dir))
+            system, resolve_latest=_resolve_latest_frontend(os.path.dirname(argv0)) if argv0 else None)
         verdicts.append((status, candidate, detail))
     # A ComfyUI that has not opened its port yet is unobserved, never "none running". An answer on a port
     # where no process was seen to listen is its own: it is in a container, or it came up just now.
@@ -268,27 +265,33 @@ def _failures(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row["status"] == _FAIL]
 
 
-def doctor_exit(config: ClusterConfig | None, as_json: bool = False) -> int:
-    """Run every check once for the exit code its rows justify.
-
-    Both modes read one set of rows; `--json` only redirects the prose. A run
-    with no FAIL row exits `UNKNOWN_EXIT` when a critical probe did not answer.
-    """
+def _reported_rows(config: ClusterConfig | None, as_json: bool) -> list[dict]:
+    """Run every check once. Both modes read one set of rows; `--json` only redirects the prose."""
     rows = (json_report.quietly(lambda: _doctor_rows(config)) if as_json
             else _doctor_rows(config))
-    failures = _failures(rows)
     if as_json:
-        json_report.emit(json_report.doctor_payload(rows, len(failures)))
-    return probe_certainty.exit_code(rows, len(failures))
+        json_report.emit(json_report.doctor_payload(rows, len(_failures(rows))))
+    return rows
+
+
+def doctor_exit(config: ClusterConfig | None, as_json: bool = False) -> int:
+    """The exit code the rows justify: `UNKNOWN_EXIT` when none is FAIL but a critical probe did not answer."""
+    rows = _reported_rows(config, as_json)
+    return probe_certainty.exit_code(rows, len(_failures(rows)))
 
 
 def run_doctor(config: ClusterConfig | None, as_json: bool = False) -> bool:
-    """Return True when no check failed and every critical probe answered.
+    """Return True when no check failed and every critical probe answered, and False when a check failed.
 
-    Commands that change cluster state must refuse to proceed on missing critical
-    observations.
+    When none failed but a critical probe did not answer, `probe_certainty.Unanswered` names it: a caller that
+    changes the cluster must neither go on as after a pass nor undo its work as after a failure.
     """
-    return doctor_exit(config, as_json=as_json) == 0
+    rows = _reported_rows(config, as_json)
+    if _failures(rows):
+        return False
+    if names := probe_certainty.unanswered(rows):
+        raise probe_certainty.Unanswered(names)
+    return True
 
 
 def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
@@ -316,12 +319,12 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         status = _OK if installed == TORCHMONARCH_PIN else _FAIL
         rows.append(_row(status, "torchmonarch",
                          f"installed {installed}, pin {TORCHMONARCH_PIN}"
-                         + ("" if installed == TORCHMONARCH_PIN else f"; {OTHERS_FIRST}, then run `dgxm update` "
-                            "(not --verify), which installs the checkout's pin. Change the pin only with a CHANGELOG "
-                            "entry and a test battery run")))
+                         + ("" if installed == TORCHMONARCH_PIN else f"; {OTHERS_FIRST}, stop ComfyUI, then run `"
+                            f"{driver_pin_command(TORCHMONARCH_PIN)}`. Change the pin only with a CHANGELOG entry and tests")))
     except Exception as exc:
-        rows.append(_row(_FAIL, "torchmonarch", f"not importable: {exc!r}"))
+        rows.append(_row(_FAIL, "torchmonarch", f"not importable: {exc!r}; run `{driver_pin_command(TORCHMONARCH_PIN)}`"))
     rows.append(_row(*xfuser_row.driver_row()))
+    rows.append(_row(*yunchang_row.driver_row()))
 
     # A `pip install` in a venv other than ComfyUI's pulls PyPI's CPU-only torch
     # (aarch64 has no CUDA wheels there), and the first render fails far from
@@ -461,13 +464,13 @@ def _doctor_rows(config: ClusterConfig | None) -> list[dict]:
         # One heredoc carries the remote probes that run under the Worker venv. Add a
         # probe as a new print line: each consumer below selects its own line by prefix.
         comfy_dir = host.comfy_dir or config.comfy_dir or "~/ComfyUI"
-        comfy_dir_literal = repr(comfy_dir)
         wanted_iface = config.resolved_fabric_env().get("NCCL_SOCKET_IFNAME", "")  # NCCL's selector
         script = f"""
 {_pybin_shell(config.python_bin)}
 {worker_context(config, host)}
 "$PYBIN" - <<'EOF'
 import glob, importlib.metadata as md, os
+comfy_dir = {comfy_dir!r}
 try:
     tm = md.version("torchmonarch")
 except Exception:
@@ -478,7 +481,7 @@ try:
 except Exception:
     tv = "MISSING"
 proto = ",".join(p.strip().upper() for p in os.environ.get("NCCL_PROTO", "").split(",") if p.strip())
-print(f"torchmonarch={{tm}} torch={{tv}} comfy={{os.path.isdir(os.path.expanduser({comfy_dir_literal}))}} nccl_proto={{proto or 'unset'}}")
+print(f"torchmonarch={{tm}} torch={{tv}} comfy={{os.path.isdir(os.path.expanduser(comfy_dir))}} nccl_proto={{proto or 'unset'}}")
 {fabric_rails.probe_source(wanted_iface)}
 active = 0
 for state_path in glob.glob("/sys/class/infiniband/*/ports/*/state"):
@@ -492,6 +495,7 @@ print(f"fabric_iface={{iface}} rdma_active={{active}}")
 {int8_gemm_row.PROBE_SOURCE}
 {doctor_nccl.PROBE_SOURCE}
 {xfuser_row.PROBE_SOURCE}
+{yunchang_row.PROBE_SOURCE}
 {doctor_probes.SWAP_PROBE_SOURCE}
 {listener_generation.probe_source(host.address)}
 {stray_actors.PROBE_SOURCE}
@@ -550,6 +554,7 @@ EOF
             remote_xfuser[host.name] = xfuser_row.select(lines)
             rows.append(_row(*xfuser_row.host_row(host.name, remote_xfuser[host.name],
                                                    config.python_bin)))
+            rows.append(_row(*yunchang_row.host_row(host.name, lines, config.python_bin)))
             sol_line = next((ln for ln in lines if ln.startswith(sol_attn_row.LINE_PREFIX)), "")
             sol_install[host.name] = _env_tokens(sol_line) if sol_line else {}
             int8_gemm[host.name] = int8_gemm_row.select(lines)
@@ -725,9 +730,9 @@ def _spark_health_rows(config: ClusterConfig | None) -> list[dict]:
                 f"{sum(p.rss_gib for p in report.orphans):.1f} GiB with no live owner ({named}). "
                 "That memory returns to the OS only when the process exits. This row sees only "
                 "the box doctor runs on. Fix: `dgxm reap` sweeps every host in cluster.toml and "
-                "this box, and leaves an actor with a live owner alone. A process that survives "
-                "a sweep is stuck in the kernel: capture its pid and the worker journal "
-                "(TROUBLESHOOTING #51)"))
+                "this box, and leaves an actor with a live owner alone. Of a process that survives it "
+                "the sweep says whether it is still ending or stuck in the kernel; for a stuck one capture "
+                "its pid and the worker journal (TROUBLESHOOTING #51)"))
         else:
             rows.append(_row(_OK, "orphaned actor procs",
                              f"none ({report.tracked} tracked, {report.attached} attached)"))

@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from dgx_monarch.cli.update_end_state import NOT_SENT, activation_not_sent
 from dgx_monarch.cli.update_receipt import interrupted_receipt
 from dgx_monarch.cli.update_stage_failure import attach_stage_cleanup
 from dgx_monarch.cli.update_transaction import (
@@ -111,17 +112,17 @@ class FakeOps:
         self._event("compensate")
         return self.compensation
 
-    def start_workers_without_sync(self) -> OperationResult:
+    def _start(self) -> OperationResult:
         self._event("start_no_sync")
         return self.start_results.pop(0) if self.start_results else OK
 
     def start_target_workers(self, staged: StagedRelease) -> OperationResult:
         assert staged is self.staged
-        return self.start_workers_without_sync()
+        return self._start()
 
     def start_prior_workers(self, staged: StagedRelease) -> OperationResult:
         assert staged is self.staged
-        return self.start_workers_without_sync()
+        return self._start()
 
     def doctor(self) -> OperationResult:
         self._event("doctor")
@@ -192,6 +193,20 @@ def test_success_obeys_exact_order_and_rechecks_immediately_before_stop():
         "source_hashes": {"dgx_monarch": SOURCE},
     }
     assert "restart" not in ops.events
+
+
+def test_a_clock_set_back_during_a_verified_update_keeps_its_receipt_and_its_last_words(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from dgx_monarch.cli import update_receipt
+
+    start = datetime(2026, 8, 8, 12, 0, tzinfo=UTC)
+    times = iter((start, start - timedelta(hours=1)))
+    monkeypatch.setattr(update_receipt, "datetime", type("Clock", (), {"now": staticmethod(lambda _zone: next(times))}))
+    result = execute_verified_update(UpdateRequest(assume_yes=True), FakeOps())
+    assert (result.exit_code, result.code) == (0, "updated")
+    assert result.receipt["status"] == "succeeded"
+    assert any("clock was set back" in note for note in result.receipt["notes"])
 
 
 @pytest.mark.parametrize(
@@ -468,6 +483,8 @@ def test_cancellation_during_target_start_preserves_identity_without_mutation():
     attached = interrupted_receipt(interrupt)
     assert attached is not None
     assert "stage_retention" in [step["name"] for step in attached["steps"]]
+    # Nothing was stopped for the interruption, so the receipt does not claim it.
+    assert attached["notes"][:2] == ["operation_interrupted", "verified update was interrupted"]
 
 
 def test_failed_doctor_quarantines_without_running_smoke():
@@ -566,8 +583,73 @@ def test_an_unknown_activation_after_a_switched_host_names_only_the_forward_repa
     assert "`dgxm up`" not in end
 
 
+@pytest.mark.parametrize("cause", sorted(NOT_SENT))
+def test_an_activation_sent_to_no_host_names_its_cause_and_puts_no_host_in_doubt(cause):
+    ops = FakeOps()
+    ops.activation = activation_not_sent(cause, 2)
+
+    result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
+
+    assert (result.code, result.receipt["status"]) == ("activation_not_sent", "partial")
+    assert result.message.startswith(f"no host was sent an activation, because {NOT_SENT[cause]}. ")
+    assert "could not be read back on one host" not in result.message
+    end = _end(result)
+    assert end.startswith("Nothing was activated: every host keeps the release it had, every Worker stopped")
+    assert "different releases" not in end and "restore was not confirmed" not in end and "`dgxm up`" in end
+    assert result.receipt["notes"][:3] == [result.code, result.message.split(". ", 1)[0], end]
+    step = next(item for item in result.receipt["steps"] if item["name"] == "activation")
+    assert (step["status"], step["counts"]) == ("failed", {"hosts_not_reached": 2, "hosts_switched": 0})
+    assert step["notes"] == [cause]
+    assert "compensate" not in ops.events and "start_no_sync" not in ops.events
+
+
 def _end(result) -> str:
     return result.message.split(". ", 1)[1]
+
+
+@pytest.mark.parametrize("failed", ["doctor_result", "smoke_result", "commit_result"])
+def test_an_interrupt_while_the_old_release_goes_back_does_not_say_that_every_link_is_new(failed):
+    """The hosts are compensated to the end before the interrupt goes on, so the links can all be the old ones."""
+    from dgx_monarch.cli.update_receipt import interrupted_result
+
+    ops = FakeOps()
+    setattr(ops, failed, FAIL)
+    interrupt = _interrupt_at(ops, "compensate")
+
+    with pytest.raises(KeyboardInterrupt):
+        execute_verified_update(UpdateRequest(assume_yes=True), ops)
+
+    result = interrupted_result(interrupt)
+    assert result is not None and result.code == "operation_interrupted"
+    assert ". The restore was not confirmed. The hosts may run different releases" in result.message
+    assert "Every host's link names" not in result.message and _end(result) in result.receipt["notes"]
+
+
+@pytest.mark.parametrize(("cause", "words"), [
+    ("config_changed", "the cluster config file changed or could not be read"),
+    ("checkout_changed", "files in the driver's checkout changed during the update: git status shows them, "
+                         "and the driver keeps them as they are"),
+    ("another_cause", None)])
+@pytest.mark.parametrize(("configure", "code"), [
+    (lambda ops, cause: setattr(ops, "start_results", [OperationResult(Certainty.FAILED, cause)]), "start_failed"),
+    (lambda ops, cause: setattr(ops, "doctor_result", OperationResult(Certainty.FAILED, cause)), "doctor_failed"),
+    (lambda ops, cause: setattr(ops, "smoke_result", OperationResult(Certainty.FAILED, cause)), "cluster_smoke_failed"),
+    (lambda ops, cause: setattr(ops, "readback", ExactReadback(Certainty.FAILED, 2, 0, cause=cause)), "readback_mismatch"),
+    (lambda ops, cause: setattr(ops, "commit_result", OperationResult(Certainty.FAILED, cause)), "driver_commit_failed"),
+    (lambda ops, cause: setattr(ops, "commit_result", OperationResult(Certainty.UNKNOWN, cause)), "driver_commit_unknown"),
+    (lambda ops, cause: setattr(ops, "finalize_result", OperationResult(Certainty.UNKNOWN, cause)), "finalize_unknown"),
+])
+def test_an_end_that_a_change_beside_the_update_caused_names_it_on_the_screen_and_in_the_receipt(
+        configure, code, cause, words):
+    ops = FakeOps()
+    configure(ops, cause)
+
+    result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
+
+    assert result.code == code
+    said, note = result.message.split(". ", 1)[0], result.receipt["notes"][1]
+    assert said == note  # whole: neither cut short nor taken for something to hide
+    assert said.endswith(f", because {words}") if words else "because" not in said and cause not in said
 
 
 def test_a_failed_activation_whose_compensation_is_unconfirmed_says_the_pair_may_be_split():
@@ -623,7 +705,7 @@ def test_every_end_state_says_where_the_hosts_are_and_the_repair(configure, code
     end = _end(result)
     assert words in end, end
     # The sentence is its own receipt note and survives the 240-character note limit whole.
-    assert result.receipt["notes"][1] == end and len(end) <= 240
+    assert result.receipt["notes"][0] == code and result.receipt["notes"][2] == end and len(end) <= 240
     assert ("`dgxm up`" in end or "TROUBLESHOOTING entry 118" in end or "rerun the update" in end
             or "new release" in end)
 
@@ -709,7 +791,7 @@ def test_a_named_check_failure_restores_the_prior_release_and_says_why(check: st
     result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
 
     assert result.code == f"{check}_{cause}"
-    assert words in result.message and words in result.receipt["notes"][0]
+    assert words in result.message and words in result.receipt["notes"][1]
     assert "runs the old release again" in result.message
     assert result.receipt["status"] == "failed"
     assert ops.events.count("stop") == 2
@@ -831,9 +913,26 @@ def test_definite_driver_commit_failure_restores_the_prior_release():
     assert result.code == "driver_commit_failed"
     assert result.receipt["status"] == "failed"
     assert ops.events.count("stop") == 2
-    assert ops.events.index("commit_driver") < ops.events.index("compensate")
+    assert ops.events.index("commit_driver") < ops.events.index("driver_prior_readback")
+    assert ops.events.index("driver_prior_readback") < ops.events.index("compensate")
     assert ops.events.index("compensate") < ops.events.index("start_no_sync", 9)
     assert "finalize" not in ops.events
+
+
+@pytest.mark.parametrize("prior", [FAIL, UNKNOWN, "exception"])
+def test_a_failed_driver_commit_restores_nothing_beside_a_driver_not_read_back_as_the_prior_one(prior: object):
+    ops = FakeOps()
+    ops.commit_result = FAIL
+    if prior == "exception":
+        ops.raise_at = "driver_prior_readback"
+    else:
+        ops.prior_driver = prior  # type: ignore[assignment]
+
+    result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
+
+    assert result.code == "driver_commit_failed"
+    assert ops.events[-2:] == ["stop", "driver_prior_readback"]
+    assert "compensate" not in ops.events and ops.events.count("start_no_sync") == 1
 
 
 @pytest.mark.parametrize("mode", [UNKNOWN, "exception"])
@@ -1040,7 +1139,7 @@ def test_exception_while_restoring_compensated_release_retains_recovery_state():
 
     result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
 
-    assert result.code == "operation_exception"
+    assert result.code == "activation_failed"
     assert ops.events.count("stop") == 1
     assert "cleanup" not in ops.events
     assert "stage_retention" in _step_names(result)
@@ -1153,8 +1252,6 @@ def _tail(receipt: dict) -> tuple[tuple[str, str], list[str]]:
 @pytest.mark.parametrize(("setup", "raise_at", "last", "closing"), [
     ({}, "stop", ("pre_stop_recheck", "succeeded"), ["stage_retention"]),
     ({}, "activate", ("worker_stop", "succeeded"), ["stage_retention"]),
-    ({"activation": FAIL}, "compensate", ("activation", "failed"), ["stage_retention"]),
-    ({"activation": FAIL}, "start_no_sync", ("compensation", "succeeded"), ["stage_retention"]),
     ({}, "start_no_sync", ("activation", "succeeded"), ["stage_retention"]),
     ({}, "doctor", ("worker_start", "succeeded"), ["fail_closed_stop", "stage_retention"]),
     ({}, "cluster_smoke", ("doctor", "succeeded"), ["fail_closed_stop", "stage_retention"]),
@@ -1163,8 +1260,7 @@ def _tail(receipt: dict) -> tuple[tuple[str, str], list[str]]:
 def test_an_exception_after_the_stop_began_leaves_the_steps_the_partial_section_reads(
         setup, raise_at, last, closing):
     """An exception inside the stop leaves pre_stop_recheck last and no
-    worker_stop; inside the compensation after a failed activation it leaves
-    the failed activation last. The settling steps always close the list."""
+    worker_stop. The settling steps always close the list."""
     ops = FakeOps()
     for name, value in setup.items():
         setattr(ops, name, value)
@@ -1176,6 +1272,21 @@ def test_an_exception_after_the_stop_began_leaves_the_steps_the_partial_section_
     assert _tail(result.receipt) == (last, closing)
     if raise_at == "stop":
         assert "worker_stop" not in _step_names(result) and "activate" not in ops.events
+
+
+@pytest.mark.parametrize(("raise_at", "last", "end"), [
+    ("compensate", ("compensation", "unknown"), "The hosts may run different releases"),
+    ("start_no_sync", ("prior_release_start", "unknown"), "Every host is back on the old release, but not every Worker"),
+])
+def test_a_fault_in_the_restore_after_a_failed_activation_leaves_its_step(raise_at, last, end):
+    ops = FakeOps()
+    ops.activation, ops.raise_at = FAIL, raise_at
+
+    result = execute_verified_update(UpdateRequest(assume_yes=True), ops)
+
+    assert (result.code, result.receipt["status"]) == ("activation_failed", "partial")
+    assert _tail(result.receipt) == (last, ["stage_retention"])
+    assert _end(result).startswith("The restore was not confirmed. " + end)
 
 
 def _interrupt_at(ops: FakeOps, name: str, occurrence: int = 1) -> KeyboardInterrupt:
@@ -1196,8 +1307,13 @@ def _interrupt_at(ops: FakeOps, name: str, occurrence: int = 1) -> KeyboardInter
 
 @pytest.mark.parametrize(("setup", "at", "occurrence", "last", "closing"), [
     ({}, "stop", 1, ("pre_stop_recheck", "succeeded"), ["stage_retention"]),
-    ({"activation": FAIL}, "compensate", 1, ("activation", "failed"), ["stage_retention"]),
-    ({"doctor_result": UNKNOWN}, "stop", 2, ("doctor", "unknown"), ["stage_retention"]),
+    ({"activation": FAIL}, "compensate", 1, ("compensation", "unknown"), ["stage_retention"]),
+    ({"activation": FAIL}, "start_no_sync", 1, ("prior_release_start", "unknown"), ["stage_retention"]),
+    ({"doctor_result": UNKNOWN}, "stop", 2, ("doctor", "unknown"), ["fail_closed_stop", "stage_retention"]),
+    ({"doctor_result": FAIL}, "stop", 2, ("doctor", "failed"), ["fail_closed_stop", "stage_retention"]),
+    ({"doctor_result": FAIL}, "compensate", 1, ("post_activation_compensation", "unknown"), ["stage_retention"]),
+    ({"doctor_result": FAIL}, "start_no_sync", 2, ("prior_release_start", "unknown"), ["stage_retention"]),
+    ({"commit_result": FAIL}, "driver_prior_readback", 1, ("driver_prior_readback", "unknown"), ["stage_retention"]),
     ({}, "commit_driver", 1, ("exact_readback", "succeeded"), ["fail_closed_stop", "stage_retention"]),
     ({}, "finalize", 1, ("driver_commit", "succeeded"), ["stage_retention"]),
 ])

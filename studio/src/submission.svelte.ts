@@ -169,7 +169,8 @@ export class Submission {
       requireRecordIdentity(job);
     } catch (error) {
       if (!current() || !this.pending) return;
-      if (submissionRefused(error, 'job')) {
+      const refused = submissionRefused(error, 'job');
+      if (refused) {
         this.clearPending(false);
         this.preview = null;
         this.acknowledged = [];
@@ -178,7 +179,9 @@ export class Submission {
           'Submission outcome unknown until reconciled. Do not create a new submission.';
       }
       await this.connection.refresh().catch(() => {});
-      if (!current()) return;
+      // The status just read may show the job, which settles the request: the answer that was
+      // lost then has nothing to report.
+      if (!current() || (!refused && !this.pending)) return;
       throw error;
     }
     if (this.pending) this.clearPending();

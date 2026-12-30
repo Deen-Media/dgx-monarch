@@ -84,8 +84,9 @@ The dispatch is in `adapters/cfg_dispatch.py`. ComfyUI hands every family's
 cond list to one central seam before any model call, so the wrapper there can
 give each cfg rank a contiguous group of that list, mask the rest to `None`,
 and all-gather the per-cond outputs back into the list the sampler expects.
-Stock `_calc_cond_batch` allocates one output per cond index before it reads
-that cond, so a masked index returns exact zeros and each rank's model call is
+Stock `_calc_cond_batch` returns zeros for a cond index that ran no call: it
+allocates them before the calls up to ComfyUI 0.47.0 and after them from 0.48.0.
+So a masked index returns exact zeros and each rank's model call is
 the call a single GPU makes for that conditioning. Both ranks decide the same
 branch from the cond list, the latent shape, the step, `cfg_world()` and one
 agreed free-memory figure, before any collective of the call, preventing one
@@ -192,7 +193,8 @@ mask: its GPT-OSS text encoder always returns a keep-mask, which the pad
 extends over its rows and the forward cuts back to the entry's own, so stock
 gets the mask it gets on one GPU. A float mask disqualifies flash, and masked
 SDPA measured about 3x slower per attention call on GB10 (14.75 ms against
-4.94 ms, VALIDATION.md). The cut is exact because the synthetic rows are
+4.94 ms on Krea2 RAW FP8 at 1024 square, 2026-07-04, before the public
+releases). The cut is exact because the synthetic rows are
 removed before attention and never become keys: each rank makes stock's own
 call for its entry. A ragged batch may keep an additive bias over only the
 residual per-entry pad when the stock path can honor it; maskless families
@@ -394,7 +396,10 @@ function replaces rather than stacks on a repeat call.
    stronger fail-closed invariant may opt into `shard_seq(..., allow_padding=False)`. Omnigen2 does
    so for its joined ring stream. It has no exact pad-row exclusion evidence,
    so a non-divisible stream typed-refuses instead of attending a synthetic
-   key. This is a capability reduction, not hardware evidence; see [TROUBLESHOOTING #77](TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length).
+   key. Wan-Animate 2 refuses a frame whose patches do not divide, in its own
+   forward. The driver asks both before the first step, and under `auto` before
+   the load.
+   This is a capability reduction, not hardware evidence; see [TROUBLESHOOTING #77](TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length).
 
    In the flux-family forward, whether a family pads or refuses is one
    declared attribute rather than a family name written into the forward:
@@ -408,10 +413,12 @@ function replaces rather than stacks on a repeat call.
    family that gains a probe moves from a shard-time class P refusal to a
    render on pure Ulysses and to the waivable ring card on ring or hybrid,
    with nothing renamed. If a family's acceptance leg fails, remove its probe attribute so the
-   shared forward refuses again. Chroma's measured legs read 1-step NRMS
-   0.014 to 0.034 on four padded uly2 cells; the flux-family
+   shared forward refuses again. The flux-family
    legs passed on every gate, each padded leg inside its
    own divisible companion's band in the same run ([VALIDATION.md](VALIDATION.md)).
+   Chroma's padded renders on pure Ulysses, FP8-scaled at 1040 square and BF16
+   with 45/45 and 101/29 text rows, equalled one GPU
+   ([VALIDATION.md](VALIDATION.md#evidence-chroma)).
 
    A family whose `single` preset is unusable (H3's derives dp, which its
    packed latent refuses) owns its own ring refusal in its adapter, so the
@@ -458,11 +465,12 @@ function replaces rather than stacks on a repeat call.
    its dp2 reference exactly, and the Flux 1 Dev and LongCat
    templates matched one GPU exactly (VALIDATION.md).
 
-   **Flux-family and Qwen Image 2.1 fused-norm parity.** comfy-kitchen's
-   fused `adaln` picks its CUDA kernel by a call's kernel rows (the FLUX.3
+   **Flux-family and Qwen Image 2.1 fused-norm parity.** Up to 0.2.41,
+   comfy-kitchen's fused `adaln` picks its CUDA kernel by a call's kernel rows (the FLUX.3
    paragraph below), and a sharded block normalizes only its rank's window.
    At 512 square a single block's joint call holds 1536 rows on one GPU and
-   768 on a rank, across the 1024-row switch, and on 2026-11-07 uly2 there
+   768 on a rank on Flux 2, 1280 and 640 on Flux 1, and a little over 1024
+   and half of that on Chroma, across the 1024-row switch, and on 2026-11-07 uly2 there
    read one-step NRMS 0.006 to 0.062 against one GPU on Flux 1, Flux 2,
    Chroma and Qwen Image 2.1 (VALIDATION.md). The Flux-family forward puts
    stock's row count of each stream in the block options
@@ -962,7 +970,8 @@ function replaces rather than stacks on a repeat call.
    Hardware results: under pure Ulysses the base 2512 FP8 file
    matched its dp2 reference exactly at 1328 and 1024 with odd and even
    image and text streams, and at batch 2 (VALIDATION.md); the 1328 shape with
-   both streams odd read 1-step NRMS 0.047777 before the treatments, and the
+   both streams odd read 1-step NRMS 0.047777 before the treatments
+   ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)), and the
    shipped 2512 FP8 template's uly2 one-step render read pixel-identical to
    one GPU on the template route. The tests
    pin the key set, key order, pad rows and Linear layout against stock's,
@@ -1030,8 +1039,8 @@ function replaces rather than stacks on a repeat call.
    Hardware results: under pure Ulysses the fp8-scaled
    conditional model at CFG 1 matched its dp2 reference exactly at 1024
    and 1040 with 283 and 284 text rows, padded or not, and under `uly2+fsdp`
-   at 1024 (VALIDATION.md); the padded 1040 shape read 1-step NRMS 0.087852
-   before the fix. On the template route the shipped dual-model graph at
+   at 1024; the padded 1040 shape read 1-step NRMS 0.087852
+   before the fix ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). On the template route the shipped dual-model graph at
    CFG 7 rendered one uly2 step pixel-identical to one GPU on bf16, fp8 and
    int8; its unconditional image-only call is even at 1024, so a padded
    image-only call has not been measured. The tests pin the key set, key order and
@@ -1086,7 +1095,8 @@ function replaces rather than stacks on a repeat call.
    gate matched its dp2 reference exactly: RAW BF16 at 1536 and 1448
    with odd and even text and image streams, a 440-row prompt, and batch-2
    calls with and without a text pad, and the shipped template on RAW BF16,
-   RAW INT8 ConvRot and Turbo FP8-scaled (VALIDATION.md). Before the
+   RAW INT8 ConvRot and Turbo FP8-scaled
+   ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). Before the
    treatments the template read 1-step NRMS 0.015695 on INT8 and 0.034555 on
    FP8, and an odd-text BF16 gate 0.009848. Auto takes the SAGE route (row 11)
    for FP8 from 1.2 MP only where cfg2 on row 15 does not apply: above 2.36 MP,
@@ -1159,7 +1169,8 @@ function replaces rather than stacks on a repeat call.
    its dp2 reference exactly: the FP8 HunyuanImage 2.1 file at 2048
    and 2080 with 52, 169 and 172 text rows, with the prompt as negative and
    with an empty one, and the FP16 720p HunyuanVideo 1.5 file at 1280x720,
-   121 frames and 77 text rows (VALIDATION.md). Before the treatments the 2048
+   121 frames and 77 text rows
+   ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). Before the treatments the 2048
    template shape read 1-step NRMS 0.013841 and the Video gate 0.055786. The
    refiner and SR checkpoints have not been measured. The tests
    pin the key set, key order, pad rows and text Linear layout against stock's,
@@ -1226,8 +1237,9 @@ function replaces rather than stacks on a repeat call.
    Hardware results: with the fp8 instruct Linears selected,
    every uly2 gate of the shipped fp8_scaled file matched its
    dp2 reference exactly at 1024 and 1040, odd and even streams, empty and long
-   prompts; before that step six of seven gates read 0.0116 to 0.0177
-   (VALIDATION.md). The shipped template's one-step render on the sweep route
+   prompts; before that step six of the seven gates read 0.0116 to 0.0177 and
+   the seventh was identical (2026-10-06,
+   [VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). The shipped template's one-step render on the sweep route
    matched one GPU exactly on the same build. ComfyUI's own
    `BooguTransformer2DModel` at toy size in float32 runs two ranks equal to
    its stock forward, over odd and even row counts in every
@@ -1304,8 +1316,9 @@ function replaces rather than stacks on a repeat call.
    Hardware results: under pure Ulysses the BF16 file matched
    its dp2 reference exactly at 1024 and 1040 for the conditional
    call alone, the template pair and an equal-length pair in one batch-2 call,
-   and under `uly2+fsdp` at 1024 (VALIDATION.md); the 1040 conditional call
-   read 1-step NRMS 0.015621 before the treatments. A real-model test builds
+   and under `uly2+fsdp` at 1024; the 1040 conditional call
+   read 1-step NRMS 0.015621 before the treatments
+   ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). A real-model test builds
    comfy's `ErnieImageModel` at toy size, shows every kernel gets stock's q, k
    and v and the output matches stock with max abs difference 0.0 on an
    aarch64 CPU, and shows each rank makes stock's fused call. The comfy canary
@@ -1331,7 +1344,7 @@ function replaces rather than stacks on a repeat call.
    Qwen-Image's double block, so the same three departures apply. Under pure
    Ulysses the forward passes `RankMajorJointOrder` and both streams'
    `padded_row_indices`, so the kernel sees stock's keys in stock's order with
-   no pad row, and the image stream counts reference rows. Unlike Qwen-Image,
+   no pad row, and the image stream counts reference rows. Like Qwen-Image,
    Mage names its drop rows on every topology, so a ring or hybrid render that
    pads meets the ring pad refusal. Each double block's `add_q_proj`,
    `add_k_proj`, `add_v_proj`, `to_add_out` and both `txt_mlp` projections,
@@ -1353,8 +1366,8 @@ function replaces rather than stacks on a repeat call.
    matched its dp2 reference exactly: the BF16 file at 1024 and 1040
    with 27 and 28 text rows, an equal-length pair, a long prompt, batch 2,
    `uly2+fsdp` and a plain FP8 weight cast, and the Turbo INT8 ConvRot file
-   at 1024 (VALIDATION.md); the BF16 1040 gate read 1-step NRMS 0.049301
-   before the treatments. At 1024 the MXFP8 native-view and FP8 mixed files
+   at 1024; the BF16 1040 gate read 1-step NRMS 0.049301
+   before the treatments ([VALIDATION.md](VALIDATION.md#ulysses-exactness-2026-10-06)). At 1024 the MXFP8 native-view and FP8 mixed files
    read 0.081165 and 0.028193 while their unquantized text Linears stayed
    sharded, and identical once those layers also ran on all text rows;
    the NVFP4 native-view and mixed NVFP4 files read identical both ways.
@@ -1390,8 +1403,8 @@ function replaces rather than stacks on a repeat call.
    Each rank clips stock's spans to its own rows: the first span is kept
    even when it covers no local row, because the block reads its modulation
    for every row, and a later span with no local row is dropped rather than
-   handed to comfy-kitchen's fused `adaln` as an empty launch. That fused
-   `adaln` picks its CUDA kernel by a call's kernel rows (batch times rows),
+   handed to comfy-kitchen's fused `adaln` as an empty launch. Up to
+   comfy-kitchen 0.2.41 that norm picks its CUDA kernel by a call's kernel rows (batch times rows),
    so a rank's piece of a span normalized in a call sized to the piece can
    round differently from stock's call for the whole span. Each of the 33
    sharded blocks therefore gets a per-instance `forward`
@@ -1519,11 +1532,10 @@ function replaces rather than stacks on a repeat call.
    stock's rows. MOSS-Image calls comfy-kitchen's fused `rms_adaln` twice per
    block and its fused q and k norm and RoPE, `rms_rope_split_half`, once in
    every block. Each block gets a per-instance `forward` that runs stock's code
-   with the global it reaches the norm by sent through FLUX.3's `at_stock_rows`
-   (`adapters/flux3_adaln_parity.py`): `modulated_rms_norm` before ComfyUI
-   60aade0bb (2026-10-22), and `modulate` since, stock's own function, which
-   with no reference split makes the same norm call with the same scale and
-   shift. The block's `residual`, which then makes the same gated-residual
+   with `modulate`, the global it reaches the norm by, sent through FLUX.3's
+   `at_stock_rows` (`adapters/flux3_adaln_parity.py`). It is stock's own function,
+   which with no reference split makes one norm call with the block's scale and
+   shift. The block's `residual`, which makes the gated-residual
    call, is row-local and not routed. Both norm calls are filled with zero
    rows to the stream's N rows, the rank's window at the front, run once, and
    keep the rank's rows, so each launch is stock's launch whatever row count
@@ -1564,12 +1576,10 @@ function replaces rather than stacks on a repeat call.
 
    Injection checks the live tree against stock's MOSS-Image on every path,
    the forced `family_adapter` path included, and refuses class P where it
-   differs, as `matches()` refuses a `MOSSImage` subclass. It chooses the
-   `rope` call once, from the loaded class's signature:
-   `(h, w, text_len, device)` in the 0.42 releases, the form that adds
-   `transformer_options` on ComfyUI master since b9b290e43 (2026-10-19), which
-   reads `rope_options`, and the form that also adds `ref_shapes` and
-   `f_offset` since 60aade0bb, called as stock calls it with no reference: an
+   differs, as `matches()` refuses a `MOSSImage` subclass. It reads the
+   signature of the loaded class's `rope` once and takes one form,
+   `(h, w, text_len, device, transformer_options, ref_shapes, f_offset)`,
+   called as stock calls it with no reference: an
    empty shape list and offset 0. Any other form refuses class P. A Ulysses degree that
    does not divide the 24 heads refuses class P at injection. Under sequence
    parallelism a latent wider than the checkpoint's, which only a color or
@@ -1702,7 +1712,7 @@ function replaces rather than stacks on a repeat call.
    **LTX stock-row parity.** LTX shards each stream once, before the block
    loop, and runs stock's block code on the rank's rows. Two calls in an LTX
    block round a row by the call's row count: comfy-kitchen's fused
-   `rms_adaln`, which takes its warp kernel at 1024 kernel rows or fewer, and
+   `rms_adaln`, which takes its warp kernel at 1024 kernel rows or fewer up to 0.2.41, and
    the per-head gate projection `to_gate_logits`, a GEMM one column a head
    wide, which cuBLAS ran differently at every rank row count an op probe
    tried. While the sharded loop runs, `adapters/ltx_parity.py` launches both
@@ -1738,7 +1748,9 @@ function replaces rather than stacks on a repeat call.
 
    Hardware results: on 2026-11-07, before this route, LTX 2.3's one-step
    uly2 latents read NRMS 0.0116 to 0.0137 against one GPU at 1280x704x121,
-   512x512x121 and 512x512x57, with Wan 2.1 identical on the same build. An
+   512x512x121 and 512x512x57. (Wan 2.1 read identical on the same build, which
+   shows nothing: [one step of its sampler](VALIDATION.md#uni-pc-one-step)
+   returns the starting noise.) An
    op probe at LTX 2.3's shapes the same day, on torch 2.15 and torch 2.12,
    found the gate projection rounding 21,000 to 101,000 of a rank's outputs
    differently from stock's call at 7040, 2048 and 1024 rows a rank (the
@@ -1754,7 +1766,7 @@ function replaces rather than stacks on a repeat call.
    ([VALIDATION](VALIDATION.md#ltx-2-3-latent-reread)).
 
    **LTX per-frame timesteps.** Under a per-frame noise mask, as image to video
-   and LTXV Add Guide set it, stock holds LTXAV's video modulation one row a
+   and LTXVAddGuide set it, stock holds LTXAV's video modulation one row a
    latent frame (`CompressedTimestep`) and expands one parameter set at a time
    inside the block. A rank keeps those frame rows and an index from its own
    rows to the frames (`adapters/ltx_timestep.py`), because its share can begin
@@ -1773,8 +1785,9 @@ function replaces rather than stacks on a repeat call.
    stock-size call and zeroes the rest, and the op then reads the extra rows:
    about five such slabs of traffic for each of the 144 `rms_adaln` calls and
    four for each of the 96 gate calls, 64 GB a forward, about 0.23 s at GB10's
-   273 GB/s, or about 4 percent of the 5.93 s one-step sample Check 9
-   recorded. The hardware re-read times it.
+   273 GB/s. That is about 4 percent of the 5.55 s and 5.30 s the two ranks'
+   one-step samplers took with the route in place on 2026-11-11
+   ([VALIDATION](VALIDATION.md#ltx-2-3-latent-reread)).
    At batch 1 each filled `rms_adaln` result also keeps its stock-size output
    until the attention or feed-forward that reads it finishes, so a rank holds
    up to 2 x world - 1 more bf16 copies of its rows during a call and
@@ -1806,10 +1819,13 @@ function replaces rather than stacks on a repeat call.
    SCAIL and SCAIL-2 still refuse more than one timestep row. ComfyUI's Wan
    blocks call comfy-kitchen's fused AdaLN for a stream of 16,777,216 values
    (batch x tokens x width) or more and plain torch below that, so where one
-   GPU's stream is above the limit and a rank's share is below it, the two run
-   different kernels and can round differently. TI2V 5B at 1280x704 and 41 frames
+   GPU's stream is above the limit and a rank's share is below it, the two would run
+   different kernels and could round differently. TI2V 5B at 1280x704 and 41 frames
    read one-step NRMS 0.0014 there on 2026-12-27
-   ([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)).
+   ([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)). In that range a rank
+   now fills the call with zero rows to one GPU's count
+   (`adapters/wan_norm_parity.py`), for Wan, SCAIL, WanDancer and Wan-Animate 2.
+   The fill has not been measured yet.
 
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc
@@ -1847,12 +1863,18 @@ function replaces rather than stacks on a repeat call.
    nodes such as NAG consume `MODEL`, while DGX loaders publish `DGXM_MODEL`,
    so they cannot be wired into an ordinary DGX graph. If an out-of-tree
    carrier places those hooks on a resident worker model, the distributed
-   adapters fail closed: Flux-family, Chroma, Hunyuan, and Wan-Animate 2 reject
-   `attn1_patch` and `attn1_output_patch` hooks without a shard-local
-   capability declaration before sequence
-   sharding, and Krea2 rejects both under sequence parallelism whatever they
-   declare; Wan-Animate 2 applies the same requirement to `attn2_patch` because
-   its cross-attention patch observes spatially local rows. Qwen Image 2.1
+   adapters fail closed. Before sequence sharding these refuse the hooks their
+   stock forward runs on the rows a rank holds, unless the hooks declare the
+   shard-local capability: Flux, Flux 2, LongCat, Chroma, FLUX.3, MOSS-Image and
+   Hunyuan refuse `attn1_patch` and `attn1_output_patch`; Wan, SCAIL and WanDancer
+   `attn1_patch` and `attn2_patch`; Anima those two and `mlp_patch`; Wan-Animate 2
+   `attn1_patch`, `attn1_output_patch` and `attn2_patch`; Qwen-Image and Mage-Flow
+   `attn1_patch` and `double_block`; and Lens `double_block`. Krea2 refuses `attn1_patch` and
+   `attn1_output_patch` under sequence parallelism whatever they declare. Some
+   patches take the whole token stream in stock, and a sharded forward cannot run
+   them on a part of it, so these refuse whatever the patch declares: a
+   `double_block` patch on Wan, SCAIL, WanDancer, Wan-Animate 2 and Z-Image, and a
+   `post_input` patch on Anima, Krea2 and Mage-Flow. Qwen Image 2.1
    rejects Comfy block and attention hooks outright because they can rewrite its
    replicated prefix. CFG parallel rejects an `attn1_output_patch` that does
    not declare `condition_shard_local`, since such a hook may compare both
@@ -1893,14 +1915,16 @@ The worker applies two capacity and performance transforms in
   `max-autotune-no-cudagraphs`, which unlocks inductor's fp8 Triton GEMM;
   plain cudagraphs crash the dynamic-guidance layer on GB10. In-place
   `block.compile()` preserves state_dict keys for the LoRA hot-swap; it is
-  idempotent, and a block it cannot wrap stays eager. Dynamo traces each
+  idempotent. If one block cannot be wrapped, the wraps already made are undone,
+  and every rank then runs every block eager, so a model is never compiled in
+  part. Dynamo traces each
   block on its first forward, inside the render, so a trace failure fails
   that render. It applies to any topology, including world-1/local, whenever
   the model exposes a top-level `.blocks` list and the base is not
   slab-resident, and adds a one-time autotune warmup on the first render
   (docs/VALIDATION.md,
   [docs/TROUBLESHOOTING.md #14](TROUBLESHOOTING.md#14-first-render-pauses-9-s-with-compile_dit-on)).
-  On ComfyUI 0.43.0 that is Krea2, MiniMax H3, the Wan family, CogVideoX and
+  That is Krea2, MiniMax H3, MiniMax-H3-Image, the Wan family, CogVideoX and
   Anima. Every other family keeps its blocks under another name and stays
   eager; `compile_policy.KNOWN_COMPILE_NOOP_FAMILIES` lists them, so
   compile_dit does not take their slab residency away, and
@@ -1915,7 +1939,10 @@ The worker applies two capacity and performance transforms in
   dotted path the wrap resolves one attribute at a time, because iterating a
   `ModuleDict` yields its keys) plus the top-level module with
   `fully_shard`, so each rank holds ~1/world of the weights and all-gathers
-  per block. This is a capacity tool and is about 2x slower. Register every new
+  per block. This is a capacity tool and is slower: in the September 2026
+  campaign `uly2+fsdp` took 0.97 to 2.05 times as long as `uly2`, 1.53 times in
+  the middle, over 69 matching pairs of warm image renders of 20 s or more.
+  Register every new
   family block-list attribute. No matching name raises `UnsupportedModelError`
   ("no shardable block lists found"). A partial match silently reduces capacity
   because an omitted list enters only the catch-all `fully_shard(dm)` wrapper

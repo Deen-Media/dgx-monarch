@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import sys
@@ -120,58 +121,101 @@ def _normal_grant_request():
     return request, identity, worker_args, context, setup_key, worker_args_key, topology
 
 
-def test_normal_residency_grant_binds_every_reconstructible_boundary():
-    from dgx_monarch.mesh_safety import assert_normal_render_residency_grant
-
-    request, identity, worker_args, context, setup_key, wa_key, topology = (
-        _normal_grant_request())
-    assert assert_normal_render_residency_grant(
-        request,
-        [identity],
-        effective_worker_args=worker_args,
-        expected_context=context,
-        rank_world=2,
-        setup_generation=7,
-        setup_key=setup_key,
-        worker_args_key=wa_key,
-        worker_topology=topology,
-    )
-
-
-@pytest.mark.parametrize(
-    "mutation",
-    [
-        lambda request: request["_dgxm_normal_residency_grant"].update(
-            gate_protocol=-1),
-        lambda request: request["_dgxm_normal_residency_grant"].update(
-            setup_generation=8),
-        lambda request: request.update(sage_kernel="SAGE_AUTO"),
-        lambda request: request.pop("sync_ulysses"),
-        lambda request: request["_dgxm_normal_residency_grant"][
-            "worker_topology"].update(dp=1),
-        lambda request: request["model"].update(unet_name="replacement.safetensors"),
-    ],
-)
-def test_normal_residency_grant_rejects_tampering(mutation):
-    import copy
-
-    from dgx_monarch.mesh_safety import assert_normal_render_residency_grant
-
-    request, identity, worker_args, _context, setup_key, wa_key, topology = (
-        _normal_grant_request())
+def _grant_check():
+    """A grant as the driver stamped it, and what the Worker that checks it runs."""
+    request, identity, worker_args, context, setup_key, worker_args_key, topology = _normal_grant_request()
+    # Copies all round: the rig builds request, grant and Worker from the same
+    # objects, and a change to one must not reach the others.
     request = copy.deepcopy(request)
-    mutation(request)
-    with pytest.raises(RuntimeError):
-        assert_normal_render_residency_grant(
-            request,
-            [identity],
-            effective_worker_args=worker_args,
-            rank_world=2,
-            setup_generation=7,
-            setup_key=setup_key,
-            worker_args_key=wa_key,
-            worker_topology=topology,
-        )
+    grant = request["_dgxm_normal_residency_grant"] = copy.deepcopy(request["_dgxm_normal_residency_grant"])
+    runs = {
+        "artifact_sets": [identity],
+        "effective_worker_args": worker_args,
+        "expected_context": context,
+        "rank_world": 2,
+        "setup_generation": 7,
+        "setup_key": setup_key,
+        "worker_args_key": worker_args_key,
+        "worker_topology": topology,
+    }
+    return request, grant, runs
+
+
+def test_an_unchanged_normal_residency_grant_is_accepted():
+    from dgx_monarch.mesh_safety import assert_normal_render_residency_grant
+
+    request, _grant, runs = _grant_check()
+    assert assert_normal_render_residency_grant(request, **runs)
+
+
+def _proven_elsewhere(field, value):
+    """The grant's context and the one the driver expects both say something else."""
+    def change(_request, grant, runs):
+        grant["capability_context"][field] = value
+        runs["expected_context"] = grant["capability_context"]
+    return change
+
+
+def _twice(_request, grant, runs):
+    runs["artifact_sets"] = grant["artifact_sets"] = [*grant["artifact_sets"] * 2]
+
+
+# One change a check, with the words of that check: a check that is gone lets
+# its case through, or leaves it to a later check that says something else.
+_GRANT_CHECKS = {
+    "malformed": (lambda request, grant, runs: request.update(_dgxm_normal_residency_grant=["forged"]),
+                  "grant is malformed"),
+    "mode": (lambda request, grant, runs: request.update(_dgxm_normal_residency_mode="auto"),
+             "not attached to required mode"),
+    "capability": (lambda request, grant, runs: grant.update(capability="another"), "protocol/package is stale"),
+    "protocol": (lambda request, grant, runs: grant.update(gate_protocol=-1), "protocol/package is stale"),
+    "release": (lambda request, grant, runs: grant.update(dgx_monarch="0.0.0"), "protocol/package is stale"),
+    "no context": (lambda request, grant, runs: grant.pop("capability_context"), "has no capability context"),
+    "expected context": (lambda request, grant, runs: runs.update(
+        expected_context={**runs["expected_context"], "hosts": 3}), "context no longer matches"),
+    "Worker policy": (lambda request, grant, runs: runs.update(
+        effective_worker_args={**runs["effective_worker_args"], "lora_low_rss": False}),
+        "the executing worker policy"),
+    "world": (lambda request, grant, runs: runs.update(rank_world=4), "the executing worker world"),
+    "setup generation": (lambda request, grant, runs: grant.update(setup_generation=8), "READY setup generation"),
+    "setup key": (lambda request, grant, runs: runs.update(setup_key=("another",)), "READY setup key"),
+    "worker-args key": (lambda request, grant, runs: runs.update(worker_args_key=(("slab_weights", "False"),)),
+                        "READY worker policy key"),
+    "topology": (lambda request, grant, runs: grant["worker_topology"].update(dp=1),
+                 "grant does not match the executing topology"),
+    "resolved topology": (_proven_elsewhere("resolved_topology", {"ulysses": 2}),
+                          "Gate context does not match the executing topology"),
+    "attention": (lambda request, grant, runs: request.update(sage_kernel="SAGE_AUTO"),
+                  "the sample attention kernel"),
+    "sync": (lambda request, grant, runs: request.pop("sync_ulysses"), "the sample sync policy"),
+    "model": (lambda request, grant, runs: request["model"].update(unet_name="replacement.safetensors"),
+              "combination changed after authorization"),
+    # The combination names the LoRA, not its strength.
+    "full model request": (lambda request, grant, runs: request["model"]["loras"][0].update(strength=0.5),
+                           "full normal-render model request changed"),
+    "second model": (lambda request, grant, runs: grant.update(uncond_model_request={"unet_name": "second"}),
+                     "unconditional model request changed"),
+    "artifacts": (lambda request, grant, runs: runs.update(
+        artifact_sets=[{**runs["artifact_sets"][0], "artifacts": []}]), "model/LoRA/Comfy identity changed"),
+    "one model too many": (_twice, "exactly the models its request names"),
+    "ComfyUI commit": (lambda request, grant, runs: grant.update(comfy="another"), "identity summary does not match"),
+    "artifact digest": (lambda request, grant, runs: grant.update(artifact_digest="another"),
+                        "identity summary does not match"),
+    "token": (lambda request, grant, runs: grant.update(gate_token=["forged"]), "token does not match"),
+    "build": (lambda request, grant, runs: runs.update(local_runtime={"torch": "0.0.2+moved", "cuda": "1.1"}),
+              "says nothing about another"),
+}
+
+
+@pytest.mark.parametrize("check", _GRANT_CHECKS)
+def test_each_check_of_a_normal_residency_grant_refuses_on_its_own(check):
+    from dgx_monarch.mesh_safety import assert_normal_render_residency_grant
+
+    change, words = _GRANT_CHECKS[check]
+    request, grant, runs = _grant_check()
+    change(request, grant, runs)
+    with pytest.raises(RuntimeError, match=words):
+        assert_normal_render_residency_grant(request, **runs)
 
 
 def test_risky_normal_render_requires_driver_mode_and_grant():
@@ -387,8 +431,6 @@ def test_ceremony_binding_rejects_replacement_between_render_legs(monkeypatch):
 
 
 def test_ceremony_binding_deeply_snapshots_every_model_request_field(monkeypatch):
-    import copy
-
     from dgx_monarch.gate_ledger import artifact_set_signature
     from dgx_monarch.mesh_safety import (
         ArtifactBindingError,
@@ -504,8 +546,6 @@ def test_direct_fleet_submit_marks_and_rejects_risky_unconditional_model(monkeyp
 
 
 def test_fleet_grant_binds_full_unconditional_model_snapshot():
-    import copy
-
     from dgx_monarch.mesh_safety import (
         FLEET_RESIDENCY_CAPABILITY,
         assert_fleet_residency_grant,

@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from comfy_version_helpers import stock_module
 from dgx_monarch.actor import guidance_render
 from dgx_monarch.actor.sampling import model_sampling_render_clone
 from dgx_monarch.adapters import base
@@ -73,8 +74,8 @@ def moss(request):
 
 
 def _gates() -> None:
-    pytest.importorskip("comfy.model_patcher")
-    pytest.importorskip("comfy.samplers")
+    stock_module("comfy.model_patcher")
+    stock_module("comfy.samplers")
 
 
 def _request() -> dict:

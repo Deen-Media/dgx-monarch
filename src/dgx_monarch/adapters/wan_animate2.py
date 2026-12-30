@@ -7,6 +7,7 @@ from typing import Any
 import torch
 
 from ..refusal import RefusalClass, refusal
+from . import wan_norm_parity
 from .attention_inputs import note_preferred_attention
 from .attention_patches import (
     assert_no_foreign_attention_override,
@@ -14,6 +15,7 @@ from .attention_patches import (
 )
 from .base import Adapter, InjectionContext, UnsupportedModelError, sp_rank, sp_world
 from .stock_attention import stock_attention_options
+from .wan_dancer_size import refuse_undivided_animate2_frame
 
 # The site gets one debug line from note_preferred_attention.
 _ATTENTION_SITE = "wan_animate2 attention"
@@ -73,14 +75,6 @@ class WanAnimate2Adapter(Adapter):
     @staticmethod
     def _spatial_local(t, frames, pixels, name):
         world = sp_world()
-        if pixels % world:
-            raise UnsupportedModelError(refusal(
-                RefusalClass.PHYSICS,
-                f"Wan-Animate-2 {name} spatial token count {pixels} is not divisible by "
-                f"the sequence-parallel degree {world}; masked spatial padding is unproven. "
-                "Use a topology whose degree divides the spatial grid, or topology 'single' "
-                "(for a batch of one, single needs mode=local with gpus_per_host=1).",
-            ))
         if t.shape[1] != frames * pixels:
             raise UnsupportedModelError(refusal(
                 RefusalClass.PHYSICS,
@@ -176,6 +170,7 @@ class WanAnimate2Adapter(Adapter):
                 ).reshape(b, hw, n, d)
             return self.o(self._attn1_patch(out.reshape(b, s, n * d), q, k, transformer_options))
 
+        @wan_norm_parity.one_gpus_rows(ctx.topology_sp)  # both streams divide evenly
         def forward_orig(self, x, t, context, clip_fea=None, freqs=None, freqs_pose=None,
                          pose_latents=None, clip_fea_pose=None, context_pose=None,
                          pose_strength=1.0, reference_strength=1.0, transformer_options={}, **kwargs):
@@ -210,6 +205,7 @@ class WanAnimate2Adapter(Adapter):
             grid = x.shape[2:]
             f_gen, gh, gw = grid
             pixels = gh * gw
+            refuse_undivided_animate2_frame(gh, gw, sp_world())
             transformer_options["grid_sizes"] = grid
             transformer_options["_dgxm_animate2_pixels"] = pixels
             transformer_options["_dgxm_animate2_pose_frames"] = f_gen - 1
@@ -298,4 +294,5 @@ class WanAnimate2Adapter(Adapter):
             block.self_attn._dgxm_adapter = self
             Adapter.bind(block.self_attn, "forward_pose", pose_attn)
             Adapter.bind(block.self_attn, "forward_gen", gen_attn)
+        wan_norm_parity.bind_methods(diffusion_model.blocks)
         Adapter.bind(diffusion_model, "forward_orig", forward_orig)

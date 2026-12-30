@@ -295,11 +295,18 @@ def test_equalize_leaves_a_pair_with_a_controlnet_unpadded(rule):
 
 
 def test_a_masked_list_left_as_it_came_shares_the_scale_of_comfyuis_calls():
+    """One GPU runs the masked entry and the short one alone and the two negatives together,
+    and so do the ranks, so the step is right for a file that shares scales."""
     pos, neg = [*_cond(9), *_cond(4)], [*_cond(9), *_cond(9)]
     pos[0][1]["attention_mask"] = torch.zeros(1, 1, 9)
-    adapter = _FakeAdapter("pad+mask", restores_stock_call=True)
-    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, torch.zeros(1, 4, 8, 8))
+    adapter, x = _FakeAdapter("pad+mask", restores_stock_call=True), torch.zeros(1, 4, 8, 8)
+    out_pos, out_neg = equalize_cond_lengths(adapter, pos, neg, x)
     assert out_pos is pos and out_neg is neg
+
+    running = [[_cond_of((text.shape[1], "attention_mask" in extras)) for text, extras in side]
+               for side in (out_pos, out_neg)]
+    rules = cfg_step.Rules(None, 2, False, True, False)
+    assert cfg_step.step(None, running, x, rules, lambda _item: None) == cfg_step.Step(True)
 
 
 # What ComfyUI joins or schedules a conditioning by, beside its text rows and a ControlNet.
@@ -395,7 +402,7 @@ def test_cross_attn_pair_folds_past_the_lcm_cap():
 
 
 def test_cross_attn_pair_folds_the_measured_uneven_pair_does_not_fold():
-    # The shipped chroma pair (docs/VALIDATION.md, 2026-10-01): lcm 700, repeat 25 > 4.
+    # The shipped chroma pair (docs/VALIDATION.md, Chroma): lcm 700, repeat 25 > 4.
     assert cfg_dispatch.cross_attn_pair_folds(100, 28) is False
 
 
@@ -1650,3 +1657,18 @@ def test_a_dispatched_step_refuses_alike_where_one_rank_would_hold_two_lengths(s
 
     assert step(40, 24) == cfg_step.Step(True, cfg_step.LENGTHS)
     assert step(40, 40) == cfg_step.Step(True)
+
+
+def test_every_family_that_cuts_one_length_a_call_takes_that_step_rule():
+    """Chroma, Kandinsky 5 and Z-Image cut one text length off a whole call; the other families
+    that pad mask the rest. The driver reads the rule off the pad rule (cfg_list_plan), so a
+    family of this kind with a cfg row in auto's table has to pad under a mask."""
+    from dgx_monarch.adapters import ADAPTERS
+    from dgx_monarch.topology_table import AUTO_TABLE
+
+    model = torch.nn.Module()
+    cutting = {adapter.family: adapter.cfg_cond_padding for adapter in ADAPTERS
+               if cfg_step.rules_of(adapter, model, 2, False).trims_a_call}
+    assert cutting == {"chroma": "pad+mask", "kandinsky5": "pad", "zimage": "pad"}
+    on_cfg = {rule.family for rule in AUTO_TABLE if int(rule.topology.get("cfg", 1)) > 1}
+    assert {cutting[family] for family in cutting.keys() & on_cfg} == {"pad+mask"}

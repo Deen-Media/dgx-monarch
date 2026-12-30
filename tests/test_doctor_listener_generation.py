@@ -48,7 +48,7 @@ def _run(address: str) -> str:
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         exec(compile(listener_generation.probe_source(address),  # noqa: S102
-                     "<listener-generation-probe>", "exec"), {})
+                     "<listener-generation-probe>", "exec", dont_inherit=True), {})
     return buffer.getvalue().strip()
 
 
@@ -236,6 +236,7 @@ def cluster_rig(monkeypatch):
     torch = types.ModuleType("torch")
     torch.__version__ = "2.test"
     torch.cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1)
+    torch.jit = SimpleNamespace(script=None)  # yunchang loads on it
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: TORCHMONARCH_PIN)
     monkeypatch.setattr(doctor, "_frontend_skew_row",

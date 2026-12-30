@@ -1,8 +1,8 @@
-"""The real-ComfyUI H3 test files skip only on a ComfyUI older than 0.44.0.
+"""The real-ComfyUI test files skip only on a ComfyUI older than the release that added what they read.
 
-Each case builds a stand-in ComfyUI tree and runs both H3 files against it in a
+Each case builds a stand-in ComfyUI tree and runs the files against it in a
 child pytest, as the comfy canary runs them against a real checkout: a tree
-marked below 0.44.0 without the H3 modules skips; a tree of 0.47.0 whose H3
+marked below that release without the modules skips; a tree of 0.47.0 whose H3
 modules import but lack the names fails; a tree whose H3 module imports a
 package that is not installed errors on that import; a tree with no readable
 version fails rather than skips.
@@ -24,7 +24,7 @@ import test_h3_sigma_shift_comfy as shift_mod
 import test_minimax_h3_image_comfy as h3_image_mod
 import test_vae_decode_relief as vae_relief_mod
 import test_vae_encode_item as vae_encode_mod
-from comfy_version_helpers import comfy_version
+from comfy_version_helpers import comfy_version, stock_module
 
 _REPO = Path(__file__).resolve().parents[1]
 _FILES = ("tests/test_h3_context_windows_comfy.py", "tests/test_h3_sigma_shift_comfy.py")
@@ -61,11 +61,24 @@ def _outcome(out: str) -> str:
     return counts[-1]
 
 
-def test_a_comfyui_below_0_44_without_h3_skips_both_files(tmp_path):
-    out = _run(_tree(tmp_path / "below", "0.43.2", {}), tmp_path / "run")
-    assert "ComfyUI 0.43.2 predates MiniMax H3 context windows" in out
-    assert "ComfyUI 0.43.2 predates the MiniMax H3 nodes" in out
+def test_a_comfyui_below_0_30_without_h3_skips_both_files(tmp_path):
+    out = _run(_tree(tmp_path / "below", "0.29.0", {}), tmp_path / "run")
+    assert "ComfyUI 0.29.0 predates MiniMax H3 context windows" in out
+    assert "(ComfyUI 0.44.0 added it)" in out
+    assert "ComfyUI 0.29.0 predates the MiniMax H3 nodes" in out
+    assert "(ComfyUI 0.30.0 added it)" in out
     assert re.fullmatch(r"\d+ skipped in [\d.]+s", _outcome(out)), out
+
+
+def test_a_comfyui_between_0_30_and_0_44_skips_only_what_0_44_added(tmp_path):
+    """H3 itself and Skip Layer Guidance are older than 0.43.2, so a tree of that release that
+    lacks their modules fails the files that read them; the context windows came later and skip."""
+    out = _run(_tree(tmp_path / "between", "0.43.2", _extra_base({})), tmp_path / "run",
+               (*_FILES, "tests/test_skip_layer_guidance_comfy.py"))
+    assert "ComfyUI 0.43.2 predates MiniMax H3 context windows" in out
+    assert "ComfyUI 0.43.2 lacks the MiniMax H3 nodes" in out
+    assert "ComfyUI 0.43.2 lacks Skip Layer Guidance" in out
+    assert "predates the MiniMax H3 nodes" not in out and "predates Skip Layer Guidance" not in out, out
 
 
 def test_a_supported_comfyui_whose_h3_names_moved_fails_both_files(tmp_path):
@@ -115,6 +128,52 @@ def test_comfy_version_reads_the_file_beside_the_comfy_package(tmp_path, body, v
     assert comfy_version(options) is None
 
 
+def _gated_import(tmp_path, monkeypatch, version, body=None):
+    """``stock_module`` on a tree of ``version`` whose family package holds ``body``, or nothing."""
+    package = f"comfy_family_{tmp_path.name}".replace("-", "_").lower()
+    (tmp_path / "comfy").mkdir()
+    (tmp_path / "comfyui_version.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    if body is not None:
+        (tmp_path / f"{package}.py").write_text(body, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "comfy.options",
+                        SimpleNamespace(__file__=str(tmp_path / "comfy" / "options.py")))
+    try:
+        return stock_module(package)
+    finally:
+        sys.modules.pop(package, None)
+
+
+@pytest.mark.parametrize("version", ["0.45.0", "0.50.0", "next"])
+def test_a_stock_module_missing_on_a_supported_comfyui_fails(tmp_path, monkeypatch, version):
+    with pytest.raises(pytest.fail.Exception, match=" lacks comfy_family_"):
+        _gated_import(tmp_path, monkeypatch, version)
+
+
+def test_a_stock_module_missing_below_the_oldest_supported_comfyui_skips(tmp_path, monkeypatch):
+    with pytest.raises(pytest.skip.Exception, match=r"older than 0\.45\.0, the oldest supported one"):
+        _gated_import(tmp_path, monkeypatch, "0.44.0")
+
+
+def test_a_stock_module_that_is_there_is_returned_or_errors_on_its_own_import(tmp_path, monkeypatch):
+    (tmp_path / "there").mkdir()
+    (tmp_path / "broken").mkdir()
+    assert _gated_import(tmp_path / "there", monkeypatch, "0.50.0", "VALUE = 3\n").VALUE == 3
+    with pytest.raises(ModuleNotFoundError, match="a_package_that_is_not_installed"):
+        _gated_import(tmp_path / "broken", monkeypatch, "0.50.0", "import a_package_that_is_not_installed\n")
+
+
+def test_no_test_file_skips_a_stock_module_that_is_missing():
+    """``importorskip`` of a ComfyUI module hides a rename; ``stock_module`` reports it. The two
+    modules every other import rests on may skip: there no ComfyUI runs on this host. A name
+    held in a variable is refused too, since this reads only a name that is written out."""
+    allowed = {"comfy.options", "comfy.ops"}
+    called = re.compile(r'importorskip\(\s*(?:"(?=comfy\.|comfy_extras))?([A-Za-z_][\w.]*)')
+    found = {f"{path.name}: {name}" for path in sorted((_REPO / "tests").rglob("*.py"))
+             for name in called.findall(path.read_text(encoding="utf-8")) if name not in allowed}
+    assert not found, found
+
+
 _EXTRA_FILES = (
     "tests/test_p_h3_image_comfy_exactness.py",
     "tests/test_skip_layer_guidance_comfy.py",
@@ -130,12 +189,12 @@ def _extra_base(extra_files: dict[str, str]) -> dict[str, str]:
     return {**base, **extra_files}
 
 
-def test_p_h3_slg_and_vae_split_skip_below_0_44_and_fail_on_supported_or_unreadable(tmp_path):
-    below = _tree(tmp_path / "below_extra", "0.43.2", _extra_base({}))
+def test_p_h3_slg_and_vae_split_skip_on_an_older_comfyui_and_fail_on_supported_or_unreadable(tmp_path):
+    below = _tree(tmp_path / "below_extra", "0.3.43", _extra_base({}))
     out_below = _run(below, tmp_path / "run_below_extra", _EXTRA_FILES)
-    assert "ComfyUI 0.43.2 predates p-h3-image" in out_below, out_below
-    assert "ComfyUI 0.43.2 predates Skip Layer Guidance" in out_below, out_below
-    assert "ComfyUI 0.43.2 predates MiniMax H3 VAE" in out_below, out_below
+    assert "ComfyUI 0.3.43 predates p-h3-image" in out_below, out_below
+    assert "ComfyUI 0.3.43 predates Skip Layer Guidance" in out_below, out_below
+    assert "ComfyUI 0.3.43 predates MiniMax H3 VAE" in out_below, out_below
     assert re.fullmatch(r"\d+ skipped in [\d.]+s", _outcome(out_below)), out_below
 
     supported_missing = _tree(tmp_path / "sup_extra", "0.47.0", _extra_base({}))

@@ -258,7 +258,7 @@ const pickHarness = new Function(
   'initial',
   `'use strict';
   const guard = new InspectionGuard();
-  let draft = initial, undoDraft = null, undoWorkflowId = '', workflowId = '', dirty = false, notice = '', error = '';
+  let draft = initial, undoDraft = null, undoWorkflowId = '', undoText = '', workflowId = '', dirty = false, notice = '', error = '';
   let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '', controlTab = '';
   const errors = [], submission = { preview: null };
   const $state = { snapshot: (value) => value };
@@ -479,12 +479,6 @@ test('bindingValues restores finite BigInt values on FLOAT and NUMBER inputs whi
   assert.equal(bindingError(bindings[2], values['root:1:legacy']), null);
   assert.equal(bindingError(bindings[3], values['root:1:prior']), null);
   assert.equal(bindingError(bindings[4], values['root:1:huge']), 'Enter a finite number.');
-  assert.equal(
-    bindingError(bindings[5], values['root:1:seed']),
-    'Enter a whole number within the browser safe integer range.',
-  );
-  assert.equal(
-    bindingError(bindings[6], values['root:1:count']),
-    'Enter a whole number within the browser safe integer range.',
-  );
+  assert.equal(bindingError(bindings[5], values['root:1:seed']), null);
+  assert.equal(bindingError(bindings[6], values['root:1:count']), null);
 });

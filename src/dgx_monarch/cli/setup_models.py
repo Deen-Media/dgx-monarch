@@ -7,16 +7,18 @@ key path and other paths.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..config import ClusterConfig
+from ..config import ClusterConfig, HostConfig
 from ..operator_profiles import ProfileResolution
 from . import operator_receipt
 from .doctor import run_doctor
 from .lifecycle import run_on_host
+from .lifecycle_host import is_local
 from .setup_config_io import (
     ConfigMutation,
     ConfigSnapshot,
@@ -101,7 +103,7 @@ class SetupRequest:
         if not isinstance(self.config_path, Path):
             raise ValueError("setup config path must be a Path")
         if self.receipt_path is not None and (
-            not isinstance(self.receipt_path, Path) or not self.receipt_path.expanduser().is_absolute()
+            not isinstance(self.receipt_path, Path) or not os.path.isabs(os.path.expanduser(self.receipt_path))
         ):
             raise ValueError("setup receipt path must be absolute")
         text = (
@@ -208,6 +210,8 @@ class SetupOutcome:
     receipt: Mapping[str, object]
     # None when the write failed after the receipt was published: it may be on disk.
     receipt_written: bool | None
+    # The doctor's critical checks that got no answer, so that the setup was not verified.
+    unanswered: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -220,12 +224,14 @@ class SetupOutcome:
             "failure": self.failure,
             "receipt": dict(self.receipt),
             "receipt_written": self.receipt_written,
+            **({"unanswered": list(self.unanswered)} if self.unanswered else {}),
         }
 
 
 @dataclass(frozen=True)
 class SetupOps:
     run_host: Callable[..., Any] = run_on_host
+    is_local: Callable[[HostConfig], bool | None] = is_local
     roundtrip: Callable[[str], ClusterConfig] = private_roundtrip
     snapshot: Callable[[Path], ConfigSnapshot] = read_snapshot
     config_lock: Callable[[Path], SetupConfigLock] = SetupConfigLock

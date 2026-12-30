@@ -1,15 +1,20 @@
-# The Flux2 candidate leg, uly2+fsdp, of the 2026-07-28 offline cross-topology
-# comparison (docs/VALIDATION.md, Flux2 stock-reference record). It drives the
-# same two configs already proven on the FSDP side (external evidence:
-# family_flux2_2026-07-13.md): seed 42, cfg 1.0, guidance 4.0 (flux2 guidance
-# distillation, embedded in conditioning via sampling_path = "flux2"),
-# euler/simple. An offline stock-reference leg and an NRMS comparison driver,
-# both run outside this repository, pair with it. Run this leg on its own,
-# never beside a co-resident stock leg (docs/VALIDATION.md).
+# The Flux2 candidate leg, uly2+fsdp, of an offline comparison of 2026-07-28
+# with stock ComfyUI on one GPU. docs/VALIDATION.md holds one figure of it,
+# without the size or the settings, under Flux2 (one-step NRMS 0.007); the
+# 20-step case has no recorded result there. Seed 42, guidance 4.0 (flux2
+# guidance distillation, embedded in conditioning via sampling_path = "flux2"),
+# euler over ComfyUI's Flux2Scheduler. The stock leg and the program that
+# compares the two latents are not part of this repository.
 #
-# run_matrix.py injects `--mode` and `--config` from argv into [defaults], over
-# anything set here, so this file leaves them out; record the exact invocation
-# with the run's evidence.
+# Run it with --keep-latent-npy DIR: without it the report keeps only a hash,
+# the mean and the standard deviation of each latent, and nothing can be
+# compared. A stock leg must sample over the same Flux2Scheduler sigmas. Run
+# this leg on its own: a stock load of the BF16 file is priced at about
+# 131.0 GiB (docs/VALIDATION.md, Flux2), which is beyond one Spark.
+#
+# `--mode` and `--config` come from the command line. run_matrix.py stops a
+# matrix that sets either, so this file leaves them out; record the exact
+# invocation with the run's evidence.
 #
 # `te.type = "flux2"` matches encode_prompts()'s
 # getattr(comfy.sd.CLIPType, te_spec["type"].upper()) contract.
@@ -18,9 +23,10 @@
 # 1/16 empty latent: the campaign's recorded [1, 128, 32, 32] and
 # [1, 128, 64, 64] shapes, as in benchmark/matrix.example.toml's flux2 block.
 #
-# run_matrix.py never reads `vae`: its cluster route compares raw latents and
-# never decodes pixels. The field stays so this file's artifact facts match the
-# standalone harness's byte for byte.
+# On this route run_matrix.py reads neither `cfg`, `negative` nor `scheduler`
+# (each row lists them under settings_not_applied), and it never reads `vae`:
+# it compares raw latents and decodes no pixels. The fields stay so this file
+# names the same artifacts and settings as the stock leg's own file.
 
 [defaults]
 unet = "flux2-dev.safetensors"

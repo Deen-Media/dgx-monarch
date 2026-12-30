@@ -30,6 +30,7 @@ from .loop_lookup import (
     LOOKUP_UNKNOWN,
     LOOKUP_UNKNOWN_DETAIL,
 )
+from .receipt_sanitize import redact_secrets
 
 log = get_logger(__name__)
 _SENTINEL = "u-000000000000-0000000000000000"
@@ -115,16 +116,13 @@ def managed_source_probe(config: ClusterConfig, host: HostConfig) -> str:
     legacy_canonical = canonical.replace(suffix + "\n", "\n")
     legacy_hardened = hardened.replace(suffix + "\n", "\n")
     code = r'''
-import base64,grp,hashlib,json,os,pathlib,pwd,re,stat,sys
+import base64,hashlib,json,os,pathlib,re,stat,sys
 home=pathlib.Path.home(); base=home/'.local/share/dgx-monarch'
 src=base/'src'; unit=home/'.config/systemd/user/dgxm-worker.service'
 def safe(path,kind):
  info=path.lstat(); forbidden=0o022
- if kind is stat.S_ISDIR and info.st_mode&0o020 and info.st_gid==os.getegid():
-  group=grp.getgrgid(info.st_gid); user=pwd.getpwuid(os.geteuid()).pw_name
-  if (group.gr_name==user and set(group.gr_mem)<={user} and not has_access_list(str(path))
-      and all(entry.pw_uid==os.geteuid() for entry in pwd.getpwall() if entry.pw_gid==info.st_gid)):
-   forbidden=0o002
+ if kind is stat.S_ISDIR and info.st_mode&0o020 and not shared_group(info.st_gid,os.geteuid()) and not has_access_list(str(path)):
+  forbidden=0o002
  if info.st_uid!=os.geteuid() or info.st_mode&forbidden: raise ValueError('unsafe ownership')
  if not kind(info.st_mode): raise ValueError('unexpected file type')
 def parents(path):
@@ -181,13 +179,8 @@ def external_setup(text,target,raw):
  if target.resolve()!=target: raise ValueError('indirect checkout')
  for path,prefix in ((target,'site'),(target/'dgx_monarch','package')):
   info=path.lstat()
-  if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o002:
+  if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or others_can_write(info,str(path)):
    raise ValueError('unsafe checkout')
-  if info.st_mode&0o020:
-   import grp,pwd
-   group=grp.getgrgid(info.st_gid); current=pwd.getpwuid(os.geteuid()).pw_name
-   users={entry.pw_name for entry in pwd.getpwall() if entry.pw_gid==info.st_gid}|set(group.gr_mem)
-   if users-{current} or has_access_list(str(path)): raise ValueError('shared checkout group')
   if proof.get(prefix+'_ino')!=info.st_ino: raise ValueError('checkout identity changed')
  value=('PYTHONPATH='+raw).replace('%','%%').replace('\\','\\\\').replace('"','\\"')
  return setup_unit(text,'Environment="'+value+'"')
@@ -274,7 +267,7 @@ except (OSError,ValueError,IndexError,KeyError,RecursionError): print('FAILED_SO
             for local in (True, False) for tail in ("", "\n")),
     }
     code = ("".join(f"{name}={value!r}\n" for name, value in constants.items())
-            + private_group.ACCESS_LIST_SOURCE + code)
+            + private_group.SOURCE + code)
     python = shlex.quote(config.python_bin)
     return (
         f'PYBIN={python}\n'
@@ -358,9 +351,9 @@ _OTHER_PATH = re.compile(r"(?<![\w~.])/.*?(?=: |\Z)")
 
 
 def stderr_tail(stderr: str | None) -> str:
-    """The last stderr line, printable, home-relative, at most 200 characters."""
+    """The last stderr line without credentials, printable, home-relative, at most 200 characters."""
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
-    tail = _HOME_PREFIX.sub("~", lines[-1] if lines else "")
+    tail = _HOME_PREFIX.sub("~", redact_secrets(lines[-1]) if lines else "")
     tail = _OTHER_PATH.sub("<path>", _QUOTED_PATH.sub(r"\1<path>\1", tail))
     return "".join(char if char.isprintable() else "?" for char in tail)[:200]
 
@@ -434,8 +427,11 @@ def start_check_refusal(
     try:
         result = runner(config, host, locked_script(config.python_bin, script))
     except (OSError, subprocess.TimeoutExpired) as exc:
+        # The probe waits for the lock that a start or a stop from another terminal holds on that host.
+        busy = ("wait for any other Worker command there to end, or "
+                if isinstance(exc, subprocess.TimeoutExpired) else "")
         return None, (f"{host.name}: the managed source probe got no answer ({type(exc).__name__})"
-                      f"{unanswered}; fix the host or SSH fault, then rerun")
+                      f"{unanswered}; {busy}fix the host or SSH fault, then rerun")
     lines = result.stdout.splitlines()
     if any(line.startswith(UNIT_REFUSALS) for line in lines):
         return False, f"{host.name}: {unit_refusal(result.stdout)}"

@@ -16,7 +16,7 @@ outside ComfyUI's model manager, so loading it can never evict the resident
 DiT. Its load is priced against MemAvailable before any byte is read, and each
 unit's working set before it runs, both with the absolute host floor; a price
 that does not fit is a decline. ``status()`` reports it, and ``clear_vram`` (at
-either level), ``unload`` and a teardown that releases models drop it, so the
+level soft or hard), ``unload`` and a teardown that releases models drop it, so the
 driver's own free-before-refusing step reclaims it like any other reloadable
 cache.
 """
@@ -45,7 +45,7 @@ from ..vae_decode_flags import chosen
 from ..vae_decode_h3_tiles import asked, held_to
 from ..vae_decode_host_memory import pretouched_cpu
 from ..vae_decode_piece import Changed, decoder_kept, random_state_kept
-from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence
+from ..vae_decode_protocol import SCHEMA, require_envelope, require_evidence, require_order, unit_price
 from ..vae_decode_pythons import unlike_driver, unproven
 from ..vae_decode_stock import review_worker
 
@@ -135,6 +135,7 @@ def _validated(request: object) -> UnitRequest:
     if folder not in _FOLDERS or not isinstance(name, str) or not name or os.path.isabs(name) or ".." in name.split("/"):
         raise Decline("the request's VAE name is not a plain name under the vae folders")
     require_evidence(request)
+    require_order(request)
     digest = vae["weight_fingerprint"]
     metadata = vae.get("metadata")
     output_dtype = request.get("output_dtype")
@@ -184,7 +185,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     from ..capacity_fit import STOCK_LOAD_TRANSIENT_FACTOR
     from ..gate_artifacts import artifact_signature
     from ..safetensors_header import SafetensorsFileIdentity
-    from ..vae_decode_env import weight_fingerprint
+    from ..vae_decode_env import said, weight_fingerprint
     from .comfy_bridge import resolve_model_path
 
     try:
@@ -194,7 +195,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     try:
         before = os.stat(path)
     except OSError as exc:
-        raise Decline(f"this host could not stat {spec.folder}/{spec.name}: {exc}") from exc
+        raise Decline(f"this host could not stat {spec.folder}/{spec.name}: {said(exc)}") from exc
     if artifact_signature(path) != spec.signature:
         raise Decline(f"this host's {spec.folder}/{spec.name} is not the driver's file (artifact signature differs)")
     # A stock load holds the file and its host copy together before placement.
@@ -207,7 +208,7 @@ def _load(worker: Any, spec: UnitRequest) -> ResidentVae:
     try:
         after = os.stat(path)
     except OSError as exc:
-        raise Decline(f"this host's {spec.folder}/{spec.name} changed during load: {exc}") from exc
+        raise Decline(f"this host's {spec.folder}/{spec.name} changed during load: {said(exc)}") from exc
     if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
             != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
         raise Decline(f"this host's {spec.folder}/{spec.name} changed between signature check and load")
@@ -269,7 +270,7 @@ def _decode(worker: Any, held: ResidentVae, spec: UnitRequest) -> Any:
     if spec.kind == "h3_chunk" and (getattr(fsm, "noncausal", False) or getattr(vae, "not_video", False)):
         # The driver declines these (vae_decode_families.py); a driver without that check meets this.
         raise Decline("this MiniMax H3 VAE decodes the whole clip or a single frame, so it has no chunk to decode")
-    _require_room(worker, int(vae.memory_used_decode(tuple(spec.input.shape), vae.vae_dtype)), "decode the unit")
+    _require_room(worker, unit_price(vae, spec.input.shape), "decode the unit")
     import comfy.model_management as mm
 
     device_context = getattr(mm, "cuda_device_context", None)

@@ -22,6 +22,9 @@
   A dual-model guider's render gets neither, so it keeps its route: it runs
   a second file on every rank, whose heads nothing here reads, and the fold's
   proof is one model's forward.
+- ``undivided``: two GPUs cannot share a stream of the render evenly in a family
+  whose forward takes no pad rows (``stream_rows.undivided_rows``), so ring2 would
+  refuse it. Not for a dual-model guider, whose second file no record measured.
 """
 from __future__ import annotations
 
@@ -84,11 +87,15 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
     elif cfg_list_plan.leaves_cfg2(list_plan_of(entries), cfg_list_rule_for(family), world,
                                    lambda: nvfp4_scales_each_call(path)):
         tags["cfg_refused"] = REFUSED_LIST
-    if world != PADDED_FOLD_WORLD or entries is None or _dual_model(entries):
+    if entries is None or _dual_model(entries):
         return tags
-    from ..adapters.stream_rows import sharded_stream_rows
+    from ..adapters.stream_rows import sharded_stream_rows, undivided_rows
 
     whole = runs_whole(entries)
+    if undivided_rows(family, path, shape, whole, 2) is not None:
+        tags["undivided"] = True
+    if world != PADDED_FOLD_WORLD:
+        return tags
     if family != "minimax_h3_image":
         # Only the H3 image fold uses a Custom negative forced at CFG one.
         whole = [entry for entry in whole if entry[0] != CUSTOM_NEGATIVE]
@@ -401,17 +408,6 @@ def _dual_model_loader_matches(
             seen_pairs.add(pair)
             exact_pairs.append(pair)
     return tuple(exact_pairs), any_dual
-
-
-def dual_model_loader_pairs(
-    slot: str,
-    unet_name: str,
-    prompt: object,
-    unique_id: object,
-) -> tuple[tuple[str | None, str | None], ...]:
-    """Resolve proven ``(cond_name, uncond_name)`` pairs for dual-model guiders wired to this loader."""
-    pairs, _any_dual = _dual_model_loader_matches(slot, unet_name, prompt, unique_id)
-    return pairs
 
 
 def preflight_loader_explicit_ulysses_dual_heads(

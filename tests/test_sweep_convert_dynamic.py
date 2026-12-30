@@ -5,8 +5,8 @@ key it holds. The frontend stores them right after the combo in
 ``widgets_values`` and the API prompt names each ``<combo>.<child>``. Until
 MiniMax-H3-Image's edit graph, every committed template held a key that
 revealed nothing, and the converter read a dynamic combo as one slot. These
-tests hold three things: the new graphs convert to what ComfyUI's own
-templates store; ComfyUI's own thirteen Generate Text values, with sampling
+tests hold three things: the new graphs convert to the child values they store,
+in the form of ComfyUI's own templates; ComfyUI's own thirteen Generate Text values, with sampling
 on, convert too, as do the values the three MiniMax-H3-Image graphs ship; and every
 node of every committed template that reveals no child reads exactly as the
 flat reader read it. CPU only: no ComfyUI import.
@@ -237,12 +237,13 @@ def test_the_generators_table_is_closed_and_a_key_it_does_not_list_stops_the_rea
              "widgets": {"resize_type": "scale total pixels", "scale_method": "area"}}]})
 
 
-def test_the_edit_graph_keeps_upstreams_three_values_on_each_resize_node():
+def test_the_edit_graph_stores_three_values_on_each_resize_node_at_4_mp():
     doc = json.loads((ROOT / "example_workflows" / f"{EDIT}.json").read_text(encoding="utf-8"))
     stored = [node["widgets_values"] for node in doc["nodes"]
               if node["type"] == "ResizeImageMaskNode"]
-    # image_minimax_h3_image_edit stores ["scale total pixels", 4, "area"] and
-    # ["scale to multiple", 32, "area"], in this order along the picture's path.
+    # The form and the order along the picture's path are those of ComfyUI's
+    # image_minimax_h3_image_edit. The 4 is this project's canvas (H3I_CANVAS in
+    # tools/gen_templates.py): ComfyUI's stores 4 in 0.45.0 and 16 in 0.50.0.
     assert stored == [["scale total pixels", 4, "area"], ["scale to multiple", 32, "area"]]
     api = convert.convert(doc, convert.repo_widget_names(ROOT))
     resized = [node["inputs"] for node in api.values() if node["class_type"] == "ResizeImageMaskNode"]
@@ -265,8 +266,8 @@ def inputs_links(inputs: dict) -> set[str]:
 def test_every_committed_node_that_reveals_no_child_reads_as_the_flat_reader_read_it():
     """The reader every graph had: one slot a name. Only a node whose dynamic combo
     reveals children may read otherwise, and the committed set holds exactly five:
-    the edit graph's two resize nodes, and Generate Text with ComfyUI's decoding
-    numbers in the three MiniMax-H3-Image graphs."""
+    the edit graph's two resize nodes, and Generate Text with this project's own
+    decoding numbers in the three MiniMax-H3-Image graphs."""
     names = convert.repo_widget_names(ROOT)
     assert len(TEMPLATES) > 100
     revealing = []

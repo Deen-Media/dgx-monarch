@@ -251,7 +251,8 @@ def main() -> None:
             "replacement_blocked": getattr(handle, "replacement_blocked", None),
             "error": record["error"]}), flush=True)
         return
-    print(json.dumps({"calls": record["calls"], "error": record["error"]}), flush=True)
+    print(json.dumps({"calls": record["calls"], "error": record["error"],
+                      "held": record.get("held")}), flush=True)
 
 
 if __name__ == "__main__":

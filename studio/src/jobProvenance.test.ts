@@ -6,12 +6,12 @@ import type { Job } from './contracts.ts';
 import {
   comparableSubmission,
   exactJob,
-  fullJob,
   jobSummary,
   RETRY_RUNTIME_FIELD,
 } from './jobProvenance.ts';
 import { readExactJSON } from './exactJson.ts';
-import { parameterDifferences } from './gallery.ts';
+import { comparisonTitle, parameterDifferences, type ParameterDifference } from './gallery.ts';
+import { renderComponent, visibleText } from './renderHarness.js';
 
 const provenance = {
   id: 'job/a',
@@ -33,48 +33,9 @@ test('provenance actions lazily fetch full data for compact snapshot/list rows',
     summary: true,
     submission: { requested: { operation: 'image' } },
   } as Job;
-  assert.equal(await fullJob(client, summary.id, summary), provenance);
+  assert.equal(await exactJob(client, summary.id), provenance);
   assert.deepEqual(paths, ['/jobs/job%2Fa']);
   assert.equal(summary.submission.workflow, undefined);
-});
-
-test('known full immutable provenance needs no additional request', async () => {
-  const client = {
-    request: () => {
-      throw new Error('Unexpected request');
-    },
-  } as unknown as StudioClient;
-  assert.equal(await fullJob(client, provenance.id, provenance), provenance);
-});
-
-test('full external API prompt provenance is usable without a UI workflow', async () => {
-  const external = {
-    ...provenance,
-    submission: {
-      prompt: {
-        '1': { class_type: 'Render', inputs: { seed: 42 } },
-      },
-    },
-  };
-  const client = {
-    request: () => {
-      throw new Error('Unexpected request');
-    },
-  } as unknown as StudioClient;
-  assert.equal(await fullJob(client, external.id, external), external);
-});
-
-test('legacy list rows without workflows also request full provenance', async () => {
-  let requested = false;
-  const client = {
-    request: async () => {
-      requested = true;
-      return provenance;
-    },
-  } as unknown as StudioClient;
-  const legacy = { ...provenance, submission: {} };
-  await fullJob(client, legacy.id, legacy);
-  assert.equal(requested, true);
 });
 
 test('provenance actions refuse mismatched IDs or another summary from detail endpoint', async () => {
@@ -83,7 +44,7 @@ test('provenance actions refuse mismatched IDs or another summary from detail en
     { ...provenance, summary: true },
   ]) {
     const client = { request: async () => result } as unknown as StudioClient;
-    await assert.rejects(fullJob(client, provenance.id), /requested full job provenance/);
+    await assert.rejects(exactJob(client, provenance.id), /requested full job provenance/);
   }
 });
 
@@ -174,6 +135,23 @@ test('an uploaded input, which has no job, asks the companion for nothing and sa
     assert.match(String((summary as Error).message), reason);
   }
   assert.deepEqual(paths, []);
+});
+
+test('the closed comparison gives a count only after both records were compared', async () => {
+  const title = (differences: ParameterDifference[] | null, error = '', recorded = true) =>
+    comparisonTitle(differences, error, recorded);
+  assert.equal(title([]), 'Parameter differences (0)');
+  assert.equal(title([{ key: 'seed', left: 1, right: 2 }]), 'Parameter differences (1)');
+  assert.equal(title(null), 'Parameter differences (loading)');
+  for (const text of [title(null, 'The driver did not answer.'), title(null, 'No job.', false)])
+    assert.doesNotMatch(text, /\d|loading/);
+  assert.match(title(null, 'No job.', false), /nothing to compare: an uploaded input/);
+  const html = await renderComponent('./components/ComparisonDetails.svelte', {
+    left: { id: 'l', job_id: 'a' },
+    right: { id: 'r', job_id: 'b' },
+    client: { request: async () => ({}) },
+  });
+  assert.match(visibleText(html), /^Parameter differences \(loading\)/);
 });
 
 test('comparing an uploaded input gives that reason in place of the differences', async () => {

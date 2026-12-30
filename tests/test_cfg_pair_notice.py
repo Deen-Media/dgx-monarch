@@ -91,7 +91,7 @@ def test_nothing_is_said_off_cfg2_or_for_a_pair_that_differs(recorded, equal, to
 def test_a_file_with_no_bytes_equal_layout_says_so():
     message = cfg_pair_notice.text("chroma", BLOCK_SCALED_FP8)
     assert "NRMS 0.034" in message
-    assert "No layout is recorded bytes equal" in message
+    assert "This notice knows no layout that read bytes equal" in message
 
 
 @pytest.mark.parametrize("family", ["lens", "qwen_image", "longcat"])
@@ -109,6 +109,7 @@ def test_every_bytes_equal_claim_cites_a_dated_reading_against_one_gpu():
     reference (each dp2 rank renders its latent alone). Each entry names which."""
     table = cfg_pair_notice._BYTES_EQUAL_ULYSSES
     assert set(table) == {("krea2", "bf16"), ("krea2", "fp8"), ("krea2", "int8"),
+                          ("krea2", BLOCK_SCALED_FP8),
                           ("qwen_image", "fp8"), ("qwen_image21", "bf16"),
                           ("chroma", "bf16"), ("chroma", "fp8"), ("chroma", "int8"),
                           ("boogu", "fp8")}
@@ -128,7 +129,17 @@ def test_every_bytes_equal_claim_cites_a_dated_reading_against_one_gpu():
         assert "at 1152, 1216 and 1280 square" in msg and "1152 to 1280" not in msg
     for family in ("boogu", "chroma", "krea2", "qwen_image"):
         for kind in (BLOCK_SCALED_FP8, CAST_FP8):
-            assert "No layout is recorded" in cfg_pair_notice.text(family, kind)
+            assert ("This notice knows no layout" in cfg_pair_notice.text(family, kind)) is (
+                (family, kind) not in table)
+
+
+def test_a_block_scaled_krea2_file_names_both_its_readings():
+    """Its record holds one size with bytes equal and three without; the notice said that there is none."""
+    message = cfg_pair_notice.text("krea2", BLOCK_SCALED_FP8)
+    assert ("the tested Krea2 RAW NVFP4 checkpoint at 1536 square bytes equal to one GPU "
+            "(read 2026-12-01 against one GPU)") in message
+    assert message.endswith("At 1008, 1024 and 1040 square it read NRMS 0.025 to 0.034 (2026-11-24).")
+    assert "0.025 to 0.034" not in cfg_pair_notice.text("krea2", "fp8")
 
 
 def test_a_sweep_shows_one_browser_notice_and_logs_every_render(monkeypatch, caplog):

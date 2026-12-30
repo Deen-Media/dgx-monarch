@@ -70,9 +70,11 @@ def actor_snapshot(worker: Any) -> dict[str, Any]:
     result = driver_snapshot()
     registry = getattr(worker, "_latent_handoffs", None)
     if type(registry) is HandoffRegistry:
-        # These public counters neither reconcile nor retire registry entries.
-        result.update(live_handoffs=registry.live_count, tombstones=registry.tombstone_count,
-                      available=True)
+        # The counts neither reconcile nor retire registry entries, and a registry
+        # that a transfer holds at this moment is left out of this reading.
+        counted = registry.counts_now()
+        if counted is not None:
+            result.update(live_handoffs=counted[0], tombstones=counted[1], available=True)
     counts = getattr(worker, "_return_counts", None)
     if type(counts) is ReturnCounts:
         result.update(return_counts=counts.snapshot(), available=True)

@@ -12,6 +12,7 @@ import gzip
 import importlib.util
 import ipaddress
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -192,6 +193,109 @@ def test_an_export_replaces_every_address_the_leak_check_reports(block):
     # The candidates the leak check rejects stay as they are.
     for kept in ("built with v10.1.2.3", "at 10:20:30", "std::fd00::find", f"any of {block}"):
         assert scrub.text(kept) == kept
+
+
+def _renamed(cells: Path, sibling: str, lora: str, *, journal: bool = True) -> None:
+    """The fixture as a rig writes it that reaches the second machine by another name than its own."""
+    for path in cells.glob("*.json"):
+        record = json.loads(path.read_text(encoding="utf-8").replace(PRIVATE_LORA, lora))
+        for by_host in (record["journal"], record["memory_floor"]["readings"],
+                        *(leg["memory"] for leg in record["legs"].values())):
+            if SIBLING in by_host:
+                by_host[sibling] = by_host.pop(SIBLING)
+        if not journal:
+            record["journal"].pop(sibling, None)
+        record["findings"] = [f"cold leg: {SIBLING} stopped; {lora.rpartition('/')[2].removesuffix('.safetensors')} "
+                              f"and {lora.rpartition('/')[2]} were on it"]
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("alias", ["s2", "worker@s2", ADDRESS])
+def test_a_machine_reached_by_another_name_is_replaced_by_every_name_it_has(tmp_path, alias):
+    # The sweep files the readings under the config's name for the machine; the
+    # findings and the log lines carry the machine's own.
+    _write_cells(tmp_path / "cells")
+    _renamed(tmp_path / "cells", alias, "people/ab.safetensors")
+    root, _ = _run(tmp_path, "out")
+    text = gzip.decompress(_export(root).read_bytes()).decode()
+    pages = [(root / name).read_text() for name in ("docs/CAMPAIGN_RESULTS.md", "docs/CAMPAIGN_COLUMNS.md", PAGE)]
+    for data in (text, *pages):
+        assert SIBLING not in data and "s2" not in data and ADDRESS not in data
+        assert "people/" not in data and "ab.safetensors" not in data
+    rows = campaign_stats.read_export(_export(root))
+    assert "cold leg: sibling stopped; lora_1 and lora_1.safetensors were on it" in rows[0]["findings"]
+
+
+def test_the_export_refuses_while_a_machines_own_name_is_unknown(tmp_path, capsys):
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    _renamed(cells, "s2", PRIVATE_LORA, journal=False)
+    argv = ["--campaign", f"fixture_2026-09={cells}", "--root", str(tmp_path / "out")]
+    assert campaign_stats.main(argv) == 2
+    said = capsys.readouterr().err
+    assert "--machine sibling=NAME" in said and "s2" not in said
+    assert not (tmp_path / "out").exists()
+    assert campaign_stats.main([*argv, "--machine", f"sibling={SIBLING}"]) == 0
+    assert SIBLING.encode() not in gzip.decompress(_export(tmp_path / "out").read_bytes())
+
+
+def test_two_names_of_one_machine_pass_once_each_is_given():
+    # A machine renamed between two campaigns that are exported together.
+    lines = [f"[dgx-monarch {name}] rank 1 is up" for name in ("boxtwo", "boxthree.lan")]
+    campaigns = {"fixture_2026-09": [("a.json", {"journal": {"head": ["[dgx-monarch boxone] up"], "s2": lines}})]}
+    for named in (None, {"sibling": ["boxtwo"]}, {"head": ["boxtwo", "boxthree"]}):
+        with pytest.raises(campaign_stats.CampaignStatsError, match="give each of its names with --machine sibling="):
+            campaign_stats.learn_hosts(campaigns, named)
+    hosts = campaign_stats.learn_hosts(campaigns, {"sibling": ["boxtwo", "worker@boxthree"]})
+    assert {name for name, label in hosts.items() if label == "sibling"} >= {"boxtwo", "boxthree", "boxthree.lan", "s2"}
+
+
+def _with_text(cells: Path, said: str, driver: str) -> None:
+    path = cells / "aaaaaaaaaaa1.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["pin"]["driver"] = driver
+    record["legs"]["cold"]["message"] = said
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["render" + "-front", "r1", "render" + "-front.studio.example"])
+@pytest.mark.parametrize("account", ["", "ops:word@"])
+def test_the_name_the_sweep_reached_the_driver_by_is_replaced(tmp_path, name, account):
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    _with_text(cells, f"http://{account}{name}:8191 did not answer; {name} is down", f"http://{account}{name}:8191")
+    root, _ = _run(tmp_path, "out")
+    row = campaign_stats.read_export(_export(root))[0]
+    assert row["pin.driver"] == "http://head:8191"
+    assert row["legs.cold.message"] == "http://head:8191 did not answer; head is down"
+    text = gzip.decompress(_export(root).read_bytes()).decode()
+    assert not re.search(rf"\b{re.escape(name)}\b", text) and "ops:word" not in text
+
+
+@pytest.mark.parametrize("address", ["http://{}:8191", "tcp!{}:26600", "https://{}.example.com:8443/prompt",
+                                     "http://{}.lan/"])
+def test_the_export_refuses_the_address_of_a_machine_no_record_names(tmp_path, capsys, address):
+    cells, name = tmp_path / "cells", "box" + "gamma"
+    _write_cells(cells)
+    _with_text(cells, f"lost {address.format(name)}", "http://127.0.0.1:8191")
+    argv = ["--campaign", f"fixture_2026-09={cells}", "--root", str(tmp_path / "out")]
+    assert campaign_stats.main(argv) == 2
+    said = capsys.readouterr().err
+    assert "aaaaaaaaaaa1.json" in said and "legs.cold.message" in said and "--machine sibling=NAME" in said
+    assert name not in said and not (tmp_path / "out").exists()
+    given = address.format(name).split("//")[-1].split("!")[-1].split(":")[0].rstrip("/")
+    assert campaign_stats.main([*argv, "--machine", f"sibling={given}"]) == 0
+    assert name.encode() not in gzip.decompress(_export(tmp_path / "out").read_bytes())
+
+
+def test_loopback_and_public_sites_name_no_machine(tmp_path):
+    cells = tmp_path / "cells"
+    _write_cells(cells)
+    said = "http://localhost:8191 and http://127.0.0.1:8191, see https://pytorch.org/docs and https://github.com:443/x"
+    _with_text(cells, said, "http://localhost:8191")
+    root, _ = _run(tmp_path, "out")
+    row = campaign_stats.read_export(_export(root))[0]
+    assert row["legs.cold.message"] == said and row["pin.driver"] == "http://localhost:8191"
 
 
 def test_the_report_pairs_a_cell_with_its_one_gpu_reference(tmp_path):

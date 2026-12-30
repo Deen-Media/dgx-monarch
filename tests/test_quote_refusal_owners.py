@@ -130,7 +130,7 @@ def _hook_waits_for_the_stop(monkeypatch, holding: threading.Event) -> SimpleNam
 
 def _render(monkeypatch, handle, *, wait=None, error=None) -> SimpleNamespace:
     """The real submit_render on a thread of its own: its session binds, its sample is prepared, the quote refuses."""
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     off_loop = mesh_helpers.get_off_loop
     monkeypatch.setattr(mesh_helpers, "get_off_loop", lambda future, timeout: (
         future.get(timeout) if isinstance(future, _LostRankFuture) else off_loop(future, timeout)))

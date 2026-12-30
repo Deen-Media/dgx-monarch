@@ -14,7 +14,7 @@ LTX_AUDIO_DIM = 2048
 _LTX_BF16_BYTES = 2
 
 # CALIBRATION, 2026-08-12. The series and its instrument are
-# docs/VALIDATION.md, "LTX activation calibration (2026-08-12, two DGX Sparks)".
+# docs/VALIDATION.md, "LTX calibration".
 #
 #   sibling idle                                          115.17 GiB
 #   stock load spike                                       74.63
@@ -90,7 +90,7 @@ LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 #   LTX 2.3 and 2.5                 15.0   16.0   17.0   22.0       18.5
 #   LTXV, any mask                  13.0   10.0    9.0   13.0       10.0
 #   LTXV, cross-attention AdaLN     19.0   14.5   12.0   17.5       13.8
-#   charged                         15     17     17     24         20.5
+#   charged                         15     17     17     25         21
 #
 # So these bytes are at or above every reading but one: video-only LTXV with cross-attention
 # AdaLN on one GPU.
@@ -101,24 +101,28 @@ LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 # cuts them after. The embeddings on the way take up to 3 more for a moment. Every rank does
 # this, whatever the degree. LTXV has no such step: any mask costs it what the table says.
 #
-# WHAT TORCH'S POOL KEEPS ON TOP. Read on two DGX Sparks on 2026-12-27, LTX 2.5 INT8 on uly2:
-# the lowest free memory of the Spark without the driver, against the same render without a
-# mask, in hidden rows a video row:
+# WHAT TORCH'S POOL KEEPS ON TOP. Read on two DGX Sparks, LTX 2.5 INT8 on uly2: the lowest
+# free memory against the same render without a mask, in hidden rows a video row, on the
+# Spark with the driver and on the other one:
 #
-#   video rows                      32,640   57,600   32,025, padded
-#   varies inside the frame         17.5     17.4     26.2
-#   the terms above                 17       17       24
-#   even                            4.2      4.3      not read
-#   the term above                  5        5        5
+#   video rows                      32,640        57,600        32,025, padded
+#   varies inside, 2026-12-27       13.9, 17.5    17.6, 17.4    27.0, 26.2
+#   varies inside, 2026-12-28       18.0, 16.6    14.6, 16.6    21.4, 27.0
+#   the terms above                 17            17            25
+#   even, 2026-12-27                4.7, 4.2      4.3, 4.3      not read
+#   even, 2026-12-28                4.0, 3.5      1.9, 3.7      not read
+#   the term above                  5             5             5
 #
-# A tenth on top, for what the pool most likely keeps, covers all five: 18.7, 26.4 and 5.5.
+# A tenth on top, for what the pool most likely keeps, covers every one: 18.7, 27.5 and 5.5.
+# The 14 rows that a rank of a padded clip copies would make 26.4 of the 27.5, under the 27.0
+# that each Spark read once, so the charge for them is 16.
 # LTXV does not get it. It holds 7 of those rows, 10 with cross-attention AdaLN, against the
 # 15 charged, so the charge is 15 percent or more over the first table in every case but the
 # one named there.
 _LTX_HIDDEN_ROW_BYTES = LTX_VIDEO_DIM * _LTX_BF16_BYTES
 LTX_MASK_ROW_BYTES = 15 * _LTX_HIDDEN_ROW_BYTES        # 120 KiB
 LTX_MASK_FILL_ROW_BYTES = 2 * _LTX_HIDDEN_ROW_BYTES    # 16 KiB
-LTX_MASK_PAD_ROW_BYTES = 14 * _LTX_HIDDEN_ROW_BYTES    # 112 KiB, per rank row
+LTX_MASK_PAD_ROW_BYTES = 16 * _LTX_HIDDEN_ROW_BYTES    # 128 KiB, per rank row
 LTX_EVEN_MASK_ROW_BYTES = 5 * _LTX_HIDDEN_ROW_BYTES    # 40 KiB
 LTX_MASK_POOL_TENTHS = 11
 
@@ -149,9 +153,10 @@ LTX_RANK_FLOOR_BYTES = 7_247_757_312
 #
 # 6.75 GiB puts the price at or above all 50 readings of a Worker's own memory in the first
 # two rows. Image to video and guide renders held up to 1.1 GiB more than that price. The even
-# mask they set is charged now, 0.6 GiB there, and the loader's reserve covers the rest. cfg2,
-# two clips in one call and more than two Sparks are estimates: no record reads them. Not
-# covered: a second load in the same Workers, after which a process kept up to 14.5 GiB of
+# mask they set is charged now, 0.6 GiB there, and the loader's reserve covers the rest. The
+# renders of 2026-12-27 read cfg2 and two clips in one call: 11.85, 13.68 and 18.03 GiB held
+# against prices of 17.15, 17.90 and 23.71 (docs/VALIDATION.md). More than two Sparks are an
+# estimate: no record reads them. Not covered: a second load in the same Workers, after which a process kept up to 14.5 GiB of
 # private memory. One constant of its own, so a measurement can change it alone; that the
 # floor has the same number is chance.
 LTX_SHARED_RENDER_BYTES = int(6.75 * 2 ** 30)

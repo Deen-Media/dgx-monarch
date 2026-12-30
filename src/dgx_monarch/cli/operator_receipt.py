@@ -11,7 +11,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal, TypeAlias, cast
 
@@ -38,6 +38,10 @@ STEP_STATUSES: Final = frozenset(
     {"planned", "succeeded", "failed", "partial", "unknown"}
 )
 _V1_STEP_STATUSES: Final = TERMINAL_STATUSES
+# The two wall times are printed as read, so with this note the end may precede the start.
+CLOCK_SET_BACK_NOTE: Final = ("the system clock was set back during this run, so started_at and finished_at do not "
+                              "show how long it took; duration_ms does")
+_CLOCK_SLACK: Final = timedelta(seconds=1)
 
 _SAFE_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 _TARGET_HASH = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -178,14 +182,14 @@ class OperatorReceiptBuilder:
                notes: Sequence[str] | None = None) -> dict[str, object]:
         if self._finished:
             raise RuntimeError("receipt was already finished")
+        # The timer says how long it took. A wall clock that was set back during the
+        # run must not cost a finished operation its receipt, which then says so.
+        elapsed = max(self._tick("receipt finish") - self._started_tick, 0.0)
         finished_at = _utc(self._clock(), "receipt finish")
-        finished_tick = self._tick("receipt finish")
-        if finished_at < self._started_at:
-            raise ValueError("receipt finish timestamp precedes its start")
-        elapsed = finished_tick - self._started_tick
-        if elapsed < 0:
-            raise ValueError("receipt finish timer precedes its start")
         final_notes = _safe_notes(notes)
+        passed = finished_at - self._started_at
+        if passed < timedelta(0) or passed < timedelta(seconds=elapsed) - _CLOCK_SLACK:
+            final_notes.append(CLOCK_SET_BACK_NOTE)
         self._finished = True
         step_counts = dict.fromkeys(sorted(STEP_STATUSES), 0)
         for step in self._steps:
@@ -216,7 +220,8 @@ def validate_receipt(receipt: Mapping[str, object]) -> dict[str, object]:
     status = _typed_status(receipt.get("status"))
     started = _parse_utc(receipt.get("started_at"), "started_at")
     finished = _parse_utc(receipt.get("finished_at"), "finished_at")
-    if finished < started:
+    raw_notes = receipt.get("notes")
+    if finished < started and not (isinstance(raw_notes, list) and CLOCK_SET_BACK_NOTE in raw_notes):
         raise ValueError("operator receipt finish precedes its start")
     duration = receipt.get("duration_ms")
     if isinstance(duration, bool) or not isinstance(duration, int) or not 0 <= duration < 2**63:
@@ -239,11 +244,11 @@ def validate_receipt(receipt: Mapping[str, object]) -> dict[str, object]:
     for raw_step in raw_steps:
         if not isinstance(raw_step, Mapping) or set(raw_step) != _STEP_KEYS:
             raise ValueError("operator receipt step has unknown or missing fields")
-        raw_notes = raw_step.get("notes")
-        if not isinstance(raw_notes, list):
+        step_notes = raw_step.get("notes")
+        if not isinstance(step_notes, list):
             raise ValueError("operator receipt step notes must be a list")
-        notes = _safe_notes(cast(Sequence[str], raw_notes))
-        if notes != raw_notes:
+        notes = _safe_notes(cast(Sequence[str], step_notes))
+        if notes != step_notes:
             raise ValueError("operator receipt contains an unsanitized step note")
         raw_counts = raw_step.get("counts")
         if not isinstance(raw_counts, Mapping):
@@ -265,7 +270,6 @@ def validate_receipt(receipt: Mapping[str, object]) -> dict[str, object]:
         raise ValueError("operator receipt total_steps disagrees with its steps")
     if raw_summary.get("step_counts") != actual_counts:
         raise ValueError("operator receipt step_counts disagree with its steps")
-    raw_notes = receipt.get("notes")
     if not isinstance(raw_notes, list):
         raise ValueError("operator receipt notes must be a list")
     notes = _safe_notes(cast(Sequence[str], raw_notes))
@@ -288,9 +292,9 @@ def canonical_json(receipt: Mapping[str, object]) -> str:
 def _state_root(state_home: str | os.PathLike[str] | None) -> Path:
     if state_home is None:
         configured = os.environ.get("XDG_STATE_HOME")
-        root = Path(configured).expanduser() if configured else Path.home() / ".local" / "state"
+        root = Path(os.path.expanduser(configured)) if configured else Path.home() / ".local" / "state"
     else:
-        root = Path(state_home).expanduser()
+        root = Path(os.path.expanduser(state_home))
     if not root.is_absolute():
         raise ValueError("operator receipt state root must be absolute")
     return root
@@ -313,7 +317,7 @@ def default_receipt_path(receipt: Mapping[str, object], *,
 
 def receipt_destination(path: str | os.PathLike[str]) -> Path:
     """Refuse a relative or nameless receipt path; it needs no receipt to check."""
-    destination = Path(path).expanduser()
+    destination = Path(os.path.expanduser(path))
     if not destination.is_absolute():
         raise ValueError("operator receipt path must be absolute")
     if not destination.name or destination.name in {".", ".."}:

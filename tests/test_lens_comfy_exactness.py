@@ -40,6 +40,7 @@ import torch
 
 import test_flux_pad_exclusion as harness_module
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import base, chroma_text, lens
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.lens import LensAdapter
@@ -47,8 +48,9 @@ from rank_thread_helpers import take_torch_thread_count
 
 WORLD = 2
 HEADS = 4
-# (image grid, text rows): nothing pads, odd text, odd image, both odd.
-SHAPES = [((2, 4), 4), ((2, 4), 5), ((3, 3), 4), ((3, 3), 5)]
+# (image grid, text rows): nothing pads, odd text, odd image, both odd; and the
+# zero text rows that ComfyUI's encoder gives for an empty prompt.
+SHAPES = [((2, 4), 4), ((2, 4), 5), ((3, 3), 4), ((3, 3), 5), ((2, 4), 0), ((3, 3), 0)]
 _WHO = threading.local()
 
 
@@ -77,8 +79,8 @@ def comfy_lens():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            attention = pytest.importorskip("comfy.ldm.modules.attention")
-            lens_model = pytest.importorskip("comfy.ldm.lens.model")
+            attention = stock_module("comfy.ldm.modules.attention")
+            lens_model = stock_module("comfy.ldm.lens.model")
         finally:
             sys.argv = original_argv
         assert lens_model.optimized_attention is attention.attention_pytorch
@@ -337,7 +339,7 @@ def test_stock_hands_comfy_sdpa_the_joint_bias_the_forward_rebuilds(
     for _kind, q, _k, _v, bias in stock_calls:
         rebuilt = lens._joint_key_bias(mask, batch, image_rows, text_rows, "cpu").to(q.dtype)
         assert bias.dtype == q.dtype and torch.equal(bias, rebuilt)
-    assert bool(stock_calls[0][4].any()) is (masked == "trailing")
+    assert bool(stock_calls[0][4].any()) is (masked == "trailing" and text_rows > 0)
 
 
 @pytest.mark.parametrize("masked", MASKS)
@@ -395,3 +397,46 @@ def test_the_negative_control_without_pure_ulysses_hands_xfuser_rank_major_keys(
         keys, stock_keys = rank_calls[0][2], stock_calls[0][2][:, rank * width:(rank + 1) * width]
         assert torch.equal(keys, stock_keys[:, :, order])
         assert not torch.equal(keys, stock_keys)
+
+
+@pytest.mark.parametrize("masked", ["none", "ones"])
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("grid", [(2, 4), (3, 3)])
+def test_an_empty_prompt_renders_on_ring_as_on_one_gpu(monkeypatch, comfy_lens, grid, batch, masked):
+    """Ring and hybrid trim the text, and an empty prompt has no row to trim."""
+    ops, lens_model = comfy_lens
+    inputs = _inputs(grid, 0, batch, masked)
+    stock_model, expected, stock_calls = _stock(ops, lens_model, inputs)
+    outputs, sharded = _sharded(monkeypatch, ops, lens_model, stock_model, inputs, pure_ulysses=False)
+    assert [len(sharded.by_who[rank]) for rank in range(WORLD)] == [len(stock_calls)] * WORLD
+    assert torch.equal(outputs[0], outputs[1])
+    assert expected.isfinite().all() and torch.allclose(outputs[0], expected, atol=1e-5)
+
+
+@pytest.mark.parametrize("rows", [(5, 0), (0, 5), (0, 0)])
+def test_cfg2_gives_each_rank_stock_s_call_where_a_prompt_is_empty(comfy_lens, rows):
+    """The pad stamps the empty side with a count of 0, and its rank cuts every pad row off again."""
+    from dgx_monarch.actor.sampling import equalize_cond_lengths
+
+    ops, lens_model = comfy_lens
+    stock = _build(ops, lens_model)
+    split = _build(ops, lens_model, stock.state_dict())
+    LensAdapter().inject_cfg_pad_forward(split)
+    calls = [_inputs((2, 4), count, 1, "ones") for count in rows]
+    sides = [[[context, {"attention_mask": mask}]] for _x, _timestep, context, mask in calls]
+    padded = equalize_cond_lengths(LensAdapter(), *sides, torch.zeros(1, 8, 2, 4))
+    assert len({side[0][0].shape for side in padded}) == 1  # ComfyUI makes one call of the pair
+    x, timestep = calls[0][:2]
+    with torch.no_grad():
+        expected = [stock._forward(x, timestep, context, attention_mask=mask)
+                    for _x, _timestep, context, mask in calls]
+        kwargs = [{name: cond.cond for name, cond in side[0][1].get("model_conds", {}).items()} for side in padded]
+        for (text, extras), more, want in zip((side[0] for side in padded), kwargs, expected, strict=True):
+            got = split._forward(x, timestep, text, attention_mask=extras["attention_mask"], **more)
+            assert torch.equal(got, want)
+        # Both sides in one call, as where a rank holds more than one entry.
+        both = split._forward(
+            torch.cat([x, x]), torch.cat([timestep, timestep]), torch.cat([side[0][0] for side in padded]),
+            attention_mask=torch.cat([side[0][1]["attention_mask"] for side in padded]),
+            **{name: torch.cat([more[name] for more in kwargs]) for name in kwargs[0]})
+    assert torch.allclose(both, torch.cat(expected), atol=1e-5)

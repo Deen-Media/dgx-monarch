@@ -41,6 +41,7 @@ SHIPPED_REFUSAL_OPENINGS = (
     "comfy_managed is a bootstrap policy and this worker process already",
     "comfy-managed residency is on for this worker and the driver could",
     "comfy-managed residency is on for this worker and the first-use identity",
+    "faults of the Worker fleet cut the automatic identity check of",
     # capacity
     "comfy-managed residency cannot load",
     # bring-up
@@ -59,7 +60,7 @@ REFUSAL_SOURCE_FILES = (
     "residency_mode.py", "nodes/loader_preflight.py",
     # residency_mode.py also binds the known-wrong ceremony sentence, which the
     # driver's residency check in nodes/consent_waiver.py raises.
-    "nodes/consent_waiver.py",
+    "nodes/consent_waiver.py", "nodes/gate_retest.py",
 )
 
 
@@ -103,31 +104,47 @@ def test_the_runbook_carries_the_shipped_refusal_texts_verbatim():
     assert not missing, f"the runbook names refusals no source raises: {missing}"
 
 
+def _refusal_texts(relative: str, shared: dict[str, dict[str, str]]) -> list[tuple[str, bool]]:
+    """The literals of each refusal() text in a file, and whether the call names entry 62."""
+    tree = _tree(relative)
+    local = {target.id: node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+             for target in node.targets if isinstance(target, ast.Name)}
+
+    def literals(value: ast.AST, follow: bool = True) -> list[str]:
+        found: list[str] = []
+        for sub in ast.walk(value):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                found.append(sub.value)
+            elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name):
+                found += [shared[sub.value.id][sub.attr]] if sub.attr in shared.get(sub.value.id, {}) else []
+            elif follow and isinstance(sub, ast.Name) and isinstance(local.get(sub.id), ast.JoinedStr):
+                found += literals(local[sub.id], follow=False)
+        return found
+
+    return [(" ".join(literals(node.args[1])),
+             any(ast.unparse(k.value) == "residency_mode.TROUBLESHOOTING" for k in node.keywords))
+            for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "refusal" and len(node.args) > 1]
+
+
 def test_every_shipped_refusal_is_actually_a_refusal_call():
     """A fragment that stopped being raised, or moved out of refusal(), would
     still satisfy a plain substring search of the same files."""
     shared = _shared_refusal_strings()
-    texts: list[str] = []
-
-    def literal(sub: ast.AST) -> str | None:
-        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-            return sub.value
-        if (isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name)
-                and sub.attr in shared.get(sub.value.id, {})):
-            return shared[sub.value.id][sub.attr]
-        return None
-
-    for relative in REFUSAL_SOURCE_FILES:
-        for node in ast.walk(_tree(relative)):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "refusal" and len(node.args) > 1):
-                texts.append(" ".join(
-                    found for sub in ast.walk(node.args[1])
-                    if (found := literal(sub)) is not None))
-    joined = "\n".join(texts)
+    joined = "\n".join(text for relative in REFUSAL_SOURCE_FILES for text, _ in _refusal_texts(relative, shared))
     missing = [opening for opening in SHIPPED_REFUSAL_OPENINGS
                if opening not in joined]
     assert not missing, f"not raised through refusal(): {missing}"
+
+
+def test_every_refusal_that_names_the_entry_is_in_the_list():
+    """Read from the whole source, so a refusal added in another file is held to the list too."""
+    shared = _shared_refusal_strings()
+    named = [(path.name, text) for path in sorted(SRC.rglob("*.py"))
+             if "residency_mode.TROUBLESHOOTING" in path.read_text()
+             for text, numbered in _refusal_texts(path.relative_to(SRC).as_posix(), shared) if numbered]
+    assert len(named) >= len(SHIPPED_REFUSAL_OPENINGS)
+    assert not [row for row in named if not any(opening in row[1] for opening in SHIPPED_REFUSAL_OPENINGS)]
 
 
 def test_the_bring_up_refusals_share_one_documented_tail():
@@ -182,8 +199,8 @@ def test_the_runbook_leads_with_what_the_operator_gets():
 
 def test_the_front_page_no_longer_carries_the_falsified_claim():
     """README must not say DynamicVRAM works only inside stock's single process.
-    docs/VALIDATION.md (UMA section) records aimdo running inside a worker-shaped
-    actor on a one-rank leg with no NCCL on 2026-08-04."""
+    docs/VALIDATION.md, Memory calibration, records a comfy-managed render in a
+    world of one."""
     readme = (REPO / "README.md").read_text()
     assert "only\nworks inside stock's single process" not in readme
     assert "incompatible with the\nNCCL/actor runtime" not in readme
@@ -240,7 +257,7 @@ def test_the_falsified_dynamic_vram_claim_is_withdrawn():
     failing inside monarch workers: measurement disproved that on 2026-08-04."""
     text = (REPO / "docs" / "TROUBLESHOOTING.md").read_text()
     assert "its background threads are incompatible" not in text
-    assert "withdrawn" in text
+    assert "DynamicVRAM can run inside Monarch workers. Its background threads were tested" in " ".join(text.split())
     # The paragraph's advice stays.
     assert "Never disable DynamicVRAM in stock ComfyUI on a Spark" in text
     assert "accidental lowvram mode" in text

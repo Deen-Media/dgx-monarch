@@ -431,7 +431,6 @@ def test_failed_local_recovery_is_never_replayed(turns):
     assert (board.stats.local, board.stats.fallback, board.reserved_bytes) == (2, 1, 0)
 
 
-# Proposed API. These selectors are separate from every current-interface case.
 def test_validator_keeps_identity_and_budget_until_commit(turns):
     board = schedule.UnitBoard(5, unit_bytes=[6] * 5, budget_bytes=6)
     board._cond = turns

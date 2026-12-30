@@ -95,16 +95,16 @@ class LiveDriver:
             return handler
 
         app.router.add_get("/ws", websocket)
-        app.router.add_get("/dgxm/execution-events", fixed({"schema_version": 1, "producer_id": "driver-test",
+        app.router.add_get("/api/dgxm/execution-events", fixed({"schema_version": 1, "producer_id": "driver-test",
                                                             "events": [], "next_sequence": 0, "omitted_events": 0}))
-        app.router.add_get("/history/{identity}", one)
+        app.router.add_get("/api/history/{identity}", one)
         app.router.add_post("/api/jobs/{identity}/cancel", cancel)
-        app.router.add_get("/queue", fixed(lambda: self.queue))
-        app.router.add_get("/history", fixed(lambda: self.history))
-        app.router.add_post("/prompt", submit)
-        app.router.add_get("/object_info", fixed(SCHEMA))
-        app.router.add_get("/system_stats", fixed({"system": {"comfyui_version": "lifecycle"}}))
-        app.router.add_get("/dgxm/telemetry", fixed({"workers": []}))
+        app.router.add_get("/api/queue", fixed(lambda: self.queue))
+        app.router.add_get("/api/history", fixed(lambda: self.history))
+        app.router.add_post("/api/prompt", submit)
+        app.router.add_get("/api/object_info", fixed(SCHEMA))
+        app.router.add_get("/api/system_stats", fixed({"system": {"comfyui_version": "lifecycle"}}))
+        app.router.add_get("/api/dgxm/telemetry", fixed({"workers": []}))
         return app
 
 
@@ -284,8 +284,8 @@ def test_a_live_success_reads_succeeded_only_with_its_outputs(tmp_path, monkeypa
     cycles: list[float] = []
     original = Jobs.reconcile
 
-    async def counted(self):
-        await original(self)
+    async def counted(self, **options):
+        await original(self, **options)
         cycles.append(time.monotonic())
     monkeypatch.setattr(Jobs, "reconcile", counted)
 

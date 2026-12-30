@@ -48,6 +48,17 @@ def test_generation_store_hides_an_earlier_generation_on_the_same_port():
         dist.destroy_process_group()
 
 
+def test_the_thread_count_a_setup_sets_is_given_back():
+    import torch
+
+    from conftest import torch_threads_put_back
+
+    before = torch.get_num_threads()
+    with torch_threads_put_back():  # the autouse fixture runs every test inside it
+        torch.set_num_threads(before + 1)
+    assert torch.get_num_threads() == before
+
+
 def test_setup_hands_init_process_group_the_generation_store(monkeypatch, isolated_environ):
     import sys
     import types

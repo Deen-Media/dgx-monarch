@@ -45,7 +45,8 @@ def _records_of(fd: int, identity: SafetensorsFileIdentity) -> frozenset[str] | 
 
     The header is parsed through the descriptor's own /proc entry, which names
     the open file and not the path, and its identity must be the descriptor's.
-    Raises OSError or ValueError where the file cannot be read as that file.
+    Raises OSError or ValueError where the file cannot be read as that file,
+    and RecursionError on a record nested too deep.
     """
     parsed = read_safetensors_header(f"/proc/self/fd/{fd}")
     if parsed.file_identity != identity:
@@ -94,7 +95,7 @@ def sniff_layer_formats(path: str | Path) -> frozenset[str] | None:
         formats = _records_of(fd, identity)
         if SafetensorsFileIdentity.from_stat(os.fstat(fd)) != identity:
             return None
-    except (SafetensorsHeaderError, OSError, ValueError):
+    except (SafetensorsHeaderError, OSError, ValueError, RecursionError):
         return None
     finally:
         os.close(fd)

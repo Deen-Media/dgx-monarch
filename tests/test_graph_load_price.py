@@ -57,7 +57,7 @@ UPSAMPLER_INT8 = "p-h3-image_prompt_upsampler_int8_convrot.safetensors"
 UPSAMPLER_W4A8 = "p-h3-image_prompt_upsampler_w4a8.safetensors"
 VAE = "p-h3-image_vae_bf16.safetensors"
 # Byte sizes from example_workflows/artifacts.toml and, for the two upsampler
-# quantizations no template names, the files the head holds.
+# files no template names, the files the head holds.
 SIZES = {
     ("diffusion_models", DIT): 40_468_411_160,
     ("diffusion_models", DIT_INT8): 21_213_068_840,
@@ -91,9 +91,17 @@ def _write_safetensors(path: Path, keys: tuple[str, ...] = ("blocks.0.weight",))
     path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * (2 * len(keys)))
 
 
-def _template() -> dict:
+def _shipped() -> dict:
     graph = json.loads((ROOT / "example_workflows" / "dgx-monarch-p-h3-image.json").read_text())
     return convert.convert(graph, convert.repo_widget_names(ROOT))
+
+
+def _template() -> dict:
+    """The shipped graph with the BF16 upsampler, the set that exceeds one Spark."""
+    graph = _shipped()
+    (upsampler,) = [node["inputs"] for node in graph.values() if node["inputs"].get("clip_name") == UPSAMPLER_W4A8]
+    upsampler["clip_name"] = UPSAMPLER
+    return graph
 
 
 def _switch_id(graph: dict) -> str:
@@ -166,7 +174,11 @@ def _refuse(mesh, graph) -> str:
     return str(raised.value)
 
 
-# --- one rank: the shipped template refuses before any load ----------------
+# --- one rank: the shipped template fits, its BF16 set refuses before any load ---
+
+@pytest.mark.parametrize("mesh", [_Mesh, _pair], ids=["one rank", "auto on the pair"])
+def test_the_shipped_graph_is_admitted_on_the_box_that_refuses_its_bf16_upsampler(mesh):
+    assert loader_preflight.preflight_loader_footprint(mesh(), DIT, {}, _shipped()) is None
 
 def test_one_rank_with_the_upsampler_on_refuses_before_any_load_and_names_what_fits():
     """Slab residency places no host copy and fits, so the rescue card is offered too."""
@@ -290,9 +302,10 @@ def test_a_literal_switch_runs_only_the_branch_it_selects(choice, live):
 
 
 def test_a_switch_with_one_branch_open_keeps_the_other():
-    """With nothing on on_true the switch runs on_false; the dangling Generate
-    Text is a sink, and a sink is kept, since the walk cannot tell an output
-    node from a node nothing reads."""
+    """With nothing on on_true, ComfyUI's Soft Switch runs on_false and its plain
+    switch runs neither branch. The walk keeps on_false for both, which can only
+    price too much. The dangling Generate Text is a sink, and a sink is kept,
+    since the walk cannot tell an output node from a node nothing reads."""
     live = graph_live.live_nodes(_switch_graph(True, on_true=False))
     assert {"3", "4", "5"} <= live and "2" in live
 
@@ -464,14 +477,13 @@ def test_the_prompt_error_ends_with_the_sentence_not_the_measured_json(monkeypat
 
 # --- forced stock says why, and names the gate ------------------------------
 
-def _worker_stock_refusal(monkeypatch) -> str:
+def _worker_stock_refusal(monkeypatch, *, compile_dit: bool = False) -> str:
     """The Worker's own words for a stock load that arrived with slab_weights off."""
     from dgx_monarch import capacity_fit
     from dgx_monarch.actor import rescue_offer, store_residency, worker_env
 
-    monkeypatch.setattr(store_residency, "_host", lambda: "head")
     blocker = rescue_offer.rescue_blocker(
-        slab_capable_path=True, lora_low_rss=False, fsdp_launch=False, compile_dit=False,
+        slab_capable_path=True, lora_low_rss=False, fsdp_launch=False, compile_dit=compile_dit,
         explicit_stock=True, blocked_reason=worker_env.slab_mode_reason({}, {}))
     fit = capacity_fit.StockFit(False, True, SIZES[("diffusion_models", DIT)], int(82.1 * _GIB))
     return refusal(RefusalClass.CAPACITY, store_residency._no_rescue_text(DIT, fit, blocker),
@@ -511,13 +523,33 @@ def test_a_forced_stock_refusal_names_the_gate_not_the_setting(monkeypatch):
     assert refusal_lead.forced_stock_state() is None, "the note ends with the node call"
 
 
+def test_a_forced_stock_refusal_keeps_the_other_cause_beside_the_gate(monkeypatch):
+    """The driver finds its own words with compile_dit named behind them, on both cards."""
+    from dgx_monarch import capacity_agreement
+    from dgx_monarch.actor import rescue_offer, worker_env
+    from test_capacity_agreement import _answer, _fits, _price
+
+    text = refusal_lead.forced_stock_text(_worker_stock_refusal(monkeypatch, compile_dit=True), "stale")
+    assert "so the driver ran this render on stock residency. Also, compile_dit is on" in text
+    assert "What would fit: run Identity Gate" in text and "effective worker args" not in text
+    assert "Slab residency also needs compile_dit off for this render." in text
+    # The fleet's card prints the ways out without the Worker's sentence on the cause.
+    blocker = rescue_offer.rescue_blocker(
+        slab_capable_path=True, lora_low_rss=False, fsdp_launch=False, compile_dit=True,
+        explicit_stock=True, blocked_reason=worker_env.slab_mode_reason({}, {}))
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as card:
+        capacity_agreement.decide([_fits(0), _answer(1, _price("refuse", avail_gib=75.2, blocker=blocker))], 2)
+    text = refusal_lead.forced_stock_text(str(card.value), "stale")
+    assert "What would fit: run Identity Gate" in text and "set slab_weights=on when" not in text
+    assert "Slab residency also needs compile_dit off for this render." in text
+
+
 def test_a_forced_stock_cast_never_names_the_gate(monkeypatch):
     """Under a cast a slab saves nothing (#142), so the Worker names neither
     slab_weights=on nor the gate, and the driver's rewording leaves it be."""
     from dgx_monarch import capacity_fit
     from dgx_monarch.actor import rescue_offer, store_residency, worker_env
 
-    monkeypatch.setattr(store_residency, "_host", lambda: "head")
     skipped = capacity_fit.SlabFit(True, False, 0, None, 0, capacity_fit.SKIP_SLAB_DTYPE_CAST)
     blocker = rescue_offer.rescue_blocker(
         slab_capable_path=True, lora_low_rss=False, fsdp_launch=False, compile_dit=False,

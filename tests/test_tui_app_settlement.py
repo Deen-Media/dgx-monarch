@@ -76,6 +76,22 @@ def test_the_header_says_why_the_cluster_config_named_no_worker(monkeypatch, pol
     assert (error or "") in header
 
 
+def test_a_pause_before_the_first_sample_is_shown(monkeypatch):
+    """No sample comes while it is paused, so the header must not promise one."""
+    tui_app = _app_module(monkeypatch)
+    application = tui_app.DgxmTopApp()
+    application.poller = types.SimpleNamespace(tick=_tick, config_error=None)
+    application.console = types.SimpleNamespace(color_system=None)
+    application.size = types.SimpleNamespace(width=80)
+    monkeypatch.setattr(tui_app, "readiness_text", lambda *_args: tui_app.Text(""))
+    monkeypatch.setattr(tui_app.Text, "append_text", lambda self, other: self.append(other.text), raising=False)
+
+    for paused in (False, True, False):
+        header = application.draw_header(None).text
+        assert ("PAUSED" in header, "waiting for first sample" in header) == (paused, not paused)
+        application.action_pause()
+
+
 def _tick():
     return {"t": 1.0, "events": [], "hosts": {}, "loops": [], "driver_up": False}
 

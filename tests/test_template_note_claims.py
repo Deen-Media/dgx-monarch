@@ -86,8 +86,9 @@ def test_each_sampler_node_sends_the_request_kind_this_table_names():
 # These two switches hold what the runtime gates, and every claim in this
 # section reads them. Since 1.5 both are on: the code pins require the gate to
 # reach Sampler Custom and dual-model requests, the eight graphs those used to
-# leave out carry GATE, the Identity Gate Note has no Sampler Custom sentence,
-# and MODELS.md and TROUBLESHOOTING.md hold none of the lines below.
+# leave out carry GATE, or GATE_NOTHING where nothing is compared, the Identity
+# Gate Note has no Sampler Custom sentence, and MODELS.md and TROUBLESHOOTING.md
+# hold none of the lines below.
 AUTO_GATED_KINDS = frozenset({"ksampler", "ksampler_advanced", "custom"})
 DUAL_MODEL_AUTO_GATES = True
 # Doc sentences that hold only while a switch is off, with the switch they follow.
@@ -148,26 +149,52 @@ def test_a_dual_model_request_follows_its_switch(monkeypatch):
         assert verdict == "DUAL_MODEL_STOCK"
 
 
+# The Kroma graphs' note is written in words of its own.
+KROMA_GATE = "The first-use identity gate checks its scoped loading paths"
+
+
+def _driver_checks(monkeypatch, doc: dict) -> bool:
+    """Whether the driver's own function goes on to look for a verdict before this graph's first render."""
+    from dgx_monarch.adapters import sol_attention
+    from dgx_monarch.nodes.init import DGXMonarchInit
+
+    class LooksForAVerdict(Exception):
+        pass
+
+    def looks(_attention):  # the first thing it asks once a lever or a preset needs a verdict
+        raise LooksForAVerdict
+
+    monkeypatch.setattr(common, "ensure_live", lambda handle: handle)
+    monkeypatch.setattr(sol_attention, "sol_ceremony_skip_reason", looks)
+    (init,) = [node for node in doc["nodes"] if node["type"] == "DGXMonarchInit"]
+    fields = DGXMonarchInit.INPUT_TYPES()
+    widgets = dict(zip([*fields["required"], *fields["optional"]], init["widgets_values"], strict=True))
+    mesh = SimpleNamespace(
+        auto_gate=widgets["auto_gate"], topology_preset=widgets["topology"], attention=widgets["attention"],
+        handle=SimpleNamespace(world=2),
+        worker_args={name: False for name in ("slab_weights", "lora_low_rss") if widgets[name] == "off"})
+    loras = tuple({"name": "lora"} for node in doc["nodes"] if node["type"] == "DGXMonarchLoraLoader")
+    model = SimpleNamespace(mesh=mesh, loras=loras, unet_name="m.safetensors")
+    try:
+        for name in _samplers(doc):
+            auto_gate.auto_gate_context(model, REQUEST_KIND[name],
+                                        uncond_model={"unet_name": "u.safetensors"} if _dual(doc) else None)
+    except LooksForAVerdict:
+        return True
+    return False
+
+
 @pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
-def test_a_note_states_the_gate_its_own_sampler_gets(path):
+def test_a_note_states_the_gate_its_own_sampler_gets(monkeypatch, path):
     doc = _doc(path)
     note = _note(doc)
-    custom = getattr(gen_templates, "GATE_CUSTOM", None)
-    dual = getattr(gen_templates, "GATE_DUAL", None)
-    kinds = {REQUEST_KIND[name] for name in _samplers(doc)}
-    if _auto_gated(doc) or not kinds:
-        # Gated, or no listed sampler (Fleet, the Identity Gate graph): neither sentence.
-        assert not [text for text in (custom, dual) if text and text in note]
-    elif _dual(doc):
-        assert dual and dual in note
-        assert gen_templates.GATE not in note and not (custom and custom in note)
-    else:
-        assert custom and custom in note
-        assert gen_templates.GATE not in note
-    # The automatic gate is promised only where a render reaches it.
-    if ("runs the identity gate" in note or gen_templates.GATE in note
-            or gen_templates.GATE_NOTHING in note):
-        assert _auto_gated(doc)
+    checks = _driver_checks(monkeypatch, doc)
+    said = [text for text in (gen_templates.GATE, gen_templates.GATE_NOTHING, KROMA_GATE) if text in note]
+    assert len(said) == (1 if checks else 0), said
+    assert ("runs the identity gate" in note) <= checks
+    # A graph with every lever off says that; Fleet and the Identity Gate graph have no sampler to speak of.
+    assert (gen_templates.NO_FIRST_USE_GATE in note) == (bool(_samplers(doc)) and not checks)
+    assert (gen_templates.GATE_DUAL_PLACEMENTS in note) == _dual(doc)
 
 
 def test_the_nothing_to_compare_marks_name_every_slab_vouched_family():
@@ -192,15 +219,15 @@ def test_every_shipped_graph_the_driver_reads_as_nothing_to_compare_says_so():
     assert stale == []
 
 
-def test_the_krea2_note_ties_only_the_latent_check_to_no_vae():
+def test_the_krea2_note_ties_only_the_pixel_figures_to_a_vae():
     # Two identical latents decode alike through any one VAE, so a cross-rank
-    # latent check holds whatever VAE is loaded; the published NRMS figures
-    # compare decoded pixels (benchmark/sweep/compare.py), so they hold for the
-    # VAE they decoded with.
+    # latent check holds whatever VAE is loaded. Some published NRMS figures compare
+    # latents (benchmark/run_matrix.py) and hold for any VAE too; the others compare
+    # decoded pixels (benchmark/sweep/compare.py) and hold for the VAE they decoded with.
     note = " ".join(_note(_doc(ROOT / "example_workflows" / "dgx-monarch-krea2-t2i.json")).split())
     assert "no cross-rank or NRMS result depends on which VAE" not in note
     assert "the cross-rank latent check does not depend on which VAE is used" in note
-    assert "NRMS figures compare decoded pixels" in note
+    assert "A published NRMS figure that compares decoded pixels holds for the VAE" in note
 
 
 # Templates whose vendor graph can rewrite the request with a prompt enhancer
@@ -474,6 +501,30 @@ def test_the_boogu_note_says_the_shift_node_refuses():
     assert "The node therefore refuses here (docs/TROUBLESHOOTING.md #128)" in note
 
 
+# ComfyUI's model class sets a family's sampling shift (sampling_settings in
+# comfy/supported_models.py); no checkpoint file holds one.
+SHIFT_IN_THE_FILE = ("inside the checkpoint", "in the checkpoint", "in the model config",
+                     "checkpoint carries", "checkpoint default", "checkpoint already defaults",
+                     "checkpoint's own setting")
+
+
+@pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
+def test_no_note_says_the_checkpoint_holds_the_sampling_shift(path):
+    # A decimal point does not end a sentence.
+    sentences = re.sub(r"(\d)\.(\d)", r"\1,\2", " ".join(_note(_doc(path)).split())).split(".")
+    assert [text for text in sentences if "shift" in text
+            and any(phrase in text for phrase in SHIFT_IN_THE_FILE)] == []
+
+
+def test_the_ltx_note_keeps_its_rdma_statement_to_its_own_model():
+    """Native return has run on another model (docs/DESIGN.md 5.6); docs/MODELS.md holds what LTX 2.3 lacks."""
+    claim = "native RDMA has not been run for LTX 2.3 (NOT RUN / HOLD in docs/MODELS.md and docs/VALIDATION.md)"
+    assert claim in _shipped_note("dgx-monarch-ltx-t2v")
+    section = (ROOT / "docs" / "MODELS.md").read_text().split("### LTX 2.3 (t2v)", 1)[1].split("<a id=", 1)[0]
+    assert "Native latent RDMA remains NOT RUN / HOLD" in section
+    assert [path.stem for path in SHIPPED if "NOT RUN / HOLD" in _note(_doc(path))] == ["dgx-monarch-ltx-t2v"]
+
+
 def test_the_wandancer_note_offers_the_skip_only_where_it_renders():
     note = _shipped_note("dgx-monarch-wandancer")
     assert "cannot be wired here" not in note
@@ -547,3 +598,181 @@ def test_the_flowrvs_note_does_not_rule_out_the_tiled_decode():
     note = _shipped_note("dgx-monarch-wan-flowrvs")
     assert "tiled decode cannot read" not in note
     assert "VAE Decode (Tiled) reads this file too" in note
+
+
+# ---- What a note says was tested ------------------------------------------
+# (template, words of its Note, the document, the document's words for the same
+# result, a sentence that calls the result missing or gives an older one). A
+# change of the record turns the pin red, so the Note is read again with it.
+RECORDED = (
+    ("pixeldit-t2i", "cfg2 refuses on this family, because BF16 read 1-step NRMS 0.206 on it",
+     "VALIDATION.md", "BF16 cfg2 read 0.206", "cfg2 never applies"),
+    ("pixeldit-t2i", "FSDP output matched the resident output in its recorded comparison",
+     "VALIDATION.md", "PixelDiT FSDP matched resident output in the recorded comparison",
+     "FSDP stays unclaimed"),
+    ("pid-4k", "cfg2 refuses on this family, because PixelDiT BF16 read 1-step NRMS 0.206 on it",
+     "VALIDATION.md", "BF16 cfg2 read 0.206", "cfg-parallel never applies"),
+    ("wan-flowrvs", "its one-step latent was bytes equal to one GPU's",
+     "MODELS.md", "that graph's one-step uly2 latent was bytes equal to one GPU's",
+     "The graph as it now ships, real-media"),
+    ("wan22-i2v", "whose 81 decoded one-step frames matched a local reference",
+     "VALIDATION.md", "matched a local reference on all 81 decoded one-step frames",
+     "this 20-step default is outside it"),
+    ("hunyuan-image", "read bytes equal to one GPU that way, with the FP8 file at 1024 square and 2 steps",
+     "VALIDATION.md", "HunyuanImage 2.1 FP8, 1024 square | A long prompt against a short negative",
+     "no hardware reading"),
+    ("hunyuan-video", "with the FP16 file at 832x480, 33 frames and 2 steps",
+     "VALIDATION.md", "HunyuanVideo 1.5 FP16, 832x480, 33 frames", "no hardware reading"),
+    ("cogvideox-i2v", "close to ComfyUI's own nodes on one GPU but not equal, NRMS 0.0014",
+     "MODELS.md", "close to ComfyUI's own nodes on one GPU but not equal, NRMS 0.0014", "HW-scoped"),
+    ("flux1-t2i", "BF16 uly2 matched the dp2 latents exactly at 1024 and 1448 pixels a side",
+     "VALIDATION.md", "BF16 Ulysses matched DP2 latents exactly at 1024 and 1448",
+     "1-step NRMS 0.006 on the padded image stream"),
+    ("chroma-t2i", "an fp8 file, which runs SAGE there, read 1-step NRMS 0.072037",
+     "VALIDATION.md", "The 1536 FP8-mixed SAGE_AUTO probe read 0.072037",
+     "for streams that divide the sequence-parallel degree exactly"),
+    ("zimage-t2i", "equal-token cfg2 at NRMS 0.028",
+     "VALIDATION.md", "Equal-token cfg2 measured 0.028", "the only scope this family has hardware evidence for"),
+    ("flux3-klein-edit", "the edits tested on 2026-10-16, in BF16 at one step, matched stock",
+     "MODELS.md", "after it the five edits tested on 2026-10-16 matched stock",
+     "were not identical; see docs/VALIDATION.md"),
+    ("flux3-klein-base-edit", "the edits tested on 2026-10-16, in BF16 at one step, matched stock",
+     "MODELS.md", "the edits tested on hardware on 2026-10-16 matched stock",
+     "were not identical; see docs/VALIDATION.md"),
+)
+
+
+@pytest.mark.parametrize("name, says, document, record, outdated", RECORDED)
+def test_a_note_says_what_the_record_says(name, says, document, record, outdated):
+    note = " ".join(_note(_doc(ROOT / "example_workflows" / f"dgx-monarch-{name}.json")).split())
+    text = " ".join((ROOT / "docs" / document).read_text(encoding="utf-8").split())
+    assert record in text
+    assert says in note
+    assert outdated not in note
+
+
+def test_a_note_on_a_cfg2_row_for_unequal_pairs_gives_that_condition():
+    from dgx_monarch.topology_cfg_evidence import CFG2_EVIDENCE
+
+    graphs = {15: "krea2-t2i", 19: "chroma-t2i", 20: "chroma-t2i", 68: "qwen-image-t2i",
+              79: "boogu-t2i", 81: "omnigen2-t2i"}
+    assert set(graphs) == {row for row, item in CFG2_EVIDENCE.items() if item.pairs == "unequal"}
+    for row, name in graphs.items():
+        note = _note(_doc(ROOT / "example_workflows" / f"dgx-monarch-{name}.json"))
+        assert "encode to different text rows" in note, (row, name)
+        assert gen_templates.CFG2_PLAIN_PAIRS in note, (row, name)
+
+
+@pytest.mark.parametrize("path", [p for p in SHIPPED if "wan-animate2" in p.stem], ids=lambda p: p.stem)
+def test_an_animate2_note_names_the_node_that_resizes_the_driving_clip(path):
+    doc = _doc(path)
+    nodes = {node["id"]: node for node in doc["nodes"]}
+    source = {link[0]: nodes[link[1]] for link in doc["links"]}
+    link = next(item["link"] for node in doc["nodes"] for item in node.get("inputs") or []
+                if item["name"] == "pose_video")
+    scale = source[link]
+    assert scale["type"] == "ImageScale" and scale["widgets_values"][-1] == "center"
+    note = _note(doc)
+    for wrong in ("native conditioner resizes", "native node resizes", "The node resizes driving"):
+        assert wrong not in note
+    assert "ImageScale" not in note and "stretches a clip" not in note
+    if "resize" in note:
+        assert "Upscale Image" in note and "clip of another shape" in note and "from the centre" in note
+    # One press renders every chunk: the copy's first frame repeats the last one of the chunk before.
+    assert "each Queue press" not in note
+    if "longer clip" in note:
+        for step in ("continue_motion", "video_frame_offset", "Get Image from Batch (batch_index 1, length 4096)",
+                     "Batch Images", "the one Create Video"):
+            assert step in note
+
+
+def test_the_fleet_note_hands_out_jobs_as_the_node_does():
+    from dgx_monarch.nodes import fleet
+
+    # Read from the source: building the node's inputs asks ComfyUI for its samplers.
+    source = re.sub(r'"\s+"', "", inspect.getsource(fleet.DGXMonarchFleetKSampler))
+    turn = "Jobs go to the GPUs in turn, one per GPU per wave"
+    note = _note(_doc(ROOT / "example_workflows" / "dgx-monarch-fleet.json"))
+    assert turn in source and "if len(pending) == world" in source
+    assert turn in note and "next free GPU" not in note
+
+
+# ---- Topologies a note offers ----------------------------------------------
+@pytest.mark.parametrize("path", SHIPPED, ids=lambda path: path.stem)
+def test_no_note_offers_packed_video_with_sound_a_topology_the_driver_refuses(path):
+    """nodes/render_validation.py refuses a packed latent under cfg and under dp, which `single` on two Sparks is."""
+    doc = _doc(path)
+    note = " ".join(_note(doc).split())
+    assert "runs on every topology" not in note
+    if {"LTXVConcatAVLatent", "LTXVAddGuide"} <= {node["type"] for node in doc["nodes"]}:
+        assert "cfg2, dp2 and, on two Sparks, single refuse it at any strength" in note
+        assert "take it too" not in note
+
+
+@pytest.mark.parametrize("name", ["omnigen2-t2i", "flux3-klein-edit", "flux3-klein-base-edit", "kroma-t2i"])
+def test_a_note_that_sends_a_reader_to_single_names_the_one_gpu_run(name):
+    # On two Sparks `single` alone is dp2 and refuses a batch of one (docs/TROUBLESHOOTING.md #16).
+    note = " ".join(_note(_doc(ROOT / "example_workflows" / f"dgx-monarch-{name}.json")).split())
+    assert "mode=local and gpus_per_host=1" in note
+    assert "on uly2 or single" not in note and "or run topology=single" not in note
+
+
+# ---- Notes that repeat a record --------------------------------------------
+GENERATED = ROOT / "tests" / "fixtures" / "workflows" / "generated"
+
+
+def _words(name: str) -> str:
+    folder = GENERATED if name.startswith("test-") else ROOT / "example_workflows"
+    return " ".join(_note(_doc(folder / f"dgx-monarch-{name}.json")).split())
+
+
+@pytest.mark.parametrize("name", ["qwen-image21-t2i", "qwen-image21-edit-rgba", "qwen-image21-edit-mask-rgba"])
+def test_a_qwen_image21_note_gives_what_the_prefix_cache_changes(name):
+    record = " ".join((ROOT / "docs" / "VALIDATION.md").read_text(encoding="utf-8").split())
+    reading = "read NRMS 0.0200 and 0.0461 against the same renders without it"
+    note = _words(name)
+    assert reading in record and reading in note and "lossless" not in note
+
+
+def test_the_two_stage_note_gives_the_benchmark_rows():
+    rows = [re.split(r"\s*\|\s*", line)[1:4] for line in
+            (ROOT / "docs" / "BENCHMARKS.md").read_text(encoding="utf-8").splitlines() if line.startswith("| LTX 2.5 ")]
+    (base,) = [row[1:] for row in rows if row[0].startswith("LTX 2.5 T2V int8_convrot, 1280x704")][:1]
+    (both,) = [row[1:] for row in rows if row[0].startswith("LTX 2.5 two-stage int8_convrot")][:1]
+    assert (f"reads {both[0]} s on one GPU and {both[1]} s on the pair, against {base[0]} and {base[1]} "
+            "for the base graph") in _words("test-ltx25-two-stage")
+
+
+@pytest.mark.parametrize(("name", "says", "never"), [
+    ("radiance-t2i", "sets the flow shift to 1.0 with ModelSamplingAuraFlow", "close but not identical"),
+    ("wan-scail", "Render 3D Body Pose at render_style scail", "no stock node draws one"),
+    ("ltx-i2v-av", "LTXV Preprocess at img_compression 18 and holds it at strength 0.7", "gemma_3_12B_it_fp8_scaled"),
+    ("ltx25-i2v-guide", "returns eight extra frames", "one extra frame"),
+    ("ltx25-t2v", "14.3 GiB", "15 GiB"),
+    ("mage-flow-edit", "docs/VALIDATION.md, under Mage Flow, for the named one-reference Edit", "See docs/MODELS.md"),
+    ("test-hunyuan-image-refiner", "one cond slot, so they swap", "two 17B class models at once"),
+    ("test-p-h3-image-lora", "pixel-identical at one step and at 8", "how far apart the two are"),
+    ("flux3-klein-t2i", "dp2 refuses this graph's batch of 1", "cfg2 and dp2 ask"),
+    ("flux3-klein-edit", "then refuses, as it does with any file, because CFG 1", "cfg2 and dp2 ask"),
+    ("test-flux3-klein-int8", "then refuses because CFG 1", "cfg2 and dp2 ask"),
+    ("flux3-klein-base-t2i", "dp2 refuses this graph's batch of 1", "then refuses"),
+])
+def test_a_note_states_what_the_code_or_a_record_shows(name, says, never):
+    note = _words(name)
+    assert says in note and never not in note
+
+
+def test_the_first_and_last_frame_inputs_carry_their_own_titles():
+    doc = _doc(ROOT / "example_workflows" / "dgx-monarch-ltx25-flf2v.json")
+    titles = {node.get("title") for node in doc["nodes"] if node["type"] == "LoadImage"}
+    assert titles == {"Load Image (first frame)", "Load Image (last frame)"}
+
+
+def test_a_manifest_row_that_repeats_a_file_names_the_other_row():
+    import tomllib
+
+    rows = tomllib.loads((ROOT / "example_workflows" / "artifacts.toml").read_text(encoding="utf-8"))["artifact"]
+    first: dict[str, str] = {}
+    for row in sorted((row for row in rows if row.get("sha256")), key=lambda row: "note" in row):
+        same = first.setdefault(row["sha256"], row["file"])
+        assert same == row["file"] or same in row.get("note", ""), f"{row['file']} is {same} under another name"

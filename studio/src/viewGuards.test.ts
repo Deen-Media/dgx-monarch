@@ -391,7 +391,8 @@ test('the last draft change can still be undone after a render', async () => {
   const app = new Function(
     `'use strict';
     let draft = { values: { seed: 1 }, workflow: null, workflowName: '' }, undoDraft = null;
-    let dirty = false, error = '', notice = '', workflowId = '', undoWorkflowId = '', pendingActions = 0, busy = false;
+    let dirty = false, error = '', notice = '', workflowId = '', undoWorkflowId = '', undoText = '', pendingActions = 0, busy = false;
+    const typedJSON = () => ''; // these tests type no JSON
     let bindings = [], connections = [], bindingErrors = [], rawWorkflow = '';
     const guard = { edit() {} }, tracker = { own() {} }, connection = { fromLink: false };
     const submission = { preview: null, submit: async () => ({ id: 'job-1' }) };
@@ -409,6 +410,11 @@ test('the last draft change can still be undone after a render', async () => {
   await app.undo();
   assert.deepEqual(app.state().draft.values, { seed: 1 });
   assert.equal(app.state().notice, 'Draft change undone.');
+  // An edit made while the request is out is not in the job, so the draft stays marked as edited.
+  const sending = app.submitPreview();
+  app.changeDraft({ values: { seed: 3 } });
+  await sending;
+  assert.equal(app.state().dirty, true);
 });
 
 test('the Undo button follows the held draft, not whether the draft has unrendered changes', async () => {

@@ -20,7 +20,7 @@ from ..gate_audit_vocab import unsynced_words
 from ..gate_ledger import GateLedgerLookup
 from ..gate_ledger_withdrawal import NAME_NOT_DURABLE
 from ..log import get_logger
-from . import gate_inconclusive
+from . import fsdp_load_price, gate_inconclusive
 from .consent_rescue import (
     QUARANTINE_LEVER,
     RESCUE_KIND,
@@ -66,7 +66,7 @@ _AUDITED_NON_MEMO_GRANTS: dict[tuple[str, str, str, str], object] = {}
 _AUDIT_LOCK = threading.Lock()
 
 
-def projection_blocker(worker_args: Mapping[str, Any]) -> str:
+def projection_blocker(worker_args: Mapping[str, Any], mesh: Any = None) -> str:
     """Return why this policy cannot accept projected rescue, or ``""``.
 
     A session quarantine in the graph's own policy dict is named by the
@@ -86,19 +86,20 @@ def projection_blocker(worker_args: Mapping[str, Any]) -> str:
     if worker_args.get(SLAB_PRECONDITION_LEVER) is False:
         return ("lora_low_rss is explicitly off for this graph and slab residency "
                 "requires it")
-    return ""
+    return fsdp_load_price.slab_blocker(mesh)
 
 
-def project(worker_args: dict, grant: Any, unet_name: str) -> bool:
+def project(worker_args: dict, grant: Any, unet_name: str, mesh: Any = None) -> bool:
     """Project granted slab residency into shared worker args in place; return whether it changed."""
     if grant is None or not isinstance(worker_args, dict):
         return False
     if worker_args.get(QUARANTINE_LEVER) is True:
         return False
-    blocker = projection_blocker(worker_args)
+    blocker = projection_blocker(worker_args, mesh)
     if blocker:
-        log.warning("a capacity-rescue consent for %s was not projected: %s",
-                    unet_name, blocker)
+        # A topology without slabs is no setting left wrong, so it is no warning.
+        say = log.info if blocker == fsdp_load_price.slab_blocker(mesh) else log.warning
+        say("a capacity-rescue consent for %s was not projected: %s", unet_name, blocker)
         return False
     worker_args[QUARANTINE_LEVER] = True
     log.info("capacity rescue consent %s projects slab residency for %s",
@@ -168,7 +169,7 @@ def project_scoped(mesh: Any, worker_args: dict, grant: Any, unet_name: str, *,
     if grant is not None:
         present = QUARANTINE_LEVER in worker_args
         previous = worker_args.get(QUARANTINE_LEVER)
-        changed = project(worker_args, grant, unet_name)
+        changed = project(worker_args, grant, unet_name, mesh)
         if changed:
             state.present, state.previous = present, previous
         if changed or state.checkpoint:
@@ -322,15 +323,15 @@ def project_for_loader(mesh: Any, unet_name: str, options: Any,
     if resolved is None:
         return None
     grant, combo, artifacts, path = resolved
-    ok, _changed = _apply_resolved_projection(
-        mesh, worker_args, grant, unet_name, combo, artifacts, path, covered=covered)
+    ok, _ = _apply_resolved_projection(mesh, worker_args, grant, unet_name, combo, artifacts, path, covered=covered)
     if not ok or grant is None or worker_args.get(QUARANTINE_LEVER) is not True:
         return None
-    context = memo_context(unet_name, options)
-    audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts,
-                         unet_name=unet_name, path=path, context=context)
-    return standing_rescue_load(
-        mesh, grant, combo=combo, artifacts=artifacts, unet_name=unet_name, path=path)
+    if projection_blocker(mesh_worker_args(mesh), mesh):  # the Worker turns slab off, so this is no rescue
+        release_projection(mesh, unet_name)
+        return None
+    audit_non_memo_grant(grant, combo_key=combo, artifacts=artifacts, unet_name=unet_name,
+                         path=path, context=memo_context(unet_name, options))
+    return standing_rescue_load(mesh, grant, combo=combo, artifacts=artifacts, unet_name=unet_name, path=path)
 
 
 def require_current_rescue(load: RescueLoad, mesh: Any, handle: Any, name: str, options: dict) -> None:
@@ -351,7 +352,7 @@ def require_current_rescue(load: RescueLoad, mesh: Any, handle: Any, name: str, 
                     and (name, path, combo, artifacts_digest(artifacts))
                     == (load.unet_name, load.path, load.combo_key, load.artifacts)
                     and policy == load.worker_args and policy.get(QUARANTINE_LEVER) is True
-                    and not projection_blocker(policy)):
+                    and not projection_blocker(policy, mesh)):
                 return
     except Exception as exc:
         raise mesh_safety.ArtifactBindingError(refusal.refusal(refusal.RefusalClass.PHYSICS, message + refusal.BINDING_ALTERNATIVE)) from exc

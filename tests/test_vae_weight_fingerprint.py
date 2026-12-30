@@ -7,8 +7,8 @@ so each weight is hashed at the compute dtype. Which entries are weights comes
 from the file's own safetensors header on each side: an entry the file supplies
 and the model holds under its name is hashed by value, an entry ComfyUI builds
 that the file does not supply (HunyuanVideo 1.5's eight ``temb_proj`` tensors,
-which hold whatever memory they were given) is framed by name, shape and dtype,
-and a file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
+which hold whatever memory they were given) is framed by name, sizes in any
+order and dtype, and a file entry the model does not hold (LTX 2.5's ``decoder.type_emb``) is
 hashed by its bytes. A side that cannot map the file onto the model declines
 and says why. The digest lives in a leaf both sides import, the driver takes it
 where the first unit request is built, an unproven digest keeps the decode on
@@ -42,6 +42,7 @@ from dgx_monarch import (
 )
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_families import DECODE_TILED
+from dgx_monarch.vae_decode_protocol import with_input
 from test_vae_decode_route import _handle, _vae
 from test_vae_decode_split_comfy import comfy  # noqa: F401  (the real-ComfyUI fixture)
 from vae_decode_wire_helpers import destination, environment, evidence
@@ -99,7 +100,7 @@ def test_one_changed_element_on_the_driver_changes_the_digest(tmp_path, file_dty
 
 def test_an_entry_the_file_does_not_supply_is_framed_never_hashed_by_value(tmp_path):
     """Whatever memory an entry ComfyUI built for itself holds, the digest is the same;
-    its name, shape and dtype still count."""
+    its name, sizes and dtype still count."""
     weights = _model().to(torch.float16)  # an F16 file, as HunyuanVideo 1.5's is
     path = str(_save(tmp_path / "vae.safetensors",
                      {k: v for k, v in weights.state_dict().items() if k != "2.bias"}))
@@ -115,10 +116,24 @@ def test_an_entry_the_file_does_not_supply_is_framed_never_hashed_by_value(tmp_p
     with pytest.raises(vae_decode_env.Decline, match=re.escape("'2.bias'")):
         vae_decode_env.weight_fingerprint(wider, str(_save(tmp_path / "wide.safetensors", {
             **{k: v for k, v in weights.state_dict().items() if k != "2.bias"}, "2.bias": torch.zeros(2)})))
-    assert vae_decode_env.weight_fingerprint(wider, path).digest != digest.digest  # framed shape differs
+    assert vae_decode_env.weight_fingerprint(wider, path).digest != digest.digest  # a framed size differs
     other = _side(weights, torch.bfloat16, torch.bfloat16)
     other.first_stage_model[2].bias = torch.nn.Parameter(torch.zeros(2, dtype=torch.int64), requires_grad=False)
     assert vae_decode_env.weight_fingerprint(other, path).digest != digest.digest  # framed dtype differs
+
+
+def test_the_sizes_of_a_framed_entry_count_in_any_order(tmp_path):
+    """ComfyUI's DynamicVRAM loader builds HunyuanVideo 1.5's ``temb_proj`` with its two sizes turned."""
+    weights = _model().to(torch.float16)
+    path = str(_save(tmp_path / "vae.safetensors",
+                     {k: v for k, v in weights.state_dict().items() if k != "2.weight"}))
+    digests = []
+    for sizes in ((2, 3), (3, 2), (2, 4)):
+        vae = _side(weights, torch.float16, torch.bfloat16)
+        vae.first_stage_model[2].weight = torch.nn.Parameter(torch.zeros(sizes, dtype=torch.float16))
+        digests.append(vae_decode_env.weight_fingerprint(vae, path))
+    assert [digest.framed for digest in digests] == [1, 1, 1]
+    assert digests[0].digest == digests[1].digest != digests[2].digest
 
 
 def test_an_entry_the_model_does_not_hold_is_hashed_by_the_files_bytes(tmp_path):
@@ -261,7 +276,7 @@ def _worker_paths(monkeypatch, folder: Path):
 
 def _unit_request(source: dict, env: dict) -> dict:
     base = vae_decode_remote.request_base("multidim", source, env, torch.float32)
-    return {**base, **destination(), "census": evidence()["census"], "unit": 0, "input": torch.zeros(1, 16, 1, 2, 2)}
+    return with_input({**base, **destination(), "census": evidence()["census"], "unit": 0}, torch.zeros(1, 16, 1, 2, 2))
 
 
 def test_an_entry_comfy_builds_that_the_file_lacks_matches_on_the_load_and_reuse_paths(
@@ -382,7 +397,12 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
     assert not {name for name in imported if name == "vae_decode_remote" or name.startswith("mesh")}, imported
     leaf = ast.parse((SRC / "vae_decode_env.py").read_text(encoding="utf-8"))
     sources = {node.module for node in ast.walk(leaf) if isinstance(node, ast.ImportFrom) and node.level}
-    # Leaves: log imports only the stdlib, safetensors_header adds log, gate_ledger_io adds finite_json.
+    # Four leaves of the package itself, and all that they import from it in turn.
+    package_leaves = {"gate_ledger_io", "log", "refusal", "safetensors_header"}
+    for module in sorted(package_leaves | {"file_lock", "finite_json", "gate_ledger_path"}):
+        tree = ast.parse((SRC / f"{module}.py").read_text(encoding="utf-8"))
+        own = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
+        assert own <= {"file_lock", "finite_json", "gate_ledger_path", "log", "refusal"}, (module, own)
     leaf_modules = {
         "vae_decode_attention", "vae_decode_buffers", "vae_decode_capacity", "vae_decode_census", "vae_decode_classes",
         "vae_decode_code", "vae_decode_compare", "vae_decode_comprehension", "vae_decode_declarations", "vae_decode_env",
@@ -392,7 +412,7 @@ def test_the_worker_imports_no_driver_mesh_module_for_its_decode():
         "vae_decode_process", "vae_decode_protocol", "vae_decode_reads",
         "vae_decode_state", "vae_decode_stock", "vae_decode_taint", "vae_decode_wrappers", "vae_decode_writes",
     }
-    assert sources <= {"gate_ledger_io", "log", "safetensors_header", *leaf_modules}, sources
+    assert sources <= package_leaves | leaf_modules, sources
     for module in sorted(leaf_modules - {"vae_decode_env"}):
         tree = ast.parse((SRC / f"{module}.py").read_text(encoding="utf-8"))
         own = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level}
@@ -494,10 +514,11 @@ def _worker_load(tmp_path, monkeypatch, file_state, build, digest="d" * 32):
     from dgx_monarch.vae_decode_env import qualified
 
     model_class = qualified(type(build(sd=dict(file_state), dtype=torch.bfloat16).first_stage_model))
-    request = {**evidence(), **destination(), "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2),
-               "output_dtype": "torch.float32", "env": environment(vae_class=model_class),
-               "vae": {"folder": "vae", "name": "wan.safetensors", "signature": artifact_signature(str(path)),
-                       "metadata": None, "dtype": "torch.bfloat16", "weight_fingerprint": digest}}
+    request = with_input({
+        **evidence(), **destination(), "kind": "multidim", "unit": 0,
+        "output_dtype": "torch.float32", "env": environment(vae_class=model_class),
+        "vae": {"folder": "vae", "name": "wan.safetensors", "signature": artifact_signature(str(path)),
+                "metadata": None, "dtype": "torch.bfloat16", "weight_fingerprint": digest}}, torch.zeros(1, 4, 1, 2, 2))
     return vae_decode._resident(worker, vae_decode._validated(request))
 
 
@@ -988,8 +1009,8 @@ def _request(digest):
            "dtype": "torch.bfloat16"}
     if digest is not None:
         vae["weight_fingerprint"] = digest
-    return {**evidence(), **destination(), "kind": "multidim", "unit": 0, "input": torch.zeros(1, 4, 1, 2, 2), "vae": vae,
-            "output_dtype": "torch.float32", "env": environment()}
+    return with_input({**evidence(), **destination(), "kind": "multidim", "unit": 0, "vae": vae,
+                       "output_dtype": "torch.float32", "env": environment()}, torch.zeros(1, 4, 1, 2, 2))
 
 
 @pytest.mark.parametrize("digest", [None, "", 7])

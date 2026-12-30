@@ -10,7 +10,10 @@ runs it once per queue on its live handle, before the render session binds.
 Neither reads the Init node's cached handle, which keeps its count after a
 recycle. A failed stop can leave Fleet's handle retired, so after a recycle
 that is not ok Fleet raises the abandoned-sample refusal itself instead of
-binding. The nodes that set the fleet up before any render (Init with an
+binding. A KSampler Pipeline submits inside a session of its own, which the
+submit has just bound to the fleet that refused, so the reset ends that binding
+first; it could not stop a fleet its own render holds, and the retry binds the
+new one. The nodes that set the fleet up before any render (Init with an
 explicit preset, the UNET Loader, the BasicScheduler) run the same heal
 through ``heal_before_eager_setup``.
 """
@@ -22,6 +25,8 @@ from typing import Any
 
 from ..log import get_logger
 from ..mesh import MeshHandle
+from ..mesh_session import active_render_session
+from .gate_process_state import _AUTO_GATE_ACTIVE
 
 log = get_logger(__name__)
 
@@ -32,6 +37,24 @@ class HealOutcome(Enum):
     SKIPPED = "skipped"  # not an abandoned-only wedge; the handle is untouched
     HEALED = "healed"  # the ProcMesh stop was observed; use the new fleet
     RECYCLE_FAILED = "recycle_failed"  # the recycle was not ok
+
+
+def _let_own_session_go() -> bool:
+    """End the binding of the session this submit stands in; False where it has to stay.
+
+    It stays while a result of an earlier render still belongs to it, and inside
+    an identity check, whose renders are compared on one fleet.
+    """
+    session = active_render_session()
+    if session is None:
+        return True
+    if getattr(_AUTO_GATE_ACTIVE, "on", False):
+        return False
+    with session._state_lock:  # no result joins between the look and the release
+        if session._holds:
+            return False
+        session.close()  # it binds again at the retry
+    return True
 
 
 def heal_abandoned_wedge_once(
@@ -58,7 +81,7 @@ def heal_abandoned_wedge_once(
         pending_reads = pending_job_count_for_handle(handle)
     except Exception:
         return HealOutcome.SKIPPED
-    if not abandoned or active or pending_reads:
+    if not abandoned or active or pending_reads or not _let_own_session_go():
         return HealOutcome.SKIPPED
     log.info(
         "healing the abandoned-lease wedge: an earlier render that was interrupted or "
@@ -74,7 +97,7 @@ def heal_abandoned_wedge_once(
     # must not credit weights the respawned fleet will not hold.
     from . import recycle_drain
 
-    recycle_drain.drop_residency_memos()
+    recycle_drain.drop_residency_memos(handle)
     return HealOutcome.HEALED
 
 

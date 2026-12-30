@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="290 110 700 640" role="img" aria-labelledby="title desc">
   <title id="title">DGX Monarch</title>
-  <desc id="desc">A butterfly with angular wings and six green circuit connections.</desc>
+  <desc id="desc">A butterfly with angular wings in one dark color. Four circuit connections show beside the wings; the upper two merge with them.</desc>
   <g fill="#111318" data-color="ink">
     <path id="upper-left" d="M375 142 330 181Q323 186 323 195V282Q323 288 329 293L410 359Q417 365 417 374V407L480 460 541 446 607 424 610 391 563 291 382 147Q376 142 375 142Z" />
     <path id="outer-left" d="M323 300 407 370V409L466 458H396Q389 458 383 453L329 406Q323 400 323 391Z" />

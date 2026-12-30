@@ -136,6 +136,8 @@ def _run(patch, rank, *, fsdp, compile_on=True, evidence=True, drift=False,
         patch.setattr(base, "cfg_rank", lambda: rank)
         patch.setattr(accuracy_waiver, "bind_model", lambda *a, **kw: None)
         patch.setattr(adapters, "adapter_for", lambda *a: None)
+        # tests/test_dual_model_cfg.py holds what the two models' samplings add to the exchange.
+        patch.setattr(sample_protocol.effective_sampling, "note", lambda *a: None)
 
     try:
         returned = sample_fleet.run_sample_in_fleet(

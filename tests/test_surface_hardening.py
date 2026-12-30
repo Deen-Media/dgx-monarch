@@ -78,6 +78,11 @@ def test_doctor_transport_rows_scope_the_boundary_to_the_whole_interface():
         assert "security.md" in detail
 
 
+def _status(rows, name):
+    """One row's own status: a verdict over all rows also falls for a row this machine fails by itself."""
+    return next(row["status"] for row in rows if row["name"] == name)
+
+
 def test_doctor_closed_port_and_remote_nonzero_are_failures(monkeypatch, capsys):
     _stub_driver_checks(monkeypatch)
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
@@ -103,6 +108,7 @@ def test_doctor_closed_port_and_remote_nonzero_are_failures(monkeypatch, capsys)
     )
     assert not doctor.run_doctor(config)
     out = capsys.readouterr().out
+    assert _status(doctor._doctor_rows(config), "worker worker service") == doctor._FAIL
     assert "worker worker service: tcp://192.0.2.2:26600 process=stopped" in out
     assert "listener=not listening" in out
     assert "remote check exited 23" in out
@@ -113,7 +119,6 @@ def test_doctor_never_calls_a_served_rendezvous_port_stale(monkeypatch, capsys):
     with every setup, so an answer at the configured one says nothing about a fleet that died."""
     _stub_driver_checks(monkeypatch)
     monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/rsync")
-    monkeypatch.setattr(lifecycle, "_tcp_probe", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(doctor, "passive_worker_health",
                         lambda *_args, **_kwargs: {"running": True, "listening": True, "healthy": True})
     monkeypatch.setattr(doctor, "run_on_host", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""))
@@ -152,12 +157,14 @@ def test_doctor_rejects_open_port_without_worker_process(monkeypatch, capsys):
     )
     assert not doctor.run_doctor(config)
     assert "process=stopped listener=listening" in capsys.readouterr().out
+    assert _status(doctor._doctor_rows(config), "worker worker service") == doctor._FAIL
 
 
 def test_doctor_runs_portable_health_checks_in_local_mode(monkeypatch):
     health = [{"status": doctor._FAIL, "name": "portable", "detail": "broken"}]
     _stub_driver_checks(monkeypatch, health=health)
     assert not doctor.run_doctor(None)
+    assert _status(doctor._doctor_rows(None), "portable") == doctor._FAIL
 
 
 def test_sync_uses_remote_user_managed_path(monkeypatch, tmp_path):
@@ -206,21 +213,32 @@ def test_sync_does_not_overwrite_a_setup_managed_release(monkeypatch):
     assert len(scripts) == 1 and "dgxm-setup-token" in scripts[0]
 
 
+def _mkdir_answers(monkeypatch, code: int, stderr: str) -> list[str]:
+    """A host whose source probe reads PLAIN and whose mkdir ends with ``code``; the scripts it was sent."""
+    scripts = []
+
+    def run_host(_config, _host, script, timeout=60):
+        scripts.append(script)
+        if len(scripts) == 1:
+            return subprocess.CompletedProcess([], 0, "PLAIN\n", "")
+        return subprocess.CompletedProcess([], code, "", stderr)
+
+    monkeypatch.setattr(lifecycle, "run_on_host", run_host)
+    return scripts
+
+
 def test_sync_stops_when_remote_mkdir_fails(monkeypatch):
     host = HostConfig(name="worker", address="tcp://192.0.2.2:26600")
     config = ClusterConfig(hosts=(host,))
     monkeypatch.setattr(lifecycle, "_is_local", lambda _host: False)
-    monkeypatch.setattr(
-        lifecycle,
-        "run_on_host",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 1, "", "denied"),
-    )
+    scripts = _mkdir_answers(monkeypatch, 1, "denied")
     monkeypatch.setattr(
         lifecycle.subprocess,
         "run",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("rsync must not run")),
     )
     assert lifecycle.sync_package(config, host) is False
+    assert len(scripts) == 2 and "mkdir -p" in scripts[1]
 
 
 def test_install_systemd_respects_sync_failure(monkeypatch):
@@ -266,44 +284,6 @@ def test_remote_systemd_unit_uses_managed_pythonpath(monkeypatch):
     assert "Wants=network-online.target" in scripts[1]
     assert "After=network-online.target" in scripts[1]
     assert "UMask=0077" in scripts[1]
-
-
-def test_tcp_probe_supports_ipv6(monkeypatch):
-    seen = []
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-    monkeypatch.setattr(
-        lifecycle.socket,
-        "create_connection",
-        lambda endpoint, timeout: seen.append((endpoint, timeout)) or Connection(),
-    )
-    assert lifecycle._tcp_probe("tcp://[2001:db8::2]:26600", timeout=0.2)
-    assert seen == [(("2001:db8::2", 26600), 0.2)]
-
-
-def test_tcp_probe_reports_a_timeout_as_unknown(monkeypatch):
-    """A connect that timed out observed nothing, so it returns None, not False.
-
-    Doctor prints False as `free`, so a firewalled or wedged host would read as a
-    clean NCCL master port.
-    """
-    def refuse(_endpoint, timeout):
-        raise TimeoutError("timed out")
-
-    monkeypatch.setattr(lifecycle.socket, "create_connection", refuse)
-    assert lifecycle._tcp_probe("tcp://192.0.2.2:29500", timeout=0.2) is None
-
-    def refused(_endpoint, timeout):
-        raise ConnectionRefusedError("refused")
-
-    monkeypatch.setattr(lifecycle.socket, "create_connection", refused)
-    assert lifecycle._tcp_probe("tcp://192.0.2.2:29500", timeout=0.2) is False
 
 
 def test_ipv6_loopback_host_is_local():
@@ -479,11 +459,9 @@ def test_a_transport_that_died_during_the_remote_mkdir_is_unknown(monkeypatch, c
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("rsync must not run")))
     for returncode, expected in ((255, None), (1, False)):
-        monkeypatch.setattr(
-            lifecycle, "run_on_host",
-            lambda *_args, _rc=returncode, **_kwargs: subprocess.CompletedProcess(
-                [], _rc, "", "lost"))
+        scripts = _mkdir_answers(monkeypatch, returncode, "lost")
         assert lifecycle.sync_package(config, host) is expected
+        assert len(scripts) == 2 and "mkdir -p" in scripts[1]
     capsys.readouterr()
 
 

@@ -82,6 +82,8 @@ def _to_comfy_model_options(options: dict | None) -> dict:
         out["fp8_optimizations"] = True
     elif weight_dtype == "fp8_e5m2":
         out["dtype"] = torch.float8_e5m2
+    elif weight_dtype != "default":
+        raise ValueError(f"weight_dtype {weight_dtype!r} has no ComfyUI load options in this release")
     return out
 
 
@@ -139,17 +141,22 @@ def _detect_checkpoint_kind(path: str, option_kind: str) -> str | None:
     truth. A safetensors header that this process cannot classify is ``unknown``
     rather than ``bf16`` so the literal-BF16 FSDP grant fails closed; stock
     Comfy loading remains available for non-FSDP paths.
+
+    A quantized header names the kind whatever the loader's option says: ComfyUI
+    keeps such layers as the file has them (``pick_operations`` takes a file's
+    ``quant_config`` before any dtype). The option names only what it casts, a
+    file with plain layers, and one whose header says nothing.
     """
-    if option_kind != "bf16":
-        return option_kind
     if not path.lower().endswith((".safetensors", ".sft")):
-        return None
+        return None if option_kind == "bf16" else option_kind
 
     from ..adapters.detect import CheckpointSniffError, sniff_checkpoint
 
     try:
         _family, kind = sniff_checkpoint(path)
     except CheckpointSniffError as exc:
+        if option_kind != "bf16":
+            return option_kind
         safe_call(
             log.warning,
             "could not classify safetensors precision for %s (%s); reporting as unknown",
@@ -157,6 +164,8 @@ def _detect_checkpoint_kind(path: str, option_kind: str) -> str | None:
             failure_summary(exc),
         )
         return "unknown"
+    if option_kind != "bf16" and (kind == "unknown" or not _is_quantized_kind(kind)):
+        return option_kind
     return kind
 
 
@@ -234,10 +243,11 @@ def _combine_checkpoint_and_live_kinds(
 
 
 def _detect_live_precision(patcher, option_kind: str) -> LivePrecisionEvidence:
-    """Detect quantized checkpoints loaded through default options.
+    """Detect quantized checkpoints, whatever dtype the loader asked for.
 
     ComfyUI exposes converted quantization through per-layer metadata and the
-    model config. Order: a layer's ``quant_format`` wins, then an fp8 or int8
+    model config. Order: a layer's ``quant_format`` wins, then the loader's fp8
+    cast, which ComfyUI applies to plain layers only, then an fp8 or int8
     parameter dtype, then the config's ``quant_config`` or
     ``custom_operations``; only then do full-precision dtypes decide. Keep
     ``fp16`` distinct: the FSDP launch gate admits it only as a uniform core.
@@ -249,10 +259,9 @@ def _detect_live_precision(patcher, option_kind: str) -> LivePrecisionEvidence:
             kind, profile or f"uniform_or_quantized_{kind}",
             quantized_shards=quantized_shards)
 
-    if option_kind != "bf16":
-        return evidence(option_kind)
     import torch
 
+    cast = option_kind != "bf16"
     model = getattr(patcher, "model", None)
     model_config = getattr(model, "model_config", None)
 
@@ -266,7 +275,7 @@ def _detect_live_precision(patcher, option_kind: str) -> LivePrecisionEvidence:
         modules = getattr(diffusion_model, "modules", None)
         named_parameters = getattr(diffusion_model, "named_parameters", None)
         if not callable(modules) or not callable(named_parameters):
-            return evidence("unknown")
+            return evidence(option_kind if cast else "unknown")
         # Operation metadata is authoritative because wrapper dtypes can still
         # report the original BF16 storage kind.
         # The first quantized module names the kind, except that one grouped
@@ -307,7 +316,7 @@ def _detect_live_precision(patcher, option_kind: str) -> LivePrecisionEvidence:
         if first_kind is not None:
             return evidence(first_kind, quantized_shards=True)
         fp8_dtypes = (torch.float8_e4m3fn, torch.float8_e5m2)
-        for name, p in named_parameters():
+        for name, p in () if cast else named_parameters():
             total_parameter_bytes += p.numel() * p.element_size()
             if p.dtype in fp8_dtypes:
                 # A plain fp8 tensor with no quant_format wrapper (Qwen-Image's
@@ -327,6 +336,8 @@ def _detect_live_precision(patcher, option_kind: str) -> LivePrecisionEvidence:
                 fp32_parameters[name] = p
             else:
                 saw_unsupported_dtype = True
+    if cast:
+        return evidence(option_kind)
 
     if model_config is not None:
         if getattr(model_config, "quant_config", None):

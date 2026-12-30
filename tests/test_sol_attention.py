@@ -91,7 +91,7 @@ def test_the_widget_ships_exactly_the_selectable_sol_values():
     assert _ATTENTION_KERNELS[0] == "TORCH_FLASH"  # the default is untouched
 
 
-# One resolution helper, used at all three sites.
+# One resolution helper, used at every site.
 
 def test_an_explicit_sol_choice_beats_an_auto_sage_suggestion():
     from dgx_monarch.nodes.common import resolve_sample_attention
@@ -103,17 +103,30 @@ def test_an_explicit_sol_choice_beats_an_auto_sage_suggestion():
 
 
 def test_every_resolution_site_goes_through_the_shared_helper():
-    """Three sites feed one capability context; a fourth spelling reads stale.
+    """Every module that needs the kernel a render runs asks one function; a second spelling reads stale.
 
     mesh_residency and mesh_capacity_consent compare the recorded value against
     the dispatched request for equality, so a site that canonicalized
-    differently would make every residency and consent context look stale.
+    differently would make every residency and consent context look stale. The
+    whole package is searched: a choice of SAGE_AUTO by a condition stands in
+    the helper alone.
     """
-    sites = ["nodes/render_submit.py", "nodes/auto_gate.py", "nodes/gate_ceremony.py"]
-    for site in sites:
-        text = (SRC / site).read_text()
-        assert "resolve_sample_attention(" in text, site
-        assert '"SAGE_AUTO" if' not in text, f"{site} still resolves inline"
+    callers, inline = set(), set()
+    for path in SRC.rglob("*.py"):
+        text = path.read_text()
+        if "resolve_sample_attention" not in text and "SAGE_AUTO" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            name = path.relative_to(SRC).as_posix()
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "resolve_sample_attention":
+                callers.add(name)
+            if isinstance(node, ast.IfExp) and "SAGE_AUTO" in {
+                    getattr(node.body, "value", None), getattr(node.orelse, "value", None)}:
+                inline.add(name)
+    assert callers == {f"nodes/{name}.py" for name in (
+        "render_submit", "auto_gate", "gate_ceremony", "gate_nothing_to_gate",
+        "attention_waiver_preflight", "sigma_load")}
+    assert inline == {"nodes/common.py"}, "a module resolves the kernel inline"
 
 
 # The family scope, bound where the worker injects attention.
@@ -439,7 +452,8 @@ def test_the_recipe_ships_as_constants_not_as_a_widget():
 
 def test_the_adapter_opens_both_scopes_around_the_block_loop():
     text = (SRC / "adapters/minimax_h3.py").read_text()
-    assert "sol_sink_scope(video_start)" in text
+    # The model names itself, so a waiver is looked up for the one that runs.
+    assert "sol_sink_scope(video_start, self)" in text
     assert "sol_dense_scope(dense_step or index < SOL_DENSE_BLOCKS)" in text
     # The schedule has counted sampler steps since 2026-08-19; a revert to the
     # timestep threshold must fail here, not on the next hardware bench.
@@ -769,14 +783,113 @@ def test_a_granted_waiver_lets_the_render_proceed(monkeypatch):
     assert seen == [("sol_attn:minimax_h3", "widget:sol_attn:tau=1.0")]
 
 
-def test_the_waiver_is_checked_on_every_call_not_once_per_build():
-    """Grants and revocations must apply per render, like the ring-pad guard."""
-    text = (SRC / "adapters/sol_attention.py").read_text()
-    tree = ast.parse(text)
-    run = next(node for node in ast.walk(tree)
-               if isinstance(node, ast.FunctionDef) and node.name == "_run")
-    assert "_waiver_required" in ast.dump(run)
-    assert "@torch.compiler.disable" in text
+@pytest.fixture
+def built_sol(monkeypatch):
+    """The real wrapper over a stand-in for xFuser: two Ulysses ranks that hold the same rows.
+
+    What is stood in for needs a GPU or the package: the kernel, which notes
+    its call, the package's import, the device check, and xFuser's exchange,
+    which hands this rank one head of two over the whole token axis. yunchang is the real one.
+    """
+    if not hasattr(torch.jit, "script"):
+        pytest.skip("this torch has no torch.jit.script, so yunchang 0.6.4 does not load on it")
+    seen = types.SimpleNamespace(scatters=0, kernel=[], heads=[], usp=None, waivers=[], granted=True, during=None)
+
+    class Usp:
+        def __init__(self, *, use_sync, attn_type, attn_processor):
+            self.attn_type, self.ring_attn_fn = attn_type, lambda *_a, **_k: pytest.fail("not the sol path")
+            seen.usp = self
+
+        def __call__(self, _attn, q, k, v):
+            seen.scatters += 1
+            whole = [torch.cat((t[:, :, :1], t[:, :, :1]), dim=1) for t in (q, k, v)]
+            out = self.ring_attn_fn(*whole, softmax_scale=None, group=None, attn_type=self.attn_type)
+            if seen.during is not None:
+                seen.during()
+            return out[:, :q.shape[1]].repeat(1, 1, q.shape[2], 1)
+
+    def kernel(q, _k, v, **options):
+        seen.kernel.append((tuple(q.shape), options))
+        return v + 1
+
+    monkeypatch.setattr("xfuser.core.long_ctx_attention.xFuserLongContextAttention", Usp)
+    monkeypatch.setattr(sol, "load_sol_attn", lambda: (kernel, lambda _device: "stand-in"))
+    monkeypatch.setattr(sol, "enable_cute_on_gb10", lambda: "off")
+    monkeypatch.setattr(guards, "validate_bthd", lambda _q, _k, _v, heads: seen.heads.append(heads))
+    monkeypatch.setattr(accuracy_waiver, "waived",
+                        lambda guard, **options: seen.waivers.append((guard, options["kernel"])) or seen.granted)
+    seen.attend = sol.make_sol_usp_attention("SOL_ATTN_TAU0.7", True, ulysses=2, ring=1)
+    seen.attend.sol_scope.family = "minimax_h3"
+    return seen
+
+
+def _sol_call(built, rows=6):
+    q, k, v = (torch.full((1, rows, 2 * 128), value, dtype=torch.bfloat16) for value in (1.0, 2.0, 3.0))
+    return built.attend(q, k, v, 2)
+
+
+def test_the_kernel_gets_the_tau_the_sink_and_the_settings_of_the_render(built_sol):
+    with sol.sol_sink_scope(5):
+        out = _sol_call(built_sol)
+    assert built_sol.kernel == [((1, 12, 1, 128), {
+        "scale": None, "tau": 0.7, "thresh_type": "diag", "kv_splits": 1, "sink_tokens": 5, "sink_start": 0})]
+    assert built_sol.heads == [1]   # of the two declared, over two ranks
+    assert out.shape == (1, 6, 256) and bool((out == 4.0).all())
+
+
+def test_a_dense_step_runs_exact_attention_and_not_the_kernel(built_sol):
+    with sol.sol_sink_scope(5), sol.sol_dense_scope(True):
+        out = _sol_call(built_sol)
+    assert built_sol.kernel == [] and built_sol.scatters == 1
+    assert torch.allclose(out.float(), torch.tensor(3.0), atol=0.05)   # the mean of equal values
+
+
+def test_a_call_without_a_waiver_is_refused_before_any_rank_exchanges_its_heads(built_sol):
+    """Grants and revocations apply to the next call, and none of them after a collective."""
+    with sol.sol_sink_scope(5):
+        _sol_call(built_sol)
+        assert built_sol.scatters == 1
+        built_sol.granted = False
+        with pytest.raises(UnsupportedModelError, match=r"\[dgxm:K guard=sol_attn:minimax_h3 waivable=1\]"):
+            _sol_call(built_sol)
+        assert built_sol.scatters == 1 and len(built_sol.kernel) == 1
+        built_sol.granted = True
+        _sol_call(built_sol)
+    assert built_sol.scatters == 2
+    assert set(built_sol.waivers) == {("sol_attn:minimax_h3", "widget:sol_attn:tau=0.7")}
+
+
+def test_the_inner_check_stays_behind_the_outer_one(built_sol):
+    """A caller that reaches the kernel's own path directly meets the same refusal."""
+    built_sol.granted = False
+    q = _bthd(rows=6, heads=1)
+    with sol.sol_sink_scope(5), pytest.raises(UnsupportedModelError, match="dgxm:K guard=sol_attn"):
+        built_sol.usp.ring_attn_fn(q, q, q)
+    assert built_sol.kernel == []
+
+
+def test_a_binding_lost_before_or_during_a_call_never_passes_as_sol(built_sol):
+    def foreign(q, _k, v, **_options):
+        return v
+
+    bound = built_sol.usp.ring_attn_fn
+    with sol.sol_sink_scope(5):
+        built_sol.during = lambda: setattr(built_sol.usp, "ring_attn_fn", foreign)
+        with pytest.raises(RuntimeError, match="changed during a call"):
+            _sol_call(built_sol)
+        built_sol.during = None
+        with pytest.raises(RuntimeError, match="changed after construction"):
+            _sol_call(built_sol)
+        assert built_sol.scatters == 1
+        built_sol.usp.ring_attn_fn = bound
+        _sol_call(built_sol)
+    assert built_sol.scatters == 2
+
+
+def test_the_wrapper_stays_outside_a_compiled_block(built_sol):
+    """MiniMax H3 is a family that compile_dit compiles: traced with a block, one call's checks would stand for all."""
+    assert getattr(built_sol.attend, "_torchdynamo_disable", False)
+    assert getattr(built_sol.usp.ring_attn_fn, "_torchdynamo_disable", False)
 
 
 def test_an_unvouched_tau_takes_the_waiver_route_and_never_downgrades():
@@ -851,10 +964,9 @@ def test_the_auto_gate_returns_no_ceremony_and_writes_no_row():
     tree = ast.parse(text)
     fn = next(n for n in ast.walk(tree)
               if isinstance(n, ast.FunctionDef) and n.name == "auto_gate_context")
-    body = ast.unparse(fn)
-    skip = body[body.index("skip = sol_ceremony_skip_reason"):]
-    guarded = skip[:skip.index("\n    key,")] if "\n    key," in skip else skip[:400]
-    assert "return None" in guarded
+    guarded = next(ast.unparse(node) for node in ast.walk(fn)
+                   if isinstance(node, ast.If) and ast.unparse(node.test) == "skip is not None")
+    assert guarded.endswith("return None")
     for forbidden in ("record", "GateLedger", "quarantine"):
         assert forbidden not in guarded, f"the skip must not {forbidden}"
 

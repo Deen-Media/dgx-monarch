@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import importlib.metadata as metadata
 import json
+import platform
 import subprocess
 from email.message import Message
 from types import SimpleNamespace
 
 import pytest
-from pip._vendor.packaging import markers
+from pip._vendor.packaging import markers, specifiers
 
 from dgx_monarch.cli import update_support
 from dgx_monarch.cli.update_dependency_contract import check_contract, probe_source
@@ -47,6 +48,19 @@ def test_candidate_dependencies_and_bounded_installed_closure(installed):
     assert check_contract(contract("numpy>=1.26", "pyarrow>=17", "xxhash"), ["torchmonarch==0.7.0"]) == []
     assert check_contract(contract("pyarrow>=18", "missing"), []) == [
         "missing: missing", "pyarrow: installed 17.0.0, requires >=18"]
+
+
+def test_a_prerelease_inside_the_bounds_meets_them(installed, monkeypatch):
+    # A pip before 26 leaves a prerelease out unless it is asked not to; each pip is made to here.
+    contains = specifiers.SpecifierSet.contains
+    monkeypatch.setattr(specifiers.SpecifierSet, "contains",
+                        lambda self, item, prereleases=None: contains(self, item, prereleases=bool(prereleases)))
+    installed("child", "2.0rc1", python=">=3.11")
+    monkeypatch.setattr(platform, "python_version", lambda: "3.15.0rc1")
+    target = contract("child>=1.0", python=">=3.11")
+    assert check_contract(target, []) == []
+    assert check_contract(contract("child~=2.0", python=">=3.15"), []) == [
+        "child: installed 2.0rc1, requires ~=2.0", "torchmonarch: incompatible Python version"]
 
 
 def test_conditional_requirements_use_target_environment_and_selected_extras(installed, monkeypatch):
@@ -106,8 +120,10 @@ def test_shipped_checker_runs_without_package_import(installed, monkeypatch, cap
 
     installed("xxhash")
     monkeypatch.setattr(sys, "argv", ["probe", json.dumps({"contract": contract("xxhash"), "roots": []})])
+    # dont_inherit: a host runs it with python -c, without this file's postponed annotations.
+    probe = compile(probe_source(), "dependency-probe", "exec", dont_inherit=True)
     with pytest.raises(SystemExit) as error:
-        exec(compile(probe_source(), "dependency-probe", "exec"), {})  # noqa: S102 - generated production probe
+        exec(probe, {"__name__": "__main__"})  # noqa: S102 - generated production probe
     assert error.value.code == 0
     assert json.loads(capsys.readouterr().out) == []
 

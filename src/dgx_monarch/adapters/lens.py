@@ -34,6 +34,7 @@ import torch
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import cfg_pad_rows, scale_rows
+from .attention_patches import assert_usp_scope
 from .base import (
     USP_ATTENTION_OVERRIDE_ATTR,
     Adapter,
@@ -43,6 +44,7 @@ from .base import (
     shard_seq,
     sp_gather,
     sp_rank,
+    step_refusal,
     usp_options,
 )
 from .chroma_text import full_row_text_projections
@@ -217,8 +219,11 @@ def _usp_text_trim(attention_mask: torch.Tensor, text_seq_len: int) -> int:
 
     The input is a text keep-mask. Uniform trailing padding can be removed
     exactly; ragged lengths or a hole inside the kept region raise a typed
-    refusal on every topology, pure Ulysses included.
+    refusal on every topology, pure Ulysses included. ComfyUI's encoder answers
+    an empty prompt with zero text rows, which leaves nothing to trim.
     """
+    if text_seq_len == 0:
+        return 0
     entries = attention_mask.shape[0]
     keep = attention_mask.reshape(entries, text_seq_len) != 0
     positions = torch.arange(text_seq_len, device=keep.device)
@@ -228,13 +233,14 @@ def _usp_text_trim(attention_mask: torch.Tensor, text_seq_len: int) -> int:
     lengths = torch.where(last < 0, positions.new_full((), text_seq_len), last + 1)
     trim = int(lengths.amax())
     if bool((lengths < trim).any()) or not bool(attention_mask[:, :trim].bool().all()):
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(step_refusal(
+            RefusalClass.PHYSICS,
             "lens: this render's text attention mask is not a uniform trailing pad "
             "(ragged real lengths across the batch, or a masked position inside the "
             "kept text), which the sharded USP attention kernel has no way to apply. "
-            "Run masked / asymmetric-length-prompt workflows on a cfg2 or single "
-            "topology (mode=local with gpus_per_host=1; docs/MODELS.md)."
-        )
+            "Run this workflow on a cfg2 or single "
+            "topology (mode=local with gpus_per_host=1; docs/MODELS.md).",
+        ))
     return trim
 
 
@@ -274,7 +280,9 @@ class LensAdapter(Adapter):
         def usp_forward(self, x, timestep, context, attention_mask=None,
                         transformer_options={}, control=None, **kwargs):
             # Shard both streams around the joint block loop; stock modules run
-            # the embeddings, position IDs, blocks and output head.
+            # the embeddings, position IDs, blocks and output head. The loop runs a
+            # double_block patch on the rows a rank holds.
+            assert_usp_scope(transformer_options, "lens", ("double_block",))
             transformer_options = transformer_options.copy()
             patches = transformer_options.get("patches", {})
             blocks_replace = transformer_options.get("patches_replace", {}).get("dit", {})

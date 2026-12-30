@@ -18,6 +18,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import chroma_text
 from dgx_monarch.adapters.base import pad_seq_to_multiple
 
@@ -215,7 +216,7 @@ def comfy_ops_and_chroma():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            chroma_model = pytest.importorskip("comfy.ldm.chroma.model")
+            chroma_model = stock_module("comfy.ldm.chroma.model")
         finally:
             sys.argv = original_argv
         yield ops, chroma_model

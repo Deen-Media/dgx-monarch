@@ -36,10 +36,11 @@ def equivalent_slab_mode_contexts(model, handle, slab_proof, verdict, cross_mode
     effective = dict(effective_worker_args)
     if effective.get("slab_weights") is True:
         return []  # on -> auto is hardware-dependent; never stamped
-    if effective.get("slab_weights") is False or residency_mode.requested(effective):
-        # Explicit off and comfy-managed residency never run the slab path, so a
-        # ceremony under either neither revokes nor stamps the on contexts: an
-        # earlier PASS there stands, and no denial is left behind for them.
+    if residency_mode.slab_expected(effective) is False or residency_mode.requested(effective):
+        # Slab off, auto under a forced family and comfy-managed residency never
+        # run the slab path, so a ceremony under one of them neither revokes nor
+        # stamps the on contexts: an earlier PASS there stands, and no denial is
+        # left behind for them.
         return []
     if verdict == "PASS":
         from ..actor.model_store import SLAB_VOUCHED_FAMILIES

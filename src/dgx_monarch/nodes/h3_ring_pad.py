@@ -30,7 +30,10 @@ checkpoint whose family it cannot name.
 The same two sites also refuse at once the one ring layout an adapter refuses
 whatever the sequence: Wan SCAIL's ring attention above a sequence-parallel
 world of two (``refuse_scail_ring``), which ``auto`` reached at four Sparks
-by folding SCAIL's uly2 row into uly2+ring2.
+by folding SCAIL's uly2 row into uly2+ring2. And they refuse the picture sizes
+that WanDancer cannot render with audio on any layout, one GPU included
+(``refuse_wan_dancer_size``), and a Wan-Animate 2 frame or an OmniGen2 prompt
+that the layout cannot share evenly (``refuse_undivided_render``).
 """
 from __future__ import annotations
 
@@ -64,7 +67,10 @@ GUARD = "ring_pad:minimax_h3"
 SCAIL_FAMILY = "wan_scail"
 # SCAIL and SCAIL-2 ship as Wan 14B DiTs: 5120 wide, 40 heads of 128.
 SCAIL_HEADS = 40
-FAMILIES = (H3_FAMILY, H3_IMAGE_FAMILY, SCAIL_FAMILY)
+WAN_DANCER_FAMILY = "wan_dancer"
+WAN_ANIMATE2_FAMILY = "wan_animate2"
+OMNIGEN2_FAMILY = "omnigen2"
+FAMILIES = (H3_FAMILY, H3_IMAGE_FAMILY, SCAIL_FAMILY, WAN_DANCER_FAMILY, WAN_ANIMATE2_FAMILY, OMNIGEN2_FAMILY)
 
 
 def _family_and_path(model: Any) -> tuple[str, str] | None:
@@ -218,7 +224,7 @@ def _message(family: str, padded: list[tuple[str, int, int]], topo: Any, world: 
         f"synthetic rows{seen}. The "
         "driver counted the rows before the first-use check, setup and sampling. "
         f"{fix}, or edit the prompt or canvas until each packed "
-        f"total divides {degree}, "
+        f"total is a multiple of {degree}, "
     )
 
 
@@ -346,6 +352,9 @@ def preflight_for_render(model: Any, request: Mapping[str, Any], latent: Mapping
     found = _family_and_path(model)
     if found is None:
         return
+    if found[0] == WAN_DANCER_FAMILY:
+        refuse_wan_dancer_size(found[1], request, latent, cfg_value)
+        return
     if resolve_topology is None:
         from .common import _resolve_topology_for_latent as resolve_topology
     mesh = getattr(model, "mesh", None)
@@ -358,7 +367,59 @@ def preflight_for_render(model: Any, request: Mapping[str, Any], latent: Mapping
     if found[0] == SCAIL_FAMILY:
         refuse_scail_ring(model, topo, int(topo.world))
         return
+    if found[0] in (WAN_ANIMATE2_FAMILY, OMNIGEN2_FAMILY):
+        refuse_undivided_render(*found, request, latent, cfg_value, topo.ulysses * topo.ring)
+        return
     preflight(model, request, latent, topo, int(topo.world), cfg_value, found=found)
+
+
+def refuse_wan_dancer_size(path: str, request: Mapping[str, Any], latent: Mapping[str, Any],
+                           cfg_value: Any) -> None:
+    """Refuse a picture size that WanDancer cannot render with audio.
+
+    The Worker's own check (``adapters.wan_dancer_size``) on the patches the model
+    makes of this latent, each side rounded up as ComfyUI pads it. The layout does
+    not matter, since ComfyUI stops on the size by itself. A latent or conditioning
+    that cannot be read goes on to the Worker's check.
+    """
+    if not any(isinstance(entry, (list, tuple)) and len(entry) > 1 and isinstance(entry[1], Mapping)
+               and entry[1].get("audio_embed") is not None
+               for _side, entry in model_calls(request, latent, cfg_value)):
+        return
+    try:
+        height, width = latent_scale.rendered_latent_shape(
+            path, latent["samples"], *latent_size_tags(latent))[-2:]
+    except Exception:
+        return
+    from ..adapters.wan_dancer_size import refuse_undivided_audio_groups
+
+    refuse_undivided_audio_groups(math.ceil(height / 2), math.ceil(width / 2))
+
+
+def refuse_undivided_render(family: str, path: str, request: Mapping[str, Any], latent: Mapping[str, Any],
+                            cfg_value: Any, degree: int) -> None:
+    """Refuse a frame or a prompt that ``degree`` GPUs cannot share evenly.
+
+    The Worker's own checks (``adapters.wan_dancer_size``, ``adapters.omnigen2``), on
+    the patches the model makes of this latent and on the rows of each model call. A
+    latent or conditioning that cannot be read goes on to the Worker's check.
+    """
+    from ..adapters.omnigen2 import refuse_undivided_stream
+    from ..adapters.stream_rows import undivided_rows
+    from ..adapters.wan_dancer_size import refuse_undivided_animate2_frame
+    from .called_rows import CALLED_ROWS_METADATA_KEY, runs_whole
+
+    try:
+        shape = latent_scale.rendered_latent_shape(path, latent["samples"], *latent_size_tags(latent))
+        height, width = shape[-2:]
+    except Exception:
+        return
+    if family == OMNIGEN2_FAMILY:
+        rows = undivided_rows(family, path, shape, runs_whole(latent.get(CALLED_ROWS_METADATA_KEY)), degree)
+        if rows is not None:
+            refuse_undivided_stream(rows, degree)
+    elif degree > 1 and model_calls(request, latent, cfg_value):
+        refuse_undivided_animate2_frame(math.ceil(height / 2), math.ceil(width / 2), degree)
 
 
 def refuse_scail_ring(model: Any, topo: Any, world: int) -> None:

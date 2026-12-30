@@ -31,6 +31,7 @@ from typing import Any
 import torch
 
 from ..log import get_logger
+from ..refusal import RefusalClass
 from . import scale_rows
 from .attention_patches import assert_usp_scope
 from .base import (
@@ -40,6 +41,7 @@ from .base import (
     padded_row_indices,
     shard_seq,
     sp_gather,
+    step_refusal,
 )
 
 log = get_logger(__name__)
@@ -183,12 +185,13 @@ class ErnieAdapter(Adapter):
                 # Stock never applies one (the cond exists but the layer loop
                 # hardcodes None); if a future comfy threads a real mask here,
                 # fail typed instead of silently mis-rendering.
-                raise UnsupportedModelError(
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
                     "ernie USP: a real attention mask reached the forward. Stock comfy "
                     "never applies one and the sharded attention kernel cannot honor a "
                     "mask; run this workflow on topology 'single' "
-                    "(for a batch of one, single needs mode=local with gpus_per_host=1)."
-                )
+                    "(for a batch of one, single needs mode=local with gpus_per_host=1).",
+                ))
 
             device, dtype = x.device, x.dtype
             bs, _c, height, width = x.shape

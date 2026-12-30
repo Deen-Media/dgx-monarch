@@ -10,7 +10,6 @@ same three verdict-color roles on both surfaces.
 """
 from __future__ import annotations
 
-import ast
 import itertools
 import json
 import math
@@ -21,9 +20,11 @@ import pytest
 
 pytest.importorskip("rich")
 
-from rich.color import ANSI_COLOR_NAMES, Color, ColorSystem
+from rich.color import Color, ColorSystem
+from rich.style import Style
 
 from dgx_monarch.tui.app import THEMES, terminal_palette
+from dgx_monarch.tui.hosts_panel import hosts_text
 
 REPO = Path(__file__).resolve().parents[1]
 APP = REPO / "src" / "dgx_monarch" / "tui" / "app.py"
@@ -41,8 +42,6 @@ LEGEND_CALL = re.compile(r'legendItem\(\w+,\s*MEMORY\.(\w+),\s*`(\w+) ')
 # because the test below bars the sixteen standard slots.
 MIN_DISTANCE = 48.0
 
-HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-
 
 def _rgb(name: str) -> tuple[int, int, int]:
     triplet = Color.parse(name).get_truecolor()
@@ -57,13 +56,6 @@ def _panel_swatches() -> dict[str, str]:
     if gpu is not None:
         found["model"] = gpu
     return found
-
-
-def _draw_hosts() -> ast.FunctionDef:
-    for node in ast.walk(ast.parse(APP.read_text())):
-        if isinstance(node, ast.FunctionDef) and node.name == "draw_hosts":
-            return node
-    raise AssertionError("tui/app.py: no function named draw_hosts")
 
 
 def test_every_theme_colors_all_six_segments():
@@ -88,17 +80,30 @@ def test_no_two_segments_in_a_theme_look_alike():
 
 
 def test_the_bar_takes_every_color_from_the_palette():
-    literals = sorted({
-        node.value
-        for node in ast.walk(_draw_hosts())
-        if isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and (node.value in ANSI_COLOR_NAMES or HEX.match(node.value))
-    })
-    assert not literals, (
-        f"draw_hosts hardcodes the colors {literals}; a hardcoded segment "
-        "ignores the theme and can collide with a palette one"
-    )
+    """Drawn with a made-up color for each role: every segment and legend square
+    shows its own role's color, and no other color appears. A hardcoded one
+    ignores the theme and can collide with a palette one."""
+    palette = {role: f"#0102{index:02x}" for index, role in enumerate(sorted(THEMES["spark"]))}
+    roles = {color: role for role, color in palette.items()}
+    memory = {"MemTotal": 120.0, "MemAvailable": 40.0, "MemFree": 20.0, "AnonPages": 30.0,
+              "Cached": 30.0, "Buffers": 0.0, "Shmem": 10.0}
+    full = {"mem_gib": memory, "gpu_proc_gib": 20.0, "pool_gib": 10.0, "gpu": {"util_pct": 1}}
+    low = {**full, "mem_gib": {**memory, "MemAvailable": 1.0, "MemFree": 0.5}}
+    worker = {"weight_residency": "slab", "slab_gib": 10.0, "model": "m", "lora_mode": "bake"}
+    tick = {"hosts": {name: {"stats": stats} for name, stats in (
+                ("box-aaaa", full), ("box-bbbb", low), ("box-cccc", {}), ("box-dddd", {**full, "gpu_proc_gib": None}))},
+            "workers": {"box-aaaa": {"memory": {**worker, "swap_verify_failures": 0}},
+                        "box-bbbb": {"memory": {**worker, "swap_verify_failures": 2}}}}
+    drawn = hosts_text(tick, palette, 60)
+    painted = []
+    for span in sorted(drawn.spans, key=lambda span: span.start):
+        color = Style.parse(str(span.style)).color
+        if color is not None:
+            assert color.name in roles, f"{drawn.plain[span.start:span.end]!r} is drawn in {span.style}"
+            painted.append((drawn.plain[span.start:span.end], roles[color.name]))
+    bars = [role for text, role in painted if set(text) == {"█"} and len(text) > 1]
+    squares = [role for text, role in painted if text == "█"]
+    assert bars[:6] == list(SEGMENTS) and squares[:6] == list(SEGMENTS)
 
 
 def test_no_segment_sits_in_a_slot_the_terminal_can_repaint():

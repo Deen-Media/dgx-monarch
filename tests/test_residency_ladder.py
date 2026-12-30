@@ -19,9 +19,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from dgx_monarch import capacity_fit, consent_descriptor, mesh_safety
+from dgx_monarch import capacity_fit, compile_policy, consent_descriptor, mesh_safety
 from dgx_monarch.actor import model_store as ms
-from dgx_monarch.actor import store_residency, worker_compile
+from dgx_monarch.actor import store_residency, worker_compile, worker_env
 from dgx_monarch.actor.model_store import ModelStore
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence
 from dgx_monarch.capacity_fit import StockFit
@@ -157,6 +157,75 @@ def test_an_unavailable_rescue_refuses_with_the_reason_and_the_options(overrides
     assert "What would fit:" in message
     assert consent_descriptor.DESCRIPTOR_BEGIN not in message   # no card is offered
     assert not consent_descriptor.is_slab_rescue_offer(raised.value)
+
+
+SLAB_ON = "clear the quarantine with an identity ceremony, or set slab_weights=on"
+NOT_SAFE = {"slab_capable_path": False}
+COMPILED = {"compile_dit": lambda: True}
+LORA_OFF = {"lora_low_rss": False}
+SLAB_OFF = {"slab_weights": False, "blocked_reason": "slab_weights is off in the effective worker args"}
+
+
+@pytest.mark.parametrize("causes, whys, remedy, also", [
+    ([COMPILED], ["compile_dit is on"], "turn compile_dit off for this render, or use", ""),
+    ([COMPILED, {"slab_weights": True}], ["compile_dit is on"], "turn compile_dit off for this render, or use", ""),
+    ([LORA_OFF], ["lora_low_rss is off"], "turn lora_low_rss on, or use", ""),
+    ([NOT_SAFE], ["not a .safetensors"], "convert or re-stage the checkpoint as safetensors, or use", ""),
+    ([SLAB_OFF], ["because slab_weights is off"], SLAB_ON, ""),
+    ([{"slab_weights": False, "blocked_reason": worker_env.slab_mode_reason(
+        {"slab_weights": True, "lora_low_rss": False}, {})}],
+     ["because lora_low_rss is off"], "turn lora_low_rss on, or use", ""),
+    ([{"slab_weights": False, "blocked_reason": worker_env.slab_mode_reason(
+        {"slab_weights": True, "lora_low_rss": True}, {"fsdp": True})}],
+     ["because FSDP is active"], "run this shape without FSDP, or use", ""),
+    ([COMPILED, LORA_OFF], ["compile_dit is on", "Also, lora_low_rss is off"],
+     "turn compile_dit off for this render, or use", "lora_low_rss on"),
+    ([NOT_SAFE, COMPILED], ["not a .safetensors", "Also, compile_dit is on"],
+     "convert or re-stage the checkpoint as safetensors, or use", "compile_dit off for this render"),
+    ([SLAB_OFF, COMPILED], ["because slab_weights is off", "Also, compile_dit is on"],
+     SLAB_ON, "compile_dit off for this render"),
+    ([SLAB_OFF, NOT_SAFE, COMPILED], ["because slab_weights is off", "Also, the checkpoint is not", "Also, compile_dit"],
+     SLAB_ON, "the checkpoint as a .safetensors file and compile_dit off for this render"),
+])
+def test_each_cause_that_blocks_a_slab_gets_its_own_words_and_remedy(causes, whys, remedy, also):
+    """Through the ladder: a remedy that is set already, or that changes nothing here, is not named."""
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _resolve(fit_probe=lambda _path, _options: DOES_NOT_FIT, **{k: v for c in causes for k, v in c.items()})
+    message = str(raised.value)
+    assert all(why in message for why in whys)
+    assert f"What would fit: {remedy}" in message
+    assert ("Slab residency also needs" in message) is bool(also)
+    assert not also or f"free unified memory on this host. Slab residency also needs {also}." in message
+    if SLAB_OFF not in causes:
+        assert "quarantine with an identity" not in message and "slab_weights=on" not in message
+    if COMPILED not in causes:
+        assert "compile_dit" not in message
+
+
+def test_compile_is_not_named_beside_a_slab_that_is_off_where_it_changes_nothing():
+    """A family compile leaves eager keeps its slab, so only the setting is in the way."""
+    noop = sorted(compile_policy.KNOWN_COMPILE_NOOP_FAMILIES)[0]
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _resolve(fit_probe=lambda _path, _options: DOES_NOT_FIT, memoized_family=lambda _path: noop,
+                 **SLAB_OFF, **COMPILED)
+    assert SLAB_ON in str(raised.value) and "compile_dit" not in str(raised.value)
+
+
+@pytest.mark.parametrize("slab_weights", ["auto", False])
+@pytest.mark.parametrize("consent", [None, {"id": "abc"}])
+def test_a_file_no_slab_can_wrap_gets_no_card_and_no_slab_remedy(tmp_path, monkeypatch, slab_weights, consent):
+    path = tmp_path / "future.safetensors"
+    header = json.dumps({"weight": {"dtype": "F6_E2M3", "shape": [4], "data_offsets": [0, 3]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + bytes(3))
+    monkeypatch.setattr(capacity_fit.mesh_safety, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(capacity_fit.mesh_safety, "mem_available_bytes", lambda: 90 * 2**30)
+    with pytest.raises(mesh_safety.StockLoadCapacityError) as raised:
+        _resolve(path=str(path), fit_probe=lambda _path, _options: DOES_NOT_FIT,
+                 slab_weights=slab_weights, rescue_consent=consent)
+    message = str(raised.value)
+    assert not consent_descriptor.is_slab_rescue_offer(raised.value) and "waivable=0" in message
+    assert "stores a dtype that the zero-copy slab loader cannot wrap" in message
+    assert "What would fit: use a pruned or quantized artifact" in message and "slab_weights" not in message
 
 
 def test_fsdp_launch_prices_the_shard_build_transient_not_the_stock_fit(
@@ -1150,6 +1219,25 @@ def test_the_fsdp_rung_records_the_shard_build_figure(monkeypatch, tmp_path):
     assert "reason=FSDP launch" in line
 
 
+def test_the_managed_rung_records_the_figure_of_its_own_wall(rig, monkeypatch, caplog):
+    """The ladder makes no claim there; the wall right before ComfyUI prices the load and hands the figures over."""
+    from dgx_monarch import mesh_safety, residency_mode
+    from dgx_monarch.actor import comfy_dynamic
+
+    store, _calls = rig
+    monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 90 << 30)
+    monkeypatch.setattr(store_residency, "managed_required_bytes", lambda _size, pinned: (50 if pinned else 25) << 30)
+    decision = _resolve(comfy_managed=lambda: True)
+    assert decision.rung == store_residency.RUNG_COMFY_MANAGED and decision.measured is None
+    monkeypatch.setenv(residency_mode.ENV_ACTIVE, "1")
+    monkeypatch.setattr(comfy_dynamic, "pinned_staging_active", lambda: False)
+    with caplog.at_level("INFO"):
+        store.ensure("m.safetensors", None, [])
+    (line,) = [record.getMessage() for record in caplog.records if "model store [cond]" in record.getMessage()]
+    assert "rung=comfy_managed priced=25.0GiB against 90.0GiB by stock_load_preflight" in line and "unpriced" not in line
+
+
 def test_the_summary_line_without_a_decision_is_unchanged():
     """Without a decision, a stock load's line holds only the residency and rung
     fields: no price and no reason."""
@@ -1202,20 +1290,17 @@ def test_the_cold_clause_never_reaches_a_refusal_that_offers_nothing(monkeypatch
     assert _resolve(slab_weights=True).rung == store_residency.RUNG_EXPLICIT
 
 
-def test_the_ladder_table_rows_869_and_873_still_read_as_the_record_has_them(
+def test_auto_loads_a_vouched_family_slab_and_offers_an_unvouched_one_the_rescue(
         monkeypatch):
-    """Ladder rows 869 and 873, asserted together.
-
-    Row 869: auto with a vouched family takes the vouched auto rung and loads
-    slab; the slab probe is called and the stock fit probe is not. Row 873: auto
-    with an unvouched family gets the rescue offer, and no consent is invented
-    from a memo row.
+    """Auto with a vouched family takes the vouched auto rung and loads slab; the
+    slab probe is called and the stock fit probe is not. Auto with an unvouched
+    family gets the rescue offer, and no consent is invented from a memo row.
     """
     slab_calls = _slab_probe(monkeypatch, SLAB_FITS)
     stock_calls = []
-    row_869 = _resolve(memoized_family=lambda _path: "krea2",
+    vouched = _resolve(memoized_family=lambda _path: "krea2",
                        fit_probe=lambda p, o: stock_calls.append(p) or FITS)
-    assert (row_869.use_slab, row_869.rung) == (True, store_residency.RUNG_VOUCHED_AUTO)
+    assert (vouched.use_slab, vouched.rung) == (True, store_residency.RUNG_VOUCHED_AUTO)
     assert stock_calls == [] and len(slab_calls) == 1
 
     with pytest.raises(SlabResidencyRescueOffer) as raised:

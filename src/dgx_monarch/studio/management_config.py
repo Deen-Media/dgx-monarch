@@ -1,18 +1,22 @@
 """Typed config, guided setup, launcher and owned uninstall adapters."""
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from ..cli import launcher, lifecycle
 from ..cli.config_removal import remove_exact_config
 from ..cli.setup_command import build_setup_plan, run_setup
+from ..cli.setup_config_carry import review_replacement
 from ..cli.setup_config_io import apply_config, private_roundtrip, read_snapshot, rollback_config
 from ..cli.setup_config_lock import SetupConfigLock, SetupConfigLockUnavailable
 from ..cli.setup_config_transaction import ConfigTransaction
+from ..cli.setup_config_types import ConfigSnapshot
 from ..cli.setup_models import CandidateHost, SetupOps, SetupRequest
 from ..config import ClusterConfig, load_cluster_config, render_cluster_toml
 from .contracts import StudioError, digest
@@ -21,14 +25,17 @@ from .setup_smoke import SetupSmoke
 
 
 def absolute(value: str) -> Path:
-    path = Path(value).expanduser()
+    path = Path(os.path.expanduser(value))
     if not path.is_absolute():
         raise StudioError("operation_path", "Management paths must be absolute.")
     return path.absolute()
 
 
 def snapshot(path: Path) -> dict[str, Any]:
-    value = read_snapshot(path)
+    return snapshot_view(read_snapshot(path))
+
+
+def snapshot_view(value: ConfigSnapshot) -> dict[str, Any]:
     return {"digest": value.digest, "mode": value.mode, "identity": list(value.identity) if value.identity else None,
             "existed": value.existed}
 
@@ -52,10 +59,8 @@ def setup_request(path: Path, parameters: dict[str, Any]) -> SetupRequest:
 
 
 def setup_view(plan: Any) -> dict[str, Any]:
-    original = plan.snapshot
     return {**plan.as_dict(), "config_text": plan.config_text, "diff": plan.diff,
-            "snapshot": {"digest": original.digest, "mode": original.mode,
-                         "identity": list(original.identity) if original.identity else None, "existed": original.existed},
+            "snapshot": snapshot_view(plan.snapshot),
             "request_binding": plan.request_binding}
 
 
@@ -95,8 +100,8 @@ def config_lock(path: Path) -> Iterator[None]:
     try:
         lock.__enter__()
     except SetupConfigLockUnavailable as exc:
-        raise StudioError("config_locked", "Another dgxm command holds this configuration's lock, or the lock "
-                          "could not be taken safely.", 409) from exc
+        cause = str(exc)  # It can end in a command with a path, so no full stop goes behind it.
+        raise StudioError("config_locked", cause[:1].upper() + cause[1:], 409) from exc
     try:
         yield
     finally:
@@ -126,13 +131,18 @@ def preview(action: str, path: Path, parameters: dict[str, Any]) -> dict[str, An
         selected = hosts(parameters["hosts"])
         if any(host.ssh_user or host.comfy_dir for host in selected):
             raise StudioError("operation_fields", "Use guided setup for per-host SSH users or ComfyUI directories.")
-        text = render_cluster_toml([(h.name, h.fabric_ip, h.gpus) for h in selected], parameters["client_ip"],
-                                   parameters["fabric_profile"] or "generic-roce", selected[0].fabric_ip,
-                                   ssh_key=parameters["ssh_key"], python_bin=parameters["python_bin"],
-                                   transport_security=parameters["transport_security"])
-        private_roundtrip(text)
-        return {"config_text": text, "snapshot": snapshot(path), "config_digest": digest(text),
-                "scope": "Write configuration only; no Worker service is installed or started."}
+        render = partial(render_cluster_toml, [(h.name, h.fabric_ip, h.gpus) for h in selected], parameters["client_ip"],
+                         parameters["fabric_profile"] or "generic-roce", selected[0].fabric_ip,
+                         ssh_key=parameters["ssh_key"], python_bin=parameters["python_bin"],
+                         transport_security=parameters["transport_security"])
+        original = read_snapshot(path)
+        review = review_replacement(render, original, [h.name for h in selected])
+        private_roundtrip(review.text)
+        return {"config_text": review.text, "diff": review.diff, "kept_tables": list(review.kept),
+                "removed_tables": list(review.gone), "notes": review.notes(),
+                "snapshot": snapshot_view(original), "config_digest": digest(review.text),
+                "scope": "Write configuration only; no Worker service is installed or started."
+                         + (" The file that is there now stays beside the new one." if original.existed else "")}
     if action == "launcher":
         executable, destination = absolute(parameters["executable"]), absolute(parameters["destination"])
         status = launcher.install(str(executable), str(path), str(destination), apply=False)
@@ -180,7 +190,8 @@ def execute(action: str, path: Path, parameters: dict[str, Any], reviewed: dict[
                 restored = rollback_config(mutation)
                 return "failed" if restored else "unknown", {"source": "config_transaction", "rollback_confirmed": restored}
             return "succeeded", {"source": "config_transaction", "config_digest": mutation.new_digest,
-                                 "changed": mutation.changed, "durable": True}
+                                 "changed": mutation.changed, "durable": True,
+                                 **({"earlier_file": mutation.backup_path.name} if mutation.backup_path else {})}
         with last_check():
             config = load_cluster_config(path)
             _units, refusal = worker_units(config)

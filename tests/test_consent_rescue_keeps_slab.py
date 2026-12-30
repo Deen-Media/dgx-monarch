@@ -642,6 +642,46 @@ def test_the_toggle_and_the_variables_reach_a_load_on_another_host(
     assert (expected, load.consent_id) in rescue_rows
 
 
+@pytest.mark.parametrize("fleet", ["live", "retired"])
+@pytest.mark.parametrize(("preset", "policy", "cluster", "rescued"), [
+    ("uly2", {"slab_weights": True}, {}, True),
+    ("uly2", {}, {"disable_pinned_memory": True, "reserve_vram_gb": 8.0}, True),
+    ("uly2+fsdp", {"slab_weights": True}, {}, False),
+    ("uly2+fsdp", {}, {}, False),
+    ("uly2", {"slab_weights": True, "lora_low_rss": False}, {}, False),
+    ("uly2", {"slab_weights": True}, {"lora_low_rss": False}, False),
+    ("uly2", {}, {"lora_low_rss": False}, False),
+    ("uly2", {}, {"comfy_managed": True}, False),
+])
+def test_a_consent_where_the_worker_runs_no_slab_leaves_an_ordinary_load(
+        monkeypatch, rig, tmp_path, preset, policy, cluster, rescued, fleet):
+    """The loader placed it as a rescue whenever slab_weights was on, and then refused its own rescue.
+
+    With the fleet retired, the loader asks before the next one starts, so both sides must read the
+    [worker_args] of cluster.toml as it stands now, which that fleet starts on.
+    """
+    _consent("env", monkeypatch)
+    mesh = _LoaderMesh(dict(policy), co_resident=False)
+    mesh.topology_preset, mesh.handle.config.worker_args = preset, cluster
+    started = mesh.handle
+    if fleet == "retired":
+        started = _Handle(False, mesh.worker_args)
+        started.config.worker_args = cluster
+        mesh.handle.defunct, mesh.handle.config.worker_args = True, {}
+        table = tmp_path / "cluster.toml"
+        table.write_text("[worker_args]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in cluster.items()))
+        mesh.handle.asked_config_path = str(table)
+        mesh.handle.effective_worker_args = lambda _args: pytest.fail("the retired fleet's own policy was read")
+    load = consent_projection.project_for_loader(mesh, NAME, {})
+    assert (load is not None) is rescued
+    if load is not None:
+        consent_projection.require_current_rescue(load, mesh, started, NAME, {})
+        return
+    # What the loader node asks before an ordinary load: a projection still standing refuses it.
+    assert consent_projection.release_projection(mesh, NAME) is False
+    assert mesh.worker_args == policy and _rows(rig, "WAIVER") == []
+
+
 def test_a_headless_consent_remade_after_eviction_writes_its_own_grant_row(monkeypatch, rig):
     """The non-memo audit runs once per consent id, not once per kind,
     combination and source. A headless memo evicted past CONSENT_LIMIT, or

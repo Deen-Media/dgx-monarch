@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import ctypes
 import errno
 import hashlib
 import io
@@ -282,7 +283,7 @@ def test_legacy_rollback_start_records_real_generation_identity(layout, monkeypa
         path.mkdir(exist_ok=True)
         path.chmod(0o700)
     generation = {}
-    exec(_OPERATIONS_LIBRARY, generation)  # noqa: S102
+    exec(compile(_OPERATIONS_LIBRARY, "<operations>", "exec", dont_inherit=True), generation)  # noqa: S102
     socket_reservation = socket.socket()
     socket_reservation.bind(("127.0.0.1", 0))
     port = socket_reservation.getsockname()[1]
@@ -837,17 +838,23 @@ def test_retire_holds_back_a_slot_with_an_open_or_mapped_file(layout, capsys):
     _finalized(request, capsys)
     with open(opened / "site" / "payload.bin", "rb") as held:
         reader = subprocess.Popen(["sleep", "60"], stdin=held)  # the file is open only in the child
+    # Python's own mmap keeps the file open too, so the C library maps it here, as it does a shared library.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, *[ctypes.c_int] * 3, ctypes.c_long]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     view = None
     try:  # the wait is inside: one that fails must still stop the child
         with open(mapped / "site" / "payload.bin", "rb") as source:
-            view = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)  # mapped here; the file is closed
+            view = libc.mmap(None, 1, mmap.PROT_READ, mmap.MAP_PRIVATE, source.fileno(), 0)
+        assert view != ctypes.c_void_p(-1).value, os.strerror(ctypes.get_errno())
         _seen(reader.pid, os.getpid())
         assert _retire(request, capsys) == ["RETIRED 0 0 2"]
     finally:
         reader.kill()
         reader.wait()
-        if view is not None:
-            view.close()
+        if view not in (None, ctypes.c_void_p(-1).value):
+            libc.munmap(view, 1)
     assert _retire(request, capsys)[-1] == "RETIRED 2 0 0"
 
 
@@ -2015,7 +2022,7 @@ def test_prior_start_payload_runs_the_generation_library_without_its_dispatch():
 
     install.start_prior_installation(config, host, TOKEN, {}, run, "", TOKEN)
     payload = scripts[0].split("<<'DGXM_PRIOR_START'\n", 1)[1].rsplit("DGXM_PRIOR_START\n", 1)[0]
-    compile(payload, "prior-start", "exec")
+    compile(payload, "prior-start", "exec", dont_inherit=True)
     # The frozen library plus the fixes the operations runner applies after it.
     assert generation._OPERATIONS_LIBRARY.startswith(generation._GENERATION_LIBRARY)
     assert "exec(" + repr(generation._OPERATIONS_LIBRARY) + ", generation_api)" in payload

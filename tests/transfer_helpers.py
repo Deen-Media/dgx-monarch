@@ -164,8 +164,8 @@ class _FakeRDMABuffer:
 
 
 class _LoopRefusingFuture(_FakeFuture):
-    """get() raises PythonTask's on-loop error where monarch 0.6.0's Future.get only warns
-    (tests/fixtures/torchmonarch_pin_0_6_0.json), so an on-loop read fails the test."""
+    """get() raises PythonTask's on-loop error where monarch's Future.get only warns
+    (tests/fixtures/torchmonarch_pin_0_8_0.json), so an on-loop read fails the test."""
 
     def get(self, timeout=None):
         import asyncio

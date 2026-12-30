@@ -1,10 +1,11 @@
 """PixelDiT-family adapter: Ideogram4 (head_dim 256).
 
 The auto table (row 30) picks Ulysses2 and never cfg-parallel. On the tested
-FP8 dual-model pair at 1024x1024, Ulysses2 matched DP2 at one-step
+FP8 dual-model pair at 2048x2048, Ulysses2 matched DP2 at one-step
 NRMS 0.000; Ring2 measured 0.102 against the 0.100 limit and remains an
-explicit diagnostic only. Other quantizations inherit the head-divisible
-topology choice without a hardware claim. Ideogram4's unconditional pass runs a
+explicit diagnostic only. Ulysses2 of the shipped dual-model graph has since
+read bit-identical to one GPU on BF16, FP8 and INT8, the MXFP8 pair passed, and
+the NVFP4 pair failed (topology_table.py, row 30). Ideogram4's unconditional pass runs a
 separate model (dual-model asymmetric CFG, docs/DESIGN.md section 5.7), so
 there is no cond/uncond batch to split.
 

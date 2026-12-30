@@ -28,12 +28,10 @@ from .runtime_identity import runtime_versions as _runtime_versions
 
 _MANIFEST_DOMAIN = b"DGXM_RUNTIME_SOURCE_MANIFEST_V1\0"
 _GIT_TIMEOUT_S = 10
-_SOURCE_ANYWHERE_EXCLUDED_DIRS = {
-    ".git",
-    ".venv",
-    "__pycache__",
-    "venv",
-}
+# The folder names of a virtual environment inside a checkout. The inventory
+# leaves them out, and runtime_module_origins the modules of the running one.
+ENVIRONMENT_DIRS = frozenset({".venv", "venv"})
+_SOURCE_ANYWHERE_EXCLUDED_DIRS = {".git", "__pycache__", *ENVIRONMENT_DIRS}
 _COMFY_SOURCE_ROOT_EXCLUDED_DIRS = {
     "input",
     "models",
@@ -282,6 +280,7 @@ def _run_git(
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_NO_REPLACE_OBJECTS": "1",
+                "GIT_OPTIONAL_LOCKS": "0",  # a status that only looks writes no index and takes no lock
                 "LANG": "C",
                 "LC_ALL": "C",
                 "PATH": os.defpath,

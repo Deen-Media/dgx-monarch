@@ -128,6 +128,7 @@ class Krea2Adapter(Adapter):
                                                reject_attn_patches=True)
 
             import comfy.ldm.common_dit
+            import comfy.model_prefetch
             from comfy.ldm.flux.layers import timestep_embedding
             from einops import rearrange
 
@@ -212,25 +213,28 @@ class Krea2Adapter(Adapter):
                 for block in self.blocks:
                     combined = block(combined, tvec, freqs, None, transformer_options=joint_opts)
 
-            if ctx.pure_ulysses:
-                # The narrow output Linear can choose a different BF16 GEMM at
-                # a shard's row count. Restore stock's unpadded joint input so
-                # its norm, modulation, and projection see the full row shape.
-                full_text = sp_gather(combined[:, :txtlen], txt_orig_len, dim=1)
-                full_image = sp_gather(combined[:, txtlen:txtlen + imglen], img_orig_len, dim=1)
-                final = self.last(torch.cat((full_text, full_image), dim=1), t)
-                out = final[:, txt_orig_len:txt_orig_len + img_orig_len, :]
-            else:
-                final = self.last(combined, t)
-                out = final[:, txtlen:txtlen + imglen, :]
-                out = sp_gather(out, img_orig_len, dim=1)
+            # ComfyUI from 0.49.0 on opens its allocation graph around this forward,
+            # and the output outlives the call: it is made with the graph paused, as in stock.
+            with comfy.model_prefetch.pause_malloc_graph():
+                if ctx.pure_ulysses:
+                    # The narrow output Linear can choose a different BF16 GEMM at
+                    # a shard's row count. Restore stock's unpadded joint input so
+                    # its norm, modulation, and projection see the full row shape.
+                    full_text = sp_gather(combined[:, :txtlen], txt_orig_len, dim=1)
+                    full_image = sp_gather(combined[:, txtlen:txtlen + imglen], img_orig_len, dim=1)
+                    final = self.last(torch.cat((full_text, full_image), dim=1), t)
+                    out = final[:, txt_orig_len:txt_orig_len + img_orig_len, :]
+                else:
+                    final = self.last(combined, t)
+                    out = final[:, txtlen:txtlen + imglen, :]
+                    out = sp_gather(out, img_orig_len, dim=1)
 
-            out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
-                            h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
-            out = out[:, :, :H_orig, :W_orig]
-            if temporal:
-                out = out.reshape(b5, t5, self.channels, H_orig, W_orig).movedim(1, 2)
-            return out
+                out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
+                                h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
+                out = out[:, :, :H_orig, :W_orig]
+                if temporal:
+                    out = out.reshape(b5, t5, self.channels, H_orig, W_orig).movedim(1, 2)
+                return out
 
         self.bind(diffusion_model, "_forward", usp_forward)
         log.info("krea2 USP injected: %d blocks, sp=%d", len(diffusion_model.blocks), ctx.topology_sp)
@@ -252,6 +256,7 @@ class Krea2Adapter(Adapter):
                                                kwargs, "cfg-pad")
 
             import comfy.ldm.common_dit
+            import comfy.model_prefetch
             from comfy.ldm.flux.layers import timestep_embedding
             from einops import rearrange
 
@@ -306,14 +311,15 @@ class Krea2Adapter(Adapter):
                 block_opts["block_index"] = i
                 combined = block(combined, tvec, freqs, joint_bias, transformer_options=block_opts)
 
-            final = self.last(combined, t)
-            out = final[:, txtlen:txtlen + imglen, :]
-            out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
-                            h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
-            out = out[:, :, :H_orig, :W_orig]
-            if temporal:
-                out = out.reshape(b5, t5, self.channels, H_orig, W_orig).movedim(1, 2)
-            return out
+            with comfy.model_prefetch.pause_malloc_graph():  # as in the sharded forward
+                final = self.last(combined, t)
+                out = final[:, txtlen:txtlen + imglen, :]
+                out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
+                                h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
+                out = out[:, :, :H_orig, :W_orig]
+                if temporal:
+                    out = out.reshape(b5, t5, self.channels, H_orig, W_orig).movedim(1, 2)
+                return out
 
         self.bind(diffusion_model, "_forward", cfg_pad_forward)
         log.info("krea2 cfg-pad forward installed")

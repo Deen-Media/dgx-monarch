@@ -308,8 +308,9 @@ def test_the_staged_flux3_files_pass_and_the_fp8r_variant_refuses():
         assert found is not None and found[1] == 120
 
 
-# SenseNova's two top-level keys (stock_prefix_drift). The newest ComfyUI release
-# keeps a file that holds both whole; master strips the prefix it counts.
+# SenseNova's two top-level keys (stock_prefix_drift). ComfyUI through 0.45.5 keeps a
+# file that holds both whole, the "release" rule below; since 0.46.0 it strips the
+# prefix it counts, the rule named "master" below.
 SENSENOVA = {key: ("BF16", [8]) for key in upstream_gate._SENSENOVA_KEYS}
 # The five names master's checkpoint conversion keys on, the rule's two first.
 SENSENOVA_FILE = (*upstream_gate._SENSENOVA_KEYS, "fm_modules.fm_head.conv1.weight",

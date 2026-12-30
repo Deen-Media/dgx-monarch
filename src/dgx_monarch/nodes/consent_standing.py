@@ -26,8 +26,9 @@ log = get_logger(__name__)
 STANDING_KIND = "auto-rescue-standing"
 STANDING_COMBO = "standing"
 STANDING_REASON = ("Capacity rescue is allowed without asking: when stock residency cannot fit a "
-                   "checkpoint, it is loaded slab-resident instead. Every rescue is still byte-verified "
-                   "against the checkpoint, and the gate ledger records each combination it rescues.")
+                   "checkpoint, it is loaded slab-resident instead. Every rescue still compares a sample "
+                   "of each tensor with the checkpoint, and the gate ledger records each combination it "
+                   "rescues.")
 
 # One change at a time across its row and its memo write, so an ON and an OFF
 # that overlap cannot leave the bypass on behind a revoke row. Lock order: the

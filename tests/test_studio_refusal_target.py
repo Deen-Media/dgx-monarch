@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from test_studio_integration import companion
+from typescript_helpers import typescript_node
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "studio/src/draftRefusal.ts"
@@ -25,19 +23,12 @@ ALL_INPUTS = {"tab": "advanced", "label": "Open All inputs"}
 LAYOUT = {"tab": "workflow", "label": "Open Layout"}
 
 
-def _node() -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node is required to run Studio's refusal reader")
-    return node
-
-
 def targets(errors: list[dict]) -> list:
     """The tab and button Studio offers for each refusal the browser received."""
     program = (f"import {{ adjustTarget }} from {json.dumps(MODULE.as_uri())};\n"
                f"const errors = {json.dumps(errors)};\n"
                "process.stdout.write(JSON.stringify(errors.map((error) => adjustTarget(error))));")
-    result = subprocess.run([_node(), "--input-type=module", "-e", program], capture_output=True,
+    result = subprocess.run([typescript_node("run Studio's refusal reader"), "--input-type=module", "-e", program], capture_output=True,
                             text=True, timeout=60, check=True)
     return json.loads(result.stdout)
 

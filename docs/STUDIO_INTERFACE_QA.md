@@ -1,12 +1,14 @@
 # Studio interface QA
 
-Date: 2026-10-20; browser rows repeated on 2026-10-21, twice on 2026-10-22, on 2026-10-28 and on 2026-11-03, with two rows added on 2026-10-22, fourteen on 2026-10-28 and tester round 4 rows from 2026-10-30, checked again on 2026-11-03, and on 2026-11-15 five apex review rows and the 26 browser rows again. Status: **scoped local validation; the 26 browser rows and the five apex review rows ran headless on the bundle of 2026-11-15, `index-BFnkXPeL.js`, and passed; the bundle with the review fixes of 2026-11-16, `index-Ct66OJHZ.js`, has no browser run; the eleven tester round 4 rows last ran on the bundle of 2026-11-03 and passed; the three faults that the 2026-10-28 round found are fixed; Studio's acceptance remains incomplete, as [Remaining acceptance](#remaining-acceptance) lists**.
+Date: 2026-10-20; browser rows repeated on 2026-10-21, twice on 2026-10-22, on 2026-10-28 and on 2026-11-03, with two rows added on 2026-10-22, fourteen on 2026-10-28 and tester round 4 rows from 2026-10-30, checked again on 2026-11-03, on 2026-11-15 five apex review rows and the 26 browser rows again, on 2026-12-28 the 26 rows once more, with new checks, and on 2026-12-29 all of these but the apex review rows on the shipped bundle, with further new checks. Status: **scoped local validation; on 2026-12-29 the 26 browser rows, the nineteen checks of 2026-12-16, the eleven tester round 4 rows and the new checks ran headless on the shipped bundle, `index-CESGslym.js`, and passed; the five apex review rows last ran on the bundle of 2026-11-15, `index-BFnkXPeL.js`, and passed; the bundle with the review fixes of 2026-11-16, `index-Ct66OJHZ.js`, has no browser run; the three faults that the 2026-10-28 round found, the two of the 2026-12-28 round and the three of [2026-12-29](#browser-evidence-2026-12-29) are fixed; Studio's acceptance remains incomplete, as [Remaining acceptance](#remaining-acceptance) lists**.
 
-The bundle this checkout ships, which `RESOURCE_SHA256` names, has no recorded
-browser run yet. Each note and round below names the bundle it ran on; the last
-full round of the 26 rows is that of
-[2026-11-15](#browser-evidence-2026-11-15), and the last narrower checks are
-those of [2026-12-17](#masks-and-session-recovery-2026-12-17).
+The bundle this checkout ships, which `RESOURCE_SHA256` names, is
+`index-CESGslym.js` with `index-BJcPSQ7P.css`. On 2026-12-29 the 26 rows, the
+nineteen checks of 2026-12-16, the eleven tester round 4 rows and the new checks
+all ran on it in one round and passed.
+[Browser evidence, 2026-12-29](#browser-evidence-2026-12-29) has the readings and
+the faults that were found on the bundles before it. Each note and round below
+names the bundle it ran on.
 
 Added 2026-12-01: the bundle of that day, `index-CtkGiVr7.js`, has no browser
 run. In it a Queue row offers no Retry for a job another ComfyUI client queued,
@@ -100,10 +102,13 @@ follows it, with its own table, and the
 [tester round 4 rows](#tester-round-4-checks-2026-10-30) follow that. The
 [2026-11-03 round](#browser-evidence-2026-11-03) and its
 [tester round 4 re-check](#tester-round-4-checks-again-2026-11-03) come next,
-then the [2026-11-15 round](#browser-evidence-2026-11-15), the last of all 26
-rows, and the narrower checks of
-[2026-12-16](#operations-and-views-checks-2026-12-16) and
-[2026-12-17](#masks-and-session-recovery-2026-12-17).
+then the [2026-11-15 round](#browser-evidence-2026-11-15) of all 26 rows, the
+narrower checks of [2026-12-16](#operations-and-views-checks-2026-12-16) and
+[2026-12-17](#masks-and-session-recovery-2026-12-17), and the
+[2026-12-28 round](#browser-evidence-2026-12-28) of all 26 rows, with its
+[new checks](#new-checks-2026-12-28). The last of all 26 rows is the
+[2026-12-29 round](#browser-evidence-2026-12-29), with its own
+[new checks](#new-checks-2026-12-29).
 
 On 2026-10-22 all twelve rows below ran again on the bundle rebuilt after two
 review fixes: Review generation takes empty text in a required input, and a
@@ -297,7 +302,7 @@ Gallery actions row passed at the four viewports and 1440×900, and the style
 axes, seeds, large seed, Responsive routes and Phone controls rows passed at
 the four viewports, as did one full job at 390×844.
 
-The third fix gave the shipped bundle: `index-DVitiTw1.js`
+The third fix gave the bundle shipped then: `index-DVitiTw1.js`
 (`8304db137947757aa73c228ce57d00f41a2682c0cfcfe310bb1488416c2b53ad`), the same
 `index-CEknEx1W.css` and `index.html`
 (`07d963762ba3cba985be4e02f024ae4e73420153ebdbd352981ed286d92af069`). Two
@@ -413,11 +418,15 @@ technology.
 ## Browser evidence, 2026-11-03
 
 On 2026-11-03 the 26 rows of the
-[browser procedure](../studio/tests/README.md#browser-checks) ran on the 1.5.0
-bundle, the one dev builds at commit `14d7e90`. The release commit then added
-only documentation and the version over that commit, so this bundle was then to
-be the release's; the apex review fixes of 2026-11-15 rebuilt it. It is the set
-that `RESOURCE_SHA256` names there:
+[browser procedure](../studio/tests/README.md#browser-checks) ran on the bundle
+dev builds at commit `14d7e90`, which was then meant to be the release's. It is
+not: the bundle was rebuilt on 2026-11-05 (`index-Bn-Upbjn.js`) and on
+2026-11-07 (`index-D8bgqF8A.js`), and the commit `35bb775` of 2026-11-14, named
+Release 1.5.0, carries the last of these. Neither of the two had a round of all
+26 rows; `index-D8bgqF8A.js` served only comparison readings in November. The
+next full round is that of [2026-11-15](#browser-evidence-2026-11-15), on the
+bundle rebuilt that day. This round's bundle is the set that `RESOURCE_SHA256`
+names at `14d7e90`:
 `index-u89IKTnP.js`
 (`8d2b9a6fa6c18847bb64f5d3cdef82d596303b5f1e79063b538b242dc6493bd0`),
 `index-DZRUgSeS.css`
@@ -650,7 +659,9 @@ assistive technology.
 
 On 2026-11-15 the 26 rows of the
 [browser procedure](../studio/tests/README.md#browser-checks) ran on the
-shipping bundle of that day, which commit `0f32d35` builds and `RESOURCE_SHA256` then named:
+shipping bundle of that day, which `RESOURCE_SHA256` names at dev commit
+`07cc6369`. (This record named the commits of a branch that dev took as that one
+commit, so they are not in its history.) The bundle:
 `index-BFnkXPeL.js`
 (`4e272d22d305229fb86f0b8dfe6bcf41d7612b9718ade662ecaaa96395b23fd8`),
 `index-DZRUgSeS.css`
@@ -687,19 +698,18 @@ was stopped, the copy was made, and the run started again from new profiles and
 new companion state. No reading of that attempt is cited; its files, kept with
 the evidence, are among the 648 the token scan read.
 
-This is the day's fourth full run. The first, on `index-C-bf88vi.js` (commit
-`9394b72`), passed every row but one: App Mode inputs at 1024×600, where three
+This is the day's fourth full run. The first, on `index-C-bf88vi.js`, passed every row but one: App Mode inputs at 1024×600, where three
 templates new in 1.5 showed two inputs each as missing from `object_info`,
 because the recorded schema of 2026-10-20 lacked their node classes. That run's
 bundle and the dev bundle at `35bb775` behaved the same, and the companion's own
 inspection gave the same answer, so the fault lay in the fixture. The schema was
 recorded again on ComfyUI 0.45.0, which also brought out a field naming fault on
 the H3-Image templates that was then fixed. The second run, on
-`index-O8HuyxL5.js` (commit `4f465fe`), passed every row; a review then widened
+`index-O8HuyxL5.js`, passed every row; a review then widened
 the naming fix to node-pack text nodes and Soft Switch. The third run, on
-`index-DFUxnqsH.js` (commit `00fadf3`), passed every row; the reviews then gave
+`index-DFUxnqsH.js`, passed every row; the reviews then gave
 every stock text node a list of the inputs it passes on and fixed three wrong
-or missing names (`9a762dc`, `e2f5fa5` and `0f32d35`), which gave this bundle.
+or missing names, which gave this bundle.
 The superseded bundles of the day were `index-BERoqH-z.js`, `index-BijBSOvt.js`,
 `index-TUKjqnV0.js`, `index-C-bf88vi.js`, `index-O8HuyxL5.js`,
 `index-DFUxnqsH.js`, `index-DWF-livi.js` and `index-DpWxrJDL.js`; the last two
@@ -897,7 +907,18 @@ that ordinary mouse or keyboard input can leave the control with no selection.
 
 ### Pending requests and restored drafts (2026-12-16)
 
-The focused checks use headless Firefox and synthetic responses. They
+These checks passed on 2026-12-16, in headless Firefox 162.0.1 at 1440×900 with
+software rendering and synthetic responses, on `index-DZ4fiMNR.js` (SHA-256
+`199f69c2ab424cc9e7f3c39ef83f9f6947eb382d1c6d34bd1d03e0d6a7941ef7`). All 48
+assertions on left panels, reconnects, restored drafts and held cancellations
+passed (results JSON SHA-256
+`24681ab692638cab26ea3121b7468d1c5a97910b4fdcb39e05cd8908802e4f32`), and all 113
+on storage failures
+(`ed0081ef1cbce0b556cec515c6dd790cfb26cd9e939d09a17b577e84d044b6f6`). Seven
+separate runs of 451 assertions on the same bundle passed too, and passed again
+on the bundle of [2026-12-17](#masks-and-session-recovery-2026-12-17).
+
+The checks
 hold a request while the user leaves Operations, Library or Grids and
 opens the panel again. They compare the saved request, the visible
 controls and the identity sent for reconciliation. They also check that
@@ -958,6 +979,260 @@ blocked writes (13), changing owners (16), a delayed reconnect (5) and
 cancellation (4). These checks observed controls and requests. They do
 not establish what appeared in every painted frame. The separate 26-row
 browser procedure remains **NOT RUN** on this bundle.
+
+## Browser evidence, 2026-12-28
+
+On 2026-12-28 the 26 rows of the
+[browser procedure](../studio/tests/README.md#browser-checks), the nineteen
+[checks of 2026-12-16](#operations-and-views-checks-2026-12-16), the eleven
+[tester round 4 rows](#tester-round-4-checks-2026-10-30) and
+[new checks](#new-checks-2026-12-28) for the changes since then ran on two
+bundles, the second with the corrections that the round on the first led to.
+Neither was the bundle shipped that day.
+
+- First: `index-CzKuAcsG.js`
+  (`358531d96a68216729db3c74321ad8f76859019161e565603ce5b256943c429a`),
+  `index-Cpf7HfXD.css`
+  (`564848a0c6026bd3f36f57584e3ee1e7cfa96a285e63f0442fee4a43f7725c7c`) and
+  `index.html`
+  (`1baf20c79a6d60b5636fd0539ff9985db73b663f93262a03718642d36435d7a7`).
+- Second: `index-BnbBLzWm.js`
+  (`4e0f38d12a0af61e2aa0d5a74cd0f0e44e4a47692261f2de3ae7d4236c8d809d`),
+  `index-CsKWO3hO.css`
+  (`e65a06fe16abcd53164cd3843d66fc1f65e44c45a1f3af832e9433a5a308b283`) and
+  `index.html`
+  (`34efd91b95b39998c72af0966638ed43c1f7236788c12a1a702107a3b2ba0338`).
+
+The bundle of that day's end was built after these runs, and nothing below is a
+result of it: on `index-B7P8iOoJ.js` only one check ran, which found the first
+fault of [2026-12-29](#browser-evidence-2026-12-29). The script's SHA-256 is
+`7214faf2ad3315fdcf442150c221473cc8c5ccb44cffe5a18d12bfc66b8214e1`, that of
+`index.html` is
+`21c69f8e0c3a5ffc9fb2cb50a9a642175fbb5135af542444ddc3e8c04886d528`, and the
+style sheet is the second bundle's. It corrects one fault of the second bundle:
+for a job without recorded evidence, the evidence panel of the Fleet view showed
+a count of 0 renders instead of saying that no evidence has been observed.
+
+The round found two faults, both corrected in the second bundle:
+
+- At any zoom, the second picture of an image wipe was drawn beside the first
+  and not on it: with 512×512 and 1024×1024 one wheel step up, 129 pixels aside
+  in a 1440 pixel window and 219 in one of 2560. In Fit it was right.
+- The review of `init` showed neither its notes nor its "Changes to the file".
+
+The browser was Mozilla Firefox 162.0.1, build 20261214154921, headless on
+Ubuntu 24.04.5 LTS for arm64, driven through WebDriver BiDi with real pointer,
+wheel and key input. Its profiles turned off hardware video decoding, WebGL and
+GPU compositing, no process could see a CUDA device, and the runs had a network
+of their own with nothing but loopback. Only the disposable fixtures ran, with
+made-up pictures and clips. Selects took their value through a change event,
+since headless Firefox draws no native pop-up.
+
+The 26 rows gave 171 results at 360×800, 390×844, 768×1024 and 1024×600, with
+Gallery actions at 1440×900 too and Sign-in link and Driver not running at
+1440×900 and 390×844, and none failed or logged a console message. Those last
+two rows ran in a second session: the first had stopped before them, because a
+tool of the round could not read the commit of its own copy.
+Eight capture self-tests, at the start and end of the four session browsers,
+each caught a `console.error` call and an uncaught exception. A scan of the
+evidence of these rows found no owner token outside the token files; the other
+runs kept no token to scan for. The nineteen checks made 132 readings, all
+passed on the second bundle. On the first, three failed because the check
+itself was out of date: row 7's workflow had no output node, which Studio now
+names first, and row 17 expected older wording. The merged results file is kept
+in the maintainer's private evidence store, outside the repository and the
+packages; its SHA-256 is
+`f6321daa9b0b6c21bb9a8197178605eb3ef4139e5280a771b9216dca06a6af27`. The runs
+that found the two faults are not in it.
+
+### The 26 rows
+
+These ran on the first bundle. The three rows that the corrections touch, Image
+previews, Video controls and Operation review, ran again on the second one at
+the same four viewports, and so did Generation activity, Viewer status line and
+Newest result; all passed. Video controls had failed there at first, at all four
+viewports, with no clip in Recent outputs: no row that makes one had run before
+it in that session. It passed once they had.
+
+| Check | Observed result and scope |
+|---|---|
+| Responsive routes | PASS. No page or main overflow on any route, also with a failed job on the status line. |
+| Phone controls | PASS at 360×800 and 390×844. The 16 pixel text and 44 pixel height rule does not apply at the two wider viewports, where the sizes were only recorded. |
+| Palette and motion | PASS, with and without reduced motion. The palette took the focus, Escape gave it back, and Ctrl+K opened it. |
+| Image previews | PASS. Each picture kept its aspect and stood centred within 0.02 pixels. |
+| Image upload | PASS. The stored file equalled the source byte for byte, and the input was bound to it. |
+| Mask alignment | PASS. The painted spot lay in the mask at the point under the pointer. |
+| Video controls | PASS. Native controls, play, pause, mute and loop worked. With no recorded frame rate the frame step buttons were off, with the reason. |
+| Generation activity | PASS. The frame and the logo moved while a job ran and let the pointer through. |
+| Editing and saved state | PASS. An edited grid lost its confirmation and Submit, a renamed preset kept its values, and a two-line prompt kept both lines. |
+| Operation review | PASS. The review of `version` came first in the list and nothing was applied. |
+| Sign-in link | PASS at 1440×900 and 390×844. |
+| Driver not running | PASS at 1440×900 and 390×844. |
+| Viewer status line | PASS. Queued, then Running with a clock that counted up, then "Finished in 0:30" with no bar. |
+| Step bar | PASS on the event fixture. The bar's fill matched the step share, up to step 20. |
+| Newest result | PASS. The job's last output stood in the viewer by the first reading after the end, without a click. |
+| Review summary and expiry | PASS. Generate started a job with no dialog; Review settings opened on "Ready to generate."; a refused draft offered Open Inputs. At 390×844 a review left open for ten minutes read "This review expired at 6:32:51 AM. Close it and generate again for a fresh one." and Generate stayed off. |
+| Seeds | PASS. The review, the viewer, the Queue row and Copy seed gave the same digits; Use this seed set Fixed, and Undo brought Random back. |
+| Workflow filter and palette | PASS. 75 packaged workflows in title order; the filter, Enter, Escape and Clear worked, and the palette loaded a workflow. |
+| Prompt styles and Grids how-to | PASS. Both orders of two styles gave the texts of the worked example, and the line under Validate every cell named each missing or wrong value. |
+| App Mode inputs | PASS. All 75 templates opened on Inputs in the order of their layout with no alert at 1024×600, and Flux 1 text to image at the other three. |
+| Failure details and Queue link | PASS. Class P and class C failures read as before, Review consent opened `consent.apply` and applied nothing, and Open Queue showed the row within 0.32 seconds, also with 45, 105 and 205 newer jobs at 1024×600. |
+| Queue thumbnails | PASS. A row's thumbnail was asked for once the row was 135 to 193 pixels below the visible area at all four viewports, and not before. In earlier rounds the two wider ones waited until the row was in view. |
+| Large seeds | PASS. Copy named inputs, Copy API prompt, Copy seed and Export provenance kept every digit of 18446744073709551615. Reuse settings and Use this seed still refuse it by name. |
+| Gallery actions | PASS, at 1440×900 too. The menu left its own button free and closed without an action. |
+| Grids style axes | PASS. The list fit and its buttons were in reach. |
+| Panels | PASS. The footer and Settings showed and hid both panels. |
+
+## New checks, 2026-12-28
+
+These checks are for changes since the last round. They ran with the
+[rows above](#browser-evidence-2026-12-28), all on the second bundle,
+`index-BnbBLzWm.js`, at 1440×900 unless the row says otherwise.
+
+| Check | Observed result and scope |
+|---|---|
+| Comparison, two pictures | PASS at 1440×900, 2560×1440 and 390×844, with 512×512 beside 1024×1024 and 480×832 beside 960×1664. In Fit both are drawn at one size. One wheel step over either picture enlarges both alike. At 1:1, side by side draws each at its own pixels, and a wipe draws the second in the box of the first. A single 300×200 picture is not enlarged. |
+| Comparison, clips and fullscreen | PASS. The same clip twice side by side, and 512×512 with 1024×1024 in fullscreen side by side and as a wipe, each in Fit, at 100% and at 200%. The zoom buttons are out of reach in fullscreen, so a script pressed them. |
+| Comparison, words | PASS. Compare on the output in view asks for a second one. The line of differences reads "Parameter differences (loading)" until both jobs are read, then gives the count. The first run was marked failed with these same readings, by a condition of the check that was then corrected. |
+| Wheel zoom, telemetry details and video tiles | PASS at 1440×900, 1024×600, 768×1024 and 390×844 and with reduced motion. The point under the pointer stayed put, posters showed their length, and a broken clip read "Cannot play in this browser". On the first bundle one run at 390×844 waited 30 seconds for a clip and stopped; the three later runs there passed. |
+| Gallery in a narrow window | PASS at 360, 390, 760 and 761 pixels wide. Nothing overflowed and no button left its card. |
+| Project picker after a failed read | PASS. The header showed Read projects again whole and inside the bar at 1440, 1024 and 761 pixels, and the picker read again by itself after two seconds. A press brought the projects back. At 760 pixels and below the header has no picker; the Gallery's own one showed the reason and the button. |
+| Layout edits beside typed JSON | PASS. With unchecked text every layout field was off and a line said why. Discard and Validate each turned them on again, and an edit after Validate kept the checked value. |
+| Prompt styles without a text input | PASS. The panel stayed, said that the workflow has no prompt input a style could change, and Remove worked. |
+| Operations | PASS. Another operation showed nothing of the last one's refusal. The review of `init` on an existing file showed the note about the kept table and the difference line by line above the plan, and wrote nothing. |
+| Seed 18446744073709551615 | PASS. Import JSON, the seed field, Export, the exported file read back, Generate, what the driver received, the job's record and the viewer all held every digit. 18446744073709551616 was shown whole, refused with the input's maximum, and Generate was off. |
+| History and saved grids after a failed read | PASS. Both said so and Try again read them. |
+| Library import, a record changed after the choice | PASS. The page showed the new revision, asked to choose again, and the new choice was imported. |
+| Every view | PASS for all eight views and the palette, at 1440×900 and 390×844, in a browser that prefers dark and in one that prefers light: no console message, no alert, no sideways overflow. The page has one dark theme and looks the same in both. At 1440×900 no request was refused or went to another address. |
+| Keyboard, names and contrast | PASS for what a script can measure. Names and contrast on the eight views at four sizes; Tab order and focus marks on Create, Gallery and Operations at 1440×900 and 390×844. |
+
+The other eight tester round 4 rows and checks of refused media, a stopped
+driver, a slow 50 MiB clip and the media route ran on the first bundle only and
+passed.
+
+**NOT RUN:** Chrome, Safari, physical phones, native select pop-ups, assistive
+technology and GPU rendering; two clips of different sizes beside each other;
+the difference in a review of `setup`; applying `init`; the one-hour limit of
+the metric charts; and Grant and retry. The console was not judged in the
+project picker, history and library checks, where the browser itself logs each
+request that was cut or refused on purpose.
+
+## Browser evidence, 2026-12-29
+
+On 2026-12-29 the 26 rows of the
+[browser procedure](../studio/tests/README.md#browser-checks), the nineteen
+[checks of 2026-12-16](#operations-and-views-checks-2026-12-16), the eleven
+[tester round 4 rows](#tester-round-4-checks-2026-10-30), the
+[checks of 2026-12-28](#new-checks-2026-12-28) and
+[new checks](#new-checks-2026-12-29) ran in one round on the bundle this checkout
+ships, and none failed:
+
+- `index-CESGslym.js`
+  (`c36a0e4f9594496e58438103d50b2d11cfdd5dc0b3f4d38b9685721c0902515a`),
+- `index-BJcPSQ7P.css`
+  (`24a92b8f25ef62f8a62aed990957d4040f8b1f4f47b5cbd83cf3bbfc1684471b`) and
+- `index.html`
+  (`67192e2f0d553b99b34bffc75135dd8e2135ec2749a3cd4e0841b0c97aaf60dc`).
+
+Three faults of the page were found on the bundles between that of 2026-12-28 and
+this one, and are corrected in it:
+
+- At 1:1 and above, an output wider than the viewer lost its left part, and no
+  scrolling reached it. On `index-B7P8iOoJ.js` 20 of 36 readings failed.
+- With a LoRA in the stack, an axis on a LoRA loader's own field and no values
+  yet, the line beside Validate every cell asked for values, though no value
+  makes such an axis usable. On `index-Nz07rPLo.js` 1 of 14 readings failed. The
+  line now names the stack first.
+- On a phone, a text of one long word made Grids scroll sideways: the digest in
+  the line of a preview by 70 to 106 pixels at 360 and 390 wide, on
+  `index-D3ioROCM.js`. A search with a word of 64 characters then found the same
+  in other places that show a name, a path or a digest, among them saved records,
+  the workflow's name beside the heading of Grids and the command palette. Such a
+  word now wraps.
+
+A full round on `index-D3ioROCM.js` earlier that day passed but for that fault and
+one check that was itself wrong: it reviewed `setup` on a machine that could not
+be told to be one of the cluster's hosts. The check now answers that question, and
+passed.
+
+The browser was Mozilla Firefox 162.0.1, build 20261214154921, headless on
+Ubuntu 24.04.5 LTS for arm64, driven through WebDriver BiDi with real pointer,
+wheel and key input. Its profiles turned off hardware video decoding, WebGL and
+GPU compositing, no process could see a CUDA device, and the runs had a network
+of their own with nothing but loopback. Only the disposable fixtures ran, with
+made-up pictures and clips. Selects took their value through a change event,
+since headless Firefox draws no native pop-up.
+
+The 26 rows gave 171 results at 360×800, 390×844, 768×1024 and 1024×600, with
+Gallery actions at 1440×900 too and Sign-in link and Driver not running at
+1440×900 and 390×844, and none failed or logged a console message. Eight capture
+self-tests, at the start and end of the four session browsers, each caught a
+`console.error` call and an uncaught exception. A scan of the 283 evidence files
+of these rows found no owner token outside the token files; the other runs kept
+no token to scan for. The nineteen checks made 132 readings, the tester round 4
+rows 68, and the checks of 2026-12-28 and the new ones 434 (the eight checks of the
+review of `setup` ran twice and are counted once). The merged results
+file is kept in the maintainer's private evidence store, outside the repository
+and the packages; its SHA-256 is
+`c8c0a83a65d3232b18be9d796be2655909a1457b4d12f5946d7e6bef4f190e02`. The leg for the
+notes of `setup` ran after it, with 13 readings, all passed; its results file has
+the SHA-256 `40413c98501c67867d37edf329859d91eede0a015ef0c00c53efd585ba673e4a`.
+
+### The 26 rows, 2026-12-29
+
+| Check | Observed result and scope |
+|---|---|
+| Responsive routes | PASS. No page or main overflow on any route, also with a failed job on the status line. |
+| Phone controls | PASS at 360×800 and 390×844. The 16 pixel text and 44 pixel height rule does not apply at the two wider viewports, where the sizes were only recorded. |
+| Palette and motion | PASS, with and without reduced motion. |
+| Image previews | PASS. Each picture kept its aspect and stood centred within 0.02 pixels. |
+| Image upload | PASS. The stored file equalled the source byte for byte. |
+| Mask alignment | PASS. The painted spot lay in the mask within 0.03 pixels of the point under the pointer. |
+| Video controls | PASS. |
+| Generation activity | PASS. The frame moved while a job ran and let the pointer through. |
+| Editing and saved state | PASS. |
+| Operation review | PASS. Nothing was applied. |
+| Sign-in link | PASS at 1440×900 and 390×844. |
+| Driver not running | PASS at 1440×900 and 390×844. |
+| Viewer status line | PASS. Queued, then Running with a clock that counted up, then "Finished in 0:30" with no bar. |
+| Step bar | PASS on the event fixture. |
+| Newest result | PASS. The job's last output stood in the viewer by the first reading after the end, without a click. |
+| Review summary and expiry | PASS. At 390×844 a review left open for ten minutes read "This review expired at 12:28:37 PM. Close it and generate again for a fresh one." |
+| Seeds | PASS. |
+| Workflow filter and palette | PASS, with 75 packaged workflows in title order. |
+| Prompt styles and Grids how-to | PASS. |
+| App Mode inputs | PASS. All 75 templates opened on Inputs in the order of their layout with no alert at 1024×600, and one of them at the other three. |
+| Failure details and Queue link | PASS. Open Queue showed the row within 0.32 seconds, also with 45, 105 and 205 newer jobs at 1024×600. |
+| Queue thumbnails | PASS. A row's thumbnail was asked for once the row was 135 to 193 pixels below the visible area, and not before. |
+| Large seeds | PASS. Every copy and export kept every digit of 18446744073709551615. |
+| Gallery actions | PASS, at 1440×900 too. |
+| Grids style axes | PASS. |
+| Panels | PASS. |
+
+## New checks, 2026-12-29
+
+The checks of [2026-12-28](#new-checks-2026-12-28) and those of refused media, a
+stopped driver, a slow 50 MiB clip and the media route ran again and passed. These
+are new, on the same bundle:
+
+| Check | Observed result and scope |
+|---|---|
+| A refused prompt | PASS with 1, 12 and 100 faults. The status line names the first and counts the rest, as in "Node 12 (LoadImage), input image: the value is not one of the choices, and 11 more." The opened Queue row lists eight and counts the rest, without the value ComfyUI got. What was raised while a node was checked stands at that node, with ComfyUI's reason. |
+| A prompt queued in part | PASS. The status line and the Queue row warn while the job runs and after it has ended. A job without faults shows no warning. |
+| A grid queued in part | PASS for two cells, dispatched and followed to the end. Each cell says what failed first, and the run says "The driver queued 2 of 2 cells without some outputs that failed validation. Cell 1 is the first; each of them says what failed first." |
+| An axis under a LoRA stack | PASS. The page says at the axis why it cannot be used and names it before missing values. Without a stack the loader's strength is an axis like any other. |
+| Review of a pending consent | PASS at 1440 and 390 wide. It shows all that the card in ComfyUI's panel says. |
+| Grids from phone to desktop | PASS at 360, 390, 768, 1024 and 1440 wide, with a reviewed preview and with a finished run. Nothing overflowed sideways. |
+| Long words on a phone | PASS at 360 wide in 32 states of the page: sign-in, Create with its five tabs and five job outcomes, the review of settings, the palette, Gallery, Queue with every row open, the six lists of Library, an import, Grids, Fleet, Operations and Settings. Each visible text in turn was replaced by a word of 64 characters. The page's own fixed labels, dates, field kinds, operation names and buttons are not judged. |
+| Scrolling to every edge | PASS at 1440×900, 2560×1440 and 390×844, for a picture, a clip, two of each and a wipe, at 100% and 200%. |
+| Clips of two sizes | PASS. 128×96 beside 640×360 in Fit, at 100% and at 200%. |
+| Review of `setup` | PASS on an existing file. The page shows the difference line by line above the plan, and the review wrote nothing. |
+| Notes of `setup` | PASS at 360, 390, 768 and 1440 wide, in a leg of its own after the round, on the same bundle. Setup writes its notes into its receipt, not into its plan. A setup that the doctor could not verify was applied to a disposable file, with stand-ins for the hosts, the Worker services, the doctor, the config lock and the receipt's file. The receipt's two notes stood whole and wrapped, the longer one with the command `dgxm doctor` in it, and the same two texts did so as sentences beside a plan. |
+| Fleet task without evidence | PASS. The panel says that no evidence has been observed and gives no count. |
+
+**NOT RUN:** Chrome, Safari, physical phones, native select pop-ups, assistive
+technology and GPU rendering; applying `init`; applying `setup` to real hosts; the
+one-hour limit of the metric charts; and Grant and retry.
 
 ## Remaining acceptance
 

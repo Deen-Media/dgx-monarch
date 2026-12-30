@@ -158,7 +158,7 @@ def _fleet_worker_policy(spec: ModelSpec, handle) -> _FleetAuthorization:
     # A refusal then names this and not a setting, on auto too: Fleet runs no check of its
     # own, so slab_weights=on or lora_low_rss on would arrive off again without a PASS.
     read_in = where if context is not None else None
-    if policy.get("slab_weights") is not False:
+    if residency_mode.slab_expected(policy) is not False:
         refusal_lead.note_forced_stock(state, read_in, asked=requested.get("slab_weights") is True)
     if policy.get("lora_low_rss") is not False:
         refusal_lead.note_lora_off(state, read_in)

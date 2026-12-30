@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import type { Connection } from './connection.svelte';
 import type { Submission } from './submission.svelte';
 import type { Artifact, Job } from './contracts';
-import { liveArtifact } from './artifactDraft';
+import { liveArtifact, secondSide } from './artifactDraft';
 import { isInFlightJob } from './jobActions';
 import {
   ENDED_STATES,
@@ -99,7 +99,7 @@ export class JobTracker {
   /** The snapshot's current copies of the chosen result and comparison. */
   shown = $derived.by(() => liveArtifact(this.connection.snapshot.artifacts, this.#selected));
   shownComparison = $derived.by(() =>
-    liveArtifact(this.connection.snapshot.artifacts, this.#comparison),
+    liveArtifact(this.connection.snapshot.artifacts, secondSide(this.#selected, this.#comparison)),
   );
   /** The followed job as the snapshot lists it, or as read by its identity once the window drops it. */
   job = $derived.by(() => {
@@ -156,12 +156,7 @@ export class JobTracker {
       // A request this page sent is a new generation, whatever state its job had reached.
       const sent = fresh && !!adopted && adopted.id !== follow.id;
       const current = adopted ?? follow;
-      const step = followSnapshot(
-        current,
-        this.known(jobs, current.id),
-        artifacts,
-        this.#comparison !== null,
-      );
+      const step = followSnapshot(current, this.known(jobs, current.id), artifacts, this.comparing);
       this.apply(follow, step, this.known(jobs, step.follow.id), sent);
       this.readDropped(jobs, jobs_truncated === true, server);
       // One request per snapshot at most, so the bounded attempts span several polls.
@@ -218,7 +213,7 @@ export class JobTracker {
     } catch {
       // A failed request is an answer without the output; the attempts stay bounded.
     }
-    this.apply(this.follow, applyLookup(this.follow, jobId, items, this.#comparison !== null));
+    this.apply(this.follow, applyLookup(this.follow, jobId, items, this.comparing));
   }
 
   /**
@@ -239,9 +234,14 @@ export class JobTracker {
     if (!sameFollow(step.follow, previous)) this.follow = step.follow;
   }
 
+  /** Whether the viewer shows two outputs side by side. */
+  private get comparing() {
+    return secondSide(this.#selected, this.#comparison) !== null;
+  }
+
   /** Stop showing the earlier result as a new job begins; an open comparison stays as it is. */
   private clearShown() {
-    if (this.#comparison === null) this.#selected = null;
+    if (!this.comparing) this.#selected = this.#comparison = null;
   }
 
   /** Run in an effect: count the followed job's time once a second while it runs in view. */

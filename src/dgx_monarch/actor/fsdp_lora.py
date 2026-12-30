@@ -262,9 +262,9 @@ def bake_key(
 
 def verify_key(
     active, key: str, pristine_full: torch.Tensor, rank: int, world: int,
-    replicated: frozenset[int] = frozenset(),
+    replicated: frozenset[int] = frozenset(), *, store: Any = None,
 ) -> None:
-    """comfy's own reference bake, sliced, must bit-match the written shard."""
+    """comfy's own reference bake, sliced, must bit-match the written shard; ``store`` counts a mismatch."""
     import comfy.utils
 
     module_key, _, attr = key.rpartition(".")
@@ -289,6 +289,8 @@ def verify_key(
     ours = local_shard(sharded, replicated)
     ref_chunk = (ref if world == 1 else ref[start:stop]).to(device=ours.device)
     if ref.dtype != ours.dtype or not torch.equal(ref_chunk, ours):
+        if store is not None:
+            store.verify_failures += 1
         raise UnbakeError(
             f"ambient bake verify MISMATCH on {key} (FSDP shard): this bake does not "
             "bit-match comfy's own computation, which usually means a ComfyUI update "
@@ -377,7 +379,7 @@ def apply_stack(store, active, base_path: str, previous: UnbakeRecord | None,
             whole += _whole(live_tensor(active.model, key), replicated)
             bake_key(active, key, pristine, rank, world, replicated)
             if key in verify_keys:
-                verify_key(active, key, pristine, rank, world, replicated)
+                verify_key(active, key, pristine, rank, world, replicated, store=store)
             del pristine
     if verify_keys:
         log.info("ambient verify (FSDP shards): %d/%d keys bit-matched comfy's own bake (%s)",

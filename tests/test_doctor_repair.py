@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -268,6 +269,44 @@ def test_cli_repair_decline_changes_nothing(tmp_path: Path) -> None:
     assert written == receipt
     assert path.stat().st_mode & 0o777 == 0o644
     assert json.loads(receipt.read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("where", ["taken", "relative", "no-folder"])
+def test_cli_repair_checks_the_receipt_path_before_it_changes_the_file(tmp_path: Path, where: str) -> None:
+    """Found out only at the write, the mode would be changed and the change would have no receipt."""
+    path = _config(tmp_path)
+    (tmp_path / "taken.json").write_text("{}")
+    receipt = {"taken": tmp_path / "taken.json", "relative": Path("rel.json"),
+               "no-folder": tmp_path / "taken.json" / "receipt.json"}[where]
+    output = io.StringIO()
+    asked: list[str] = []
+    ok, written = run_config_permission_repair(
+        path, receipt_path=receipt, input_fn=lambda prompt: asked.append(prompt) or "y", output=output)
+    assert (ok, written, asked) == (False, None, [])
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert output.getvalue().startswith("safe repair stopped before it changed anything: --receipt: ")
+    assert (tmp_path / "taken.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["declined", "lock-held"])
+def test_a_repair_that_stopped_names_a_receipt_that_could_not_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: bool,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = _config(tmp_path)
+    receipt = tmp_path / "receipt.json"
+
+    def taken_meanwhile(_prompt: str) -> str:
+        receipt.write_text("{}")
+        return "y" if held else "n"
+
+    output = io.StringIO()
+    with SetupConfigLock(path) if held else contextlib.nullcontext():
+        ok, written = run_config_permission_repair(
+            path, receipt_path=receipt, input_fn=taken_meanwhile, output=output)
+    assert (ok, written, receipt.read_text()) == (False, None, "{}")
+    assert "writing the repair receipt failed: " in output.getvalue()
+    assert "safe repair stopped: " in output.getvalue()
 
 
 def test_cli_repair_refuses_while_a_config_writer_holds_the_lock(

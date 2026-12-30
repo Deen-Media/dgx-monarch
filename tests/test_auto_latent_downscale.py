@@ -9,7 +9,7 @@ sweep matrix predicted from the graph's pixel size.
 
 File order matters: the pure helpers and the stubbed resolutions run first,
 then the matrix agreement over every shipped template with a finite
-megapixel row, and the real-comfy tests last, because their module-scoped
+megapixel row and a stock empty latent, and the real-comfy tests last, because their module-scoped
 fixture holds a real ``comfy`` in ``sys.modules`` until this module ends.
 The real-comfy half skips where ComfyUI is not importable. The comfy-canary
 job runs it against comfy master and names the checkout, so there a missing
@@ -18,9 +18,12 @@ checkout or a failing import fails instead (``_comfy_checkout``).
 from __future__ import annotations
 
 import importlib
+import json
+import math
 import re
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,11 +31,15 @@ import torch
 from safetensors.torch import save_file
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch import latent_scale, render_memory_price
+from dgx_monarch.adapters import ADAPTERS
 from dgx_monarch.nodes import common
 from dgx_monarch.nodes.common import MeshSpec, ModelSpec
 from dgx_monarch.topology import choose_auto_topology
+from dgx_monarch.topology_table import AUTO_TABLE
 
+REPO = Path(__file__).resolve().parents[1]
 # The comfy model config each shipped finite-row template's checkpoint
 # detects as, and the spatial ratio its latent format declares. The real-comfy
 # test at the bottom pins every ratio here against comfy's own classes; the
@@ -40,7 +47,7 @@ from dgx_monarch.topology import choose_auto_topology
 CONFIG_RATIO = {
     "Flux2": 16, "Lens": 16, "Chroma": 8, "ChromaRadiance": 1, "Flux": 8,
     "LongCatImage": 8, "QwenImage": 8, "Krea2": 8, "ZImage": 8,
-    "ZImagePixelSpace": 1,
+    "ZImagePixelSpace": 1, "Boogu": 8, "Omnigen2": 8,
 }
 # Other families, all on full-range rows: their decision cannot move, only the
 # megapixels their reason line prints.
@@ -50,10 +57,14 @@ OTHER_CONFIG_RATIO = {
     "MiniMaxH3": 16, "WAN22_T2V": 16, "WAN21_T2V": 8, "PixelDiTT2I": 1,
     "Flux3": 16, "MOSSImage": 16,
 }
-# Every shipped template whose family has a finite megapixel row, with the
-# auto family and the comfy config its checkpoint detects as (read from the
-# real headers on the operator rig, 2026-10-05).
+# Every shipped template and testing graph whose latent a stock empty node of
+# LATENT_NODES builds and whose family has a finite megapixel row, with the auto
+# family and the comfy config its checkpoint detects as (read from the real
+# headers on the operator rig, 2026-10-05; Boogu and Kroma from their classes in
+# comfy.supported_models at ComfyUI 0.50.0).
 FINITE_ROW_TEMPLATES = {
+    "dgx-monarch-boogu-t2i": ("boogu", "Boogu"),
+    "dgx-monarch-omnigen2-t2i": ("omnigen2", "Omnigen2"),
     "dgx-monarch-flux2-t2i": ("flux2", "Flux2"),
     "dgx-monarch-test-flux2-lora": ("flux2", "Flux2"),
     "dgx-monarch-lens-t2i": ("lens", "Lens"),
@@ -71,16 +82,26 @@ FINITE_ROW_TEMPLATES = {
     "dgx-monarch-qwen-image-t2i": ("qwen_image", "QwenImage"),
     "dgx-monarch-test-qwen-image-lora": ("qwen_image", "QwenImage"),
     "dgx-monarch-krea2-t2i": ("krea2", "Krea2"),
+    "dgx-monarch-kroma-t2i": ("krea2", "Krea2"),
+    "dgx-monarch-kroma-t2i-int8": ("krea2", "Krea2"),
+    "dgx-monarch-kroma-t2i-upscale": ("krea2", "Krea2"),
     "dgx-monarch-test-krea2-lora": ("krea2", "Krea2"),
     "dgx-monarch-zimage-t2i": ("zimage", "ZImage"),
     "dgx-monarch-test-zimage-lora": ("zimage", "ZImage"),
     "dgx-monarch-zimage-dct-t2i": ("zimage", "ZImagePixelSpace"),
 }
+# The other checkpoints those graphs load, by the start of the file name, each of a family
+# with full-range rows only.
+FULL_RANGE_CHECKPOINTS = {
+    "anima": "anima", "ernie": "ernie", "flux3": "flux3", "ideogram4": "ideogram4",
+    "kandinsky5": "kandinsky5", "kromoss": "moss_image", "moss_image": "moss_image",
+    "pid_": "pixeldit_comfy", "pixeldit": "pixeldit_comfy",
+}
 # (channels, pixels per latent cell) of the latent each stock node builds:
 # nodes.py EmptyLatentImage, comfy_extras/nodes_sd3.py, nodes_flux.py and
 # nodes_chroma_radiance.py. On these templates the node divides by its model's
-# own ratio, so the workers sample that grid as built (docs/VALIDATION.md,
-# "Worker empty-latent size tags", 2026-10-05).
+# own ratio, so the workers sample that grid as built
+# (tests/test_worker_latent_size_tags.py).
 LATENT_NODES = {
     "EmptyLatentImage": (4, 8), "EmptySD3LatentImage": (16, 8),
     "EmptyFlux2LatentImage": (128, 16), "EmptyChromaRadianceLatentImage": (3, 1),
@@ -273,6 +294,30 @@ def test_auto_reads_16x_latents_at_their_rendered_size(
     assert f"{family} {quant} at {megapixels}" in reason
 
 
+@pytest.mark.parametrize(("text", "cfg", "layout"), [
+    ((15, 40), 5.0, "cfg2"), ((40, 15), 5.0, "cfg2"),  # one of the two calls holds an odd stream
+    ((16, 40), 5.0, "ring2"),   # both even
+    ((15, 15), 5.0, "ring2"),   # one GPU may run this pair as one call
+    ((40, 15), 1.0, "ring2"),   # CFG 1 skips the negative, and the positive is even
+])
+def test_auto_reads_whether_a_pair_can_share_an_omnigen2_prompt(monkeypatch, text, cfg, layout):
+    from dgx_monarch.adapters import stream_rows
+    from dgx_monarch.cfg_pair import text_rows_differ
+    from dgx_monarch.nodes import render_preflight
+
+    monkeypatch.setattr(stream_rows, "unet_config", lambda _path: {"patch_size": 2})
+    positive, negative = ([[torch.zeros(1, rows, 2048), {"attention_mask": torch.ones(1, rows)}]] for rows in text)
+    monkeypatch.setattr(common, "sniff_checkpoint_for_topology", lambda _path: ("omnigen2", "fp16"))
+    monkeypatch.setitem(sys.modules, "folder_paths", SimpleNamespace(get_full_path=lambda *_a: "/models/file"))
+    monkeypatch.setattr(latent_scale, "comfy_spatial_downscale", lambda _path: 8)
+    monkeypatch.setattr(common, "_impl_warned", set())
+    latent = render_preflight.sampler_latent(
+        {"samples": torch.zeros(1, 16, 128, 128)}, "euler", text_rows_differ(positive, negative),
+        calls={"positive": positive, "negative": negative}, cfg_value=cfg)
+    topology, sage, _reason = common._resolve_topology_for_latent(_auto_model(), latent, cfg)
+    assert topology.describe() == layout and not sage
+
+
 @pytest.mark.parametrize("megapixels", [1.2, 1.81, 2.4, 8.0])
 def test_lens_fp8_row_keeps_the_declared_kernel(megapixels):
     """Reading Lens at its real size makes row 74 fire on the shipped graph.
@@ -280,7 +325,7 @@ def test_lens_fp8_row_keeps_the_declared_kernel(megapixels):
     Flash's 0.026 at 20.0 s, with the head under its 2100 MHz cap, so the row
     keeps uly2 and leaves the Init node's kernel in place (2026-09;
     docs/VALIDATION.md, section
-    "Auto megapixels follow the model's latent ratio")."""
+    "Latent ratios and automatic topology")."""
     decision = choose_auto_topology("lens", "fp8", megapixels, 2, cfg_value=5.0)
     assert decision.rule.row == 74
     assert decision.topology.ulysses == 2 and decision.topology.cfg == 1
@@ -334,6 +379,24 @@ def _latent_from_graph(graph: dict) -> torch.Tensor:
     inputs = node["inputs"]
     return torch.zeros(int(inputs.get("batch_size", 1)), channels,
                        inputs["height"] // divisor, inputs["width"] // divisor)
+
+
+def test_every_graph_on_a_finite_row_is_in_the_table():
+    """A new graph of such a family, or a row that turns finite, has to join the table."""
+    finite = {rule.family for rule in AUTO_TABLE if rule.mp_min > 0 or math.isfinite(rule.mp_max)}
+    assert finite == {family for family, _config in FINITE_ROW_TEMPLATES.values()}
+    assert set(FULL_RANGE_CHECKPOINTS.values()) <= {adapter.family for adapter in ADAPTERS} - finite
+    seen = set()
+    for path in (*sorted((REPO / "example_workflows").glob("*.json")),
+                 *sorted((REPO / "tests/fixtures/workflows/generated").glob("*.json"))):
+        nodes = json.loads(path.read_text())["nodes"]
+        if not any(node["type"] in LATENT_NODES for node in nodes):
+            continue
+        checkpoint = next(node["widgets_values"][0] for node in nodes if node["type"] == "DGXMonarchUNETLoader")
+        full_range = checkpoint.startswith(tuple(FULL_RANGE_CHECKPOINTS))
+        assert full_range != (path.stem in FINITE_ROW_TEMPLATES), (path.stem, checkpoint)
+        seen.add(path.stem)
+    assert set(FINITE_ROW_TEMPLATES) <= seen
 
 
 @pytest.mark.parametrize("quant", ["bf16", "fp8"])
@@ -406,7 +469,7 @@ def _comfy_checkout() -> tuple[str, bool]:
 def _import_comfy(name: str, required: bool):
     if required:
         return importlib.import_module(name)
-    return pytest.importorskip(name, reason="no ComfyUI on sys.path (comfy-canary job covers it)")
+    return stock_module(name)
 
 
 @pytest.fixture(scope="module")
@@ -454,7 +517,7 @@ def test_comfy_latent_formats_declare_the_ratios_this_file_assumes(real_comfy, c
     assert latent_scale.config_spatial_downscale(cls) == ratio, (
         f"comfy's {config} latent format now declares "
         f"{cls.latent_format.spacial_downscale_ratio}; re-read which auto rows "
-        "fire at the shipped template sizes before updating this table (#516)")
+        "fire at the shipped template sizes before updating this table")
 
 
 def _header(path, keys: dict[str, tuple[int, ...]]) -> str:

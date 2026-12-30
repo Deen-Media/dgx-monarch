@@ -67,8 +67,8 @@ def _clear(worker: Any, level: str, drop_resident: Callable) -> dict:
     if level == "hard":
         worker.store.unload_all()
         # RDMA ownership is left alone, as in _unload_impl.
-    mm.soft_empty_cache()
     import gc
 
-    gc.collect()
+    gc.collect()  # first: memory that only the collection frees must leave the pool too
+    mm.soft_empty_cache()
     return worker.status_snapshot()

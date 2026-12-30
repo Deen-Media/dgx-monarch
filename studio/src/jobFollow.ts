@@ -176,6 +176,7 @@ export function pendingView(job: {
   state: string;
   workflow?: string;
   skipped?: string;
+  warning?: string;
   listed?: boolean;
 }): {
   title: string;
@@ -184,12 +185,14 @@ export function pendingView(job: {
   note: string;
 } {
   const title = job.workflow || 'Unnamed workflow';
+  // The status line above names the nodes; the output waited for may be one that was left out.
+  const partial = job.warning ? 'ComfyUI queued this job without some of its outputs. ' : '';
   if (isInFlightJob(job))
     return {
       title,
       tag: 'No output yet',
       heading: 'Waiting for the new output',
-      note: 'It appears here when the job finishes. Recent Outputs keeps the earlier results.',
+      note: `${partial}${partial ? 'What it still makes' : 'It'} appears here when the job finishes. Recent Outputs keeps the earlier results.`,
     };
   if (job.listed)
     return {
@@ -206,7 +209,22 @@ export function pendingView(job: {
       title,
       tag: 'Not listed',
       heading: 'No image or video to show',
-      note: `${job.skipped || 'Recent Outputs holds no image or video from this job. Gallery may still list one, and a file of another kind is where ComfyUI saved it.'} ${earlier}`,
+      note: `${partial}${job.skipped || 'Recent Outputs holds no image or video from this job. Gallery may still list one, and a file of another kind is where ComfyUI saved it.'} ${earlier}`,
+    };
+  // Neither state says that there is no output: the job may have run, or may be running still.
+  if (job.state === 'unknown')
+    return {
+      title,
+      tag: 'Outcome unknown',
+      heading: 'Studio does not know how this job ended',
+      note: `It may still run or have finished. Reconcile it in Queue before you generate it again. ${earlier}`,
+    };
+  if (job.state === 'lost')
+    return {
+      title,
+      tag: 'Lost',
+      heading: 'This job is lost',
+      note: `The driver holds its prompt in neither its queue nor its history, so Studio cannot tell whether it ran. ${earlier}`,
     };
   return {
     title,

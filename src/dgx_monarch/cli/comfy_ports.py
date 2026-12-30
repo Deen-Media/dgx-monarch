@@ -26,9 +26,11 @@ from .comfy_processes import (
 from .comfy_processes import comfy_candidate_count as comfy_candidate_count
 
 HOST_SHAPE = ("--host must be HOST:PORT with the port, such as 127.0.0.1:8188, or an IPv6 "
-              "address in brackets such as [::1]:8188, with no user, path or query")
-# A name or IPv4 address, or a bracketed IPv6 address, then the port.
-_HOST = re.compile(r"(?:\[([^\]]+)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
+              "address in brackets such as [::1]:8188, with no user, path or query. Write %25 before a zone "
+              "whose name begins with two of the characters 0-9 and a-f")
+# A name or IPv4 address, or a bracketed IPv6 address, then the port. The address takes any
+# text as its zone id, which names an interface: letters, digits, dot, dash and underscore.
+_HOST = re.compile(r"(?:\[([0-9A-Fa-f:.]+(?:%[A-Za-z0-9._-]+)?)\]|[A-Za-z0-9][A-Za-z0-9._-]*):([0-9]{1,5})")
 
 _ALWAYS_ASKED = ("127.0.0.1:8188", "127.0.0.1:8191")  # whatever the process scan finds
 # A server that listens on one of these is reached at 127.0.0.1.
@@ -248,7 +250,7 @@ def _confirmed_driver(candidate: str, *, refused: bool | None = False) -> bool |
     import http.client
     import json
 
-    url = f"http://{candidate}/object_info/{_INIT_NODE}"
+    url = loopback_http.api_url(candidate, f"/object_info/{_INIT_NODE}")
     try:
         with loopback_http.urlopen(url, timeout=_CONFIRM_TIMEOUT_S) as response:
             if getattr(response, "geturl", lambda: url)() != url:
@@ -270,7 +272,7 @@ def _live_worker_count(candidate: str) -> int:
     import json
 
     try:
-        with loopback_http.urlopen(f"http://{candidate}/dgxm/telemetry", timeout=_TELEMETRY_TIMEOUT_S) as response:
+        with loopback_http.urlopen(loopback_http.api_url(candidate, "/dgxm/telemetry"), timeout=_TELEMETRY_TIMEOUT_S) as response:
             telemetry = json.load(response)
     except Exception:
         return 0
@@ -302,15 +304,19 @@ def checked_host(host: str) -> str:
     as the URL parser accepts nothing else there.
     """
     import ipaddress
+    from urllib.parse import unquote
 
     match = _HOST.fullmatch(host) if isinstance(host, str) else None
     if match is None or not 1 <= int(match.group(2)) <= 65535:
         raise ValueError(HOST_SHAPE)
     if match.group(1) is not None:
+        asked = unquote(match.group(1))  # as urllib does before it connects: %10 there is a character, not a zone
         try:
-            ipaddress.IPv6Address(match.group(1))
+            ipaddress.IPv6Address(asked)
         except ValueError:
             raise ValueError(HOST_SHAPE) from None
+        if asked.partition("%")[0] != match.group(1).partition("%")[0]:
+            raise ValueError(HOST_SHAPE)
     return host
 
 

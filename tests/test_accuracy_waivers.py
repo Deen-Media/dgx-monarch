@@ -46,6 +46,7 @@ PIXELDIT_KIND = "waive-known-wrong:pixeldit-sp"
 UNET = "model.safetensors"
 RING2 = {"ulysses": 1, "ring": 2, "cfg": 1, "dp": 1, "fsdp": False}
 ULY2 = {"ulysses": 2, "ring": 1, "cfg": 1, "dp": 1, "fsdp": False}
+_READ_CEREMONY_FLAG = consent_waiver._gate_ceremony_active  # the rig puts a stand-in in its place
 
 
 @pytest.fixture
@@ -137,8 +138,8 @@ def test_the_stamp_is_spelled_once_for_the_row_the_result_and_the_log():
                     "(left-edge artifacts, measured 2026-07-10)")
     assert pixeldit == (
         "rendered-under-waiver: waive-known-wrong:pixeldit-sp (1-step NRMS 0.265 on "
-        "uly2 and 0.338 on ring2 against a certified dp2/single reference, floor "
-        "0.10, measured 2026-07-13)")
+        "uly2 and 0.338 on ring2 for PixelDiT against a dp2 render that equalled one "
+        "GPU, floor 0.10, measured 2026-07-13)")
     # The grant-row endpoint and the use-row render path read the same
     # generator, so a ledger row and a render's metadata carry the same sentence.
     assert consent_routes._stamp_for(consent_pending.KIND_SPECS[RING_KIND]) == ring
@@ -348,13 +349,14 @@ def test_an_unreadable_ceremony_flag_is_treated_as_a_ceremony(rig, monkeypatch):
     import dgx_monarch.nodes.gate_process_state as gate_state
 
     _grant_from_the_panel(rig, RING_KIND, guard=H3_RING_PAD)
-    monkeypatch.undo()  # undo the fixture's patches: this test needs the real reader
+    monkeypatch.setattr(consent_waiver, "_gate_ceremony_active", _READ_CEREMONY_FLAG)
+    # With the flag readable and no ceremony the grant rides, so only the flag can stop it below.
+    assert accuracy_waiver.REQUEST_KEY in _worker_request(rig, _model(), render_id="r-12")
     # gate_process_state is the flag's home and nodes/common forwards the read,
     # so a name missing here is one the classification site cannot resolve.
     monkeypatch.delattr(gate_state, "_AUTO_GATE_ACTIVE")
     assert consent_waiver._gate_ceremony_active() is True
-    assert accuracy_waiver.REQUEST_KEY not in _worker_request(
-        rig, _model(), render_id="r-12")
+    assert accuracy_waiver.REQUEST_KEY not in _worker_request(rig, _model(), render_id="r-13")
 
 
 def test_an_older_worker_degrades_to_the_refusal_not_a_silent_waive(rig):
@@ -407,6 +409,24 @@ def test_a_grant_never_outlives_its_dispatch_onto_a_reused_worker_thread(rig):
     assert accuracy_waiver.stamps() == []
     with pytest.raises(UnsupportedModelError):
         base.assert_ulysses_only_padding(2, 1)
+
+
+@pytest.mark.parametrize(("slots", "count"), [((None,), 1), (("cond",), 1), (("uncond",), 1), (("cond", "uncond"), 2)])
+def test_the_journal_counts_every_waiver_a_foreign_load_clears(monkeypatch, slots, count):
+    """A waiver of one CFG slot is kept apart from the others, and a cond one stands in two maps."""
+    kernel = "widget:sol_attn:tau=1.0"
+    wires = [{"id": str(index) * 32, "kind": SOL_KIND, "consent_source": "panel", "kernel": kernel,
+              **({"slot": slot} if slot else {})} for index, slot in enumerate(slots, 1)]
+    said: list[str] = []
+    monkeypatch.setattr(accuracy_waiver.log, "info", lambda text, *args: said.append(text % args))
+    assert accuracy_waiver.activate({
+        "_dgxm_render_id": "r-slots", accuracy_waiver.REQUEST_KEY: {SOL_KIND: wires[0]},
+        accuracy_waiver.EXTRA_REQUEST_KEY: wires[1:]}) == count
+
+    _bind_worker(dispatch=False)
+
+    assert [line for line in said if "disarms" in line] == [
+        f"a load outside the authorized dispatch disarms {count} accuracy waiver(s) on this worker thread"]
 
 
 def test_only_the_sample_paths_cond_load_counts_as_its_dispatch():
@@ -1281,10 +1301,10 @@ def test_the_sol_attn_waiver_walks_refuse_card_consent_requeue_stamp_render(
 
 
 def test_a_revoked_sol_waiver_refuses_the_next_render(rig):
-    """Grants are read per call, so a revocation lands on the next render."""
+    """The driver resolves the grant on every dispatch, so a revocation lands on the next render."""
     from dgx_monarch.adapters import sol_attention
 
-    _grant_from_the_panel(
+    card, _combo = _grant_from_the_panel(
         rig, SOL_KIND, topology=ULY2, guard=H3_SOL_ATTN,
         kernel="widget:sol_attn:tau=1.0")
     request = _worker_request(
@@ -1294,7 +1314,10 @@ def test_a_revoked_sol_waiver_refuses_the_next_render(rig):
     _bind_worker(topology=ULY2)
     sol_attention._assert_waived("minimax_h3", 1.0)
 
-    accuracy_waiver.clear()  # the next dispatch carries no grant
+    status, payload = consent_routes.handle_action({"action": "revoke", "key": card["key"]})
+    assert status == 200 and payload["ok"], payload
+    after = _worker_request(rig, _model("SOL_ATTN_TAU1.0"), topology=ULY2, render_id="sol-4")
+    assert accuracy_waiver.activate(after) == 0
     _bind_worker(topology=ULY2)
     with pytest.raises(UnsupportedModelError):
         sol_attention._assert_waived("minimax_h3", 1.0)

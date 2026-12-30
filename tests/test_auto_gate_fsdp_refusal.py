@@ -1057,8 +1057,15 @@ def test_under_fsdp_a_lora_proof_asks_for_no_slab_path_the_worker_never_takes(
     assert (proof.expected, proof.conclusive, proof.error) == (False, True, None)
 
 
+@pytest.fixture
+def own_verdict_maps(monkeypatch):
+    """The two proofs below end in PASS verdicts, which must not outlive them in the real maps."""
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_SESSION", {})
+    monkeypatch.setattr(gate_process_state, "_PROCESS_GATE_DENIALS", {})
+
+
 def test_an_fsdp_lora_proof_passes_on_the_context_every_later_session_asks_for(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, own_verdict_maps):
     """Under uly2+fsdp with a LoRA and the default Init, the ceremony ended
     INCONCLUSIVE in every session ("slab residency was requested but not
     exercised"), turned slab_weights off for the session and earned its PASS only
@@ -1114,7 +1121,7 @@ def test_under_fsdp_a_rank_that_reports_slab_is_a_policy_mismatch():
 
 @pytest.mark.parametrize("preset", ["uly2+fsdp", "uly2"])
 def test_a_pass_vouches_for_exactly_the_storage_path_its_check_exercised(
-        monkeypatch, tmp_path, preset):
+        monkeypatch, tmp_path, own_verdict_maps, preset):
     """Under a sharded topology the check runs neither Fleet's world-1 path (slab
     and lazy swaps on a whole model) nor an explicit-on slab sibling, so it neither
     revokes nor vouches for them: only its own context gets the RETESTING row and

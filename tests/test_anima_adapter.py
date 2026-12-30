@@ -324,7 +324,7 @@ def test_state_dict_keys_never_mis_detect_as_another_family():
     # Anima-only llm_adapter) must not match another family's signature. Wan
     # ("text_embedding." plus "self_attn.") must not claim them: Anima has
     # self_attn but no text_embedding.
-    from dgx_monarch.adapters.detect import _has_segment, _strip_prefix, detect_family_from_keys
+    from dgx_monarch.adapters.detect import detect_family_from_keys
 
     anima_keys = [
         "model.diffusion_model.x_embedder.proj.1.weight",
@@ -337,15 +337,12 @@ def test_state_dict_keys_never_mis_detect_as_another_family():
         "model.diffusion_model.llm_adapter.blocks.0.cross_attn.q_proj.weight",
         "model.diffusion_model.llm_adapter.embed.weight",
     ]
-    assert detect_family_from_keys(anima_keys) in ("unknown", "anima")
+    assert detect_family_from_keys(anima_keys) == "anima"
 
-    # The anima row's segments ("llm_adapter." plus "mlp.layer1.") match Anima.
-    stripped = [_strip_prefix(k) for k in anima_keys]
-    assert all(_has_segment(stripped, n) for n in ("llm_adapter.", "mlp.layer1."))
-    # They miss a plain Cosmos-Predict2 checkpoint (same cosmos blocks, no
-    # llm_adapter): llm_adapter separates the two families.
-    cosmos_predict2 = [k for k in stripped if "llm_adapter." not in k]
-    assert not all(_has_segment(cosmos_predict2, n) for n in ("llm_adapter.", "mlp.layer1."))
+    # A plain Cosmos-Predict2 checkpoint has the same cosmos blocks and no
+    # llm_adapter, which separates the two families.
+    cosmos_predict2 = [k for k in anima_keys if ".llm_adapter." not in k]
+    assert detect_family_from_keys(cosmos_predict2) != "anima"
 
 
 def test_the_ignored_block_preference_is_logged_once_per_site(monkeypatch):

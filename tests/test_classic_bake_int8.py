@@ -1,11 +1,11 @@
 """The classic bake's term for an INT8 ConvRot checkpoint: its own share, and when it is charged.
 
-The line (2 GiB and 7.5 MiB a patched weight) is scaled FP8's. Two hardware
-blocks read what an INT8 ConvRot load with its stack took beside the stock
-price, on one GPU of a DGX Spark under its clock cap (max 2100 MHz),
-2026-11-12: 0.5 GiB for Wan-Animate 2 with 1261 patched keys, 2.2 GiB for
-MiniMax H3 with 208. The line charged them 11.2 and 3.5, and refused the
-shipped Wan-Animate 2 template at readings where it rendered. These tests
+The line (2 GiB and 7.5 MiB a patched weight) is scaled FP8's. The records of
+an INT8 ConvRot load with its stack (dgx_monarch/capacity_classic_bake.py) read
+less over the stock price: for Wan-Animate 2 with 1261 patched keys 1.0 GiB
+where ComfyUI placed the model partly and 6.8 where it loaded it whole, and for
+MiniMax H3 with 208 up to 2.2. The line charged them 11.2 and 3.5, and refused
+the shipped Wan-Animate 2 template at readings where it rendered. These tests
 hold the INT8 class on a header shaped like that file's (the real file is not
 in CI), at the Worker's two walls and at the quote. CPU only.
 """
@@ -167,8 +167,9 @@ def test_overlapping_loras_on_a_scaled_fp8_base_are_charged_for_the_files_they_h
     assert price.classic_charge(int8_checkpoint, thrice, resolve) == INT8_TERM + 3 * one
 
 
-def test_the_same_header_as_plain_fp8_is_charged_as_int8_is(tmp_path):
-    """FP8 weights with no quantization marker beside them: the fixed part and the files."""
+def test_plain_fp8_weights_are_charged_the_fixed_part_and_no_share(tmp_path):
+    """FP8 weights with no quantization marker beside them: the fixed part and the files,
+    without the share a key that INT8 pays."""
     tensors: dict = {}
     lora: dict = {}
     for block in range(60):

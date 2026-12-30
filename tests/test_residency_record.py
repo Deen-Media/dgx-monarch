@@ -38,8 +38,10 @@ def _rendered(name: str) -> None:
     residency_record.settled(residency_record.dispatched({"cond": name}))
 
 
-def _loaded(name: str) -> None:
-    residency_record.placed({"cond": name})
+def _loaded(name: str, slot: str = "cond") -> None:
+    """A load into the slot completed, as the loader records it."""
+    with residency_record.loading({slot: name}):
+        pass
 
 
 # --- the red runs: each credit the old memos gave ------------------------------------------
@@ -95,7 +97,7 @@ def test_a_file_held_only_in_the_other_slot_is_charged(h3):
     """A Worker reuses only what the slot it loads into holds: the file in the
     unconditional slot loads again, whole, into the conditional one."""
     _loaded(OTHER)
-    residency_record.placed({"uncond": UNET})
+    _loaded(UNET, "uncond")
     with pytest.raises(mesh_safety.StockLoadCapacityError):
         _render(h3)
 
@@ -245,7 +247,7 @@ def test_a_reuse_of_what_the_slot_holds_changes_nothing():
 def test_under_cfg_parallel_the_uncond_slot_here_is_no_longer_known():
     """Dual-model cfg2 loads the unconditional model on the second rank only."""
     residency_record.reset()
-    residency_record.placed({"uncond": OTHER})
+    _loaded(OTHER, "uncond")
     request = {"model": {"unet_name": UNET}, "uncond_model": {"unet_name": OTHER}}
     residency_record.dispatched(residency_record.render_slots(request, SimpleNamespace(cfg=2)))
     assert residency_record.held(UNET) and "uncond" not in residency_record._SLOTS
@@ -324,7 +326,7 @@ def test_a_dual_model_dispatch_under_cfg2_forgets_the_uncond_slot_here(monkeypat
     monkeypatch.setattr(common, "resolve_topology",
                         lambda *_a: (Topology(world=2, cfg=2), False, "test"))
     direct.handle.world = 2
-    residency_record.placed({"uncond": OTHER})
+    _loaded(OTHER, "uncond")
     common.submit_render(direct.spec, {"uncond_model": {"unet_name": OTHER}},
                          {"samples": object()}, cfg_value=4.0, steps_hint=2,
                          handoff=PendingRenderHandoff()).abandon()

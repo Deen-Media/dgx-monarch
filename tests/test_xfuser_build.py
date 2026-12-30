@@ -1,8 +1,8 @@
 """The xFuser builds this release runs on: the requirement, doctor's rows, Worker setup and the Gate.
 
 Stock xFuser 0.8.0 and the patched 0.7.0+dgxm.npuimport1 that 1.4.0 built run;
-nothing else does. The requirement cannot say so by itself (a local label never
-takes part in matching), so each test here goes through the place that holds
+nothing else does. The requirement cannot say so by itself (a range ignores a
+local label), so each test here goes through the place that holds
 the exact list in production: doctor's driver row and per-host probe, Worker
 setup before it imports xFuser, and the Gate's runtime identity.
 """

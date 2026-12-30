@@ -50,11 +50,45 @@ def retired(state: dict, *keys: object) -> dict:
     return {key: mark for key, mark in marks.items() if all(key is not gone for gone in keys)}
 
 
+def ended(state: dict, token: object, legacy_token: object, live: set, legacy_count: int) -> dict:
+    """The per-render records a finish publishes while other renders still run.
+
+    The marks go as ``retired`` says. A step count, a sampler wall and a pin
+    record stay for the renders in ``live``, for the unkeyed ones while one of
+    them runs, and for the last start's render: the summary at the end publishes
+    that render's facts, though it may finish before the others.
+    """
+    held = {*live, state.get("_facts_key"), *((legacy_token,) if legacy_count else ())}
+    return {"_step_marks": retired(state, token, legacy_token),
+            **{name: {key: value for key, value in state.get(name, {}).items() if key in held}
+               for name in ("_render_steps", "_samples", "_pins")}}
+
+
 def steps_kept(previous: dict, key: object, steps: int) -> dict:
     """The per-render step counts a start publishes: running renders keep theirs."""
     kept = dict(previous.get("_render_steps", {})) if previous.get("active") else {}
     kept[key] = int(steps)
     return kept
+
+
+def counted(state: dict, token: object | None, legacy_token: object, total: int | None) -> dict:
+    """The step counts a step publishes: the tracker's ``steps`` and its own render's count.
+
+    A start knows only the count the request asks for. The Worker reports the
+    sampler's own total, which differs when KSampler Advanced runs a part of
+    the schedule or a scheduler gives another count. An unkeyed step belongs to
+    a render as an unkeyed sampler wall does (``sample_owner``).
+    """
+    if not total:
+        return {}
+    key = sample_owner(state, token, legacy_token)
+    own = {} if key is None else {"_render_steps": {**state.get("_render_steps", {}), key: int(total)}}
+    return {"steps": int(total), **own}
+
+
+def steps_for(state: dict, key: object) -> int | None:
+    """One render's own step count: the tracker's ``steps`` is that of whichever render stepped last."""
+    return state.get("_render_steps", {}).get(key, state.get("steps"))
 
 
 def sample_owner(state: dict, token: object | None, legacy_token: object) -> object | None:
@@ -75,24 +109,29 @@ def sample_owner(state: dict, token: object | None, legacy_token: object) -> obj
 
 
 def sampled(state: dict, key: object, sample_s: float) -> dict:
-    """The tracker's state with one render's sampler wall and mean step, keyed by render.
+    """The tracker's state with one render's sampler wall, keyed by render.
 
     ``sample_s`` is the slowest rank's sampler wall from the render's results,
     so ``mean_step_s`` excludes the load and Gate time a cold ``wall_s`` holds.
-    The mean divides by that render's own step count, never the latest
-    start's, and the finish record publishes a sample only for the render
-    whose facts it carries (``sample_for``), so two renders in flight cannot
-    lend each other a time.
+    The finish record publishes a sample only for the render whose facts it
+    carries (``sample_for``), so two renders in flight cannot lend each other
+    a time.
     """
-    steps = state.get("_render_steps", {}).get(key) or 0
-    wall = round(float(sample_s), 3)
-    mean = round(float(sample_s) / steps, 3) if steps else None
-    return {**state, "_samples": {**state.get("_samples", {}), key: (wall, mean)}}
+    return {**state, "_samples": {**state.get("_samples", {}), key: float(sample_s)}}
 
 
 def sample_for(state: dict, key: object) -> tuple[float | None, float | None]:
-    """The sampler wall and mean step noted for one render, or unknown."""
-    return state.get("_samples", {}).get(key, (None, None))
+    """The sampler wall noted for one render and its mean step, or unknown.
+
+    The mean divides by that render's own step count, never the latest start's.
+    It is taken here, at the finish, because the results can arrive before the
+    render's last step message.
+    """
+    wall = state.get("_samples", {}).get(key)
+    if wall is None:
+        return None, None
+    steps = state.get("_render_steps", {}).get(key)
+    return round(wall, 3), round(wall / steps, 3) if steps else None
 
 
 def pins_kept(previous: dict) -> dict:

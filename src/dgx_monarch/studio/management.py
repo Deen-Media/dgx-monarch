@@ -19,7 +19,7 @@ from .contracts import StudioError, canonical, identifier, timestamp
 from .driver_service import DriverService
 from .management_fields import parse
 from .management_update import Updates, blocking
-from .operation_receipts import not_checked, refused
+from .operation_receipts import FAULTS, not_checked, refused
 from .store import Store, private_directory
 from .submission_guard import stored_upload_names
 
@@ -100,7 +100,7 @@ class Management:
     async def execute(self, operation: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         try:
             return await self._execute(operation)
-        except (OSError, ValueError, RuntimeError) as exc:
+        except FAULTS as exc:
             # The adapters check before they act, and a check that fails raises a StudioError: nothing was
             # changed. An update, a recording and a gate run can raise one later too, but they keep a receipt
             # before they act: past that receipt the outcome is unknown, and before it any error is a refusal.
@@ -148,6 +148,7 @@ class Management:
         if external and (not plan or hashlib.sha256(prior).hexdigest() != plan["prior_sha256"]):
             raise StudioError("recording_changed", "Append destination changed after review.", 409)
         poller = RecordedPoller(loops=[], interval=parameters["interval_s"])
+        ring = RingStore()  # Only to know which events a sample before had; the driver sends its whole tail each time.
         retained, size = 0, len(prior)
         stopped: dict[str, str] = {}
         sha = hashlib.sha256(prior)
@@ -167,6 +168,7 @@ class Management:
                         if not isinstance(poller.sample, dict) or not poller.sample:
                             raise StudioError("telemetry_shape", "Telemetry is unavailable.")
                         tick = poller.tick()
+                        tick["events"] = ring.dedupe_events(tick["events"])
                         tick["source_telemetry"] = poller.sample
                     except StudioError:
                         tick = poller.unknown_tick("driver_unavailable")
@@ -206,7 +208,7 @@ class Management:
         raw = recording_bytes(path, validate=False)
         if hashlib.sha256(raw).hexdigest() != plan["sha256"]:
             raise StudioError("recording_changed", "Recording changed after review.", 409)
-        ring = RingStore()
+        ring = RingStore.for_replay()
         for line in raw.splitlines():
             tick = json.loads(line)
             if not isinstance(tick, dict) or "t" not in tick:

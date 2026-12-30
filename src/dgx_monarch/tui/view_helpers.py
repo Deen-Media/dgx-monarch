@@ -41,8 +41,9 @@ def event_row(event: dict, width: int, accent: str) -> Text:
     """One event on one ticker row, so a long event cannot push a newer one off the panel."""
     kind = str(event.get("kind", "?"))
     stamp = time.strftime("%H:%M:%S", time.localtime(event_time(event)))
-    # render_ended_at is a clock time for the run summary (run_story.py), not a row to read.
-    body = "  ".join(f"{key}={value}" for key, value in event.items()
+    # render_ended_at is a clock time for the run summary (run_story.py), not a row to read. A narrow
+    # panel cuts the row, so the word that a decode stopped, and why, comes first.
+    body = "  ".join(f"{key}={value}" for key, value in sorted(event.items(), key=lambda item: item[0] != "stopped")
                      if key not in ("t", "kind", "render_ended_at"))
     # A value may hold line breaks, which would also take a second row.
     row = Text(summary_row(f"{stamp} {kind:<10s} {' '.join(body.split())}", width))
@@ -126,6 +127,17 @@ def _redraw_panels(app, panel_type, tick, panel_ids) -> None:
                 panel.update(Text(f"[{wid}] {exc!r}", style="red"))
             except Exception:
                 continue
+
+
+def newest_events(ring: RingStore, upto: int, count: int) -> list[dict]:
+    """The last ``count`` events through ring index ``upto``, oldest first, however many ticks ago they came."""
+    found: list[dict] = []
+    for tick in reversed(list(ring.ticks)[: len(ring.ticks) + upto + 1]):
+        events = tick.get("events") if isinstance(tick, dict) else None
+        found[:0] = [event for event in (events if isinstance(events, list) else ()) if isinstance(event, dict)]
+        if len(found) >= count:
+            break
+    return found[-count:]
 
 
 def _marker_lane(ring: RingStore, upto: int, width: int) -> Text:

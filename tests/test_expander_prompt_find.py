@@ -10,11 +10,13 @@ refusal the loader, sampler and Identity Gate raise.
 """
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.nodes import expander_prompt
-from test_expander_prompt import FAMILY_GRAPHS, _empty_sentence, _one, _switched_on
+from test_expander_prompt import FAMILY_GRAPHS, UNMARKED, _empty_sentence, _one, _switched_on
 
 
 def _with_find(name: str, task: str, find: object) -> dict:
@@ -58,3 +60,50 @@ def test_the_marker_over_an_empty_task_prompt_still_refuses(name):
     assert expander_prompt.dead_expander(graph) == _empty_sentence(graph)
     with pytest.raises(UnsupportedModelError):
         expander_prompt.refuse_dead_expander(graph)
+
+
+MARKER = "{input text}"
+REQUEST = "a red bicycle"
+# What each task prompt makes of a request it is given.
+TASKS = {"empty": ("", "empty"), "marked": (f"Rewrite: {MARKER}", None), "unmarked": (UNMARKED, "lost"),
+         "already says it": (f"Rewrite: {REQUEST} by a wall", None)}
+
+
+@pytest.mark.parametrize(("find", "request_from", "task"),
+                         itertools.product(["typed", "boxed"], ["typed", "boxed", "a node"], TASKS))
+def test_every_way_to_hand_over_the_find_and_the_request_answers_alike(find, request_from, task):
+    """Only a typed find with a wired request was read over a task prompt with words in it: from a
+    text box, or with the request typed into Replace Text, the request was lost without a word."""
+    held, answer = TASKS[task]
+    graph = _with_find(FAMILY_GRAPHS[0], held, MARKER)
+    splice_id, splice = _one(graph, "StringReplace")
+    generate_id, _ = _one(graph, "TextGenerateV2")
+    if find == "boxed":
+        graph["find_box"] = {"class_type": "PrimitiveString", "inputs": {"value": MARKER}}
+        splice["find"] = ["find_box", 0]
+    if request_from == "typed":
+        splice["replace"] = REQUEST
+    elif request_from == "boxed":
+        graph["request_box"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": REQUEST}}
+        splice["replace"] = ["request_box", 0]
+    else:
+        graph["maker"] = {"class_type": "SomeTextMaker", "inputs": {}}
+        splice["replace"] = ["maker", 0]
+        if task == "already says it":
+            answer = "lost"  # what the graph does not state cannot be found in the task prompt
+    expected = {None: None, "empty": _empty_sentence(graph), "lost": expander_prompt.MISSING_MARKER.format(
+        replace=splice_id, generate=generate_id, find=MARKER)}[answer]
+    assert expander_prompt.dead_expander(graph) == expected
+
+
+@pytest.mark.parametrize("asked", ["", "  \n"])
+@pytest.mark.parametrize("boxed", [False, True])
+def test_an_empty_request_loses_nothing(asked, boxed):
+    graph = _with_find(FAMILY_GRAPHS[0], UNMARKED, MARKER)
+    _, splice = _one(graph, "StringReplace")
+    if boxed:
+        graph["request_box"] = {"class_type": "PrimitiveString", "inputs": {"value": asked}}
+        splice["replace"] = ["request_box", 0]
+    else:
+        splice["replace"] = asked
+    assert expander_prompt.dead_expander(graph) is None

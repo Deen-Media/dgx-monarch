@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ from .contracts import StudioError, digest, identifier, timestamp
 from .driver_service import DriverService
 from .management_consent import consent_plan
 from .management_fields import COMMAND_FIELDS, FIELDS, FIXED_COMMANDS, NO_CONFIG, parse
-from .operation_receipts import cause, drain, printed_lines, refused
+from .operation_receipts import FAULTS, cause, drain, printed_lines, refused
 from .operation_reservations import reserve_review
 from .store import Store
 from .threads import blocking
@@ -36,6 +37,9 @@ READ_ONLY = frozenset({"version", "status", "doctor", "reap.preview", "gate.insp
 CONFIG_FREE = NO_CONFIG & frozenset(FIELDS) | {"version"}
 # A 4xx from these driver routes means the driver refused and applied nothing.
 REFUSING_ROUTES = frozenset({"actors.recycle", "consent.apply"})
+# A reset answers one of these with 200 when it is over and did not succeed: no mesh was attached, or a failed
+# bring-up still blocks the next one. Its own words say which.
+SETTLED_RESETS = frozenset({"no_live_mesh", "poisoned"})
 # A spawned child must import the installed package: -P keeps the working
 # directory off sys.path, -s skips user site-packages and -B writes no bytecode.
 # PYTHONPATH still applies, as it does for the companion itself.
@@ -63,7 +67,7 @@ def management_write(action: str, parameters: Any) -> bool:
 
 def absolute_path(value: str) -> str:
     """A browser-typed path must not depend on the companion's working directory."""
-    path = Path(value).expanduser()
+    path = Path(os.path.expanduser(value))
     if not path.is_absolute():
         raise StudioError("operation_path", "Management paths must be absolute.")
     return str(path)
@@ -248,7 +252,7 @@ class Operations:
                            "reason": refusal if isinstance(refusal, str) else "Backend plan is blocked; inspect its review evidence."}
             except StudioError:
                 raise
-            except (OSError, ValueError, RuntimeError) as exc:
+            except FAULTS as exc:
                 raise StudioError("operation_plan", f"The backend could not prepare a safe management plan: {cause(exc)}", 409) from exc
         plan = {"action": action, "parameters": parameters, "config_fingerprint": fingerprint(self.config),
                 "adapter_plan": adapter_plan,
@@ -347,7 +351,7 @@ class Operations:
                                   "error": "operation_interrupted", "message": "Reconcile retained receipts before any retry."}})
                 raise
             except Exception as exc:
-                expected = isinstance(exc, (OSError, ValueError, RuntimeError))
+                expected = isinstance(exc, FAULTS)
                 if not expected:
                     LOG.exception("Studio operation %s ended with an unexpected error", operation["id"])
                 code = exc.code if isinstance(exc, StudioError) else "operation_io_failed" if expected else "operation_internal_error"
@@ -382,6 +386,9 @@ class Operations:
                 raise  # A 5xx or a lost response leaves the outcome unknown.
             return "failed", {"source": "driver", "error": exc.code, "upstream_status": status,
                               "detail": driver_detail(getattr(exc, "upstream_detail", None))}
+        if (action == "actors.recycle" and isinstance(result, dict) and result.get("ok") is False
+                and result.get("status") in SETTLED_RESETS):
+            return "failed", {"source": "driver", "result": result, "detail": driver_detail(result.get("detail"))}
         # The driver may return accepted, busy or unknown. Retain its actual result.
         state = "succeeded" if isinstance(result, dict) and result.get("ok") is True else "unknown"
         if action == "driver.free":

@@ -1,7 +1,8 @@
 """Driver endpoints for consent cards and standing rescue.
 
-``GET /dgxm/consents`` returns pending and active consent state with basenames
-and opaque keys only (no mesh RPC or durable writes). ``POST /dgxm/consent``
+``GET /dgxm/consents`` returns pending and active consent state (no mesh RPC or
+durable writes). Its rows hold basenames and opaque keys only; ``memo_problem``
+names the whole path of a consent memo that cannot be read. ``POST /dgxm/consent``
 handles accept, dismiss, revoke, auto_rescue, and auto_clear using the recycle
 CSRF boundary. Acceptance writes the permanent audit row before the memo;
 revocation changes the memo first and records its row best-effort.
@@ -207,10 +208,10 @@ def _save(entry: consent_pending.PendingConsent, source: str,
     blocked = _blocked(entry, existing)
     if blocked is not None:
         return 409, {"ok": False, "detail": blocked}
-    identity = consent_store.file_identity(desc.path)
     try:
+        identity = consent_store.file_identity(desc.path)
         lora_ids = tuple(consent_store.file_identity(lp) for lp in desc.lora_paths)
-    except FileNotFoundError as exc:
+    except OSError as exc:  # one of the card's own files, not the memo that holds the consents
         raise consent_store.GrantChanged from exc
     if (desc.memo_context.get("combo_key") != desc.combo_key
             or len(desc.lora_paths) != desc.loras

@@ -19,7 +19,6 @@ export interface GalleryEntry {
   models: string[];
   status: string;
   project: string;
-  searchable: string;
 }
 /** Nesting deeper than this is compared, and shown, as one value. */
 export const COMPARE_DEPTH = 12;
@@ -78,7 +77,6 @@ export function galleryEntries(artifacts: Artifact[], jobs: Job[]): GalleryEntry
       ),
       status: job?.state ?? artifact.status ?? artifact.state ?? 'unknown',
       project: String(artifact.project_id ?? job?.submission.project_id ?? ''),
-      searchable: JSON.stringify({ artifact, submission: job?.submission }).toLowerCase(),
     };
   });
 }
@@ -175,6 +173,21 @@ export interface ParameterDifference {
   right: unknown;
   /** The field nests deeper than COMPARE_DEPTH, so its rest is compared as one value. */
   whole?: boolean;
+}
+/** The closed summary line of a comparison. It gives a count only when both records were compared. */
+export function comparisonTitle(
+  differences: ParameterDifference[] | null,
+  error: string,
+  recorded: boolean,
+): string {
+  const state = !recorded
+    ? 'nothing to compare: an uploaded input has no recorded settings'
+    : error
+      ? 'not compared: the records could not be read'
+      : differences
+        ? differences.length
+        : 'loading';
+  return `Parameter differences (${state})`;
 }
 export function parameterDifferences(left: unknown, right: unknown): ParameterDifference[] {
   const a = scalarLeaves(left),

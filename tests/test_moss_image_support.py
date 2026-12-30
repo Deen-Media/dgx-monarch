@@ -25,6 +25,7 @@ import torch.distributed.fsdp
 
 from attention_pin_helpers import Attention, int8
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch import accuracy_waiver, attention_pins, latent_scale, render_memory_price
 from dgx_monarch.actor import worker_compile
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence, _detect_live_precision
@@ -371,7 +372,7 @@ def real_comfy():
     def load(name: str):
         if configured:
             return importlib.import_module(name)
-        return pytest.importorskip(name, reason="no ComfyUI on sys.path")
+        return stock_module(name)
 
     preserved = {name: module for name, module in sys.modules.items() if _is_comfy_module(name)}
     for name in preserved:

@@ -29,6 +29,7 @@ from dgx_monarch.vae_decode_buffers import _read
 from dgx_monarch.vae_decode_census import NoCensus, census
 from dgx_monarch.vae_decode_declarations import DECLARATIONS, TILED
 from dgx_monarch.vae_decode_piece import DecoderState, _hosted
+from dgx_monarch.vae_decode_protocol import with_input
 from dgx_monarch.vae_decode_pythons import PROVEN
 from test_vae_decode_split_comfy import comfy as comfy  # the fixture a test asks for by name
 from test_vae_weight_fingerprint import _file, _wan_file
@@ -155,6 +156,61 @@ def test_every_declared_function_of_comfyui_keeps_its_compiled_text():
     assert vae_decode_reads._reviewed.cache_parameters()["maxsize"] >= len(DECLARATIONS) + len(TILED)
 
 
+# The start of the SHA-256 of each reviewed function whose text changed between ComfyUI 0.45.0 and
+# 0.50.0, by the release that brought it. A function that is not named here has one text in all six.
+RELEASES = {
+    "MiniMaxH3VideoVAE._decode_tile_row": {"0.45.0": "fb1d3e5609cba012", "0.50.0": "5d9e0ecbaabf15be"},
+    "VAE.decode": {"0.45.0": "c3c5a70ec025694c", "0.49.0": "df35c58d99d89f2c"},
+    "comfy.model_management.device_supports_non_blocking": {"0.45.0": "65931db9791a69dc", "0.46.0": "c188748e9619a12b"},
+    "comfy.ops.cast_bias_weight": {"0.45.0": "929cf1670c506848", "0.46.0": "0413a30e8ecb8cf8", "0.47.0": "c660a8b1717073fe"},
+    "comfy.ops.cast_modules_with_vbar": {"0.45.0": "a14dc4606cd12fb2", "0.47.0": "36152eb081fe2e67"},
+    "comfy.ops.disable_weight_init.Conv3d._conv_forward": {"0.45.0": "555686d5f98a8f4b", "0.50.0": "757b6f6adf68be13"},
+    "comfy.ops.resolve_cast_module_with_vbar": {"0.45.0": "e2bf158c9b473238", "0.47.0": "0ddd3f91ab8caa02"},
+    "comfy.ops.uncast_bias_weight": {"0.45.0": "31fed5cc6ff1675b", "0.47.0": "e9873f120bbc9f05"},
+    "comfy.sd.VAE.decode_tiled": {"0.45.0": "2f44247ca90c7953", "0.49.0": "4b82860cff23fa3a"},
+    "get_free_memory": {"0.45.0": "6920b77a2db7bcd8", "0.46.0": "8430b89ae74776ed"},
+    "get_total_memory": {"0.45.0": "c41312b1cb06c613", "0.46.0": "87c3c96fa54bde47"},
+    "models_for_pin_eviction": {"0.45.0": "b73fb543cc25ec9b", "0.48.0": "ff0d1e9bb138bf65"},
+    "reset_cast_buffers": {"0.45.0": "1e3ab7e0e66433e7", "0.48.0": "3e8b0d88933617df"},
+}
+
+
+@pytest.mark.parametrize("role", RELEASES)
+def test_the_reviewed_list_holds_the_text_of_every_supported_release(role):
+    """One text left out turns the split off on that release alone, with the right picture and no error."""
+    known = {text[:16] for text in DECLARATIONS[role]}
+    missing = {release for release, text in RELEASES[role].items() if text not in known}
+    assert not missing, f"{role} of ComfyUI {', '.join(sorted(missing))} is not in the reviewed list"
+
+
+def test_every_reviewed_function_of_this_comfyui_has_a_reviewed_text(comfy):
+    """The next release that changes one is named here, before a user's decode stops splitting."""
+    import ast
+    from pathlib import Path
+
+    root = Path(comfy.sd.__file__).parent.parent
+    unknown, seen = [], set()
+    for role in sorted({*DECLARATIONS, *TILED}):
+        parts = role.split(".")
+        path = next((path for end in range(len(parts) - 1, 1, -1)
+                     if (path := root.joinpath(*parts[:end]).with_suffix(".py")).is_file()), None)
+        if not role.startswith("comfy.") or path is None:
+            continue  # a name that several modules share, or comfy-aimdo's
+        name = ".".join(parts[len(path.relative_to(root).parts):])
+        node = ast.parse(path.read_text(encoding="utf-8"))
+        for part in name.split("."):
+            node = next((item for item in ast.walk(node) if getattr(item, "name", None) == part), None)
+            if node is None:
+                break  # this release has no such function
+        else:
+            seen.add(role)
+            stamp = (path.stat().st_ino, path.stat().st_mtime_ns)
+            first = min([node.lineno, *(item.lineno for item in node.decorator_list)])  # as a code object counts
+            if vae_decode_reads._reviewed(path, name, first, 0, stamp, role) is None:
+                unknown.append(role)
+    assert not unknown and len(seen) > 40
+
+
 def test_a_worker_analyses_a_real_decoder_once_for_several_units(comfy, tmp_path, monkeypatch, listed):
     """ComfyUI's own Wan VAE through the Worker's whole endpoint: the second to the fourth unit list and compile nothing."""
     import folder_paths
@@ -176,7 +232,7 @@ def test_a_worker_analyses_a_real_decoder_once_for_several_units(comfy, tmp_path
     work = []
     try:
         for unit in range(4):
-            reply = vae_decode.run(worker, {**base, "unit": unit, "input": torch.zeros(1, 16, 1, 2, 2, dtype=torch.bfloat16)})
+            reply = vae_decode.run(worker, with_input({**base, "unit": unit}, torch.zeros(1, 16, 1, 2, 2, dtype=torch.bfloat16)))
             assert reply["ok"], reply["reason"]
             work.append((len(listed), vae_decode_reads._reviewed.cache_info().misses))
     finally:

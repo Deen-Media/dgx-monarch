@@ -179,7 +179,7 @@ def _wire_fleet(monkeypatch, events, fresh):
         lambda handle, exc: events.append(("supervision", handle.name)))
     monkeypatch.setattr(
         recycle_drain, "drop_residency_memos",
-        lambda: events.append(("drop_memos",)))
+        lambda *_fleet: events.append(("drop_memos",)))
     return log
 
 
@@ -405,7 +405,7 @@ def test_the_render_path_keeps_its_heal_and_its_log_line(monkeypatch):
     """Both paths share one heal; the render wrapper's text is unchanged."""
     log = _Log()
     monkeypatch.setattr(abandoned_heal, "log", log)
-    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda: None)
+    monkeypatch.setattr(recycle_drain, "drop_residency_memos", lambda *_fleet: None)
     events: list[tuple] = []
     handle = _Mesh("wedged", events, abandoned=2)
     model = type("Model", (), {"mesh": type("Spec", (), {"handle": handle})()})()

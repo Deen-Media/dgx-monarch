@@ -306,3 +306,26 @@ def test_certificate_mode_is_allowed_through_to_workers():
 
     assert worker_process_env.worker_environment_key_allowed(
         slab_certificate.SLAB_CERTIFY_ENV)
+
+
+def test_the_consent_texts_say_what_the_default_check_compares(monkeypatch):
+    """A person decides on the card, so it may not promise the whole file while samples are compared."""
+    from dgx_monarch import consent_descriptor, consent_kinds, first_render
+    from dgx_monarch.nodes import consent_standing
+
+    monkeypatch.delenv(slab_certificate.SLAB_CERTIFY_ENV, raising=False)
+    assert slab_certificate.certificate_mode() == MODE_SAMPLED
+    large = 1000 * FULL_VERIFY_MAX_BYTES
+    assert all(fingerprint_windows(size) for size in (1, FULL_VERIFY_MAX_BYTES, large))  # every tensor
+    assert sum(width for _start, width in fingerprint_windows(large)) == FULL_VERIFY_MAX_BYTES  # a sample
+
+    switch = f"{slab_certificate.SLAB_CERTIFY_ENV}={MODE_FULL}"
+    rescue = consent_kinds.KIND_SPECS["rescue-slab"].evidence
+    for text in (rescue, consent_descriptor.EVIDENCE_BYTE_VERIFIED):
+        assert "a sample of every tensor" in text and f"{switch} on the Workers compares every byte" in text
+    unvouched = consent_kinds.KIND_SPECS["waive-unvouched-slab"].evidence
+    for text in (rescue, unvouched, consent_descriptor.EVIDENCE_BYTE_VERIFIED,
+                 consent_standing.STANDING_REASON, first_render._GATE_DONE_RESCUED):
+        assert "sample" in text and "verified" not in text, text
+    # The slab holds a copy of the file (actor/slab.py reads it in); it maps nothing from it.
+    assert "instead of copying" not in rescue and "one copy" in rescue

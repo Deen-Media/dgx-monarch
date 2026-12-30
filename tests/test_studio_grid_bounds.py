@@ -146,7 +146,7 @@ def test_http_compact_grid_roundtrip_retains_full_export(tmp_path, monkeypatch):
 
 
 def test_an_incrementing_grid_serves_every_seed_digit_to_the_browser(tmp_path, monkeypatch):
-    """Review F12: from base 2**53 - 1 the cell seeds pass what a browser double holds.
+    """From base 2**53 - 1 the cell seeds pass what a browser double holds.
 
     The companion's text keeps each digit in the cell records Inspect full submission
     reads and the base seed in the grid record Export manifest and outcomes reads;
@@ -289,3 +289,83 @@ def test_a_grid_axis_can_name_a_child_input_the_draft_choice_reveals(store):
     assert preview["ready"] and [cell["errors"] for cell in preview["cells"]] == [[], []]
     prompts = [store.get("previews", cell["preview_id"])["prompt"]["1"]["inputs"] for cell in preview["cells"]]
     assert [(inputs["mode"], inputs["mode.strength"]) for inputs in prompts] == [("tuned", 2), ("tuned", 5)]
+
+
+LORA_SCHEMA = {
+    "Load": {"input": {"required": {}}, "output": ["MODEL"]},
+    "LoraLoaderModelOnly": {"input": {"required": {
+        "model": ["MODEL"], "lora_name": [["a.safetensors", "b.safetensors"], {}],
+        "strength_model": ["FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0}]}}, "output": ["MODEL"]},
+    "Render": {"input": {"required": {"model": ["MODEL"], "strength_model": ["FLOAT", {"min": 0.0, "max": 1.0}]}},
+               "output": [], "output_node": True}}
+
+
+def lora_grid(store, axis, values, **draft):
+    """A loader whose strength a primitive holds, in the draft of a grid with one axis."""
+    driver = Driver()
+    driver.schema = LORA_SCHEMA
+    workflow = {"nodes": [
+        {"id": 1, "type": "Load"}, {"id": 7, "type": "PrimitiveNode", "widgets_values": [1.0, "fixed"]},
+        {"id": 8, "type": "Reroute", "inputs": [{"name": "", "link": 2}]},
+        {"id": 2, "type": "LoraLoaderModelOnly", "widgets_values": ["a.safetensors", 1.0], "inputs": [
+            {"name": "model", "link": 1}, {"name": "strength_model", "link": 3, "widget": {"name": "strength_model"}}]},
+        {"id": 3, "type": "Render", "widgets_values": [0.5], "inputs": [{"name": "model", "link": 4}]}],
+        "links": [[1, 1, 0, 2, 0, "MODEL"], [2, 7, 0, 8, 0, "FLOAT"], [3, 8, 0, 2, 1, "FLOAT"], [4, 2, 0, 3, 0, "MODEL"]]}
+    request = {"draft": {"workflow": workflow, "values": {}, "seed_policy": "fixed", "operation": "image", **draft},
+               "axes": [{"name": axis, "values": values}]}
+    preview = asyncio.run(GridExperiments(Jobs(store, driver)).preview(request))
+    return preview, [store.get("previews", cell["preview_id"])["prompt"] for cell in preview["cells"]]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(("axis", "values", "field"), [
+    ("root:2:lora_name", ["a.safetensors", "b.safetensors"], "lora_name"), ("root:7:value", [0.2, 0.6], "strength_model")])
+def test_an_axis_on_an_input_that_the_lora_stack_writes_over_is_refused(store, axis, values, field, enabled):
+    """Every cell would have sent the stack's file and strength under a heading of its own."""
+    _, prompts = lora_grid(store, axis, values)
+    assert [prompt["2"]["inputs"][field] for prompt in prompts] == values
+    stack = [{"id": "a.safetensors", "enabled": enabled, "model_strength": 0.8}]
+    with pytest.raises(StudioError) as caught:
+        lora_grid(store, axis, values, lora_stack=stack)
+    assert caught.value.code == "grid_axes"
+    for part in (f"{field} of node 2 (LoraLoaderModelOnly)", "LoRA stack", "on the LoRAs tab", "off the stack"):
+        assert part in str(caught.value)
+    # An input of the same name on another node is the draft's own.
+    preview, prompts = lora_grid(store, "root:3:strength_model", [0.1, 0.9], lora_stack=stack)
+    assert preview["ready"] and [prompt["3"]["inputs"]["strength_model"] for prompt in prompts] == [0.1, 0.9]
+
+
+def test_a_cell_whose_choice_lacks_the_other_axis_input_says_so(store):
+    """Its heading would name a value that no prompt holds; the cells that send both are ready once it is excluded."""
+    driver = Driver()
+    driver.schema = {"Save": {"input": {"required": {"format": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "mp4", "inputs": {"required": {"crf": ["INT", {"default": 20, "min": 0, "max": 51}]}}},
+        {"key": "gif", "inputs": {"required": {}}}]}]}}, "output": [], "output_node": True}}
+    request = {"draft": {"workflow": {"1": {"class_type": "Save", "inputs": {"format": "mp4", "format.crf": 20}}},
+                         "values": {}, "seed_policy": "fixed", "operation": "image"},
+               "axes": [{"name": "root:1:format", "values": ["mp4", "gif"]}, {"name": "root:1:format.crf", "values": [10, 30]}]}
+    grids = GridExperiments(Jobs(store, driver))
+    preview = asyncio.run(grids.preview(request))
+    assert not preview["ready"] and [bool(cell["errors"]) for cell in preview["cells"]] == [False, False, True, True]
+    assert all("format.crf of node 1" in cell["errors"][0] and "Exclude this cell" in cell["errors"][0] for cell in preview["cells"][2:])
+    assert asyncio.run(grids.preview({**request, "excluded": [2, 3]}))["ready"]
+
+
+def test_a_style_axis_uses_each_style_that_it_names(store):
+    """A saved style that its own record switches off is still the one that the cell's heading names."""
+    store.save_record("styles", "ink", {"prompt": "ink drawing of {prompt}", "enabled": False}, 0)
+    request = grid_request()
+    request["draft"]["style_bindings"] = {"prompt": "root:1:text"}
+    request["axes"] = [{"name": "styles", "values": [[], ["ink"]]}]
+    preview = asyncio.run(GridExperiments(Jobs(store, Driver())).preview(request))
+    sent = [store.get("previews", cell["preview_id"])["prompt"]["1"]["inputs"]["text"] for cell in preview["cells"]]
+    assert sent[1] == f"ink drawing of {sent[0]}"
+
+
+@pytest.mark.parametrize("bindings", [None, [], "x", {}])
+def test_a_grid_without_styles_takes_no_notice_of_its_style_bindings(store, bindings):
+    """A single preview of the same draft does not look at them either."""
+    request = grid_request()
+    request["draft"]["style_bindings"] = bindings
+    request["axes"] = [{"name": "root:1:text", "values": ["p", "q"]}]
+    assert asyncio.run(GridExperiments(Jobs(store, Driver())).preview(request))["ready"]

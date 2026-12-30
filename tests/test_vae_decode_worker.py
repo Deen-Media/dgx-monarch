@@ -3,8 +3,8 @@
 ``vae_decode`` never raises: a unit this rank cannot decode exactly comes back
 as a decline with its reason. A decoded unit returns as a CPU tensor copied
 into pages the CPU wrote first. The one resident decode VAE shows in
-``status()`` with its bytes, and ``clear_vram`` (either level) and ``unload``
-release it. The Worker decodes under the driver's attention functions and
+``status()`` with its bytes, and ``clear_vram`` at level soft or hard and
+``unload`` release it; level pool keeps it. The Worker decodes under the driver's attention functions and
 torch backend flags and puts its own back after.
 """
 from __future__ import annotations
@@ -21,18 +21,21 @@ import torch
 from dgx_monarch import vae_decode_census, vae_decode_env, vae_decode_flags
 from dgx_monarch.actor import vae_decode
 from dgx_monarch.vae_decode_plan import pretouched_cpu
+from dgx_monarch.vae_decode_protocol import unit_price, with_input
 from vae_decode_wire_helpers import destination, environment
 
 
 def _request(*, model=None, **overrides):
     request = {
-        "schema": 3, **destination(), "census": vae_decode_census.census(model or _held().vae),
+        "schema": 4, **destination(), "census": vae_decode_census.census(model or _held().vae),
         "kind": "multidim", "unit": 3, "input": torch.zeros(1, 4, 2, 5, 5, dtype=torch.bfloat16),
         "vae": {"folder": "vae", "name": "wan_2.1_vae.safetensors", "signature": "sig", "metadata": None,
                 "dtype": "torch.bfloat16", "weight_fingerprint": "d" * 32},
         "output_dtype": "torch.float32", "env": environment(),
     }
     request.update(overrides)
+    if "strides" not in overrides and isinstance(request["input"], torch.Tensor):
+        with_input(request, request["input"])
     return request
 
 
@@ -57,7 +60,7 @@ def _worker(**overrides):
 def test_a_unit_this_rank_cannot_decode_is_declined_not_raised(worker, request_overrides, expected):
     reply = vae_decode.run(worker, _request(**request_overrides))
     assert reply["ok"] is False and expected in reply["reason"]
-    assert reply["schema"] == 3 and reply["rank"] == 1 and "seconds" in reply
+    assert reply["schema"] == 4 and reply["rank"] == 1 and "seconds" in reply
 
 
 class _Fsm(torch.nn.Module):
@@ -251,6 +254,24 @@ def test_a_unit_that_does_not_fit_is_declined(monkeypatch, comfy_stub):
     assert reply["ok"] is False
     assert reply["reason"] == ("not enough memory to decode the unit: 30.0 GiB plus a 5.0 GiB floor "
                                "against 32.0 GiB available")
+
+
+@pytest.mark.parametrize("price", [lambda shape, dtype: 3 << 30, lambda shape, dtype: shape[0] * (3 << 30)],
+                         ids=["ComfyUI's price, for one latent", "a price that counts the batch"])
+@pytest.mark.parametrize("batch", [1, 4])
+def test_a_chunk_asks_for_the_room_of_every_latent_in_it(monkeypatch, comfy_stub, price, batch):
+    """A MiniMax H3 chunk goes through the decoder with the whole batch, and ComfyUI prices one latent of it."""
+    held = _held()
+    held.vae.memory_used_decode = price
+    monkeypatch.setattr(vae_decode, "_resident", lambda worker, spec: (held, False))
+    monkeypatch.setattr(vae_decode, "_available_bytes", lambda: 5 << 30)
+    latent = torch.zeros(batch, 4, 2, 5, 5, dtype=torch.bfloat16)
+    reply = vae_decode.run(_worker(), _request(model=held.vae, kind="h3_chunk", input=latent, output_dtype=None,
+                                               tiles_per_call=[1]))
+    assert reply["ok"] is False
+    assert reply["reason"] == (f"not enough memory to decode the unit: {3 * batch}.0 GiB plus a 5.0 GiB floor "
+                               "against 5.0 GiB available")
+    assert unit_price(held.vae, latent.shape) == batch * (3 << 30)  # what the driver counts too (vae_decode_h3_tiles.room)
 
 
 def test_a_unit_that_fits_once_the_idle_pool_is_empty_is_decoded(monkeypatch, comfy_stub):

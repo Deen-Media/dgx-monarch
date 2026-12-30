@@ -11,6 +11,7 @@ from dgx_monarch import vae_decode_census as code
 from dgx_monarch import vae_decode_env as env
 from dgx_monarch import vae_decode_remote as remote
 from dgx_monarch.actor import vae_decode as actor
+from dgx_monarch.vae_decode_protocol import with_input
 from vae_decode_wire_helpers import destination, environment, evidence
 
 
@@ -99,8 +100,8 @@ def test_a_worker_uses_the_real_driver_binding_or_declines(monkeypatch, retained
         assert stale in ("driver", "both")
         return
     sent = environment(comfy="a" * 12, attention=bindings)
-    request = {**remote.request_base("multidim", evidence()["vae"], sent, torch.float32),
-               **destination(), "census": census, "unit": 0, "input": latent}
+    request = with_input({**remote.request_base("multidim", evidence()["vae"], sent, torch.float32),
+                          **destination(), "census": census, "unit": 0}, latent)
     _activate(monkeypatch, worker)
     before = worker.vae.first_stage_model.decode(latent)
     assert not torch.equal(before, expected)

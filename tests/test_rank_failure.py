@@ -391,9 +391,9 @@ def test_the_pump_keeps_the_report_from_the_bar_the_leader_count_and_the_stamp(r
 
 def test_a_malformed_report_is_dropped_and_one_after_the_close_is_never_read(receivers):
     receiver = receivers(on_step=lambda _message: None)
+    stamp = receiver.activity()  # before the step that must move it
     receiver.port.send({rank_failure.KEY: "not a report"})
     receiver.port.send({"step": 1, "total": 4})
-    stamp = receiver.activity()
     _until(lambda: receiver.activity() > stamp)
     assert receiver.failures() == ()
     receiver.close()

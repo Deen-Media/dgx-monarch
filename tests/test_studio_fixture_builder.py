@@ -49,6 +49,21 @@ def test_planted_file_names_of_unlisted_types_do_not_enter_the_fixture():
     assert "planted" not in repr(fixture)
 
 
+def test_a_list_of_files_of_one_unlisted_type_is_trimmed_too():
+    def kept(*choices, names=()):
+        recording = {"Load": {"input": {"required": {
+            "plain": [list(choices), {}], "combo": ["COMBO", {"options": list(choices)}]}}, "output": []}}
+        workflows = [{"workflow": {"nodes": [{"type": "Load", "widgets_values": list(names)}]}}]
+        fields = builder.build(recording, workflows)["Load"]["input"]["required"]
+        assert fields["plain"][0] == fields["combo"][1]["options"]
+        return fields["plain"][0]
+
+    assert "planted" not in repr(kept("planted_a.tif", "planted_b.m4a"))
+    assert kept("planted_a.tif", "public.tif", names=["public.tif"])[0] == "public.tif"
+    for whole in (["euler", "dpmpp_2m"], ["1.0", "1.5"], ["v1.1", "v2"], ["default", "planted.tif"], []):
+        assert kept(*whole) == whole  # an ordinary list, or one that names modes beside a word like a file
+
+
 def test_upload_fields_are_trimmed_independently_of_filename_suffixes():
     """Upload inputs with unknown-only, extensionless, nested dynamic-combo, or mixed choices strip
     every unreferenced name while keeping referenced public choices and leaving ordinary enums intact."""

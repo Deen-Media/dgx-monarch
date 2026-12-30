@@ -54,6 +54,7 @@ import torch
 
 import test_flux_pad_exclusion as flux_harness
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import boogu_ulysses, chroma_text
 from dgx_monarch.adapters.base import (
     USP_ATTENTION_OVERRIDE_ATTR,
@@ -116,8 +117,8 @@ def comfy():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            boogu = pytest.importorskip("comfy.ldm.boogu.model")
-            attention = pytest.importorskip("comfy.ldm.modules.attention")
+            boogu = stock_module("comfy.ldm.boogu.model")
+            attention = stock_module("comfy.ldm.modules.attention")
         finally:
             sys.argv = original_argv
         yield ops, boogu, attention

@@ -45,6 +45,10 @@ export function displayNumber(value: unknown): string {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
 }
 
+/** What the draft holds, in the sentences below: a number, or text for a value no one number shows. */
+const heldText = (stored: unknown) =>
+  typeof stored === 'string' && stored ? stored : displayNumber(stored) || 'empty';
+
 /**
  * Why Generate waits while a numeric input shows text that is not the draft's stored value.
  * `shown` is that text, blank when the browser reports none, and null when the box matches.
@@ -57,7 +61,7 @@ export function numberBoxBlocker(
   min?: number,
 ): string {
   if (shown === null) return '';
-  const held = displayNumber(stored) || 'empty';
+  const held = heldText(stored);
   const kind = integer
     ? min !== undefined
       ? `a whole number from ${min} to ${Number.MAX_SAFE_INTEGER}`
@@ -75,9 +79,9 @@ export function numberBoxBlocker(
 export function numberBoxNote(label: string, left: string | null, stored: unknown): string {
   if (left === null) return '';
   const text = left.trim();
-  const held = displayNumber(stored) || 'empty';
+  const held = heldText(stored);
   const what = text ? `did not take ${text}` : 'held no finished number when it was left';
-  return `${label} ${what}: keeping ${held}, as the box now shows.`;
+  return `${label} ${what}: keeping ${held}${typeof stored === 'string' ? '' : ', as the box now shows'}.`;
 }
 
 export interface NumberFieldOptions {
@@ -140,7 +144,8 @@ export function numberField(node: NumberInputElement, options: NumberFieldOption
       settled = false;
     }
   };
-  const entry = () => readNumberText(node.value, node.validity?.badInput, current.integer === 'exact');
+  const entry = () =>
+    readNumberText(node.value, node.validity?.badInput, current.integer === 'exact');
   /** The box's text when it does not stand for the stored value, else null. */
   const pending = () => {
     if (node.disabled) return null;

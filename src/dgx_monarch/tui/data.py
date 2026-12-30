@@ -3,7 +3,8 @@
 ``Poller.tick`` reads driver telemetry and its reported Worker-loop state. If
 the driver does not answer, read local host statistics without attaching a
 mesh. A live RingStore retains one hour of samples, with a minimum of 60;
-replay retains the last 3,600 samples.
+replay retains the last 36,000 samples, the most a live one can hold, so a
+history that ``s`` saved replays whole.
 
 Each sample contains events added since the previous one. Recordings store one
 JSON sample per line: ``--record`` appends, ``s`` saves the retained history,
@@ -148,6 +149,12 @@ class RingStore:
         self.interval = interval
         self.ticks: deque = deque(maxlen=max(60, int(seconds / interval)))
         self._seen_events: OrderedDict[tuple, None] = OrderedDict()
+        self.left_out = 0  # rows of a loaded file before the ones kept
+
+    @classmethod
+    def for_replay(cls) -> RingStore:
+        """Room for the longest live history: one hour at the shortest poll interval."""
+        return cls(interval=MIN_POLL_INTERVAL_S)
 
     def push(self, tick: dict) -> None:
         self.ticks.append(tick)
@@ -184,7 +191,8 @@ class RingStore:
         """Every row is an object whose ``t`` is a finite number: the header's clock
         and the run summary's stamps read it. Other fields of another shape are
         left to each panel, which draws its own error line."""
-        ring = cls()
+        ring = cls.for_replay()
+        rows = 0
         with open(path) as f:
             for line_no, line in enumerate(f, 1):
                 if line.strip():
@@ -205,6 +213,8 @@ class RingStore:
                         raise ValueError(
                             f"{path}:{line_no}: recording row must be an object with a numeric `t`")
                     ring.push(tick)
+                    rows += 1
+        ring.left_out = rows - len(ring.ticks)
         return ring
 
 
@@ -288,7 +298,7 @@ def _reported_loops(tele: dict) -> list[object]:
 class Poller:
     """One normalized tick per `tick()` call, which never raises."""
 
-    def __init__(self, driver: str = "127.0.0.1:8191", loops=None,
+    def __init__(self, driver: str = "127.0.0.1:8188", loops=None,
                  config_path: str | None = None, interval: float = 1.0):
         self.driver = driver
         self.interval = interval
@@ -326,7 +336,7 @@ class Poller:
     def _driver_telemetry(self) -> dict | None:
         try:
             with loopback_http.urlopen(
-                    f"http://{self.driver}/dgxm/telemetry", timeout=2) as r:
+                    loopback_http.api_url(self.driver, "/dgxm/telemetry"), timeout=2) as r:
                 return json.load(r)
         except Exception:
             return None

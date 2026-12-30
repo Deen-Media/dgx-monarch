@@ -45,6 +45,7 @@ def test_every_configured_worker_is_checked_sequentially(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("failure, expected", [(subprocess.CompletedProcess([], 1, "", "secret error"), 1),
+                                    (subprocess.CompletedProcess([], 255, "", "secret error"), 75),
                                     (subprocess.TimeoutExpired("ssh", 300), 75), (_completed(relative_l2=0.5), 75)])
 def test_failure_stops_fleet_and_does_not_print_raw_remote_output(monkeypatch, capsys, failure, expected):
     calls = []
@@ -58,7 +59,9 @@ def test_failure_stops_fleet_and_does_not_print_raw_remote_output(monkeypatch, c
     monkeypatch.setattr(sol_smoke, "run_on_host", run)
     assert sol_smoke.cmd_sol_smoke(_config(), idle_maintenance=True) == expected
     assert calls == ["head"]
-    assert "secret error" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "secret error" not in out
+    assert ("outcome unknown; settle this host before retrying" in out) is (expected == 75)
 
 
 @pytest.mark.parametrize("changes", [{"relative_l2": float("nan")}, {"relative_l2": True},

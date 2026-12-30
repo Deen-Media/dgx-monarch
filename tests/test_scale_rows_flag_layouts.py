@@ -34,6 +34,7 @@ import pytest
 
 import test_scale_rows_every_family as every_family
 import test_scale_rows_families as families
+from comfy_version_helpers import fail_if_supported
 from scale_rows_combo_helpers import (
     COMBO_SPECS,
     distinct_spatial,
@@ -77,7 +78,7 @@ def _building(monkeypatch, class_name, flags, built_models):
         with real_comfy(*args) as modules:
             owners = [module for module in modules if hasattr(module, class_name)]
             if not owners:
-                pytest.skip(f"this ComfyUI has no {class_name}")
+                fail_if_supported(modules[-1], class_name)
             stock = getattr(owners[0], class_name)
 
             def __init__(self, *positional, **keywords):
@@ -163,7 +164,7 @@ def test_every_buildable_flag_combination_traces_actual_operands(monkeypatch, cl
                              "comfy.model_base") as (ops, model_detection, model_base):
         discovered = _scoped_model_classes(model_base)
         if class_name not in discovered:
-            pytest.skip(f"this ComfyUI has no scoped {class_name}")
+            fail_if_supported(model_base, f"a model built on {class_name}")
         klass = discovered[class_name]
         flags = every_family._detection_flags(model_detection)
         accepted = every_family._accepted(klass)

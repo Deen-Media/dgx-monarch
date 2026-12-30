@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -21,10 +20,12 @@ from .update_check_outcome import TIMED_OUT, doctor_outcome, smoke_outcome
 from .update_dependency_contract import require_candidate_dependencies
 from .update_doctor_diagnostics import report_doctor_result
 from .update_driver_pin import DriverPinError, DriverPinTransition
+from .update_end_state import activation_not_sent
 from .update_entrypoint import run_serialized_update
 from .update_inspect import inspect_checkout as _inspect_checkout
 from .update_pin_diagnostic import pin_refusal_message, prior_drift_message
 from .update_release import CommandRunner, ReleaseLayoutError, ReleaseManager, ReleaseMetadata
+from .update_release_report import say_merge_failed, say_settings_from_before
 from .update_repository import git_command, repository_snapshot
 from .update_site_probe import site_matches
 from .update_stage_cleanup import settle_stage_failure
@@ -52,6 +53,9 @@ from .update_worker_lifecycle import (
     active_generation,
     operation_from_exit,
     prior_generation,
+    refused_by_changed_config,
+    relay,
+    require_target_config,
     start_child_timeout_s,
     start_script,
     stop_active_generation,
@@ -62,6 +66,7 @@ _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 _OK = OperationResult(Certainty.SUCCEEDED)
 _FAILED = OperationResult(Certainty.FAILED)
+_CONFIG_CHANGED = OperationResult(Certainty.FAILED, "config_changed")
 _UNKNOWN = OperationResult(Certainty.UNKNOWN)
 
 
@@ -148,6 +153,7 @@ class SystemUpdateOps(UpdateOps):
                 raise RuntimeError("detached update worktree creation failed")
             self._checkout = checkout
             metadata, dependencies = _inspect_checkout(checkout, target_sha)
+            require_target_config(checkout / "src", self._config_path, self.repo, self._run)
             if _SHA.fullmatch(self._prior_sha) is None:
                 raise RuntimeError("prior driver commit was not captured")
             prior_metadata, _prior_dependencies = _inspect_checkout(self.repo, self._prior_sha)
@@ -175,7 +181,7 @@ class SystemUpdateOps(UpdateOps):
             if not self._pins.target_matches_site(slot.site):
                 raise RuntimeError("worker and driver target pin artifacts do not match")
             self._dependency_roots = dependencies
-            self.recheck_dependencies()
+            self._require_dependencies()
             status = self._git("status", "--porcelain=v1", "--untracked-files=all", cwd=checkout)
             if status.returncode != 0 or status.stdout.strip():
                 raise RuntimeError("staged checkout changed during release construction")
@@ -210,7 +216,11 @@ class SystemUpdateOps(UpdateOps):
         return confirmed("continue? [y/N] ")
 
     def recheck_dependencies(self) -> None:
-        """Refuse before service mutation if any target prerequisite drifted."""
+        """Refuse before service mutation if any target prerequisite drifted or a Worker could not start again."""
+        self._require_dependencies()
+        self._releases.require_start_checks()
+
+    def _require_dependencies(self) -> None:
         require_candidate_dependencies(self.config, self._dependency_roots, self._pins,
                                        self._run, _candidate_dependencies_available)
 
@@ -224,65 +234,58 @@ class SystemUpdateOps(UpdateOps):
         return stop_active_generation(self.config, self._releases, staged)
 
     def activate(self, staged: StagedRelease) -> OperationResult:
+        hosts = len(self.config.hosts)
+        if not self._config_current():
+            return activation_not_sent("config_changed", hosts)
         try:
             snapshot = self.repo_snapshot(staged.target_sha)
+        except UpdatePreconditionError:
+            return activation_not_sent("release_changed", hosts)
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            return _UNKNOWN
+            return activation_not_sent("checkout_unread", hosts)
         if snapshot.current_sha != self._prior_sha or not snapshot.clean or not snapshot.fast_forward:
-            return _UNKNOWN
+            return activation_not_sent("checkout_changed", hosts)
         return self._releases.activate_workers()
 
     def compensate(self, staged: StagedRelease) -> OperationResult:
-        try:
-            head = self._git("rev-parse", "HEAD")
-            status = self._git("status", "--porcelain=v1", "--untracked-files=all")
-        except (OSError, subprocess.TimeoutExpired):
-            return _UNKNOWN
-        if (
-            head.returncode != 0 or status.returncode != 0
-            or head.stdout.strip() != self._prior_sha or status.stdout.strip()
-            or not self._pins.matches_prior()
-        ):
-            return _UNKNOWN
-        return self._releases.compensate_workers()
+        return self._releases.compensate_workers() if self._driver_unmoved() else _UNKNOWN
 
     def start_target_workers(self, staged: StagedRelease) -> OperationResult:
         generation = active_generation(self._releases, staged)
         if generation is None:
             return _UNKNOWN
-        return self._start_workers_without_sync(generation)
-
-    def start_workers_without_sync(self) -> OperationResult:
-        return self._start_workers_without_sync(None)
+        script = start_script()
+        try:
+            if not self._config_current():
+                return refused_by_changed_config(self.config, generation)
+            self._releases.ensure_supported()
+            site = self._runtime_site()
+            result = self._run([sys.executable, "-c", script, str(self._config_path), generation], cwd=self.repo,
+                               capture_output=True, text=True, timeout=start_child_timeout_s(len(self.config.hosts)),
+                               env=_runtime_env(site))
+        except subprocess.TimeoutExpired as exc:
+            relay(exc.stdout)
+            return _UNKNOWN
+        except (OSError, ReleaseLayoutError):
+            return _UNKNOWN
+        relay(result.stdout)
+        relay(result.stderr)
+        return operation_from_exit(result.returncode)
 
     def start_prior_workers(self, staged: StagedRelease) -> OperationResult:
         generation = prior_generation(self._releases, staged)
         if generation is None:
             return _UNKNOWN
+        if not self._config_current():
+            say_settings_from_before("the old release's Workers start")
         try:
-            if not self._config_current():
-                return _FAILED
             return self._releases.start_prior_workers(generation)
         except (OSError, ReleaseLayoutError, subprocess.TimeoutExpired):
             return _UNKNOWN
 
-    def _start_workers_without_sync(self, generation: str | None) -> OperationResult:
-        script = start_script()
-        try:
-            if not self._config_current():
-                return _FAILED
-            self._releases.ensure_supported()
-            site = self._runtime_site()
-            result = self._run([sys.executable, "-c", script, str(self._config_path), generation or ""], cwd=self.repo,
-                               capture_output=True, text=True, timeout=start_child_timeout_s(len(self.config.hosts)),
-                               env=_runtime_env(site))
-        except (OSError, ReleaseLayoutError, subprocess.TimeoutExpired):
-            return _UNKNOWN
-        return operation_from_exit(result.returncode)
-
     def doctor(self) -> OperationResult:
         if not self._config_current():
-            return _FAILED
+            return _CONFIG_CHANGED
         args = [sys.executable, "-m", "dgx_monarch", "--config", str(self._config_path), "doctor", "--json"]
         try:
             site = self._target_site()
@@ -301,7 +304,7 @@ class SystemUpdateOps(UpdateOps):
 
     def cluster_smoke(self, staged: StagedRelease) -> OperationResult:
         if not self._config_current():
-            return _FAILED
+            return _CONFIG_CHANGED
         script = (
             "import sys; from dgx_monarch.cli.cluster_smoke import smoke_main; "
             "raise SystemExit(smoke_main(sys.argv[1]))"
@@ -316,24 +319,17 @@ class SystemUpdateOps(UpdateOps):
             return TIMED_OUT
         except (OSError, ReleaseLayoutError):
             return _UNKNOWN
-        ended = smoke_outcome(result.returncode, result.stdout)
-        if ended is not None:
-            return ended
-        try:
-            payload = json.loads(result.stdout.splitlines()[-1])
-        except (IndexError, json.JSONDecodeError):
-            return _UNKNOWN
-        if not isinstance(payload, dict) or payload.get("result") != "PASS":
-            return _FAILED
-        self._smoke = payload
-        return _OK
+        outcome, self._smoke = smoke_outcome(result.returncode, result.stdout)
+        return outcome
 
     def exact_readback(self, staged: StagedRelease) -> ExactReadback:
         smoke = getattr(self, "_smoke", None) or {}
+        if not self._config_current():  # as for doctor and smoke, a definite failure: the old release comes back
+            return ExactReadback(Certainty.FAILED, staged.ranks_expected, 0, cause="config_changed")
         try:
-            if self._checkout is None or not self._config_current():
+            if self._checkout is None:
                 raise RuntimeError("staging state changed")
-            live = self.repo_snapshot(staged.target_sha)
+            live = repository_snapshot(staged.target_sha, self._git)
             metadata, _dependencies = _inspect_checkout(self._checkout, staged.target_sha)
             hosts_match = self._releases.readback_hosts()
             target_site = self._target_site()
@@ -341,85 +337,99 @@ class SystemUpdateOps(UpdateOps):
             pin_site_match = self._pins.target_matches_site(target_site)
         except Exception:
             return ExactReadback(Certainty.UNKNOWN, staged.ranks_expected, 0)
-        matched = staged.ranks_expected if (
+        release_matches = (
             hosts_match
             and site_match
             and pin_site_match
             and live.current_sha == self._prior_sha
-            and live.clean
             and metadata == ReleaseMetadata(
                 staged.target_sha, staged.version, staged.torchmonarch_pin,
                 staged.source_manifest, staged.dependency_manifest,
             )
             and exact_pass_evidence(
                 smoke, staged.ranks_expected, staged.source_manifest)
-        ) else 0
+        )
+        matched = staged.ranks_expected if release_matches and live.clean else 0
         certainty = Certainty.SUCCEEDED if matched else Certainty.FAILED
         return ExactReadback(
             certainty, staged.ranks_expected, matched, staged.target_sha, metadata.version,
             metadata.torchmonarch_pin, metadata.source_manifest,
+            "checkout_changed" if release_matches and not matched else "",  # only where nothing else differs
         )
 
     def commit_driver(self, staged: StagedRelease) -> OperationResult:
         try:
-            before = self.repo_snapshot(staged.target_sha)
-        except (OSError, RuntimeError):
-            return _UNKNOWN
-        try:
             target_exact = self._pins.target_matches_site(self._target_site())
             workers_exact = self._releases.readback_hosts()
+            before = repository_snapshot(staged.target_sha, self._git)  # last: the hosts' answers can take seconds
         except Exception:
             return _UNKNOWN
-        if before.current_sha != self._prior_sha or not before.clean or not self._pins.matches_prior() or not target_exact or not workers_exact:
+        if before.current_sha != self._prior_sha or not self._pins.matches_prior() or not target_exact or not workers_exact:
             return _UNKNOWN
-        promoted = self._pins.promote()
-        if promoted.certainty != Certainty.SUCCEEDED:
+        # Certain, and nothing on the driver changed yet: the old release comes back. From the promotion on, no
+        # look asks for cluster.toml: a file saved then must not stop the Workers of a release that is in.
+        if not before.clean or not self._config_current():
+            return _CONFIG_CHANGED if before.clean else OperationResult(Certainty.FAILED, "checkout_changed")
+        if (promoted := self._pins.promote()).certainty != Certainty.SUCCEEDED:
             return promoted
         try:
             merged = self._git("merge", "--ff-only", staged.target_sha, timeout=120)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            say_merge_failed(str(exc))
             return _UNKNOWN
-        if merged.returncode == 0 and self._driver_target_matches(staged):
-            return _OK
+        if merged.returncode == 0:
+            return self._driver_at_target(staged)
+        # The merge itself can have left changed files, so an unclean checkout is not named as the cause here.
+        moved = None
         try:
-            unchanged = self.repo_snapshot(staged.target_sha)
+            unchanged = repository_snapshot(staged.target_sha, self._git)
+            moved = {self._prior_sha: False, staged.target_sha: True}.get(unchanged.current_sha)
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             return _UNKNOWN
-        if merged.returncode != 0 and unchanged.current_sha == self._prior_sha and unchanged.clean:
+        finally:  # git's reason is shown whatever ends the look
+            say_merge_failed(merged.stderr, moved)
+        if unchanged.current_sha == self._prior_sha and unchanged.clean:
             restored = self._pins.restore_prior()
             if restored.certainty == Certainty.SUCCEEDED and self._driver_prior_matches(staged):
                 return _FAILED
         return _UNKNOWN
 
     def finalize(self, staged: StagedRelease) -> OperationResult:
-        if not self._driver_target_matches(staged):
-            return _UNKNOWN
+        if (at_target := self._driver_at_target(staged)).certainty != Certainty.SUCCEEDED:
+            return at_target
+        if not self._config_current():
+            say_settings_from_before("the new release's Workers run")
         return self._releases.finalize()
 
     def retire_releases(self, staged: StagedRelease) -> OperationResult:
         return self._releases.retire_releases()
 
     def prior_driver_readback(self, staged: StagedRelease) -> OperationResult:
-        return _OK if self._driver_prior_matches(staged) else _UNKNOWN
+        return _OK if self._driver_unmoved() else _UNKNOWN
 
-    def _driver_target_matches(self, staged: StagedRelease) -> bool:
+    def _driver_unmoved(self) -> bool:
+        """The old commit and pin, all that a restore of the hosts needs; a changed file in the checkout is no part of it."""
         try:
-            metadata, _dependencies = _inspect_checkout(self.repo, staged.target_sha)
-            snapshot = self.repo_snapshot(staged.target_sha)
-            return snapshot.clean and metadata == ReleaseMetadata(
-                staged.target_sha, staged.version, staged.torchmonarch_pin,
-                staged.source_manifest, staged.dependency_manifest,
-            ) and self._pins.matches_target() and self._site_matches(self.repo / "src", staged)
+            head = self._git("rev-parse", "HEAD")
+            return head.returncode == 0 and head.stdout.strip() == self._prior_sha and self._pins.matches_prior()
         except Exception:
             return False
 
+    def _driver_at_target(self, staged: StagedRelease) -> OperationResult:
+        try:
+            if not repository_snapshot(staged.target_sha, self._git).clean:
+                return OperationResult(Certainty.UNKNOWN, "checkout_changed")
+            metadata, _dependencies = _inspect_checkout(self.repo, staged.target_sha)
+            return _OK if metadata == ReleaseMetadata(
+                staged.target_sha, staged.version, staged.torchmonarch_pin,
+                staged.source_manifest, staged.dependency_manifest,
+            ) and self._pins.matches_target() and self._site_matches(self.repo / "src", staged) else _UNKNOWN
+        except Exception:
+            return _UNKNOWN
+
     def _driver_prior_matches(self, staged: StagedRelease) -> bool:
         try:
-            snapshot = self.repo_snapshot(staged.target_sha)
-            return (
-                snapshot.current_sha == self._prior_sha and snapshot.clean
-                and self._pins.matches_prior()
-            )
+            return repository_snapshot(staged.target_sha, self._git).clean and self._driver_unmoved()
         except Exception:
             return False
 

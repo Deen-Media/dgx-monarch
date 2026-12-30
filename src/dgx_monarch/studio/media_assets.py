@@ -9,10 +9,10 @@ import io
 import json
 import struct
 from collections import OrderedDict
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
-from PIL import ExifTags, Image, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageChops, UnidentifiedImageError
 
 from .comfy import ComfyClient, safe_descriptor, transport_failure
 from .contracts import StudioError, identifier, timestamp
@@ -64,15 +64,40 @@ def _upright(image: Image.Image) -> Image.Image:
 def _eight_bit(image: Image.Image) -> Image.Image:
     """A 16-bit grey image at 8 bits a sample, each rounded to the nearest; any other image as it is.
 
+    A transparent shade is found among the 16-bit samples, since up to 257 of them share one at 8 bits.
     Pillow's own conversion clips, so every sample above 255 of 65535 would turn white. Pillow opens
     such a PNG as I;16, and older versions as I.
     """
     if image.mode not in {"I", "I;16"}:
         return image
     grey = image.point(lambda sample: sample * (1 / 257) + 0.5).convert("L")
-    if isinstance(key := image.info.get("transparency"), int):
-        grey.info["transparency"] = (key + 128) // 257
+    if isinstance(key := grey.info.pop("transparency", None), int):
+        grey.putalpha(image.convert("I").point([0 if sample == key else 255 for sample in range(65536)], "L"))
     return grey
+
+
+def _marked(data: bytes, image: Image.Image, stored: str) -> Image.Image:
+    """A PNG's image with its transparent mark found among the samples as the file stores them.
+
+    ``stored`` is Pillow's name for those samples. It brings them to 8 bits and keeps the mark as the
+    file writes it: of 0 to 3 or 0 to 15 for a grey image of 2 or 4 bits, and of 16 bits for a colour.
+    Of 1 bit it keeps 0 or 1 before version 12.2, and 0 or 255 since.
+    """
+    key = image.info.get("transparency")
+    top = {"1": 1, "L;2": 3, "L;4": 15}.get(stored)
+    if top is not None and isinstance(key, int):
+        image.info["transparency"] = (key & top) * (255 // top)
+    elif stored == "RGB;16B" and isinstance(key, tuple):
+        # Pillow kept the high byte of each sample; read in the other byte order, the data gives the low one.
+        low = Image.open(io.BytesIO(data))
+        cast(Any, low).tile = [(*tile[:3], "RGB;16L") for tile in low.tile]
+        alpha = Image.new("L", image.size)
+        for plane, byte in zip((*image.split(), *low.split()), (*(sample >> 8 for sample in key), *(sample & 255 for sample in key)),
+                               strict=True):
+            alpha = ImageChops.lighter(alpha, plane.point([0 if value == byte else 255 for value in range(256)]))
+        del image.info["transparency"]
+        image.putalpha(alpha)
+    return image
 
 
 def _image(data: bytes) -> Image.Image:
@@ -86,8 +111,9 @@ def _image(data: bytes) -> Image.Image:
         pillow_limit = Image.MAX_IMAGE_PIXELS
         if isinstance(pillow_limit, int) and pixels > pillow_limit:
             raise StudioError("invalid_image", "The input is not a complete supported image.")
+        stored = str(source.tile[0][3]) if source.format == "PNG" and source.tile else ""
         source.load()
-        return _eight_bit(_upright(source)).convert("RGBA")
+        return _eight_bit(_upright(_marked(data, source, stored))).convert("RGBA")
     except StudioError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError,
@@ -216,7 +242,7 @@ class MediaAssets:
         if self.client.session is None:
             raise StudioError("driver_offline", "Driver is unavailable.", 503)
         try:
-            async with self.client.session.get(self.client.origin + "/view", params=safe_descriptor(record),
+            async with self.client.session.get(self.client.url("/view"), params=safe_descriptor(record),
                                                allow_redirects=False) as response:
                 status = response.status
         except (aiohttp.ClientError, TimeoutError, OSError):
@@ -269,7 +295,7 @@ class MediaAssets:
         form.add_field("subfolder", "studio")
         form.add_field("overwrite", "false")
         try:
-            async with self.client.session.post(self.client.origin + "/upload/image", data=form,
+            async with self.client.session.post(self.client.url("/upload/image"), data=form,
                                                 allow_redirects=False) as response:
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(8192):

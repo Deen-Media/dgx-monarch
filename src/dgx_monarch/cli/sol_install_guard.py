@@ -21,6 +21,16 @@ def require_idle(proc_root: str = "/proc") -> None:
             raise OSError("bounded process observation exceeded")
         return data
 
+    def ended(entry: Path) -> bool:
+        """Whether a process that could not be read is over by now: gone, or a zombie without another thread."""
+        try:
+            state = read(entry / "stat", 4096).rsplit(b")", 1)[1].split()[0]
+            return state in {b"X", b"x"} or (state == b"Z" and os.listdir(entry / "task") == [entry.name])
+        except (FileNotFoundError, ProcessLookupError):
+            return not entry.exists()
+        except (OSError, IndexError):
+            return False
+
     unknown = False
     for entry in Path(proc_root).iterdir():
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
@@ -79,11 +89,8 @@ def require_idle(proc_root: str = "/proc") -> None:
             env = read(where / "environ", 131072).split(b"\0")
             if any(item.startswith(b"HYPERACTOR_MESH_BOOTSTRAP_MODE=") for item in env):
                 raise IdleMaintenanceError("active_comfy_or_actor")
-        except FileNotFoundError:
-            if entry.exists():
-                unknown = True
         except (OSError, IndexError):
-            unknown = True
+            unknown = unknown or not ended(entry)
     if unknown:
         raise IdleMaintenanceError("process_observation_unknown")
     result = subprocess.run(

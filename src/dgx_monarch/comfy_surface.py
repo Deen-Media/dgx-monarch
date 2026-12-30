@@ -1,6 +1,6 @@
 """Executable inventory of ComfyUI Python compatibility touchpoints.
 
-tests/test_adapter_imports_are_manifested.py AST-walks the adapters package for
+tests/test_adapter_imports_are_manifested.py AST-walks the whole package for
 comfy imports and fails when one is missing here. Keep entries grouped by the
 owning Comfy module and name the full dotted path: the daily ComfyUI-master
 canary names the first incompatible surface by that path.
@@ -39,13 +39,12 @@ from .comfy_rebound_validation import (
     broad_adapter_subclass_incompatibility,
     rebound_signature_incompatibility,
 )
+from .comfy_render_reads import OPTIONAL_TOUCHPOINTS as OPTIONAL_TOUCHPOINTS
+from .comfy_render_reads import RENDER_TOUCHPOINTS
 from .comfy_touchpoint import Touchpoint, _attr, _call, _incompatible, _missing
 
-__all__ = ["TOUCHPOINTS", "Touchpoint", "assert_comfy_surface"]
-
-
 # Hard runtime dependencies. Reads with a default value are listed in
-# OPTIONAL_TOUCHPOINTS below.
+# OPTIONAL_TOUCHPOINTS (comfy_render_reads.py).
 TOUCHPOINTS: tuple[Touchpoint, ...] = (
     # Core weight loading, progress, and tensor helpers.
     _call("comfy.utils", "load_torch_file", "safe_load", "device", "return_metadata", positional=("ckpt",)),
@@ -181,6 +180,7 @@ TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("folder_paths", "add_model_folder_path", positional=("folder_name", "full_folder_path")),
     _call("comfy.model_prefetch", "cleanup_prefetch_queues"),  # after a Worker's sample, as after a node
     _call("comfy.model_management", "reset_cast_buffers"),
+    *RENDER_TOUCHPOINTS,  # what the driver and the Worker read outside the adapters (comfy_render_reads.py)
 )
 
 
@@ -214,29 +214,6 @@ MODEL_DETECTION_ANCHORS: dict[str, tuple[str, str, str, str]] = {
         "comfy.ldm.lumina.model.NextDiT", "comfy.ldm.lumina.model", "NextDiT", "pad_tokens_multiple",
     ),
 }
-
-
-# Real reads whose callers fall back safely when the name is absent. Listing
-# them keeps them visible without making their absence an outage.
-OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
-    # The loader-site footprint preflight (nodes/loader_graph.py) and the
-    # render-site unload (driver_unload.py) read what comfy holds. Absence means
-    # "nothing loaded": the first over-charges, the second refuses unchanged.
-    "comfy.model_management.current_loaded_models", "comfy.model_management.LoadedModel.model",
-    "comfy.memory_management.aimdo_enabled", "comfy.utils.DISABLE_MMAP",
-    "comfy.model_patcher.ModelPatcher.model.model_loaded_weight_memory",
-    "comfy.model_patcher.ModelPatcher.model.model_lowvram", "comfy.model_patcher.ModelPatcher.load_device",
-    # The per-module activation scale comfy's quantized Linear reads with a
-    # default of None. No shipped nvfp4 artifact carries one; the shared-scale
-    # hook writes it for one forward at a time (adapters/quant_activation_scale.py),
-    # so its absence is normal.
-    "comfy.ops.mixed_precision_ops.Linear.input_scale",
-    # ModelSamplingMiniMaxH3 (DGX Monarch): absent, an H3 shift render refuses class P.
-    "comfy_extras.nodes_minimax_h3.MiniMaxH3SigmaShift.execute",
-    "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
-    "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",  # absent (before 0.48.0), a block runs its MLP in one call
-    "comfy.ldm.flux.layers.CHUNK_TOKENS", "comfy.ldm.flux.layers.chunk_tokens",  # absent (before 0.47.0), no cut
-)
 
 
 _REBOUND_CONTRACTS_BY_PATH = {

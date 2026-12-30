@@ -150,8 +150,10 @@ def test_every_transaction_written_is_wired_into_the_table():
     )
 
 
-def test_every_seam_failure_names_its_seam():
-    """A drift page must say which contract moved, not only that one did."""
+def test_every_seam_message_names_its_seam():
+    """An assertion's message must say which contract moved, not only that one did.
+    An assertion without a message leaves that to the suite, which prints the name
+    of the broken seam above the traceback."""
     tree = _suite_tree()
     functions = {
         node.name: node

@@ -48,6 +48,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch import accuracy_waiver
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
@@ -98,8 +99,7 @@ def comfy_flux3():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            flux3_model = pytest.importorskip(
-                "comfy.ldm.flux3.model", reason="this ComfyUI predates FLUX.3 (0.41.0)")
+            flux3_model = stock_module("comfy.ldm.flux3.model")
             import comfy.lora
             import comfy.model_patcher
             import comfy.sd
@@ -373,7 +373,7 @@ def _is_subsequence(part: list, whole: list) -> bool:
 def test_every_fused_norm_launch_on_every_rank_holds_stocks_rows_for_its_span(
     monkeypatch, comfy_flux3, case
 ):
-    """comfy-kitchen picks its fused AdaLN kernel by a call's rows, and on a
+    """comfy-kitchen may pick its fused AdaLN kernel by a call's rows, and on a
     CUDA device the kernels round a few outputs apart, so a rank's call must
     hold the rows stock's call for the same span holds. Each rank's launches
     are therefore stock's launches with only the spans the rank holds no row

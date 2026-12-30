@@ -7,6 +7,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+class ConfigFileRefused(OSError):
+    """An existing cluster config that is not read or replaced; every text is fixed, so a command may show it.
+
+    ``remedy`` mends the file where it is. ``aside`` says that a command which writes a new config can go on once
+    this one is moved away, and ``linked`` that the file behind the link would be taken by its own path.
+    """
+
+    def __init__(self, reason: str, remedy: str, *, aside: bool = False, linked: bool = False) -> None:
+        super().__init__(f"the existing cluster config {reason}")
+        self.remedy, self.aside, self.linked = remedy, aside, linked
+
+    def next_step(self, command: str, by_real_path: str, *, writes_config: bool = True) -> str:
+        """What to do now for ``command``, which takes the real path of a linked file as ``by_real_path`` says."""
+        aside = " or move it aside" if self.aside and writes_config else ""
+        return f"{self.remedy}{aside}, then run {command} again" + (f", or {by_real_path}" if self.linked else "")
+
+
 def _identity(value: object) -> bool:
     return isinstance(value, tuple) and len(value) == 2 and all(type(item) is int and item >= 0 for item in value)
 

@@ -12,15 +12,14 @@ reference, so a change on either side fails here.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from dgx_monarch import accuracy_waiver, consent_descriptor
 from dgx_monarch.refusal import CLASS_TITLES, PanelAction, RefusalClass, parse_refusal_tag, refusal
-from dgx_monarch.studio import job_observations
+from dgx_monarch.studio import comfy, job_observations
+from dgx_monarch.studio.submission_guard import node_error_summary
+from typescript_helpers import typescript_node
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "studio/src/jobFailure.ts"
@@ -31,10 +30,7 @@ HEADLINE = ("On the sibling, capacity rescue available for flux/dev.safetensors 
 
 
 def _node() -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node is required to run Studio's failure reader")
-    return node
+    return typescript_node("run Studio's failure reader")
 
 
 def browser(errors: list[dict], name: str = "jobFailure") -> list:
@@ -179,10 +175,31 @@ def test_unwaivable_and_plain_failures_read_without_invented_structure():
         "headline": "CUDA error: an illegal memory access was encountered",
         "summary": "torch.AcceleratorError: CUDA error: an illegal memory access was encountered",
         "text": "CUDA error: an illegal memory access was encountered", "remedy": "", "troubleshooting": None,
-        "consent": None}
+        "consent": None, "faults": {"lines": [], "more": 0}}
     # The stored text is already bounded, so the browser shows it whole.
     assert failures[2]["text"] == long["message"].rstrip()
     assert failures[2]["headline"] == "Error(s) in loading state_dict:"
+
+
+def test_a_refused_prompt_names_its_inputs_as_the_companion_reduced_comfyuis_answer():
+    """ComfyUI's validate_inputs writes both faults; only a check that raised brings its own words along."""
+    body = {"error": {"type": "prompt_outputs_failed_validation"}, "node_errors": {
+        "12": {"class_type": "LoadImage", "errors": [
+            {"type": "custom_validation_failed", "message": "Custom validation failed for node",
+             "details": "image - Invalid image file: /home/user/private.png",
+             "extra_info": {"input_name": "image", "received_value": "private.png"}}]},
+        "14": {"class_type": "ImageBatch", "errors": [
+            {"type": "exception_during_inner_validation", "message": "Exception when validating inner node",
+             "details": "list index out of range",
+             "extra_info": {"input_name": "images", "exception_message": "list index out of range", "linked_node": ["14", 0]}}]}}}
+    raw = json.dumps(body).encode()
+    refused = comfy.rejection("/prompt", 400, raw)
+    [failure] = browser([{"code": "prompt_rejected", "status": 400, "message": "Driver refused the prompt.",
+                          **node_error_summary(refused.upstream_detail, refused.upstream_omitted)}])
+    first, second = failure["faults"]["lines"]
+    assert first == "Node 12 (LoadImage), input image: the node refused the value"
+    assert second.startswith("Node 14 (ImageBatch): ") and second.endswith(": list index out of range")
+    assert failure["faults"]["more"] == 0 and "private" not in json.dumps(failure)
 
 
 def test_malformed_tags_and_descriptors_read_as_the_python_parsers_read_them():
@@ -206,13 +223,26 @@ def test_malformed_tags_and_descriptors_read_as_the_python_parsers_read_them():
         good.replace(encoded, block({**payload, "family_hint": 3})),
         good.replace(encoded, block(payload).replace('"checkpoint_bytes": 35000000000', '"checkpoint_bytes": 1e999')),
         good.replace(encoded, block({**payload, "human_reason": "x" * 4100})),
+        *(good.replace(encoded, block({**payload, "lora_names": names}))
+          for names in ([""], "x", None, [3], {"0": "a"})),
+        good.replace(encoded, block({**payload, "version": 1.0})),
+        good.replace(encoded, block({**payload, "version": True})),
+        good.replace(encoded, block(payload).replace('"version": 1', '"version": 1, "version": 1')),
+        good.replace(encoded, block(payload).replace('"measured": {', '"measured": {"a\\u0062": 1, "ab": 2, ')),
     ]
+    # The same shapes a well-formed block may take: a name list, a key's text inside a value, equal keys of two objects.
+    fine = [good.replace(encoded, block({**payload, **change})) for change in (
+        {"lora_names": ["a.safetensors", "b.safetensors"]}, {"evidence": 'it says "version": 2, {"kind":'},
+        {"measured": {"version": 2.5, "kind": "x"}})]
     errors = [recorded(message) for message in messages]
     failures = browser(errors)
     for error, failure in zip(errors, failures, strict=True):
         assert_agrees(error, failure)
     assert failures[0]["consent"] is not None
     assert all(failure["consent"] is None for failure in failures[3:])
+    for error, failure in zip(map(recorded, fine), browser([recorded(message) for message in fine]), strict=True):
+        assert_agrees(error, failure)
+        assert failure["consent"] is not None
     assert [failure["refusalClass"] for failure in failures[1:3]] == [None, None]
 
 

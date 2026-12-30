@@ -15,7 +15,7 @@ from numbers import Real
 from typing import Any
 
 from ..refusal import RefusalClass, refusal
-from .base import UnsupportedModelError
+from .base import UnsupportedModelError, step_refusal
 
 
 def _has_current_audio_carry_outer(forward: Any) -> bool:
@@ -117,25 +117,27 @@ def _reject_unsupported_h3_features(
     video = x[0] if isinstance(x, (list, tuple)) and len(x) else None
     shape = getattr(video, "shape", None)
     if shape is not None and len(shape) and int(shape[0]) != 1:
-        from .minimax_h3 import MINIMAX_H3_BATCH_CAPPED_MESSAGE
+        from . import minimax_h3
 
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(refusal(
+            RefusalClass.PHYSICS,
             f"minimax_h3: the packed forward received batch {int(shape[0])}, and this "
-            "family runs batch 1 only. " + MINIMAX_H3_BATCH_CAPPED_MESSAGE
-        )
+            f"family runs batch 1 only. {minimax_h3.MINIMAX_H3_BATCH_CAPPED}"))
     for name in ("attention_mask", "attn_mask"):
         if kwargs.get(name) is not None:
-            raise UnsupportedModelError(
+            raise UnsupportedModelError(step_refusal(
+                RefusalClass.PHYSICS,
                 f"minimax_h3: this render carries a '{name}', but H3's stock attention is "
                 "maskless and fully bidirectional, so the sharded kernel cannot apply "
-                "one. Run masked workflows on a true single-GPU reference (mode=local, "
-                "gpus_per_host=1) (docs/MODELS.md)."
-            )
+                "one. Run this workflow on a true single-GPU reference (mode=local, "
+                "gpus_per_host=1) (docs/MODELS.md).",
+            ))
     if transformer_options.get("patches_replace", {}).get("dit", {}):
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(step_refusal(
+            RefusalClass.PHYSICS,
             "minimax_h3: a 'dit' block replacement receives the token stream, the rotation "
             "table and the modulation segment table, all three of which are rank-local under "
             "sequence parallelism, so the patch would see a partial sequence and rank-local "
             "coordinates. Run this workflow on a true single-GPU reference (mode=local, "
-            "gpus_per_host=1) (docs/MODELS.md)."
-        )
+            "gpus_per_host=1) (docs/MODELS.md).",
+        ))

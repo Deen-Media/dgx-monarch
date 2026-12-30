@@ -815,6 +815,9 @@ def test_tunnel_gets_the_typed_values_and_a_bad_port_is_a_usage_error(rig: Rig, 
 def test_one_word_usage_errors_exit_2(rig: Rig):
     result = rig.cli("studio", "--state-dir", "relative/state")
     assert (result.code, result.err.strip()) == (2, f"dgxm studio: error: {launch.STATE_DIR_RELATIVE}")
+    # The shell leaves a ~name that no account has as it was typed.
+    result = rig.cli("studio", "--state-dir", "~no-such-account/state")
+    assert (result.code, result.err.strip()) == (2, f"dgxm studio: error: {launch.STATE_DIR_RELATIVE}")
     result = rig.cli("studio", "--driver", "http://0.0.0.0:8191")
     assert result.code == 2 and result.err.startswith("dgxm studio: error: studio.driver names a listen address")
     assert rig.started == [] and not rig.state.exists()

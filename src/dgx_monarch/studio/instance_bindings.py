@@ -51,11 +51,8 @@ def inspect_bindings(
                 if not definition:
                     continue
                 values = widget_values(node, definition, api=api)
-                sockets = [] if api else node.get("inputs", [])
-                if not isinstance(sockets, list):
-                    raise WorkflowError("UI workflow inputs must be an array")
-                linked = {str(socket.get("name")) for socket in sockets
-                          if isinstance(socket, dict) and socket.get("link") is not None}
+                sockets = [] if api else node.get("inputs") or []
+                linked = {str(socket.get("name")) for socket in sockets if socket.get("link") is not None}
                 fields = node_fields(node, definition, values, api=api, edit=context.lookup(nid, edits, linked))
                 if edits:
                     names = {name for name, _, _ in fields}

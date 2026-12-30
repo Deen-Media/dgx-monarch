@@ -3,8 +3,7 @@
 ComfyUI decides placement during ``prepare_sampling -> load_models_gpu``.
 Ranks with different free memory can choose different residency: partially
 loaded weights are streamed and cast per step, which can change their math
-relative to fully resident weights. The LTX 2.5 promotion evidence in
-docs/VALIDATION.md records the resulting cross-rank latent drift.
+relative to fully resident weights, so the ranks' latents can drift apart.
 
 A ``PREPARE_SAMPLING`` wrapper checks completeness after loading and before
 the first forward, including Ulysses, Ring, FSDP, and CFG collectives. Exchange
@@ -181,7 +180,8 @@ def _all_ranks_full(local_full: bool) -> int:
     """MIN-reduce one flag over the default group; every rank gets the fleet's verdict.
 
     1 where every rank is full, 0 where one is partial, ``PREPARE_FAILED``
-    where one failed its preparation (``vote_prepare_failed``). One element, on
+    where one failed its preparation (``vote_prepare_failed``), ``CANCELLED``
+    where one was cancelled first (``cancel_agreement``). One element, on
     the group's own device, over the group every rank already belongs to.
     Never a sub-group (sp, cfg, dp): a dp rank that computes a divergent slice
     still corrupts the concatenated batch, so the agreement has to span the
@@ -383,7 +383,7 @@ def raise_peer_failed() -> None:
 
 
 def all_ranks_verdict(local_flag: bool) -> int:
-    """``all_ranks_true``'s exchange, with the fleet's raw verdict: 1, 0 or ``PREPARE_FAILED``.
+    """``all_ranks_true``'s exchange, with the fleet's raw verdict: 1, 0, ``PREPARE_FAILED`` or ``CANCELLED``.
 
     For an agreement a failed rank's vote can meet before the guard's own (the
     compile agreement under FSDP): it reads the vote as the peer's failure.

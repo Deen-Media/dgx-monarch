@@ -1,6 +1,7 @@
 """Only synthetic local source and mocked updates run in these controller tests."""
 from __future__ import annotations
 
+import grp
 import json
 import os
 import shlex
@@ -12,10 +13,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.cli.update_lock import UpdateLock, UpdateLockUnavailable
 from dgx_monarch.cli.update_types import RepoSnapshot, UpdateResult
 from dgx_monarch.studio import update_controller as controller
 from dgx_monarch.studio.contracts import StudioError
+
+
+@pytest.fixture(autouse=True)
+def _streams_come_back(monkeypatch):
+    """``controller.child`` wraps this process's own two streams; no later test may write through that."""
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
 
 
 def source_fixture(tmp_path, monkeypatch):
@@ -111,7 +120,6 @@ def test_binding_follows_a_linked_folder_that_the_venv_names_again(tmp_path, mon
 @pytest.mark.parametrize(("mode", "members", "trusted"), [
     (0o664, [], True), (0o664, ["other-owner"], False), (0o666, [], False), (0o644, ["other-owner"], True)])
 def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, monkeypatch, mode, members, trusted):
-    from dgx_monarch.studio import management_update
 
     source_fixture(tmp_path, monkeypatch)
     base_home = tmp_path / "reviewed-base/bin"
@@ -128,10 +136,7 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
     config = venv / "pyvenv.cfg"
     config.write_text(f"home = {base_home}\n")
     config.chmod(mode)
-    owner = SimpleNamespace(pw_name="owner", pw_gid=config.stat().st_gid)
-    monkeypatch.setattr(management_update.pwd, "getpwuid", lambda uid: owner)
-    monkeypatch.setattr(management_update.pwd, "getpwall", lambda: [owner])
-    monkeypatch.setattr(management_update.grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=["owner", *members]))
+    only_group(monkeypatch, config.stat().st_gid, *members)
     driver = {"config": {"executable": str(executable)}}
     if trusted:
         identity = controller.binding(driver)
@@ -146,20 +151,15 @@ def test_binding_applies_checkout_trust_rule_to_default_umask_venv(tmp_path, mon
 
 
 def test_binding_refuses_interpreter_writable_by_another_account(tmp_path, monkeypatch):
-    from dgx_monarch.studio import management_update
 
     source_fixture(tmp_path, monkeypatch)
     executable = tmp_path / "shared-bin/python"
     executable.parent.mkdir()
     executable.write_text("synthetic interpreter identity; never executed")
     executable.chmod(0o775)
-    owner = SimpleNamespace(pw_name="owner", pw_gid=executable.stat().st_gid)
-    monkeypatch.setattr(management_update.pwd, "getpwuid", lambda uid: owner)
-    monkeypatch.setattr(management_update.pwd, "getpwall", lambda: [owner])
-    group = SimpleNamespace(gr_mem=["owner"])
-    monkeypatch.setattr(management_update.grp, "getgrgid", lambda gid: group)
+    only_group(monkeypatch, executable.stat().st_gid)
     assert controller.binding({"config": {"executable": str(executable)}})["executable"] == str(executable)
-    group.gr_mem.append("other-owner")
+    only_group(monkeypatch, executable.stat().st_gid, "other-owner")
     with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
         controller.binding({"config": {"executable": str(executable)}})
 
@@ -335,7 +335,6 @@ def test_binding_and_run_refuse_writable_pyvenv_parents_untrusted_symlink_and_po
     # 6. Root-owned sticky higher ancestor requires exact 0o1777 (0o1775 refuses) and symlink cycles refuse.
     import stat as _stat
 
-    from dgx_monarch.studio import management_update
 
     orig_fstat = interpreter_trust.os.fstat
     anc_ino = anc_dir.stat().st_ino
@@ -350,20 +349,20 @@ def test_binding_and_run_refuse_writable_pyvenv_parents_untrusted_symlink_and_po
             ))
         return st
 
-    orig_getgrgid = management_update.grp.getgrgid
+    orig_getgrgid = grp.getgrgid
 
     def _shared_group(gid: int):
         if gid == shared_gid:
-            return SimpleNamespace(gr_mem=["other-owner"])
+            return SimpleNamespace(gr_name="shared", gr_mem=["other-owner"])
         return orig_getgrgid(gid)
 
     with monkeypatch.context() as mp:
-        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(grp, "getgrgid", _shared_group)
         mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1775))
         with pytest.raises(StudioError, match="owner-controlled Python interpreter"):
             controller.binding(driver)
     with monkeypatch.context() as mp:
-        mp.setattr(management_update.grp, "getgrgid", _shared_group)
+        mp.setattr(grp, "getgrgid", _shared_group)
         mp.setattr(interpreter_trust.os, "fstat", lambda fd: _root_sticky_fstat(fd, 0o1777))
         assert controller.binding(driver)["resolved"] == str(real_py)
 
@@ -602,6 +601,25 @@ STAGED = (*GUARDS, "release_staging")
 ])
 def test_settlement_classifies_receipts_and_keeps_unknown_apart(mode, exit_code, code, receipt, expected):
     assert controller.settlement(mode, UpdateResult(exit_code, code, "message", receipt)) == expected
+
+
+@pytest.mark.parametrize(("where", "expected"), [("admission", "refused"), ("update", "unknown")])
+def test_a_command_that_ran_out_of_time_changed_nothing_only_before_the_update(tmp_path, monkeypatch, where, expected):
+    from dgx_monarch.cli import update_transaction
+
+    def late(*args):
+        raise subprocess.TimeoutExpired(["git", "status"], 60)
+    monkeypatch.setattr(controller.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(controller, "_admit", late if where == "admission" else lambda *args: (tmp_path, "config", object()))
+    monkeypatch.setattr(update_transaction, "execute_verified_update", late)
+    manifest = {"request": {"reviewed": {"mode": "verified", "release": {"target_sha": "a" * 40}}}}
+    if where == "admission":
+        code = controller.child(tmp_path, manifest)
+    else:
+        with pytest.raises(subprocess.TimeoutExpired):
+            controller.child(tmp_path, manifest)
+        code = 1  # how the interpreter ends on an error nobody caught
+    assert controller.settlement("verified", controller.settled_result(tmp_path, code)) == expected
 
 
 def test_legacy_no_change_exits_use_the_shared_unknown_vocabulary():

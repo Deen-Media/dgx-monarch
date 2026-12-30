@@ -4,9 +4,10 @@ On 2026-11-12 a Worker that started with 1.5 GiB of free memory (45 GiB
 available, the rest page cache and a test hold) could not make its CUDA
 context: its setup ended in a raw ``CUDA error: out of memory`` from
 ``cuDevicePrimaryCtxRetain``. Two more starts failed, with 4.61 and 8.85 GiB
-free; one worked with 8.87 and every other with 10.6 or more. ``actor/context_room.py`` writes to memory before the first CUDA call
-so that the kernel gives page cache back, and turns what is left of the
-failure into a class C refusal.
+free, and others worked with as little as 4.25, so free memory alone does not
+tell which start fails. ``actor/context_room.py`` writes to memory before the
+first CUDA call so that the kernel gives page cache back, and turns what is
+left of the failure into a class C refusal.
 
 Every test here fakes the memory readings, the driver library and the
 allocation: none reads this host's memory or touches a GPU.
@@ -203,6 +204,23 @@ def test_it_stops_before_a_step_that_would_leave_under_the_floor(journal):
     assert box.live == 0
     assert "one more step would have left under 5.0 GiB available" in outcome.why
     assert "one more step would have left under 5.0 GiB available" in journal[0].getMessage()
+
+
+@pytest.mark.parametrize("steps", [0, 3])
+def test_a_reading_that_fails_between_the_steps_is_named_as_that(journal, steps):
+    """The user is not sent after a memory shortage that nobody saw."""
+    box = _Box(free_gib=1.0, available_gib=60.0)
+
+    def read():
+        box.reads += 1
+        return None if box.reads > 1 + steps else (box.free, box.available)
+
+    outcome = context_room.make_room(read=read, shares=box.shares, take=box.take, clock=box.clock,
+                                     preload=lambda: None)
+    assert outcome.state == ("made_room" if steps else "skipped") and box.taken == [_GIB] * steps
+    assert "/proc/meminfo could not be read again before the next step" in outcome.why
+    assert "GiB available" not in outcome.why
+    assert "/proc/meminfo could not be read again" in journal[0].getMessage()
 
 
 def test_too_little_available_makes_no_room_and_asks_no_driver_library(journal):

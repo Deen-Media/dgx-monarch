@@ -214,5 +214,6 @@ export function consentSignature(model, busy = {}) {
         ...localText(local, "#auto_rescue"),
         state.autoClear, state.autoClearBusy, state.autoClearEnv,
         ...localText(local, "#auto_clear"),
+        Boolean(state.hasPayload),
     ]);
 }

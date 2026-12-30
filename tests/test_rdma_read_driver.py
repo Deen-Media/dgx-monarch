@@ -359,7 +359,7 @@ def test_late_on_loop_rdma_thread_keeps_read_lease_until_exit(monkeypatch):
             read_latent_result(desc, guard)
 
     asyncio.run(_on_loop())
-    assert entered.is_set() and guard.readers == 2
+    assert entered.wait(2.0) and guard.readers == 2
     guard.abandon()
     assert guard.retire_to == "abandoned"
     assert handle.sample_leases == {1: 1}
@@ -430,7 +430,7 @@ def test_late_drop_keeps_read_lease_until_native_release_finishes(monkeypatch):
             read_latent_result(desc, guard)
 
     asyncio.run(on_loop())
-    assert drop_entered.is_set() and guard.readers == 2
+    assert drop_entered.wait(2.0) and guard.readers == 2
     guard.abandon()
     assert guard.retire_to == "abandoned"
     assert handle.sample_leases == {1: 1}

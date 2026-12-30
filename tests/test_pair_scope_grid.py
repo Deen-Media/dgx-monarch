@@ -14,10 +14,9 @@ below.
 The oracle is the walk itself under the scopes this branch started from
 (dev 143acbe): rows 19, 20 and 79 scoped every kind, rows 15 and 68 granted
 every pair, and nothing read the file's kind or the sequence tag. Under those
-scopes this tree reproduces that tree's decision in every cell of a wider grid
-(1,285,200 cells: five quant kinds, 53 megapixel values, batch 1 to 3, cfg++
-on and off, both pair tags, worlds 2 to 4), so a cell here compares the change
-with the tree before it.
+scopes this tree reproduced that tree's decision in every cell of a wider grid
+(1,285,200 cells, over more megapixel values and batches 1 to 3), so a cell here
+compares the change with the tree before it.
 """
 from __future__ import annotations
 
@@ -45,10 +44,9 @@ _KINDS = (("bf16", None), ("fp8", None), ("fp8", BLOCK_SCALED_FP8), ("fp8", CAST
           ("int8", None))
 _MEGAPIXELS = (0.26, 0.79, 1.05, 1.19, 1.5, 2.4, 8.0)
 
-# Every (world, family, quant, kind) whose cells went from a refusal to a route,
-# each at world 4 with an odd batch and an equal pair; nothing went the other way.
 # Every (world, family, quant, kind, sequence tag) whose cells changed outcome,
-# each at world 4 with an odd batch and an equal pair.
+# each at world 4 with an odd batch and an equal pair: first those that went from
+# a refusal to a route, then those that went the other way.
 _NOW_ROUTED = {
     # The scope sends an equal Krea2 BF16 or Qwen-Image FP8 pair to rows 12
     # and 71, which fold the spare ranks into ring2.

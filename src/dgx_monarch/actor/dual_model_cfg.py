@@ -5,8 +5,10 @@ the conditional (positive) model, cfg rank 1 the unconditional (negative)
 model. Each denoise step both ranks run their own single forward, then one
 all_gather over the cfg group exchanges the two noise predictions so both ranks
 hold the same (cond, uncond) pair and combine them with the stock fp32 CFG
-formula. The combined prediction is identical on both ranks, so the sampler
-evolves identically and the cross-rank identity gate holds. That single forward
+formula. The combined prediction is identical on both ranks, and so are the
+steps the sampler takes from it, as long as both models sample with the same
+settings: it reads them from the model of its own rank. Two models that differ
+there are refused before the first step (``effective_sampling``). That single forward
 per rank, in place of the both-resident guider's two, lets each rank keep only
 its own checkpoint resident (the residency halving).
 
@@ -190,9 +192,9 @@ def _split_guider_class() -> type:
         predictions across the cfg group and combines them with stock cfg math.
 
         Stock outer_sample / inner_sample are unchanged: they prepare the one
-        resident model, process this rank's single-key conditioning, and run
-        process_latent_in/out. Only predict_noise is overridden, and it holds
-        the render's one cross-rank point.
+        resident model, process the conditioning it is given, and run
+        process_latent_in/out. predict_noise runs the entries under
+        ``local_key`` alone and holds the render's one cross-rank point.
         """
 
         def __init__(self, model_patcher, local_key: str, conds, cfg: float):
@@ -202,6 +204,13 @@ def _split_guider_class() -> type:
             # Single-key conds are stock-exercised: the both-resident dual-model
             # guider processes a {"negative": ...} dict the same way.
             self.inner_set_conds({local_key: conds})
+
+        def outer_sample(self, *args, **kwargs):
+            if self._local_key == "negative":
+                # Stock registers a prompt's hook LoRA on the conditional model only, so the
+                # negative's has no effect on one GPU. Take it off this rank's model.
+                self.model_patcher.restore_hook_patches()
+            return super().outer_sample(*args, **kwargs)
 
         def predict_noise(self, x, timestep, model_options={}, seed=None):
             import comfy.samplers
@@ -272,4 +281,10 @@ def build_dual_model_guider(model_patcher, spec: dict, uncond_patcher=None):
         # The resident primary carries the unconditional model on rank 1.
         patcher = uncond_patcher if uncond_patcher is not None else model_patcher
         key, conds = "negative", negative
-    return _split_guider_class()(patcher, key, conds, cfg)
+    guider = _split_guider_class()(patcher, key, conds, cfg)
+    if key == "positive":
+        # Stock's two-model guider processes both prompts for the conditional model, which
+        # gives the positive an entry over each area that only the negative has. It processes
+        # the negative alone for the unconditional model, so rank 1 is given nothing more.
+        guider.inner_set_conds({"negative": negative})
+    return guider

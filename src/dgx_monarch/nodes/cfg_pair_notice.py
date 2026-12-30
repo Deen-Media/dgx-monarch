@@ -27,6 +27,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from ..log import get_logger
+from ..topology_cfg_evidence import BLOCK_SCALED_FP8
 
 log = get_logger(__name__)
 
@@ -49,7 +50,7 @@ _READINGS = {
 # the checkpoint and sizes the reading took, which the notice prints. An
 # fp8 kind here is FP8 storage: a block-scaled MXFP8 or NVFP4 file, and a
 # full-precision file cast to fp8 at load, read apart
-# (topology_cfg_evidence.pair_kind) and are never claimed.
+# (topology_cfg_evidence.pair_kind), and only a reading of such a file claims one.
 ONE_GPU = "one GPU"
 DP2_ROW_0 = "row 0 of a same-build dp2 render, the one-GPU reference"
 # Read-only after import.
@@ -61,6 +62,8 @@ _BYTES_EQUAL_ULYSSES = {
     ("krea2", "fp8"): ("2026-10-06", ONE_GPU, "Krea2 Turbo FP8 checkpoint at 1536 square"),
     # Row 12: 2026-10-06 RAW INT8 at 1536.
     ("krea2", "int8"): ("2026-10-06", ONE_GPU, "Krea2 RAW INT8 checkpoint at 1536 square"),
+    # 2026-12-01 RAW NVFP4 at 1536, CFG 1 with euler_cfg_pp, one step.
+    ("krea2", BLOCK_SCALED_FP8): ("2026-12-01", ONE_GPU, "Krea2 RAW NVFP4 checkpoint at 1536 square"),
     # Row 71: 2026-10-06 base 2512 FP8 at 1328 and 1024.
     ("qwen_image", "fp8"): ("2026-10-06", ONE_GPU,
                             "Qwen-Image 2512 FP8 checkpoint at 1328 and 1024 square"),
@@ -84,6 +87,10 @@ _BYTES_EQUAL_ULYSSES = {
     # Boogu record: all seven 1024 and 1040 controls).
     ("boogu", "fp8"): ("2026-10-06", DP2_ROW_0,
                        "Boogu fp8_scaled checkpoint at 1024 and 1040"),
+}
+# Where the same layout and file did not read bytes equal; read-only after import.
+_DIFFERS_ULYSSES = {
+    ("krea2", BLOCK_SCALED_FP8): " At 1008, 1024 and 1040 square it read NRMS 0.025 to 0.034 (2026-11-24).",
 }
 # Driver state of process lifetime, one queued prompt at a time: the prompt
 # whose browser notice already went out. ComfyUI runs one prompt at a time, and
@@ -111,8 +118,10 @@ def text(family: str, quant: str) -> str:
                else "may differ from its batched call (not measured for this family)")
     dated = _BYTES_EQUAL_ULYSSES.get((family, quant))
     layout = (f"uly2 on the Torch Flash kernel rendered the tested {dated[2]} bytes equal "
-              f"to one GPU (read {dated[0]} against {dated[1]})." if dated is not None
-              else "No layout is recorded bytes equal to one GPU's batched call for this file.")
+              f"to one GPU (read {dated[0]} against {dated[1]})."
+              f"{_DIFFERS_ULYSSES.get((family, quant), '')}" if dated is not None
+              else "This notice knows no layout that read bytes equal to one GPU's batched call for "
+                   "this file; docs/VALIDATION.md holds every reading.")
     return (f"cfg2 is running a prompt and a negative of equal text rows. One GPU folds "
             f"such a pair into one call of two entries; cfg2 makes two calls of one, which "
             f"equal stock ComfyUI's own separate calls and {differs}. {layout}")

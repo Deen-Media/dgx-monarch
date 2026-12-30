@@ -68,6 +68,7 @@ const shows = (picture, name) => {
 };
 class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = {}; this.attributes = {}; this.textContent = ''; }
+    get parentElement() { return this.parent ?? null; }
     appendChild(child) { child.parent = this; this.children.push(child); return child; }
     replaceChildren(...children) { this.children = []; children.forEach(child => this.appendChild(child)); }
     setAttribute(key, value) { this.attributes[key] = value; }
@@ -80,17 +81,30 @@ class Element {
     remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
 }
 const button = new Element('button');
-button.setAttribute('aria-label', 'DGX Monarch cluster status');
+// As ComfyUI draws it once a key is bound to the tab: the shortcut follows the label.
+button.setAttribute('aria-label', 'DGX Monarch cluster status (m)');
+button.setAttribute('data-testid', 'dgx-monarch-tab-button');
+const other = new Element('button');
+other.setAttribute('data-testid', 'queue-tab-button');
 const click = () => 42;
 button.onclick = click;
 globalThis.document = {
     createElement: tag => new Element(tag),
     createDocumentFragment: () => new Element('fragment'),
     createTextNode: text => Object.assign(new Element('text'), { textContent: text }),
-    querySelectorAll: selector => selector === 'button[aria-label="DGX Monarch cluster status"]' ? [button] : []
+    querySelectorAll: selector => {
+        const [, name, value] = selector.match(/^button\[([a-z-]+)="([^"]+)"\]$/);
+        return [button, other].filter(item => item.attributes[name] === value);
+    }
 };
-let color = 'rgb(230, 230, 230)';
-globalThis.getComputedStyle = () => ({ color });
+// The button is transparent in the side bar, which holds the palette's ground.
+const sideBar = new Element('nav');
+sideBar.appendChild(button);
+let ground = 'rgb(7, 54, 66)';
+globalThis.getComputedStyle = element => ({
+    color: 'rgb(88, 110, 117)',
+    backgroundColor: element === sideBar ? ground : 'rgba(0, 0, 0, 0)',
+});
 globalThis.requestAnimationFrame = callback => callback();
 globalThis.setTimeout = () => 1;
 const intervals = new Map();
@@ -103,16 +117,24 @@ await import('./dgx_monarch_panel.js');
 extension.setup();
 assert.equal(tab.tooltip, 'DGX Monarch cluster status');
 assert.equal(button.onclick, click);
-assert.equal(button.attributes['aria-label'], tab.tooltip);
+assert.equal(button.attributes['aria-label'], `${tab.tooltip} (m)`);
+assert.equal(other.children.length, 0);
 const mark = button.querySelector('[data-dgxm-size]');
 const image = mark.querySelector('img');
 shows(image, 'monarch-small-dark.svg');
 assert.equal(image.alt, '');
 assert.equal(mark.attributes['aria-hidden'], 'true');
 assert.equal(button.querySelector('[data-dgxm-badge]').textContent, '2');
-color = 'rgb(30, 30, 30)';
-redraw();
-shows(image, 'monarch-small.svg');
+for (const [painted, name] of [
+    ['rgb(255, 255, 255)', 'monarch-small.svg'],
+    ['color(srgb 0.0275 0.2118 0.2588)', 'monarch-small-dark.svg'],
+    ['rgba(255, 255, 255, 0.1)', 'monarch-small-dark.svg'],
+    ['color(srgb 0.93 0.93 0.93 / 0.9)', 'monarch-small.svg'],
+]) {
+    ground = painted;
+    redraw();
+    shows(image, name);
+}
 image.onerror();
 assert.equal(image.hidden, true);
 assert.equal(mark.children[1].hidden, false);

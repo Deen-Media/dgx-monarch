@@ -19,6 +19,7 @@ not take their slab residency away. Three things hold that list true:
 from __future__ import annotations
 
 import ast
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -28,15 +29,11 @@ from checkout_dir_helpers import comfy_dir_configured, optional_comfy_dir
 from dgx_monarch import compile_policy
 from dgx_monarch.actor import worker_compile
 
-# The families whose DiT has a top-level `blocks` list on ComfyUI 0.43.0.
+# The families whose DiT has a top-level `blocks` list on every supported ComfyUI.
 COMPILED_FAMILIES = frozenset({
     "anima", "cogvideo", "krea2", "minimax_h3", "minimax_h3_image", "wan", "wan_animate2",
     "wan_dancer", "wan_scail",
 })
-
-# Families whose DiT class a supported older ComfyUI tree lacks, and the release
-# that added it; on such a tree the source check skips rather than fails.
-_NEWER_THAN_SOME_TREES = {"minimax_h3_image": "ComfyUI 0.45.0 added it"}
 
 # Each family's DiT classes, as comfy.model_base builds them: the file under
 # comfy/ldm, the class, and the block lists it or a base assigns.
@@ -185,13 +182,13 @@ def test_the_warning_names_only_block_lists():
     assert worker_compile._block_lists(object()) == ""
 
 
-def test_a_blocks_list_compiles_and_a_list_beside_it_stays_eager(compile_on, monkeypatch):
+def test_a_blocks_list_compiles_and_a_list_beside_it_stays_eager(compile_on, monkeypatch, request):
     import torch._inductor.config as inductor_config
 
-    # The compile path sets both process-wide; monkeypatch restores them.
+    # The compile path sets both process-wide. From pytest 9.2 on, monkeypatch would delete torch's setting.
     monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
-    monkeypatch.setattr(inductor_config, "max_autotune_gemm_backends",
-                        inductor_config.max_autotune_gemm_backends)
+    request.addfinalizer(partial(
+        setattr, inductor_config, "max_autotune_gemm_backends", inductor_config.max_autotune_gemm_backends))
     model = nn.Module()
     model.add_module("blocks", _block_list("blocks"))
     model.add_module("refiner_blocks", _block_list("refiner_blocks"))
@@ -356,8 +353,6 @@ def test_each_familys_comfy_dit_has_blocks_exactly_on_the_compiled_side(comfy_cl
     for relative, name, lists in DIT_CLASSES[family]:
         path = ldm / relative
         cls = classes.get((path, name))
-        if cls is None and family in _NEWER_THAN_SOME_TREES:
-            pytest.skip(f"{family}: this ComfyUI predates {name} ({_NEWER_THAN_SOME_TREES[family]})")
         assert cls is not None, f"{family}: ComfyUI has no class {name} in comfy/ldm/{relative}"
         assert (relative, name) in model_base_targets, (
             f"{family}: comfy.model_base no longer builds {name} from comfy/ldm/{relative}; "

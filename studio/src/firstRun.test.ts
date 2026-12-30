@@ -26,8 +26,9 @@ test('the driver panel shows only while nothing accepts a connection at the driv
     [{ state: 'unavailable', timestamp: null }, '', false],
     [{ state: 'unavailable', code: 'driver_unknown' }, '', false],
     [{ state: 'unavailable', code: 'driver_unknown' }, 'driver_not_running', false],
-    [{ state: 'unavailable', code: 'driver_unreachable' }, '', false],
-    [{ state: 'unavailable', code: 'driver_unreachable' }, 'driver_not_running', false],
+    // A code this page does not know, as a later companion may send.
+    [{ state: 'unavailable', code: 'driver_later' }, '', false],
+    [{ state: 'unavailable', code: 'driver_later' }, 'driver_not_running', false],
     [{ state: 'unavailable' }, 'driver_unknown', false],
   ];
   for (const [driver, catalogCode, expected] of cases)

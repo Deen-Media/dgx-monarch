@@ -13,25 +13,26 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import TORCHMONARCH_PIN
-from ..config import FABRIC_PROFILES, ClusterConfig, load_cluster_config, render_cluster_toml
+from ..config import FABRIC_PROFILES, ClusterConfig, _toml_string, load_cluster_config, render_cluster_toml
 from ..constants import DEFAULT_NCCL_MASTER_PORT, DEFAULT_WORKER_PORT
 from ..operator_profiles import ProfileResolution
 from .ask import confirmed
 from .setup_config_fd import close_preserving, read_bounded, unlink_preserving, write_all
 from .setup_config_parent import prepare_config_parent, validate_real_parent
+from .setup_config_types import ConfigFileRefused
 from .setup_config_types import ConfigMutation as ConfigMutation
 from .setup_config_types import ConfigSnapshot as ConfigSnapshot
 from .setup_probe import ArtifactComparison, HostProbe
 from .setup_verification import SetupVerification as SetupVerification
 from .setup_verification import SetupVerificationProgress as SetupVerificationProgress
 from .setup_verification import run_setup_smoke as run_setup_smoke
-from .setup_verification import smoke_succeeded as smoke_succeeded
 from .setup_verification import verify_setup as verify_setup
 
 if TYPE_CHECKING:
     from .setup_config_transaction import ConfigTransaction
 
 _MAX_CONFIG_BYTES = 1_000_000
+_TOO_LARGE = ("is larger than 1 MB", "shorten it")
 _GB10_MODEL_FINGERPRINT = hashlib.sha256(b'["NVIDIA GB10"]').hexdigest()
 _MIN_PYTHON = (3, 11)
 
@@ -176,15 +177,15 @@ def render_setup_config(
                 f"{key} = {'true' if value else 'false'}" for key, value in sorted(resolution.cluster_set.items())
             )
             if comfy_dir:
-                output.append(f"comfy_dir = {json.dumps(comfy_dir)}")
+                output.append("comfy_dir = " + _toml_string(comfy_dir, "comfy_dir"))
         elif line == "[[hosts]]":
             host_index += 1
         elif line.startswith("gpus = ") and host_index >= 0:
             _name, _address, _gpus, ssh_user, host_comfy = hosts[host_index]
             if ssh_user:
-                output.append(f"ssh_user = {json.dumps(ssh_user)}")
+                output.append("ssh_user = " + _toml_string(ssh_user, "ssh_user"))
             if host_comfy:
-                output.append(f"comfy_dir = {json.dumps(host_comfy)}")
+                output.append("comfy_dir = " + _toml_string(host_comfy, "comfy_dir"))
     if resolution.worker_args_set:
         output.extend(["", "[worker_args]"])
         output.extend(
@@ -200,7 +201,7 @@ def decode_snapshot(snapshot: ConfigSnapshot) -> str:
     try:
         return snapshot.content.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise OSError("existing cluster config is not valid UTF-8") from exc
+        raise ConfigFileRefused("is not valid UTF-8", "correct it", aside=True) from exc
 
 
 def private_roundtrip(
@@ -238,17 +239,20 @@ def read_snapshot(path: str | os.PathLike[str]) -> ConfigSnapshot:
     except FileNotFoundError:
         return ConfigSnapshot(target, False, b"", None, None, None)
     if target.is_symlink() or not stat.S_ISREG(metadata.st_mode):
-        raise OSError("cluster config target must be a regular file, not a symlink")
+        raise ConfigFileRefused("must be a regular file, not a symlink", "put the file itself there", linked=True)
     if metadata.st_size > _MAX_CONFIG_BYTES:
-        raise OSError("existing cluster config exceeds the setup size limit")
+        raise ConfigFileRefused(*_TOO_LARGE, aside=True)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(target, flags)
+    try:
+        fd = os.open(target, flags)
+    except PermissionError as exc:
+        raise ConfigFileRefused("cannot be read by this account", "correct its owner or mode") from exc
     try:
         opened = os.fstat(fd)
         if opened.st_dev != metadata.st_dev or opened.st_ino != metadata.st_ino:
             raise OSError("cluster config changed while it was opened")
         if hasattr(os, "geteuid") and opened.st_uid != os.geteuid():
-            raise PermissionError("cluster config must be owned by the current user")
+            raise ConfigFileRefused("must be owned by the current user", "correct its owner", aside=True)
         content = read_bounded(fd, _MAX_CONFIG_BYTES + 1)
         after = os.fstat(fd)
         close_preserving(fd)
@@ -258,7 +262,7 @@ def read_snapshot(path: str | os.PathLike[str]) -> ConfigSnapshot:
             close_preserving(fd, primary)
         raise
     if len(content) > _MAX_CONFIG_BYTES:
-        raise OSError("existing cluster config exceeds the setup size limit")
+        raise ConfigFileRefused(*_TOO_LARGE, aside=True)
     final = target.lstat()
     if not (_stat_identity(metadata) == _stat_identity(opened) == _stat_identity(after) == _stat_identity(final)):
         raise OSError("cluster config changed while it was read")

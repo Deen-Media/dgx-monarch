@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import type { StudioClient } from '../api';
-  import type { RecordData, StoredRecord } from '../contracts';
+  import type { RecordData, ReportError, StoredRecord } from '../contracts';
   import { loadRecordCatalog } from '../recordCatalog';
   import { putRecord, RecordSession, recordProjects } from '../recordPersistence';
   let {
@@ -11,6 +11,7 @@
     disabled = false,
     onload,
     onresume,
+    fail,
   }: {
     client: StudioClient;
     projectId: string;
@@ -18,6 +19,8 @@
     disabled?: boolean;
     onload: (data: RecordData) => Promise<void>;
     onresume: (id: string) => Promise<void>;
+    /** Told of a save that failed after the view was left; on show, the panel says so itself. */
+    fail: ReportError;
   } = $props();
   let records = $state<StoredRecord[]>([]),
     selected = $state(''),
@@ -52,6 +55,10 @@
   // One identity per grid being named, kept until a save is confirmed, so a retry after a lost
   // reply reads the committed record back instead of writing a second record.
   const session = new RecordSession();
+  let departed = false;
+  onDestroy(() => {
+    departed = true;
+  });
   async function save() {
     if (!gridId || !name.trim()) return;
     const data = { name: name.trim(), grid_id: gridId, project_ids: projectId ? [projectId] : [] };
@@ -60,6 +67,7 @@
       saved = await putRecord(client, 'experiments', data, session.id(gridId));
     } catch (cause) {
       session.failed(cause);
+      if (departed) fail(cause);
       throw cause;
     }
     session.settle();

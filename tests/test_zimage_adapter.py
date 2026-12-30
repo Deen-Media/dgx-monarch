@@ -29,6 +29,7 @@ from dgx_monarch.adapters.zimage import (
     _pixel_decode,
     _trim_context_or_raise,
 )
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 from test_cfg_pad_rows import stub_comfy_conds
 
 
@@ -109,10 +110,10 @@ def test_omni_ref_latents_rejected_through_forward(monkeypatch, pixel):
     with pytest.raises(UnsupportedModelError, match="omni/edit"):
         model._forward(torch.zeros(1, 16, 8, 8), torch.ones(1), torch.zeros(1, 4, 16), 4,
                        ref_latents=[torch.zeros(1, 16, 8, 8)])
-    # ref_contexts / siglip_feats (the omni-edit signals) also trip the gate.
-    with pytest.raises(UnsupportedModelError):
-        model._forward(torch.zeros(1, 16, 8, 8), torch.ones(1), torch.zeros(1, 4, 16), 4,
-                       siglip_feats=[torch.zeros(1, 3, 3, 3)])
+    # Each of the other two omni-edit signals trips the gate alone.
+    for signal in ({"ref_contexts": [torch.zeros(1, 4, 16)]}, {"siglip_feats": [torch.zeros(1, 3, 3, 3)]}):
+        with pytest.raises(UnsupportedModelError, match="omni/edit"):
+            model._forward(torch.zeros(1, 16, 8, 8), torch.ones(1), torch.zeros(1, 4, 16), 4, **signal)
 
 
 @pytest.mark.parametrize("pixel", [False, True])
@@ -153,6 +154,21 @@ def test_usp_effective_attention_mask_refuses_before_comfy_work(monkeypatch, pix
     message = str(caught.value)
     assert "pure cfg2" in message and "no supported topology" in message
     assert "single topology" not in message
+
+
+def test_a_double_block_patch_refuses_by_class_on_a_sharded_rank(monkeypatch):
+    """The class keeps the next queue from starting a new fleet."""
+    model = _inject(monkeypatch)
+    dit = types.SimpleNamespace(pad_to_patch_size=lambda x, _size: x)
+    monkeypatch.setitem(sys.modules, "comfy", types.SimpleNamespace(ldm=types.SimpleNamespace(common_dit=dit)))
+    monkeypatch.setitem(sys.modules, "comfy.ldm", sys.modules["comfy"].ldm)
+    monkeypatch.setitem(sys.modules, "comfy.ldm.common_dit", dit)
+    model.t_embedder, model.time_scale, model.clip_text_pooled_proj = (lambda t, dtype: t), 1.0, None
+    model.patchify_and_embed = lambda *a, **k: (torch.zeros(1, 4, 8), None, None, None, torch.zeros(1), None)
+    with pytest.raises(UnsupportedModelError, match="'double_block' patch") as caught:
+        model._forward(torch.zeros(1, 16, 8, 8), torch.ones(1), torch.zeros(1, 4, 16), 4,
+                       transformer_options={"patches": {"double_block": [lambda args: args]}})
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 def test_inject_rejects_uly4_for_30_heads(monkeypatch):
@@ -258,8 +274,9 @@ def test_cfg_trim_ragged_batch_raises_maskless():
     ctx = torch.zeros(2, 10, 4)
     ctx[0, :6] = 1.0
     ctx[1, :9] = 1.0
-    with pytest.raises(UnsupportedModelError, match="maskless"):
+    with pytest.raises(UnsupportedModelError, match="more than one real text length") as caught:
         _trim_context_or_raise(ctx, torch.tensor([6, 9]))
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 class _CfgZImageProbe:

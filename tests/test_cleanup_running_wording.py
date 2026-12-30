@@ -3,8 +3,9 @@
 After a supervision failure (a lost Worker), a stall eviction, or a deliberate
 eviction resumed at lease retirement, the supervision reconcile stops the old
 fleet, holding the handle's lock across its proc stop. A render queued in that
-window, or a Reset pressed in it, is refused as before; the verdicts and the
-locks do not change. Only the words do: they say the driver is still stopping
+window waits for the stop and then goes on (cleanup_wait); a Reset pressed in
+it is refused, and so is a caller that does not wait. The verdicts and the
+locks are the stop code's own. The words say the driver is still stopping
 the old fleet, within about the limit of the reconcile's whole shutdown (the
 group teardown's wait, the actor stop's cap and the proc stop's own limit),
 and to try again when that ends, never to press Reset or restart ComfyUI, which

@@ -60,7 +60,7 @@ def test_emitted_probe_reuses_checker_without_installed_dgxm(monkeypatch, capsys
     source = deps.probe_source()
     assert "import dgx_monarch" not in source and "import torch" not in source
     with pytest.raises(SystemExit) as error:
-        exec(source, {})  # noqa: S102 - execute the locally generated probe with fake pip.
+        exec(compile(source, "<probe>", "exec", dont_inherit=True), {})  # noqa: S102 - execute the locally generated probe with fake pip.
     assert error.value.code == 1
     assert json.loads(capsys.readouterr().out) == ["dgxm-test-missing: missing"]
 
@@ -101,16 +101,19 @@ def test_all_interpreters_checked_and_host_failure_blocks(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("payload", [None, {}, ["secret https://private.invalid"], [True],
-                                      ["numpy: installed https://secret, requires >=1"], ["bad/name: missing"]])
+                                      ["numpy: installed https://secret, requires >=1"], ["bad/name: missing"],
+                                      ["numpy: installed 1, requires >=1 secret"], ["numpy: installed 1, requires /secret"],
+                                      ["numpy: installed 1, requires ===file:secret"]])
 def test_untrusted_dependency_details_are_not_disclosed(payload, capsys):
     assert not report_result(subprocess.CompletedProcess([], 1, json.dumps(payload), "secret stderr"), "driver")
     assert capsys.readouterr().err == "  driver: candidate dependency inspection failed\n"
 
 
-def test_version_remediation_is_bounded_and_actionable(capsys):
-    assert not report_result(subprocess.CompletedProcess([], 1,
-        '["numpy: installed 1.25.2, requires >=1.26", "pyarrow: missing"]', ""), "host_1")
-    assert "numpy: installed 1.25.2, requires >=1.26" in capsys.readouterr().err
+@pytest.mark.parametrize("bound", [">=1.26", "~=1.26", "!=1.25.*,<2", "===1.26", "^1.26"])
+def test_version_remediation_is_bounded_and_actionable(capsys, bound):
+    line = f"numpy: installed 1.25.2, requires {bound}"
+    assert not report_result(subprocess.CompletedProcess([], 1, json.dumps([line, "pyarrow: missing"]), ""), "host_1")
+    assert capsys.readouterr().err.splitlines() == [f"  host_1: {line}", "  host_1: pyarrow: missing"]
 
 
 @pytest.mark.parametrize("admitted", [False, True])
@@ -212,9 +215,9 @@ def _checkout_behind_its_upstream(tmp_path: Path) -> tuple[Path, Path]:
     return origin, local
 
 
-def _plain_update(local: Path) -> int:
+def _plain_update(local: Path, config: ClusterConfig | None = None) -> int:
     return legacy_update._run_locked(
-        SimpleNamespace(host=None), repo=local, load_config=lambda _args: None,
+        SimpleNamespace(host=None), repo=local, load_config=lambda _args: config,
         driver_probe=lambda _host: (None, True))
 
 
@@ -260,6 +263,23 @@ def test_plain_update_fast_forwards_to_the_admitted_commit_only_after_admission(
     target = _git(origin, "rev-parse", "HEAD")
     assert _git(local, "rev-parse", "HEAD") == target
     assert events == [("admit", "0.7.0"), ("merge", target), ("pip", ("install", "-e"))]
+
+
+@pytest.mark.parametrize(("installed", "failed_step"), [("0.7.0", "pip install -e"),
+                                                        ("0.6.0", "driver torchmonarch pin install")])
+def test_a_pip_step_that_fails_says_what_state_is_left(monkeypatch, tmp_path, capsys, installed, failed_step):
+    """The checkout has moved by then, and the Workers still run the release before."""
+    origin, local = _checkout_behind_its_upstream(tmp_path)
+    _record_admission_merge_and_pip(monkeypatch, [], installed)
+    run = legacy_update.subprocess.run
+    monkeypatch.setattr(legacy_update.subprocess, "run", lambda argv, **kwargs: (
+        run(argv, **kwargs) if argv[0] == "git" else subprocess.CompletedProcess(argv, 1)))
+
+    assert _plain_update(local) == 1
+    assert _git(local, "rev-parse", "HEAD") == _git(origin, "rev-parse", "HEAD")
+    said = capsys.readouterr().err
+    assert f"{failed_step} failed; workers were not restarted" in said
+    assert f"loads what {local} holds now" in said and "run `dgxm update` again" in said
 
 
 def test_plain_update_at_its_upstream_checks_head_without_merging(monkeypatch, tmp_path, capsys):
@@ -403,3 +423,16 @@ def test_plain_update_without_a_git_directory_still_checks_the_working_tree(
     output = capsys.readouterr()
     assert "not a plain git checkout (no .git directory); skipping the fetch" in output.out
     assert "linked git worktree" not in output.err
+
+
+def test_a_worker_pin_that_fails_says_what_state_is_left(monkeypatch, tmp_path, capsys):
+    """The third step of that kind: the checkout and the driver's own packages are new by then."""
+    _origin, local = _checkout_behind_its_upstream(tmp_path)
+    _record_admission_merge_and_pip(monkeypatch, [], "0.7.0")
+    monkeypatch.setattr(legacy_update, "_release_slot_refusal", lambda _config: None)
+    monkeypatch.setattr(legacy_update.lifecycle, "ensure_torchmonarch_pin", lambda _config, _pin: False)
+
+    assert _plain_update(local, ClusterConfig(hosts=(HostConfig("worker", "tcp://192.0.2.2:26600"),))) == 1
+    said = capsys.readouterr().err
+    assert "worker torchmonarch pin install failed; workers were not restarted" in said
+    assert f"loads what {local} holds now" in said and "run `dgxm update` again" in said

@@ -16,10 +16,13 @@ from . import lifecycle
 from .lifecycle_host import remote_colocation_error
 from .update_cancellation import stronger_cancellation
 from .update_driver_pin import site_payload_digest
+from .update_end_state import activation_not_sent
 from .update_installation import (
     capture_installation,
     change_installation,
     installation_script,
+    require_own_address,
+    require_start_checks,
     settle_installation,
     start_prior_installation,
     stop_installation,
@@ -99,6 +102,8 @@ class ReleaseManager:
         slot = ReleaseSlot(token=token, root=root, site=site, metadata=metadata)
         self.slot = slot
         try:
+            for host in self.config.hosts:
+                require_own_address(self.config, host, self._host_run)
             self._pip_stage(site, checkout, metadata.torchmonarch_pin)
             if dgx_source_manifest_sha256(site / "dgx_monarch") != metadata.source_manifest:
                 raise ReleaseLayoutError("private driver release source manifest mismatched")
@@ -229,6 +234,10 @@ class ReleaseManager:
             host_runner=self._host_run, verifier_digest=slot.verifier_digest,
         )
 
+    def require_start_checks(self) -> None:
+        for host in self.config.hosts:
+            require_start_checks(self.config, host, self._host_run)
+
     def stop_prior_workers(self) -> OperationResult:
         """Stop only the still-idle systemd identities captured before confirmation."""
         slot = self._require_slot()
@@ -289,7 +298,7 @@ class ReleaseManager:
             or _DIGEST.fullmatch(slot.prior_pin_payload_digest) is None
             or not slot.installations
         ):
-            return _result(Certainty.UNKNOWN)
+            return activation_not_sent("release_unrecorded", len(self.config.hosts))
         slot.activation_attempted = 0
         certainty = Certainty.SUCCEEDED
         try:

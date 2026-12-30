@@ -33,7 +33,7 @@ from .base import (
     usp_options,
 )
 from .chroma_text import full_row_text_projections
-from .flux_family import _control_span_overlap
+from .flux_shared import _control_span_overlap, refuse_qwen_mask, refuse_span_references
 from .usp_sequence_order import RankMajorJointOrder
 
 log = get_logger(__name__)
@@ -138,15 +138,11 @@ class QwenImageAdapter(Adapter):
         def usp_forward(self, x, timesteps, context, attention_mask=None, ref_latents=None,
                         additional_t_cond=None, transformer_options={}, control=None, **kwargs):
             # Shard both streams around the joint-attention block loop. Stock's
-            # attention runs attn1_patch on the rows a rank holds.
-            assert_usp_scope(transformer_options, "qwen_image", ("attn1_patch",))
+            # attention runs attn1_patch, and the loop below double_block, on the
+            # rows a rank holds.
+            assert_usp_scope(transformer_options, "qwen_image", ("attn1_patch", "double_block"))
             if attention_mask is not None:
-                raise UnsupportedModelError(
-                    "qwen_image: this render carries an encoder_hidden_states_mask, which "
-                    "the sharded USP attention kernel has no way to apply. Run masked / "
-                    "asymmetric-length-prompt workflows on a cfg2 or single topology "
-                    "(mode=local with gpus_per_host=1; docs/MODELS.md)."
-                )
+                refuse_qwen_mask()  # the request scan's backstop, as below
 
             hidden_states, img_ids, orig_shape = self.process_img(x)
             num_embeds = hidden_states.shape[1]
@@ -183,14 +179,7 @@ class QwenImageAdapter(Adapter):
                     ref_num_tokens.append(kontext.shape[1])
                 if timestep_zero and index > 0:
                     # The global modulation boundary has no rank-local index.
-                    raise UnsupportedModelError(
-                        "qwen_image: reference latents use the 'index_timestep_zero' method "
-                        "(Qwen-Image-Edit 2511), which splits per-block modulation at a "
-                        "global token index that does not survive sequence sharding. Switch "
-                        "the reference method to 'index'/'offset', or run this workflow on a "
-                        "cfg2 or single topology ("
-                        "mode=local with gpus_per_host=1; docs/MODELS.md)."
-                    )
+                    refuse_span_references("qwen_image")
                 transformer_options = transformer_options.copy()
                 transformer_options["reference_image_num_tokens"] = ref_num_tokens
 
@@ -235,7 +224,7 @@ class QwenImageAdapter(Adapter):
             # pairs rank-major, but stock attends [all text, all image] and
             # flash rounding depends on key order. Restore stock's order at
             # pure Ulysses' full-axis point. The zero pad each stream took to
-            # divide the shard is a real key after modulation, so it is named
+            # split evenly is a real key after modulation, so it is named
             # on every topology: the same point drops those rows, and ring or
             # hybrid, which cannot exclude them, refuses (class K, ring_pad
             # waiver).

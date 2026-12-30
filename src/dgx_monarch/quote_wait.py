@@ -47,9 +47,14 @@ class _Readers:
         if startup is None:
             raise RuntimeError("A quote reader needs a reserved slot")
         thread = threading.Thread(target=partial(self._serve, startup), name="dgxm-quote", daemon=True)
-        # After this point an exception alone cannot rule out a live reader.
         startup.attempted = True
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            # The exception alone cannot rule out a live reader. Python lists a thread from before its launch
+            # until its end and drops one that it could not launch, which therefore gives its slot back.
+            startup.attempted = thread in threading.enumerate()
+            raise
         return thread
 
     def submit(self, future: Any, read: Callable[[], None], cutoff: float) -> bool:
@@ -249,8 +254,9 @@ class _Batch:
                 self.events[index] = Observation(observed - start, reply, failure)
                 # A peer interrupt or stale setup can preempt the collector
                 # before it processes even the first event in this batch.
-                if self.receipts is not None and index is not None and failure is None and reply is not None:
-                    self.receipts[index] = self.events[index]
+                receipts = self.receipts  # read once: close() clears it without this lock
+                if receipts is not None and index is not None and failure is None and reply is not None:
+                    receipts[index] = self.events[index]
                 self.changed.notify()
 
     def _pause(self, seconds: float) -> None:

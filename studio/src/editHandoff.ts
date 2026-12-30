@@ -17,6 +17,7 @@ import {
   type GraphNode,
   type ObjectInfo,
 } from './workflowGraph.ts';
+import { sessionMark } from './sessionScope.ts';
 import { freshGraphNotice } from './workflowInspector.ts';
 import { operationNeed, workflowTraits } from './workflowTraits.ts';
 
@@ -99,6 +100,8 @@ export const NO_EDITOR =
   'The loaded workflow has no image input that Studio can set, and no workflow in the Workflow list edits an image on this driver.';
 export const NEXT_STEP =
   'The draft is unchanged, and the output stays selected. Editing workflows come from the Workflow list and Import JSON on Create, and from workflows saved in Library. Load one that takes an image input, then press Send to edit again.';
+export const SESSION_ENDED =
+  'The companion session ended while Send to edit ran, so the draft is unchanged.';
 export const SEVERAL =
   'Several workflows can edit this output. Choose one, and Studio loads it, puts the output in its image input and sets Job category to Edit. Until you choose, the draft stays as it is.';
 
@@ -208,7 +211,8 @@ export interface EditContext {
  * Bind an output as the image input of the kept workflow, or of `choice` once loaded. The
  * companion copies the output into the driver's input store first, so a refusal leaves the draft
  * unchanged; then one draft import makes the change, which one Undo reverts. The import inspects
- * the workflow with the bound value, so the image input lists the copy among its choices.
+ * the workflow with the bound value, so the image input lists the copy among its choices. An
+ * answer that arrives after Disconnect belongs to a session that is gone and binds nothing.
  */
 export async function bindOutput(
   artifact: Artifact,
@@ -218,6 +222,7 @@ export async function bindOutput(
 ) {
   const { client } = context;
   const start = context.draft().workflow;
+  const session = sessionMark();
   let workflow = start;
   let bindings = context.bindings();
   if (choice) {
@@ -237,6 +242,7 @@ export async function bindOutput(
     (artifact.kind as string) === 'input' && typeof artifact.binding_value === 'string'
       ? (artifact as unknown as AssetReceipt)
       : await client.request<AssetReceipt>('/assets', { kind: 'input', artifact_id: artifact.id });
+  if (sessionMark() !== session) throw new Error(SESSION_ENDED);
   if (context.draft().workflow !== start)
     throw new Error(
       `The output was copied as ${receipt.binding_value}, but the draft's workflow changed meanwhile, so it was not bound. Press Send to edit again.`,

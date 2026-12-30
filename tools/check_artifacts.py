@@ -5,9 +5,9 @@ The manifest has one row per model file (folder, URL, size and SHA-256) and a
 file list per workflow. Input media are excluded.
 
 The default check uses only repository files and never opens a socket. It
-validates manifest rows, compares each workflow's file set, and checks canonical
-rendering. Reordered or repeated list entries are not detected. --models-dir
-also checks locally staged files. Missing URL, size or digest values are
+validates manifest rows, compares each workflow's file set, and compares the
+file with the form --sync would write, so list entries in another order or
+written twice fail too. --models-dir also checks locally staged files. Missing URL, size or digest values are
 reported as pending; --strict makes them failures.
 
     python tools/check_artifacts.py
@@ -161,13 +161,14 @@ def is_pending(row: dict) -> bool:
 
 
 def writable(text: str) -> bool:
-    """Whether the string holds no quote and no backslash.
+    """Whether the string holds no quote, no backslash and no control character.
 
     render() writes no escapes and the check compares its output with the
-    committed file, so no row may hold either character. validate_row
-    and _quote both call this, so they cannot disagree.
+    committed file, so no row may hold what TOML would need one for: a line
+    break written raw makes the file unreadable. validate_row and _quote both
+    call this, so they cannot disagree.
     """
-    return '"' not in text and "\\" not in text
+    return not any(char in '"\\\x7f' or char < " " for char in text)
 
 
 def validate_row(row: dict, where: str) -> list[str]:
@@ -211,8 +212,8 @@ def validate_row(row: dict, where: str) -> list[str]:
         value = row.get(key)
         if isinstance(value, str) and not writable(value):
             problems.append(
-                f"{where}: {key} holds a quote or a backslash; the manifest "
-                "is written without escapes, so remove it")
+                f"{where}: {key} holds a quote, a backslash or a line break or other "
+                "control character; the manifest is written without escapes, so remove it")
     return problems
 
 

@@ -1,204 +1,238 @@
 {
   "_meta": {
     "title": "dgx-monarch WanDancer global-to-local bridge, uly2 (ComfyUI API format)",
-    "usage": "POST this whole document to /prompt on a ComfyUI whose custom_nodes has dgx-monarch. Shape-only fixture: checkpoint/VAE/CLIP/audio filenames are placeholders that do not need to resolve to real files (see docs/MODELS.md, issue #137). Node '12' (WanDancerPadKeyframesList) is a stock list-output node. ComfyUI auto-iterates nodes '13' through '17' once per emitted segment; num_segments below (2) is a placeholder the operator must recompute from their staged audio's duration before an acceptance run. This fixture ends at per-segment SaveImage (frames only); combining the per-segment frame batches into one video file is a stock ComfyUI concern (e.g. a video-combine node) and is intentionally left out so the graph stays built only from nodes already covered by this repo's node contract. Wire a combine step downstream of node '16' yourself if you need one file. Two-checkpoint contract (hardware-corrected 2026-07-28): the release ships SEPARATE global and local checkpoints; the global stage samples node '2' (*_global_*) and the local stage samples its own loader node '18' (*_local_*). The global stage's positive, node '24', encodes node '23', Concatenate Text joining the prompt and node '8''s fps_string after a space, as the shipped WanDancer template and ComfyUI's own graph do; the local stage's positive, node '4', carries no frame rate. One shared checkpoint for both stages was the original placeholder shape and is wrong. Filenames follow the public release layout. IMAGE CONDITIONING IS REQUIRED (hardware-measured 2026-07-28): running WanDancer without start_image + clip_vision_output produces non-finite latents on EVERY topology. Stock ComfyUI silently saves the NaN result as all-black frames, while dgx-monarch's output validator refuses it loudly. Node '21' is the reference dancer image: start_image for the global stage, CLIP-vision for both stages (the local stage's start_image/mask come from the bridge node '12')."
+    "usage": "POST this whole document to /prompt on a ComfyUI whose custom_nodes has dgx-monarch. The graph is the shipped example_workflows/dgx-monarch-wandancer.json, node for node under the same numbers, with topology uly2, a fixed seed and placeholder names for the picture (node '12') and the sound (node '13'): put your own names there first, since ComfyUI refuses the graph for a name that is not in its input folder. Node '20' (WanDancerPadKeyframesList) is a stock list-output node. ComfyUI runs nodes '21' through '27' once per emitted segment; num_segments below (2) is a placeholder the operator must recompute from their staged audio's duration before an acceptance run. The graph ends at the per-segment SaveImage (frames only): combining the per-segment frames into one video file is a stock ComfyUI concern, so wire a combine step downstream of node '26' for one file. The release ships SEPARATE global and local checkpoints: the global stage samples node '3' (*_global_*) through node '4', and the local stage samples node '5' (*_local_*). The global stage's positive, node '7', encodes node '28', Concatenate Text joining the prompt and node '15''s fps_string after a space, as ComfyUI's own graph does; the local stage's positive, node '8', carries no frame rate. Node '18' cuts the global latent so that node '19' decodes one picture a latent frame, the keyframes node '20' spreads over the segments. IMAGE CONDITIONING IS REQUIRED (hardware-measured 2026-07-28): running WanDancer without start_image + clip_vision_output produces non-finite latents on EVERY topology. Stock ComfyUI silently saves the NaN result as all-black frames, while dgx-monarch's output validator refuses it loudly. Node '12' is the reference dancer image: start_image and CLIP vision for the global stage, and the reference CLIP vision of both; the local stage's start_image and mask come from node '20'."
   },
   "prompt": {
-  "1": {
-    "class_type": "DGXMonarchInit",
-    "inputs": {
-      "topology": "uly2",
-      "mode": "cluster"
+    "1": {
+      "class_type": "DGXMonarchInit",
+      "inputs": {
+        "topology": "uly2",
+        "mode": "cluster"
+      }
+    },
+    "3": {
+      "class_type": "DGXMonarchUNETLoader",
+      "inputs": {
+        "unet_name": "wan2.2_dancer_14b_global_fp8_scaled.safetensors",
+        "weight_dtype": "default",
+        "mesh": ["1", 0]
+      }
+    },
+    "4": {
+      "class_type": "DGXMonarchModelSamplingSD3",
+      "inputs": {
+        "shift": 5.0,
+        "model": ["3", 0]
+      }
+    },
+    "5": {
+      "class_type": "DGXMonarchUNETLoader",
+      "inputs": {
+        "unet_name": "wan2.2_dancer_14b_local_fp8_scaled.safetensors",
+        "weight_dtype": "default",
+        "mesh": ["1", 0]
+      }
+    },
+    "6": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+        "type": "wan",
+        "device": "default"
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": ["28", 0],
+        "clip": ["6", 0]
+      }
+    },
+    "8": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "一个人正在跳舞，舞蹈种类是拉丁舞,图像清晰程度高,人物动作幅度中等",
+        "clip": ["6", 0]
+      }
+    },
+    "9": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+        "clip": ["6", 0]
+      }
+    },
+    "10": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "wan_2.1_vae.safetensors"
+      }
+    },
+    "11": {
+      "class_type": "CLIPVisionLoader",
+      "inputs": {
+        "clip_name": "clip_vision_h.safetensors"
+      }
+    },
+    "12": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "wandancer_reference_dancer_placeholder.png"
+      }
+    },
+    "13": {
+      "class_type": "LoadAudio",
+      "inputs": {
+        "audio": "wandancer_driving_audio_placeholder.wav"
+      }
+    },
+    "14": {
+      "class_type": "CLIPVisionEncode",
+      "inputs": {
+        "crop": "none",
+        "clip_vision": ["11", 0],
+        "image": ["12", 0]
+      }
+    },
+    "15": {
+      "class_type": "WanDancerEncodeAudio",
+      "inputs": {
+        "video_frames": 149,
+        "audio_inject_scale": 1.0,
+        "audio": ["13", 0]
+      }
+    },
+    "16": {
+      "class_type": "WanDancerVideo",
+      "inputs": {
+        "width": 480,
+        "height": 832,
+        "length": 149,
+        "positive": ["7", 0],
+        "negative": ["9", 0],
+        "vae": ["10", 0],
+        "clip_vision_output": ["14", 0],
+        "clip_vision_output_ref": ["14", 0],
+        "start_image": ["12", 0],
+        "audio_encoder_output": ["15", 0]
+      }
+    },
+    "17": {
+      "class_type": "DGXMonarchKSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 25,
+        "cfg": 5.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0,
+        "model": ["4", 0],
+        "positive": ["16", 0],
+        "negative": ["16", 1],
+        "latent_image": ["16", 2]
+      }
+    },
+    "18": {
+      "class_type": "LatentCutToBatch",
+      "inputs": {
+        "dim": "t",
+        "slice_size": 1,
+        "samples": ["17", 0]
+      }
+    },
+    "19": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["18", 0],
+        "vae": ["10", 0]
+      }
+    },
+    "20": {
+      "class_type": "WanDancerPadKeyframesList",
+      "inputs": {
+        "segment_length": 149,
+        "num_segments": 2,
+        "images": ["19", 0],
+        "audio": ["13", 0]
+      }
+    },
+    "21": {
+      "class_type": "WanDancerEncodeAudio",
+      "inputs": {
+        "video_frames": 149,
+        "audio_inject_scale": 1.0,
+        "audio": ["20", 2]
+      }
+    },
+    "22": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "batch_index": 0,
+        "length": 1,
+        "image": ["20", 0]
+      }
+    },
+    "23": {
+      "class_type": "CLIPVisionEncode",
+      "inputs": {
+        "crop": "none",
+        "clip_vision": ["11", 0],
+        "image": ["22", 0]
+      }
+    },
+    "24": {
+      "class_type": "WanDancerVideo",
+      "inputs": {
+        "width": 480,
+        "height": 832,
+        "length": 149,
+        "positive": ["8", 0],
+        "negative": ["9", 0],
+        "vae": ["10", 0],
+        "clip_vision_output": ["23", 0],
+        "clip_vision_output_ref": ["14", 0],
+        "start_image": ["20", 0],
+        "mask": ["20", 1],
+        "audio_encoder_output": ["21", 0]
+      }
+    },
+    "25": {
+      "class_type": "DGXMonarchKSampler",
+      "inputs": {
+        "seed": 42,
+        "steps": 24,
+        "cfg": 5.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0,
+        "model": ["5", 0],
+        "positive": ["24", 0],
+        "negative": ["24", 1],
+        "latent_image": ["24", 2]
+      }
+    },
+    "26": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["25", 0],
+        "vae": ["10", 0]
+      }
+    },
+    "27": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "dgxm_wandancer_local_segment",
+        "images": ["26", 0]
+      }
+    },
+    "28": {
+      "class_type": "StringConcatenate",
+      "inputs": {
+        "string_a": "一个人正在跳舞，舞蹈种类是拉丁舞",
+        "string_b": ["15", 1],
+        "delimiter": " "
+      }
     }
-  },
-  "2": {
-    "class_type": "DGXMonarchUNETLoader",
-    "inputs": {
-      "mesh": ["1", 0],
-      "unet_name": "wan2.2_dancer_14b_global_fp8_scaled.safetensors",
-      "weight_dtype": "default"
-    }
-  },
-  "18": {
-    "class_type": "DGXMonarchUNETLoader",
-    "inputs": {
-      "mesh": ["1", 0],
-      "unet_name": "wan2.2_dancer_14b_local_fp8_scaled.safetensors",
-      "weight_dtype": "default"
-    }
-  },
-  "3": {
-    "class_type": "CLIPLoader",
-    "inputs": {
-      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
-      "type": "wan"
-    }
-  },
-  "4": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "clip": ["3", 0],
-      "text": "a dancer performing to the beat, medium shot, studio lighting"
-    }
-  },
-  "5": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "clip": ["3", 0],
-      "text": ""
-    }
-  },
-  "23": {
-    "class_type": "StringConcatenate",
-    "inputs": {
-      "string_a": "a dancer performing to the beat, medium shot, studio lighting",
-      "string_b": ["8", 1],
-      "delimiter": " "
-    }
-  },
-  "24": {
-    "class_type": "CLIPTextEncode",
-    "inputs": {
-      "clip": ["3", 0],
-      "text": ["23", 0]
-    }
-  },
-  "6": {
-    "class_type": "VAELoader",
-    "inputs": {
-      "vae_name": "wan_2.1_vae.safetensors"
-    }
-  },
-  "7": {
-    "class_type": "LoadAudio",
-    "inputs": {
-      "audio": "wandancer_driving_audio_placeholder.wav"
-    }
-  },
-  "8": {
-    "class_type": "WanDancerEncodeAudio",
-    "inputs": {
-      "audio": ["7", 0],
-      "video_frames": 149,
-      "audio_inject_scale": 1.0
-    }
-  },
-  "9": {
-    "class_type": "WanDancerVideo",
-    "inputs": {
-      "positive": ["24", 0],
-      "negative": ["5", 0],
-      "vae": ["6", 0],
-      "width": 480,
-      "height": 832,
-      "length": 149,
-      "audio_encoder_output": ["8", 0],
-      "clip_vision_output": ["22", 0],
-      "start_image": ["21", 0]
-    }
-  },
-  "20": {
-    "class_type": "CLIPVisionLoader",
-    "inputs": {
-      "clip_name": "clip_vision_h.safetensors"
-    }
-  },
-  "21": {
-    "class_type": "LoadImage",
-    "inputs": {
-      "image": "wandancer_reference_dancer_placeholder.png"
-    }
-  },
-  "22": {
-    "class_type": "CLIPVisionEncode",
-    "inputs": {
-      "clip_vision": ["20", 0],
-      "image": ["21", 0],
-      "crop": "center"
-    }
-  },
-  "10": {
-    "class_type": "DGXMonarchKSampler",
-    "inputs": {
-      "model": ["2", 0],
-      "seed": 42,
-      "steps": 30,
-      "cfg": 5.0,
-      "sampler_name": "euler",
-      "scheduler": "simple",
-      "positive": ["9", 0],
-      "negative": ["9", 1],
-      "latent_image": ["9", 2],
-      "denoise": 1.0
-    }
-  },
-  "11": {
-    "class_type": "VAEDecode",
-    "inputs": {
-      "samples": ["10", 0],
-      "vae": ["6", 0]
-    }
-  },
-  "12": {
-    "class_type": "WanDancerPadKeyframesList",
-    "inputs": {
-      "images": ["11", 0],
-      "segment_length": 149,
-      "num_segments": 2,
-      "audio": ["7", 0]
-    }
-  },
-  "13": {
-    "class_type": "WanDancerEncodeAudio",
-    "inputs": {
-      "audio": ["12", 2],
-      "video_frames": 149,
-      "audio_inject_scale": 1.0
-    }
-  },
-  "14": {
-    "class_type": "WanDancerVideo",
-    "inputs": {
-      "positive": ["4", 0],
-      "negative": ["5", 0],
-      "vae": ["6", 0],
-      "width": 480,
-      "height": 832,
-      "length": 149,
-      "start_image": ["12", 0],
-      "mask": ["12", 1],
-      "audio_encoder_output": ["13", 0],
-      "clip_vision_output": ["22", 0]
-    }
-  },
-  "15": {
-    "class_type": "DGXMonarchKSampler",
-    "inputs": {
-      "model": ["18", 0],
-      "seed": 42,
-      "steps": 30,
-      "cfg": 5.0,
-      "sampler_name": "euler",
-      "scheduler": "simple",
-      "positive": ["14", 0],
-      "negative": ["14", 1],
-      "latent_image": ["14", 2],
-      "denoise": 1.0
-    }
-  },
-  "16": {
-    "class_type": "VAEDecode",
-    "inputs": {
-      "samples": ["15", 0],
-      "vae": ["6", 0]
-    }
-  },
-  "17": {
-    "class_type": "SaveImage",
-    "inputs": {
-      "images": ["16", 0],
-      "filename_prefix": "dgxm_wandancer_local_segment"
-    }
-  }
   }
 }

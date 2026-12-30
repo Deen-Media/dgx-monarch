@@ -164,7 +164,7 @@ _FAMILY_BLOCK_LISTS = {
     "hunyuan": {"double_blocks": 2, "single_blocks": 2},
     "qwen_image": {"transformer_blocks": 2},
     "lens": {"transformer_blocks": 2},
-    # The _BLOCK_LIST_ATTRS comment in adapters/fsdp.py says what breaks without these.
+    # The BLOCK_LIST_ATTRS comment in adapters/fsdp_blocks.py says what breaks without these.
     "kandinsky5": {"visual_transformer_blocks": 2, "text_transformer_blocks": 2},
     "pixeldit_comfy": {"patch_blocks": 2, "pixel_blocks": 2},
 }
@@ -1077,8 +1077,7 @@ def test_an_outside_forward_module_crashes_under_real_fsdp_until_it_is_ignored(t
         torch.distributed.destroy_process_group()
 
 
-def test_llm_adapter_guard_does_not_fire_when_absent(fully_shard_recorder):
-    # A model with no llm_adapter, the common case, still wraps.
+def test_a_model_without_an_llm_adapter_wraps(fully_shard_recorder):
     dm = _fake_diffusion_model({"blocks": 1})
     patcher = _FakePatcher(dm)
 
@@ -1087,16 +1086,14 @@ def test_llm_adapter_guard_does_not_fire_when_absent(fully_shard_recorder):
     assert patcher._dgxm_fsdp is True
 
 
-def test_llm_adapter_guard_checked_before_quant_and_lora_are_moot():
-    # The quant launch check is the first line of apply_fsdp_capacity_mode, so
-    # an unsupported kind refuses before the model, llm_adapter included, is
-    # read.
-    dm = _fake_diffusion_model({"blocks": 1})
-    dm.llm_adapter = torch.nn.Module()
-    patcher = _FakePatcher(dm)
+def test_an_unsupported_kind_refuses_before_the_model_is_read():
+    class _Unread:
+        @property
+        def model(self):
+            pytest.fail("the quant launch check comes before the model is read")
 
     with pytest.raises(UnsupportedModelError, match="bf16"):
-        apply_fsdp_capacity_mode(patcher, "nvfp4", None)
+        apply_fsdp_capacity_mode(_Unread(), "nvfp4", None)
 
 
 @pytest.mark.parametrize(("dtype", "expected_kind"), [
@@ -2060,16 +2057,11 @@ def test_explicit_fsdp_stable_bf16_progresses_after_bound_preflight(
     ]
 
 
-@pytest.mark.parametrize("header_kind", ["bf16", "fp16"])
 @pytest.mark.parametrize(
     "weight_dtype",
     ["fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"],
 )
-def test_explicit_fsdp_weight_dtype_override_is_treated_as_fp8(
-    monkeypatch,
-    header_kind,
-    weight_dtype,
-):
+def test_an_explicit_fsdp_fp8_weight_dtype_is_refused_as_a_live_cast(monkeypatch, weight_dtype):
     folder_paths = types.ModuleType("folder_paths")
     folder_paths.get_full_path = lambda kind, name: f"/models/{kind}/{name}"
     monkeypatch.setitem(sys.modules, "folder_paths", folder_paths)
@@ -2085,7 +2077,7 @@ def test_explicit_fsdp_weight_dtype_override_is_treated_as_fp8(
     ):
         loaders._preflight_explicit_fsdp_checkpoint(
             Topology(ulysses=2, fsdp=True, world=2),
-            f"ltx-{header_kind}.safetensors",
+            "ltx.safetensors",
             weight_dtype,
         )
 

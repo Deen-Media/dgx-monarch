@@ -46,7 +46,7 @@ def attempt_after_restart(
     # As on every process-stop path: the new fleet holds none of the old weights.
     from . import recycle_drain
 
-    recycle_drain.drop_residency_memos()
+    recycle_drain.drop_residency_memos(refused)
     # The caller's memory check ran before the restart showed, so it may have
     # credited the old fleet's weights as resident. Price again on the new mesh
     # before the retry loads anything: weights and activations that each fit

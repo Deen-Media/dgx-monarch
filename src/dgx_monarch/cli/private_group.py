@@ -1,9 +1,12 @@
 """One rule for "no other account can write this folder", shared by host payloads.
 
 Ubuntu gives each account its own private group and a 0002 umask, so folders
-other tools create read 0775. Group write by a group whose only member is
-this account lets nobody else write, so it passes; group write by any other
-group, or write by others, does not. A POSIX access list changes that: the
+other tools create read 0775. Group write by the account's private group lets
+nobody else write, so it passes; group write by any other group, or write by
+others, does not. The private group is the account's primary group, has the
+account's name and no other known member. The lists of members alone prove
+nothing: a directory service such as sssd does not list its accounts, so a
+group that all of them share can read as empty. A POSIX access list changes that: the
 group bits then show the list's mask, and a named entry may give another
 account write while the folder still reads 0775 by the private group. So
 group write by a private group passes only when the path carries no access
@@ -13,8 +16,7 @@ none. An NFSv4 access list is not read: on such a mount this rule sees only
 the mode.
 
 ``SOURCE`` is the functions' own text, for payloads that run on a host's
-system Python with no package to import; ``ACCESS_LIST_SOURCE`` is the access
-list check alone, for payloads that keep their own group test.
+system Python with no package to import.
 
 The Worker's lock folders (``~/.local``, ``~/.local/state`` and
 ``~/.local/state/dgx-monarch``) stay strictly private: the generation helper
@@ -46,21 +48,43 @@ def has_access_list(where):
     return True
 
 
-def others_can_write(info: os.stat_result, where) -> bool:
-    """True when an account other than this one could write ``where``, whose stat is ``info``."""
+def shared_group(gid, uid):
+    """True unless ``gid`` is the private group of account ``uid``: its primary group, of its name, with nobody else in it."""
     import grp
     import pwd
+    try:
+        user = pwd.getpwuid(uid)
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return True
+    members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == gid} | set(group.gr_mem)
+    return user.pw_gid != gid or group.gr_name != user.pw_name or bool(members - {user.pw_name})
+
+
+def others_can_write(info, where):
+    """True when an account other than this one could write ``where``, whose stat is ``info``."""
+    import os
     if info.st_mode & 0o002:
         return True
     if not info.st_mode & 0o020:
         return False
+    return shared_group(info.st_gid, os.geteuid()) or has_access_list(where)
+
+
+def open_folder(path: Path | str, *, dir_fd: int | None = None, last: bool = False) -> int:
+    """Open one folder of a walk, never a link. One on the way needs only the right to enter it, not to list it.
+
+    A folder that this account may not list, such as ``/home`` with mode 0711, gives a descriptor that serves
+    ``fstat`` and as ``dir_fd``; its access list then reads as one that cannot be read (``has_access_list``).
+    The ``last`` folder of a walk that ends in a write is flushed, and that needs the right to read it.
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
-        user = pwd.getpwuid(os.geteuid()).pw_name
-        group = grp.getgrgid(info.st_gid)
-        members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == info.st_gid}
-    except KeyError:
-        return True
-    return bool((members | set(group.gr_mem)) - {user}) or has_access_list(where)
+        return os.open(path, flags, dir_fd=dir_fd)
+    except PermissionError:
+        if last:
+            raise
+        return os.open(path, flags | os.O_PATH, dir_fd=dir_fd)
 
 
 def make_private_directories(path: Path | str) -> None:
@@ -81,5 +105,4 @@ def make_private_directories(path: Path | str) -> None:
             pass
 
 
-ACCESS_LIST_SOURCE = inspect.getsource(has_access_list)
-SOURCE = ACCESS_LIST_SOURCE + "\n\n" + inspect.getsource(others_can_write)
+SOURCE = "\n\n".join(inspect.getsource(part) for part in (has_access_list, shared_group, others_can_write))

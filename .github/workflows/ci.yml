@@ -26,6 +26,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      # The suite runs the browser scripts under Node, and those tests skip
+      # without it or with one older than they need. The same Node as studio.yml.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
       - name: Leak assertion (tracked working tree)
         run: python tools/leak_check.py
       - name: Install shellcheck
@@ -42,8 +47,9 @@ jobs:
         run: sudo apt-get install -y libcairo2 fonts-dejavu-core
       - name: Install (pinned CUDA-linked torch + pinned monarch)
         run: |
-          # PEP 639 requires setuptools>=77; torch requires <82. Upgrade the ambient
-          # build environment because --no-build-isolation uses it directly.
+          # PEP 639 requires setuptools>=77, torch 2.15.0 asks for 77.0.3 or later,
+          # and the cap below 82 is this job's own. Upgrade the ambient build
+          # environment because --no-build-isolation uses it directly.
           python -m pip install --upgrade pip "setuptools>=77,<82" wheel build
           # CPU-only torch lacks CUDA device guards needed by FakeTensorMode tests.
           # Use the CUDA build the release ships on; hosted runners still do no GPU work.
@@ -349,6 +355,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      # The suite runs the browser scripts under Node, and those tests skip
+      # without it or with one older than they need. The same Node as studio.yml.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
       - name: Leak assertion (tracked working tree)
         run: python tools/leak_check.py
       - name: Install shellcheck
@@ -365,8 +376,9 @@ jobs:
         run: sudo apt-get install -y libcairo2 fonts-dejavu-core
       - name: Install (pinned CUDA-linked torch + pinned monarch)
         run: |
-          # PEP 639 requires setuptools>=77; torch requires <82. Upgrade the ambient
-          # build environment because --no-build-isolation uses it directly.
+          # PEP 639 requires setuptools>=77, torch 2.15.0 asks for 77.0.3 or later,
+          # and the cap below 82 is this job's own. Upgrade the ambient build
+          # environment because --no-build-isolation uses it directly.
           python -m pip install --upgrade pip "setuptools>=77,<82" wheel build
           # CPU-only torch lacks CUDA device guards needed by FakeTensorMode tests.
           # Use the CUDA build the release ships on; hosted runners still do no GPU work.

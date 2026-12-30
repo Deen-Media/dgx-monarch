@@ -13,6 +13,7 @@ warnings.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import errno
 import fnmatch
 import gc
@@ -57,6 +58,13 @@ _OPTIONAL_IMPORTS = (
     # The Studio companion imports aiohttp and Pillow at module scope. The glob
     # also covers the Studio tooling tests, which need neither package.
     (("aiohttp", "PIL"), "test_studio_*.py"),
+    # The bundled demo inputs are checked as pictures.
+    (("PIL",), "test_demo_inputs.py"),
+    # The sweep's media generator draws its pictures.
+    (("PIL",), "test_sweep_media.py"),
+    # The brand and card tests load the tools that draw those pictures.
+    (("PIL", "cairosvg", "fontTools"), "test_brand_assets.py"),
+    (("PIL", "cairosvg"), "test_template_cards.py"),
     # The TUI record helpers import rich at module scope.
     (("rich",), "test_tui_record_security.py"),
     # The presentation parity test imports dgx_monarch.tui.app, which imports rich.
@@ -464,6 +472,28 @@ def _an_actors_fresh_floor_starts_unread():
     actor_footprint.forget()
 
 
+@contextlib.contextmanager
+def torch_threads_put_back():
+    """Give torch the thread count back that it had before the body."""
+    torch = sys.modules.get("torch")
+    before = None if torch is None else torch.get_num_threads()
+    try:
+        yield
+    finally:
+        if before is not None and torch.get_num_threads() != before:
+            torch.set_num_threads(before)
+
+
+@pytest.fixture(autouse=True)
+def _torch_threads_end_with_the_test():
+    """A Worker's setup sets torch's thread count for its whole process (``actor/worker_env.py``).
+
+    A test that runs it would leave that count to every later test in this process.
+    """
+    with torch_threads_put_back():
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _native_return_latch_starts_clear(monkeypatch):
     """The latch lives as long as a driver process; each test starts as a fresh one."""
@@ -626,15 +656,22 @@ def forget_modules_imported_here():
     monkeypatch restores ``rich`` and ``textual`` but not those modules, so a
     later test that reloads only ``dgx_monarch.tui.app`` would draw with the
     stand-ins, and whether it does depends on which test files the run
-    collected. Modules loaded before the test, with the real libraries, stay.
+    collected. Modules loaded before the test, with the real libraries, stay,
+    and each is again the one its package names, although the test imported a
+    second copy.
     """
-    before = set(sys.modules)
+    before = {name: module for name, module in sys.modules.items() if name.split(".")[0] == "dgx_monarch"}
+    named = [(before[parent], child, module) for name, module in before.items()
+             for parent, _, child in (name.rpartition("."),)
+             if parent in before and getattr(before[parent], child, None) is module]
     yield
     for name in [name for name in sys.modules if name not in before and name.split(".")[0] == "dgx_monarch"]:
         module = sys.modules.pop(name, None)
         parent, _, child = name.rpartition(".")
         if parent in sys.modules and getattr(sys.modules[parent], child, None) is module:
             delattr(sys.modules[parent], child)
+    for package, child, module in named:
+        setattr(package, child, module)
 
 
 @pytest.fixture(autouse=True)
@@ -2434,3 +2471,11 @@ def pytest_logging_guard_configure(config):
     if not config.pluginmanager.has_plugin(LOGGING_GUARD_PLUGIN):
         config.pluginmanager.register(_LoggingGuard(), name=LOGGING_GUARD_PLUGIN)
 # --- end logging guard -------------------------------------------------------
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_swallowed_trap_guard_configure(config):
+    """A trap that the code under test swallows fails its test (``swallowed_trap_guard``)."""
+    import swallowed_trap_guard
+
+    swallowed_trap_guard.install(config)

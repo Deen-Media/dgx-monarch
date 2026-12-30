@@ -7,15 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import ClusterConfig
-
-_UNKNOWN_SMOKE_CODES = frozenset(
-    {
-        "cleanup_attempt_repeated",
-        "cleanup_not_confirmed",
-        "cleanup_outcome_untyped",
-        "cleanup_recycle_failed",
-    }
-)
+from .cluster_smoke import CLEANUP_CODES
+from .probe_certainty import Unanswered
 
 
 def _unknown_smoke_code(code: object) -> bool:
@@ -25,25 +18,9 @@ def _unknown_smoke_code(code: object) -> bool:
     Checking the suffix also covers new phases.
     """
     return (
-        code in _UNKNOWN_SMOKE_CODES
+        code in CLEANUP_CODES
         or (isinstance(code, str) and code.endswith("_unknown"))
     )
-
-
-def smoke_succeeded(result: object) -> bool:
-    if isinstance(result, bool):
-        return result
-    if isinstance(result, Mapping):
-        value = result.get("result")
-        return type(value) is str and value == "PASS"
-    as_dict = getattr(result, "as_dict", None)
-    if callable(as_dict):
-        payload = as_dict()
-        if not isinstance(payload, Mapping):
-            return False
-        value = payload.get("result")
-        return type(value) is str and value == "PASS"
-    return False
 
 
 @dataclass(frozen=True)
@@ -56,10 +33,20 @@ class SetupVerification:
     source_rank_coverage: int
     source_matched: bool
     teardown_confirmed: bool
+    # The doctor's critical checks that got no answer; a host is named by its place in the config.
+    unanswered: tuple[str, ...] = ()
 
     @property
     def unknown(self) -> bool:
         return self.doctor_ok is None or self.smoke_ok is None
+
+    def unknown_notes(self) -> list[str]:
+        """What the receipt of an unknown outcome says."""
+        kept = "Verification outcome is unknown; config and Worker service state were retained for inspection."
+        if not self.unanswered:
+            return [kept]
+        return [kept, f"Not verified: the doctor got no answer to: {', '.join(self.unanswered)}. No check failed. "
+                      "Run dgxm doctor with this config to ask again."]
 
     def smoke_counts(self) -> dict[str, int]:
         return {
@@ -92,11 +79,13 @@ def verify_setup(
     smoke: Callable[[Path, str], object],
     progress: SetupVerificationProgress | None = None,
 ) -> SetupVerification:
-    """Run passive doctor first; attach smoke only after it passes."""
+    """Run passive doctor first; attach smoke only after it passes. A check without an answer is no failure."""
     state = progress or SetupVerificationProgress()
     state.doctor_attempted = True
     try:
         doctor_result = doctor(config)
+    except Unanswered as exc:
+        return SetupVerification(None, False, None, 0, 0, 0, False, False, _without_host_names(exc.names, config))
     except Exception:
         return SetupVerification(None, False, None, 0, 0, 0, False, False)
     if type(doctor_result) is not bool:
@@ -159,6 +148,11 @@ def verify_setup(
         return SetupVerification(True, True, None, 0, 0, 0, False, False)
     state.smoke_completed = True
     return verification
+
+
+def _without_host_names(names: tuple[str, ...], config: ClusterConfig) -> tuple[str, ...]:
+    places = {host.name: f"host {place}" for place, host in enumerate(config.hosts, 1)}
+    return tuple(" ".join((places.get(first, first), *rest)) for first, *rest in (name.split(" ") for name in names))
 
 
 def _evidence_count(value: object) -> int | None:

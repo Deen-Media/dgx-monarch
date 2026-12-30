@@ -33,6 +33,7 @@
           >{job.link}</button
         >{/if}
     </p>
+    {#if job.warning}<p class="job-warning"><span>{job.warning}</span></p>{/if}
     {#if failure && (failure.consent || failure.remedy || failure.troubleshooting !== null)}<p
         class="job-failure"
       >

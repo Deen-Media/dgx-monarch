@@ -213,8 +213,7 @@ def test_a_forced_stock_policy_leaves_resident_eviction_to_the_setters(monkeypat
     unload there reloads the checkpoint the graph-prep bind already made
     resident; on 2026-08-12 each box loaded the same 39.1 GiB LTX 2.5
     transformer twice this way, unified memory did not return the first copy
-    in time, and the sibling worker died (docs/VALIDATION.md, LTX 2.5 promotion
-    evidence)."""
+    in time, and the sibling worker died."""
     from dgx_monarch.actor import comfy_bridge
 
     monkeypatch.setattr(comfy_bridge, "_CUSTOM_NODES_DISABLED", None, raising=False)

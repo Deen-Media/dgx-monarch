@@ -372,10 +372,6 @@
   .presentation .header-actions .icon-button:last-child {
     display: inline-flex;
   }
-  .gallery-grid {
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-    gap: 12px;
-  }
   .artifact-preview {
     height: 140px;
   }

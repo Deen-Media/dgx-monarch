@@ -283,26 +283,24 @@ def proc_info(pid: int, proc_root: str = PROC_ROOT) -> ProcInfo | None:
 
 
 def alive(pid: int, starttime: int, proc_root: str = PROC_ROOT) -> bool:
-    """Identity-checked liveness: a recycled pid reads as dead."""
+    """Identity-checked liveness: a recycled pid reads as dead, and so does a process that ended but that
+    its parent has not waited for, as under a container's process 1. One whose threads still run is alive."""
     stat = read_stat(pid, proc_root)
-    return stat is not None and stat[1] == starttime
+    return stat is not None and stat[1] == starttime and zombie_group(pid, proc_root) != "gone"
 
 
 def read_state(pid: int, proc_root: str = PROC_ROOT) -> str | None:
     """The state letter from ``/proc/<pid>/stat``, or None. ``Z``: the leader exited and awaits its
     reap (``zombie_group`` says whether its threads hold memory); ``T``: stopped, holding every page."""
-    text = _read_text(f"{proc_root}/{pid}/stat")
-    if not text:
-        return None
-    _, _, tail = text.rpartition(")")
-    fields = tail.split()
+    fields = (_read_text(f"{proc_root}/{pid}/stat") or "").rpartition(")")[2].split()
     return fields[0] if fields else None
 
 
 def zombie_group(pid: int, proc_root: str = PROC_ROOT) -> str | None:
-    """None, or ``gone`` (lone leader), ``threads`` (others run, pages held) or ``unknown``."""
-    if read_state(pid, proc_root) != "Z":
-        return None
+    """None, or ``gone`` (lone leader, or dead), ``threads`` (others run, pages held) or ``unknown``."""
+    state = read_state(pid, proc_root)
+    if state != "Z":
+        return "gone" if state in ("X", "x") else None
     counts = [line.split()[1:2] for line in (_read_text(f"{proc_root}/{pid}/status") or "").splitlines()
               if line.startswith("Threads:")]
     if counts and counts[0] and counts[0][0].isdigit():
@@ -314,12 +312,14 @@ def zombie_group(pid: int, proc_root: str = PROC_ROOT) -> str | None:
     return "threads" if any(t != str(pid) for t in tasks) else ("gone" if tasks else "unknown")
 
 
-def alive_and_not_zombie(pid: int, starttime: int, proc_root: str = PROC_ROOT) -> bool:
-    """Identity-checked liveness about held memory, so a zombie with an empty thread group fails it.
-
-    ``alive`` keeps its own answer: the kill ladder still has a pid to confirm and a signal to send.
-    """
-    return alive(pid, starttime, proc_root) and zombie_group(pid, proc_root) != "gone"
+def in_kernel_sleep(pid: int, proc_root: str = PROC_ROOT) -> bool:
+    """Whether the process or one of its threads sleeps in the kernel where no signal reaches it (state ``D``)."""
+    try:
+        tasks = os.listdir(f"{proc_root}/{pid}/task")
+    except OSError:
+        tasks = []
+    places = [f"{proc_root}/{pid}/stat", *(f"{proc_root}/{pid}/task/{task}/stat" for task in tasks)]
+    return any((_read_text(place) or "").rpartition(")")[2].split()[:1] == ["D"] for place in places)
 
 
 def reads_empty(pid: int, proc_root: str = PROC_ROOT) -> bool:

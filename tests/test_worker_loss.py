@@ -15,6 +15,30 @@ import pytest
 
 from dgx_monarch import box_names, worker_loss
 
+
+@pytest.fixture(autouse=True)
+def _no_recorded_mesh():
+    worker_loss.reset()
+    yield
+    worker_loss.reset()
+
+
+def _fault_words(text, mesh_name, held, gone=()):
+    """A fault as the hook words it. ``held`` maps the uid of each mesh the driver holds to its boxes;
+    ``gone`` names meshes it brought up on ``PAIR`` and no longer holds."""
+    for uid in gone:
+        worker_loss.remember(f"dgxm_worker-{uid}", PAIR)
+    for uid, labels in held.items():
+        worker_loss.remember(f"dgxm_worker-{uid}", labels)
+    return worker_loss.fault_words(text, mesh_name, {f"dgxm_worker-{uid}" for uid in held})
+
+
+def _call_words(text, labels):
+    """A call's error as worker_box words it, on the boxes of the fleet that was called."""
+    loss = worker_loss.read(text)
+    return None if loss is None else worker_loss.words(loss, labels)
+
+
 W = "<root>.<dgx_monarch.actor.worker.GPUWorker dgxm_worker"
 FAILED = "and all its descendants have failed:\n  "
 PAIR = ["the head", "the sibling"]
@@ -92,8 +116,8 @@ def test_each_captured_text_reads_as_its_cause(text, kind, ranks, mesh, signal, 
                                   RECYCLE_ERROR_070, DRAINING_ERROR_080, "", "dgxm_worker"])
 def test_texts_that_are_not_a_lost_worker_are_left_alone(text):
     assert worker_loss.read(text) is None
-    assert worker_loss.explain_fault(text, None, {}) is None
-    assert worker_loss.explain_error(text, PAIR) is None
+    assert _fault_words(text, None, {"3Y3EiGJ8Bmi": PAIR}) is None
+    assert _call_words(text, PAIR) is None
 
 
 def test_the_faults_own_mesh_name_wins_over_the_text():
@@ -104,8 +128,7 @@ def test_the_faults_own_mesh_name_wins_over_the_text():
 def test_a_kill_names_the_box_and_the_signal_and_only_points_at_memory():
     from dgx_monarch import mesh_safety
 
-    text = worker_loss.explain_fault(KILL_FAULT_080, "dgxm_worker-3Y3EiGJ8Bmi",
-                                     {"3Y3EiGJ8Bmi": PAIR})
+    text = _fault_words(KILL_FAULT_080, "dgxm_worker-3Y3EiGJ8Bmi", {"3Y3EiGJ8Bmi": PAIR})
     assert text.startswith("The Worker on the sibling was stopped by signal 9 (SIGKILL); "), text
     assert "the kernel's out-of-memory killer sends signal 9, and so does `kill -9`" in text
     assert "look for an out-of-memory line in `dmesg` or `journalctl -k` on that box" in text
@@ -115,67 +138,66 @@ def test_a_kill_names_the_box_and_the_signal_and_only_points_at_memory():
 
 
 def test_an_exit_code_and_a_lost_box_read_plainly():
-    assert worker_loss.explain_error(EXIT_ERROR, PAIR) == "The Worker on the sibling exited with code 3."
-    assert (worker_loss.explain_error(MONITOR_ERROR_080, PAIR)
-            == "The driver lost contact with the sibling.")
-    assert (worker_loss.explain_error(UNREACHABLE_ERROR_080, PAIR)
-            == "The driver lost contact with the head.")
-    assert (worker_loss.explain_error(AGENT_TIMEOUT_ERROR_070, PAIR)
-            == "The driver lost contact with a Worker.")
+    assert _call_words(EXIT_ERROR, PAIR) == "The Worker on the sibling exited with code 3."
+    assert _call_words(MONITOR_ERROR_080, PAIR) == "The driver lost contact with the sibling."
+    assert _call_words(UNREACHABLE_ERROR_080, PAIR) == "The driver lost contact with the head."
+    assert _call_words(AGENT_TIMEOUT_ERROR_070, PAIR) == "The driver lost contact with a Worker."
 
 
 def test_a_fault_from_a_mesh_the_driver_no_longer_holds_never_takes_todays_boxes():
     # On 0.8.0 an idle Worker's fault arrives about 30 s after the death; by then
     # the fleet may be a new one, with other boxes at the same ranks.
     replaced = {"aNewMeshUid": ["the sibling", "the head"]}
-    assert (worker_loss.explain_fault(LIVENESS_FAULT_080, "dgxm_worker-2x9JkQH1rcB", replaced)
+    assert (_fault_words(LIVENESS_FAULT_080, "dgxm_worker-2x9JkQH1rcB", replaced, gone=["2x9JkQH1rcB"])
             == "The driver lost contact with a Worker of an earlier fleet.")
-    text = worker_loss.explain_fault(KILL_FAULT_080, "dgxm_worker-3Y3EiGJ8Bmi", replaced)
+    # A mesh nobody recorded gets no words of ours: nothing says whose it was.
+    assert _fault_words(KILL_FAULT_080, "dgxm_worker-3Y3EiGJ8Bmi", replaced) is None
+    text = _fault_words(KILL_FAULT_080, "dgxm_worker-3Y3EiGJ8Bmi", replaced, gone=["3Y3EiGJ8Bmi"])
     assert text.startswith("A Worker of an earlier fleet was stopped by signal 9"), text
 
 
 def test_several_ranks_and_gpu_level_boxes():
     both = KILL_FAULT_080.replace("crashed_ranks=[1]", "crashed_ranks=[0, 1]")
-    text = worker_loss.explain_fault(both, None, {"3Y3EiGJ8Bmi": PAIR})
+    text = _fault_words(both, None, {"3Y3EiGJ8Bmi": PAIR})
     assert text.startswith("The Workers on the head and on the sibling were stopped by signal 9"), text
     labels = [box_names.label(box, gpu) for box, gpu in
               box_names.rank_boxes(["box-a"], 2, 2, lambda name: True)]
-    assert worker_loss.explain_error(KILL_ERROR, labels).startswith(
-        "The Worker for GPU 1 on this box was stopped by signal 9")
-    assert (worker_loss.explain_error(MONITOR_ERROR_080, labels)
-            == "The driver lost contact with this box.")
+    assert _call_words(KILL_ERROR, labels).startswith("The Worker for GPU 1 on this box was stopped by signal 9")
+    assert _call_words(MONITOR_ERROR_080, labels) == "The driver lost contact with this box."
 
 
 def test_the_memory_hint_says_where_to_look_by_how_many_boxes_were_named():
     hint = "look for an out-of-memory line in `dmesg` or `journalctl -k` on "
-    one = worker_loss.explain_fault(KILL_FAULT_080, None, {"3Y3EiGJ8Bmi": PAIR})
+    one = _fault_words(KILL_FAULT_080, None, {"3Y3EiGJ8Bmi": PAIR})
     assert hint + "that box before" in one
-    both = worker_loss.explain_fault(KILL_FAULT_080.replace("crashed_ranks=[1]", "crashed_ranks=[0, 1]"),
-                                     None, {"3Y3EiGJ8Bmi": PAIR})
+    both = _fault_words(KILL_FAULT_080.replace("crashed_ranks=[1]", "crashed_ranks=[0, 1]"),
+                        None, {"3Y3EiGJ8Bmi": PAIR})
     assert hint + "those boxes before" in both
     gpus = [box_names.label(box, gpu) for box, gpu in box_names.rank_boxes(["box-a"], 2, 2, lambda name: True)]
     two_gpus = worker_loss.words(worker_loss.WorkerLoss(worker_loss.SIGNAL, (0, 1), signal=9), gpus)
     assert two_gpus.startswith("The Workers for GPU 0 on this box and for GPU 1 on this box"), two_gpus
     assert hint + "that box before" in two_gpus  # two GPUs, one box
-    for unnamed in (worker_loss.explain_fault(KILL_FAULT_080, None, {"3Y3EiGJ8Bmi": []}),
-                    worker_loss.explain_fault(KILL_FAULT_080, None, {"aNewMeshUid": PAIR}),
-                    worker_loss.explain_error(KILL_ERROR, None)):
+    for unnamed in (_fault_words(KILL_FAULT_080, None, {"3Y3EiGJ8Bmi": []}),
+                    _fault_words(KILL_FAULT_080, None, {"aNewMeshUid": PAIR}, gone=["3Y3EiGJ8Bmi"]),
+                    _call_words(KILL_ERROR, None)):
         assert unnamed is not None and "that box" not in unnamed and "those boxes" not in unnamed, unnamed
         assert hint + "each box of the fleet before" in unnamed, unnamed
 
 
 def test_other_signals_name_themselves_without_the_memory_hint():
-    text = worker_loss.explain_error(KILL_ERROR.replace("sig=9", "sig=15"), PAIR)
+    text = _call_words(KILL_ERROR.replace("sig=9", "sig=15"), PAIR)
     assert text == "The Worker on the sibling was stopped by signal 15 (SIGTERM)."
-    core = worker_loss.explain_error(KILL_ERROR.replace("Killed(sig=9)", "Killed(sig=11, core)"), PAIR)
+    core = _call_words(KILL_ERROR.replace("Killed(sig=9)", "Killed(sig=11, core)"), PAIR)
     assert core == "The Worker on the sibling was stopped by signal 11 (SIGSEGV)."
 
 
 @pytest.mark.parametrize("text", [KILL_FAULT_080, EXIT_FAULT_080, LIVENESS_FAULT_080, MONITOR_ERROR_080,
                                   RESTART_ERROR_080, AGENT_TIMEOUT_ERROR_070])
 def test_no_sentence_names_an_address_a_uid_or_a_rank_number(text):
-    for sentence in (worker_loss.explain_fault(text, None, {"3Y3EiGJ8Bmi": PAIR, "xXfhSbWYyQT": PAIR}),
-                     worker_loss.explain_error(text, PAIR)):
+    said = [_call_words(text, PAIR)]
+    if text.startswith("MeshFailure("):
+        said.append(_fault_words(text, None, {"3Y3EiGJ8Bmi": PAIR, "xXfhSbWYyQT": PAIR}, gone=["2x9JkQH1rcB"]))
+    for sentence in said:
         assert sentence is not None
         assert "127.0.0.1" not in sentence and "dgxm_worker" not in sentence
         assert "rank" not in sentence and "<" not in sentence

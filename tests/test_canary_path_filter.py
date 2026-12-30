@@ -168,7 +168,8 @@ def test_every_listed_test_file_is_run_or_imported_by_a_step():
 
 def test_the_pad_exclusion_harness_is_a_trigger_for_its_importers():
     """The 2026-10-12 review read this entry as a file no step runs. It is the
-    two-rank harness seven real-comfy files import, so it stays a trigger."""
+    two-rank harness that many real-comfy files import, the seven below among
+    them, so it stays a trigger."""
     roots = _step_files(_workflow())
     importers = {
         root for root in roots
@@ -187,19 +188,20 @@ def test_the_pad_exclusion_harness_is_a_trigger_for_its_importers():
 
 
 def test_a_path_loaded_module_triggers_and_an_unrun_test_import_does_not():
-    """The 2026-10-13 review found two gaps. The cfg combine seam loads
-    benchmark/gates.py with benchmark/ on sys.path, which the guard did not
-    resolve. test_sweep_matrix.py imports report.py only inside test
-    functions, which no step runs, so report.py was a dead trigger."""
+    """The cfg combine seam loads benchmark/gates.py with benchmark/ on sys.path.
+    test_sweep_matrix.py imports report.py only inside test functions, so a step
+    that runs that file needs report.py as a trigger, and a step that merely
+    imports the file does not."""
     workflow = _workflow()
     closure = _closure(_step_files(workflow))
     assert "benchmark/gates.py" in closure
     assert "tools/gen_templates.py" in closure
     assert "benchmark/sweep/report.py" in _imported_files("tests/test_sweep_matrix.py", root=True)
     assert "benchmark/sweep/report.py" not in _imported_files("tests/test_sweep_matrix.py", root=False)
-    assert "benchmark/sweep/report.py" not in closure
-    assert "benchmark/gates.py" in _path_filter(workflow)
-    assert "benchmark/sweep/report.py" not in _path_filter(workflow)
+    importer = _closure({"tests/test_auto_latent_downscale.py"})
+    assert "tests/test_sweep_matrix.py" in importer and "benchmark/sweep/report.py" not in importer
+    assert "benchmark/sweep/report.py" in closure
+    assert {"benchmark/gates.py", "benchmark/sweep/report.py"} <= set(_path_filter(workflow))
 
 
 _ONE_PROCESS = "Real-comfy test files in one process (cross-file leaks, CPU)"
@@ -271,17 +273,19 @@ def test_the_driver_reading_and_the_load_renames_run_against_comfy():
         assert path in run, path
 
 
-# What a test does where no ComfyUI checkout is found, as its skip says it.
+# What a test does where no ComfyUI checkout is found, as its skip says it. An
+# importorskip of ComfyUI's own modules, or of the two packages it brings, counts too.
 _NO_COMFY = re.compile(r"no (?:real[- ])?(?:Comfy(?:UI)?|COMFYUI_DIR)\b|needs a ComfyUI|ComfyUI [\w ]*is unavailable|requires COMFY_DIR|set COMFY(?:UI)?_DIR")
 # Files that skip a case without ComfyUI and stay out of the canary on purpose.
 _FAKE = "it tests the skip and the import helpers themselves, on a checkout it makes up"
-_LARGE = "one check in a file that imports the whole sweep or every template; run it with COMFYUI_DIR before a release"
+_GPU = "the cases that need comfy-kitchen need a GPU too, which no hosted runner has"
+_LARGE = "one check in a file that reads every template; run it with COMFYUI_DIR before a release"
 _NOT_IN_THE_CANARY = {
     "tests/test_collection_freeze_isolation.py": _FAKE,
     "tests/test_comfy_dir_resolution.py": _FAKE,
     "tests/test_real_comfy_restores_modules.py": _FAKE,
     "tests/test_example_workflows.py": _LARGE,
-    "tests/test_sweep_matrix.py": _LARGE,
+    "tests/test_int8_gemm_triton_equality.py": _GPU,
 }
 
 
@@ -291,7 +295,7 @@ def _skips_without_comfy(call: ast.Call, constants: dict[str, str]) -> bool:
                       if isinstance(node, ast.Constant) and isinstance(node.value, str)]
                      + [constants.get(node.id, "") for node in ast.walk(call) if isinstance(node, ast.Name)])
     if name == "importorskip":
-        return bool(re.match(r"(?:comfy|comfy_extras|folder_paths|nodes)(?:\.|$| )", words))
+        return bool(re.match(r"(?:comfy(?:_extras|_kitchen|_aimdo)?|folder_paths|nodes)(?:\.|$| )", words))
     return name in ("skip", "skipif", "skipTest") and bool(_NO_COMFY.search(words))
 
 
@@ -344,8 +348,10 @@ def _tests_that_skip(relative: str, seen: dict[str, set[str]]) -> set[str]:
 
 
 def test_every_file_that_skips_without_comfy_runs_in_the_canary():
-    """The ordinary CI jobs have no ComfyUI, so such a case runs on GitHub in the canary or nowhere."""
-    steps = {path for step in _pytest_steps(_workflow()) for path in _PYTEST_FILE.findall(step["run"])}
+    """The ordinary CI jobs have no ComfyUI, so such a case runs on GitHub in the canary or nowhere.
+    A file that starts the canary reads as one it checks, so no exception may be a trigger."""
+    workflow = _workflow()
+    steps = {path for step in _pytest_steps(workflow) for path in _PYTEST_FILE.findall(step["run"])}
     seen: dict[str, set[str]] = {}
     skipping = {relative: names for path in sorted((REPO / "tests").glob("test_*.py"))
                 if (names := _tests_that_skip(relative := path.relative_to(REPO).as_posix(), seen))}
@@ -355,3 +361,5 @@ def test_every_file_that_skips_without_comfy_runs_in_the_canary():
     assert not missing, f"these files have cases that skip without ComfyUI, and no canary step runs them: {missing}"
     stale = sorted(path for path in _NOT_IN_THE_CANARY if path in steps or path not in skipping)
     assert not stale, f"these exceptions are not needed: {stale}"
+    idle = sorted(set(_NOT_IN_THE_CANARY) & set(_path_filter(workflow)))
+    assert not idle, f"a change to these files starts the canary, and no step of it runs their case: {idle}"

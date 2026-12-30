@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-CONFTEST = Path(__file__).with_name("conftest.py")
+from conftest_copy_helpers import copy_conftest
+
 SRC = Path(__file__).resolve().parents[1] / "src"
 PLUGIN = "dgx_monarch_environ_guard"
 
@@ -373,7 +374,7 @@ def child(tmp_path_factory) -> ChildRun:
     root = tmp_path_factory.mktemp("environ_guard")
     suite = root / "tests"
     suite.mkdir()
-    (suite / "conftest.py").write_bytes(CONFTEST.read_bytes())
+    copy_conftest(suite)
     (suite / "test_a_cases.py").write_text(CASES, encoding="utf-8")
     (suite / "test_b_leaking_fixture.py").write_text(LEAKING_FIXTURE, encoding="utf-8")
     (suite / "test_c_afterwards.py").write_text(AFTERWARDS, encoding="utf-8")

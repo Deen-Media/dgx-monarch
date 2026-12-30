@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHART_SECONDS,
   appendTelemetry,
   chartPath,
   slabReading,
@@ -43,6 +44,12 @@ test('telemetry preserves nulls, rejects stale/out-of-order sampling and caps re
   );
   assert.equal(history[0].points.length, 2);
   assert.match(chartPath(history[0].points), /^ M/);
+  // A sample of the same moment again, and one that arrives late, add no point.
+  for (const t of [3, 2.5]) {
+    const late = { t, driver_host: { host: 'a', t, gpu: { power_w: 99 } } };
+    const after = appendTelemetry(history, { state: 'connected', sample: late }, [metric]);
+    assert.deepEqual(after[0].points, history[0].points, `t ${t} after 3`);
+  }
 });
 test('rail rates use per-host counter delta and reset to unknown', () => {
   const rail = {
@@ -203,4 +210,37 @@ test('the slab chart records a known zero unless the Worker report could hide a 
   assert.equal(slabReading({ memory: { slab_gib: -1 } }), 0);
   assert.equal(slabReading({ memory: { slab_gib: true } }), null);
   assert.equal(slabReading({ memory: { weight_residency: 3 } }), null);
+});
+
+test('a chart holds one hour, so readings from before a long pause go', () => {
+  const at = (host: string, t: number) => ({
+    state: 'connected',
+    sample: { t, driver_host: { host, t, gpu: { power_w: 10 } } },
+  });
+  let history = appendTelemetry([], at('a', 1000), [metric]);
+  history = appendTelemetry(history, at('a', 1000 + CHART_SECONDS), [metric]);
+  assert.deepEqual(
+    history[0].points.map((point) => point.time),
+    [1000, 1000 + CHART_SECONDS],
+  );
+  // The tab was hidden for five hours.
+  const later = 1000 + 5 * CHART_SECONDS;
+  history = appendTelemetry(history, at('a', later), [metric]);
+  assert.deepEqual(
+    history[0].points.map((point) => point.time),
+    [later],
+  );
+});
+
+test('a Worker without readings of its host adds no host to the charts', () => {
+  const workers = [
+    { host: 'a', rank: 0, world: 2 }, // before setup, as actor/worker_status.py sends it
+    { status_error: 'TimeoutError' }, // the driver's request to the Workers failed
+  ];
+  const driver_host = { host: 'a', t: 1, gpu: { power_w: 10 } };
+  const read = (sample: Record<string, unknown>) =>
+    appendTelemetry([], { state: 'connected', sample }, [metric]).map((series) => series.host);
+  assert.deepEqual(read({ t: 1, driver_host, workers }), ['a']);
+  // The driver's first refresh failed: it has no reading of its own box either.
+  assert.deepEqual(read({ t: 1, workers: [], telemetry_error: 'TimeoutError' }), []);
 });

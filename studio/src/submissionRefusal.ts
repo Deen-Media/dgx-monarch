@@ -22,7 +22,11 @@ const DEFINITE_REFUSALS = {
 
 export type RefusalKind = keyof typeof DEFINITE_REFUSALS;
 
-/** These backend refusals are emitted only after lookup of an accepted request. */
+/**
+ * These backend refusals are emitted only after lookup of an accepted request, but for a cancel's
+ * `confirmation`, which comes before it: Studio always sends the confirmation, so it never gets
+ * that refusal for a request the companion took earlier.
+ */
 export function submissionRefused(error: unknown, kind: RefusalKind): boolean {
   if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
   return (DEFINITE_REFUSALS[kind] as readonly string[]).includes(error.code ?? '');

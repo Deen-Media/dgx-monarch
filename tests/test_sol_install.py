@@ -1,6 +1,7 @@
 """Package maintenance is plan bound, no-deps, explicit and fail closed."""
 from __future__ import annotations
 
+import ast
 import builtins
 import json
 import os
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from account_helpers import only_group
 from dgx_monarch.cli import sol_install as command
 from dgx_monarch.cli import sol_install_payload as payload
 from dgx_monarch.cli.sol_install_inventory import DistributionInventoryError
@@ -84,10 +86,15 @@ def test_staged_wheel_cannot_overwrite_protected_torch_files(tmp_path, monkeypat
         payload.wheel_identity(_wheel(tmp_path, ["torch/__init__.py"]), {"/site/torch/__init__.py"})
 
 
-def test_staged_wheel_rejects_escape_and_data_destinations(tmp_path):
-    for member in ("../escape", "protobuf.data/data/tool"):
-        with pytest.raises(RuntimeError):
-            payload.wheel_identity(_wheel(tmp_path, [member]), set())
+@pytest.mark.parametrize("member,refusal", [
+    ("../escape", "unsafe wheel member"), ("/escape", "unsafe wheel member"),
+    ("protobuf.data/data/tool", "unsupported data destinations")])
+def test_staged_wheel_rejects_escape_and_data_destinations(tmp_path, monkeypatch, member, refusal):
+    # A folder with nothing installed, so that only the member itself can be refused.
+    monkeypatch.setattr(payload.sysconfig, "get_path", lambda key: str(tmp_path / "site"))
+    assert payload.wheel_identity(_wheel(tmp_path, ["harmless.py"]), set()) == ("protobuf", "6.33.6")
+    with pytest.raises(RuntimeError, match=refusal):
+        payload.wheel_identity(_wheel(tmp_path, [member]), set())
 
 
 @pytest.mark.parametrize("shape", ["symlink", "encrypted", "repeated", "oversized"])
@@ -126,20 +133,14 @@ def test_staged_wheel_refuses_members_the_driver_pin_also_refuses(tmp_path, monk
 
 def test_a_private_group_venv_passes_and_a_shared_group_one_does_not(tmp_path, monkeypatch):
     """A venv made under a 0002 umask is 0775 by the account's own group; only another member makes it unsafe."""
-    import grp
-    import pwd
-    from types import SimpleNamespace as Row
-
     from dgx_monarch.cli import private_group
 
-    user = pwd.getpwuid(os.geteuid()).pw_name
     info = os.stat_result((0o040775, 0, 0, 0, os.geteuid(), 4242, 0, 0, 0, 0))
     where = str(tmp_path)  # a folder with no access list
     monkeypatch.setattr(private_group, "has_access_list", lambda _where: False)
-    monkeypatch.setattr(pwd, "getpwall", lambda: [Row(pw_name=user, pw_gid=4242)])
-    monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=[]))
+    only_group(monkeypatch, 4242)
     assert private_group.others_can_write(info, where) is False
-    monkeypatch.setattr(grp, "getgrgid", lambda _gid: Row(gr_mem=["someone-else"]))
+    only_group(monkeypatch, 4242, "someone-else")
     assert private_group.others_can_write(info, where) is True
     assert private_group.others_can_write(os.stat_result((0o040757, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is True
     assert private_group.others_can_write(os.stat_result((0o040755, 0, 0, 0, 0, 0, 0, 0, 0, 0)), where) is False
@@ -148,7 +149,8 @@ def test_a_private_group_venv_passes_and_a_shared_group_one_does_not(tmp_path, m
 def test_the_remote_sol_source_carries_the_private_group_rule():
     source = command.host_script(config(), "plan", "a" * 32, ())
     assert "def others_can_write(" in source and "from .private_group" not in source
-    compile(source.split("<<'DGXM_SOL_PAYLOAD'\n", 1)[1].rsplit("DGXM_SOL_PAYLOAD", 1)[0], "sol", "exec")
+    compile(source.split("<<'DGXM_SOL_PAYLOAD'\n", 1)[1].rsplit("DGXM_SOL_PAYLOAD", 1)[0], "sol", "exec",
+            dont_inherit=True)
 
 
 def test_apply_requires_explicit_review_and_maintenance(monkeypatch):
@@ -182,7 +184,7 @@ def test_partial_fleet_apply_stops_and_returns_unknown(monkeypatch):
 def test_remote_source_is_self_contained_and_nonblocking():
     script = command.host_script(config(), "plan", "a" * 32, set())
     source = script.split("<<'DGXM_SOL_PAYLOAD'\n", 1)[1].rsplit("\nDGXM_SOL_PAYLOAD", 1)[0]
-    compile(source, "remote-sol", "exec")
+    compile(source, "remote-sol", "exec", dont_inherit=True)
     assert "acquire_lifecycle_lock(Path.home(), True)" in source
     assert "from ." not in source
     assert '"--no-index", "--no-deps"' in source
@@ -399,6 +401,23 @@ def test_reverse_dependency_new_conflict_detected_without_promoting_baseline(mon
     assert before == {"existing-app:missing-existing"}
 
 
+def test_the_read_back_takes_a_prerelease_the_plan_took(monkeypatch):
+    """The plan accepts a prerelease inside the bounds, so the look after the installation must too."""
+    from pip._vendor.packaging.specifiers import SpecifierSet
+
+    # A pip before 26 leaves a prerelease out unless it is asked not to; each pip is made to here.
+    contains = SpecifierSet.contains
+    monkeypatch.setattr(SpecifierSet, "contains",
+                        lambda self, item, prereleases=None: contains(self, item, prereleases=bool(prereleases)))
+    owner = SimpleNamespace(metadata={"Name": "existing-app"}, requires=["typing-extensions>=2.5"], version="1.0")
+    installed = {"existing-app": owner, "typing-extensions": SimpleNamespace(
+        metadata={"Name": "typing-extensions"}, requires=[], version="2.6rc1")}
+    monkeypatch.setattr(payload, "distribution_inventory", lambda: installed)
+    assert payload.requirement_violations({"typing-extensions": "2.6rc1"}) == []
+    payload.verify_requirements({"existing-app"})
+    assert payload.requirement_violations({"typing-extensions": "2.5rc1"}) == ["existing-app:typing-extensions"]
+
+
 def test_record_paths_normalize_and_cannot_escape_scheme(tmp_path, monkeypatch):
     site, scripts = tmp_path / "lib" / "site", tmp_path / "bin"
     site.mkdir(parents=True)
@@ -488,6 +507,18 @@ def test_failed_pip_keeps_readback_when_metadata_and_protected_files_are_unreada
     readback = json.loads((tmp_path / "readback.json").read_text())
     assert readback == {"pip_completed": False, "packages_match": None,
                         "requirements_match": None, "protected_unchanged": None}
+
+    # The packages did not change, so the same plan may be applied again; its record is the one kept.
+    installs = iter([{}, {"protobuf": "6.33.6"}])
+    monkeypatch.setattr(payload, "installed", lambda: next(installs))
+    monkeypatch.setattr(payload, "protected_state", lambda: ("protected", set()))
+    monkeypatch.setattr(payload, "requirement_violations", lambda versions: [])
+    monkeypatch.setattr(payload, "verify_requirements", lambda names: None)
+    monkeypatch.setattr(payload, "run_pip", lambda args: None)
+    payload.apply_host("a" * 32, "a" * 64, set())
+    assert json.loads((tmp_path / "readback.json").read_text()) == dict.fromkeys(readback, True)
+    assert (tmp_path / "readback.json").stat().st_mode & 0o777 == 0o600
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["readback.json", "wheels"]
 
 
 def test_new_wheel_member_cannot_follow_existing_directory_symlink(tmp_path, monkeypatch):
@@ -652,7 +683,7 @@ def test_the_plan_and_its_discard_accept_the_same_staging_folder(tmp_path, monke
     user, gid = pwd.getpwuid(os.geteuid()).pw_name, staging.lstat().st_gid
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(pwd, "getpwall", lambda: [SimpleNamespace(pw_name=user, pw_gid=gid)])
-    monkeypatch.setattr(grp, "getgrgid", lambda _gid: SimpleNamespace(gr_mem=members))
+    monkeypatch.setattr(grp, "getgrgid", lambda _gid: SimpleNamespace(gr_name=user, gr_mem=members))
     monkeypatch.setattr(os, "getxattr", getxattr)
 
     def discard():
@@ -739,6 +770,17 @@ def _sol_environment(tmp_path, monkeypatch, record, *, version="0.5.0", resolved
 
     monkeypatch.setattr(payload, "run_pip", pip)
     return sol / "direct_url.json"
+
+
+def test_every_fixed_refusal_of_the_host_program_reaches_the_operator():
+    """The command prints a host's reason only when it holds plain characters; each of its own sentences must."""
+    script = command.host_script(config(), "plan", "a" * 32, ())
+    program = script.split("<<'DGXM_SOL_PAYLOAD'\n", 1)[1].split("\nDGXM_SOL_PAYLOAD", 1)[0]
+    said = [node.exc.args[0].value for node in ast.walk(ast.parse(program))
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args
+            and isinstance(node.exc.args[0], ast.Constant) and isinstance(node.exc.args[0].value, str)]
+    assert len(said) > 40 and any("," in text for text in said)
+    assert [text for text in said if command.refusal_reason({"status": "failed", "reason": text}) != text] == []
 
 
 def test_a_sol_attn_built_from_another_commit_of_the_same_version_refuses_the_plan(tmp_path, monkeypatch):

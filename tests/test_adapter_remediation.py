@@ -104,6 +104,17 @@ def test_dp_custom_denoised_requires_every_leader(monkeypatch):
         _finish(results, 2, monkeypatch)
 
 
+@pytest.mark.parametrize(("second", "match"), [
+    (torch.ones(2, 3), "does not match samples"),
+    (torch.ones(1, 3, dtype=torch.float64), "does not match samples"),
+    (torch.ones(1, 4), "another size on dp rank 1"),
+])
+def test_dp_custom_denoised_needs_the_samples_rows_and_dtype_and_one_size(monkeypatch, second, match):
+    with pytest.raises(RuntimeError, match=match):
+        _finish([{"rank": rank, "dp_rank": rank, "latent": torch.zeros(1, 2), "latent_extra": {"denoised": x0}}
+                 for rank, x0 in enumerate((torch.ones(1, 3), second))], 2, monkeypatch)
+
+
 @pytest.mark.parametrize(
     "second",
     [
@@ -803,7 +814,7 @@ def test_nested_custom_denoised_preserves_ltx_av_shapes_and_output_one(
     ("denoised", "match"),
     [
         (
-            NestedTensor((torch.ones(1, 2, 3), torch.ones(1, 3))),
+            NestedTensor((torch.ones(2, 2, 2), torch.ones(2, 3))),
             "modality does not match",
         ),
         (
@@ -834,6 +845,18 @@ def test_nested_custom_denoised_rejects_structure_drift(
             "latent": samples,
             "latent_extra": {"denoised": denoised},
         }], 1, monkeypatch)
+
+
+def test_nested_custom_denoised_keeps_its_own_sizes(monkeypatch, direct_nested_tensor_surface):
+    samples = NestedTensor((torch.zeros(1, 2, 4), torch.zeros(1, 3)))
+    denoised = NestedTensor((torch.ones(1, 2, 2), torch.ones(1, 5)))
+    rendered = _finish([{
+        "rank": 0,
+        "dp_rank": 0,
+        "latent": samples,
+        "latent_extra": {"denoised": denoised},
+    }], 1, monkeypatch)
+    assert rendered["samples"] is samples and rendered["_dgxm_denoised"] is denoised
 
 
 def test_nested_custom_denoised_rejects_alias_and_nonfinite(
@@ -1049,7 +1072,7 @@ def test_custom_node_validates_schedule_and_clones_plain_fallback(monkeypatch):
             types.SimpleNamespace(seed=7),
             {"model": object(), "spec": {"kind": "basic"}},
             object(),
-            torch.tensor([]),
+            torch.empty(0, 1),
             {"samples": samples},
         )
 

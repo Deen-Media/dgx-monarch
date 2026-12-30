@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from .compare import audio_line
-from .matrix import FULL_RENDER_BAR, WAIVED_BAR, load_config, shareable
+from .matrix import FULL_RENDER_BAR, WAIVED_BAR, read_config, shareable
 from .records import read_record
 
 COLUMNS = ("cell", "template", "label", "observed", "legs", "cold", "warm", "nrms",
@@ -189,17 +189,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True, help="sweep TOML (see sweep.example.toml)")
     parser.add_argument("--session", required=True, choices=("local", "cluster"))
     args = parser.parse_args(argv)
-    config = load_config(Path(args.config))
+    config = read_config(parser, args.config)
     out = config["out_dir"]
     records = records_for(out, args.session)
     payload = build(records, args.session, unreadable_records(out))
     # A record carries the driver it ran against, which today's config may not name.
     drivers = sorted({str((record.get("pin") or {}).get("driver") or "") for record in records})
-    sanitized, survivors = shareable(payload, config, drivers)
+    loras = {str(lora.get("name") or "") for record in records
+             for lora in record["cell"].get("loras") or [] if isinstance(lora, dict)}
+    sanitized, survivors = shareable(payload, config, drivers, loras)
     text = render(sanitized)
     serialized = json.dumps(sanitized, indent=2, default=str)
     # Both files are shared, so both are checked before either is written.
-    if leaked := [*survivors(text), *survivors(serialized)]:
+    if leaked := [*survivors(text, sanitized), *survivors(serialized, sanitized)]:
         parser.error(f"{len(leaked)} private value(s) survive in the summary, so nothing "
                      "was written")
     (out / f"summary_{args.session}.md").write_text(text)

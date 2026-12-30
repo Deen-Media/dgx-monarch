@@ -280,11 +280,11 @@ def stage_b(enabled: bool, *, reserve_vram_gb: float | None = None) -> bool:
     # Workers reset argv before ComfyUI parses it, so its command-line residency
     # flags remain at defaults. Any future worker-side posture must extend this
     # gate rather than combine with DynamicVRAM implicitly.
-    if not mm.is_nvidia() or mm.is_wsl() or mm.torch_version_numeric < (2, 8):
+    if not mm.is_nvidia() or mm.torch_version_numeric < (2, 8):
         raise ComfyManagedResidencyError(refusal(
             RefusalClass.PHYSICS,
             "comfy-managed residency was requested but this host does not meet "
-            "ComfyUI's own DynamicVRAM requirements (NVIDIA, not WSL, torch 2.8 or "
+            "ComfyUI's own DynamicVRAM requirements (an NVIDIA GPU, torch 2.8 or "
             "newer)." + _BRINGUP_TAIL,
             troubleshooting=residency_mode.TROUBLESHOOTING))
 

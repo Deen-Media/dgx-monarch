@@ -7,6 +7,10 @@ MiB-sized blocks.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -17,7 +21,11 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+import benchmark.sweep  # noqa: E402
 from benchmark.sweep import memhog, memsample  # noqa: E402
+
+COMMANDS = sorted(set(re.findall(r"python -m\s+benchmark\.sweep\.(\w+)", str(benchmark.sweep.__doc__)
+                                 + (REPO / "docs" / "SWEEP.md").read_text(encoding="utf-8"))))
 
 # Three rows of a sampler file, the shape the runner writes: one timestamp, one
 # leg label, and one dict of GiB floats per box.
@@ -38,6 +46,32 @@ ROWS = [
      "second-box": {"MemAvailable": 110.25, "Shmem": 0.3, "AnonPages": 2.0,
                     "Active(file)": 1.25, "Inactive(file)": 4.0}},
 ]
+
+
+@pytest.fixture(scope="module")
+def plain_checkout(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("checkout")
+    shutil.copytree(REPO / "benchmark" / "sweep", root / "benchmark" / "sweep", ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "src").symlink_to(REPO / "src")
+    (root / "elsewhere" / "dgx_monarch").mkdir(parents=True)
+    (root / "elsewhere" / "dgx_monarch" / "__init__.py").write_text("")
+    return root
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_each_sweep_command_starts_from_a_plain_checkout_with_that_checkouts_package(plain_checkout, command):
+    """The only dgx_monarch on the path is another, empty one; the command must find the checkout's own."""
+    script = ("import runpy, sys\n"
+              "sys.argv = ['command', '--help']\n"
+              "try:\n"
+              f"    runpy.run_module('benchmark.sweep.{command}', run_name='__main__', alter_sys=True)\n"
+              "except SystemExit as ended:\n"
+              "    print('ended', ended.code, sys.modules['dgx_monarch'].__file__)\n")
+    env = os.environ | {"PYTHONPATH": str(plain_checkout / "elsewhere"), "PYTHONDONTWRITEBYTECODE": "1"}
+    ran = subprocess.run([sys.executable, "-c", script], cwd=plain_checkout, env=env, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert f"usage: python -m benchmark.sweep.{command}" in ran.stdout
+    assert ran.stdout.splitlines()[-1] == f"ended 0 {plain_checkout / 'src/dgx_monarch/__init__.py'}"
 
 
 def _lines(rows: list[dict]) -> list[str]:
@@ -140,15 +174,30 @@ def test_the_hog_gives_memory_back_when_the_box_needs_it():
     assert hog.held_gib < grabbed
 
 
+class _Stop:
+    """A stop event that ends the loop after five passes and counts the waits between them."""
+
+    def __init__(self) -> None:
+        self.passes, self.waits = 0, []
+
+    def is_set(self) -> bool:
+        self.passes += 1
+        return self.passes > 5
+
+    def wait(self, timeout: float) -> bool:
+        self.waits.append(timeout)
+        return False
+
+
 def test_a_box_already_under_the_target_is_said_once_and_not_spun_on():
     hog = memhog.Hog(0.012, lambda: 0.004, tolerance_gib=0.002, floor_gib=0.001,
                      block_gib=0.001, step_cap_gib=0.004)
     assert hog.step() == ("starved", 0.004)
     assert hog.held_gib == 0.0
-    stop, said = threading.Event(), []
-    memhog.hold(hog, stop, report_s=60.0, poll_s=0.0,
-                log=lambda line: (said.append(line), stop.set()))
+    stop, said = _Stop(), []
+    memhog.hold(hog, stop, report_s=float("inf"), poll_s=0.25, log=said.append)
     assert len(said) == 1 and "(starved)" in said[0]
+    assert stop.waits == [0.25] * 5, "every pass over a starved box waits"
 
 
 def test_the_hold_loop_says_what_it_holds_and_stops_when_told():

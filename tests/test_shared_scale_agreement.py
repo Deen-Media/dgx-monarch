@@ -11,8 +11,9 @@ key reading on, and every rank is sent the same args. The payload stays the
 published policy: a residency grant names the published policy and the Worker
 compares it with the one it recorded (mesh_residency.py), so a payload that
 differed from it would refuse every vouched render. Behind that, the post-load
-readiness exchange crosses each rank's count of wrapped Linears and refuses,
-class P, on every rank when they differ.
+readiness exchange crosses each rank's ordered plan of wrapped Linears (their
+count, names, order, slots and reducers) and refuses, class P, on every rank
+when they differ.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import pytest
 
 from dgx_monarch.actor import partial_load_guard, rank_readiness
 from dgx_monarch.adapters import quant_activation_scale as qas
+from dgx_monarch.adapters import quant_scale_plan
 from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 from test_worker_drop_report import AUTO, STOCK, worker  # noqa: F401  (the Worker fixture)
 
@@ -355,11 +357,31 @@ def test_the_sample_path_notes_its_count_before_the_exchange():
     assert "quant_activation_scale.wrapped_plan(patcher, uncond_patcher)" in source
 
 
-def test_wrapped_linears_reads_each_models_coverage():
-    def patcher(wrapped):
-        model = types.SimpleNamespace()
-        setattr(model, qas.COVERAGE_ATTR, types.SimpleNamespace(wrapped=wrapped))
-        return types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=model))
+def _patcher(model):
+    return types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=model))
 
-    assert qas.wrapped_linears(patcher(198), None, patcher(2)) == 200
-    assert qas.wrapped_linears(types.SimpleNamespace(model=None)) == 0
+
+def test_the_plan_counts_the_live_marks_and_not_the_coverage_record():
+    """What a rank crosses is what its modules will reduce now: a mark that no longer reduces is out."""
+    import torch
+
+    model = torch.nn.ModuleDict({name: torch.nn.Linear(2, 2) for name in ("one", "two", "gone")})
+    for layer in model.values():
+        setattr(layer, quant_scale_plan._WRAPPED_ATTR, ("sp",))
+    model["gone"].weight_function = [lambda weight: weight]
+    setattr(model, qas.COVERAGE_ATTR, types.SimpleNamespace(wrapped=99, reducers=("sp",)))
+    plan = quant_scale_plan.wrapped_plan(_patcher(model), None)
+    assert plan.wrapped == 2 and [path for _slot, path, _reducers in plan.entries] == ["one", "two"]
+
+
+def test_the_plan_reads_the_coverage_record_of_a_model_without_a_module_walk():
+    def covered(wrapped, reducers=("sp",)):
+        model = types.SimpleNamespace()
+        setattr(model, qas.COVERAGE_ATTR, types.SimpleNamespace(wrapped=wrapped, reducers=reducers))
+        return _patcher(model)
+
+    plan = quant_scale_plan.wrapped_plan(covered(198), None, covered(2))
+    assert plan.wrapped == 200
+    assert plan.digest != quant_scale_plan.wrapped_plan(covered(198), covered(2)).digest        # another slot
+    assert plan.digest != quant_scale_plan.wrapped_plan(covered(198), None, covered(2, ("cfg",))).digest
+    assert quant_scale_plan.wrapped_plan(types.SimpleNamespace(model=None)).wrapped == 0

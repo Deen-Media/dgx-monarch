@@ -4,7 +4,7 @@ ComfyUI 0.45.0 (upstream pull request 17655) builds a MiniMax H3 file from two
 key paths, ``video_patch_proj.weight`` and ``condition_proj.weight``, and names
 it the image model when ``audio_patch_proj.weight`` is absent
 (``comfy/model_detection.py``, ``image_model`` "minimax_h3_image", built as
-``model_base.MiniMaxH3Image``). ComfyUI 0.44.0 detects no such file. The
+``model_base.MiniMaxH3Image``). The
 detector's ``_SIGNATURES`` row carries the same two paths after H3's row, whose
 audio path takes every file that has one first.
 ``tests/test_minimax_h3_image_comfy_detection.py`` holds both against ComfyUI's
@@ -71,7 +71,7 @@ def grid_missing(metadata: Mapping[str, Any] | None) -> bool:
     non-empty list of numbers, or a config the parser cannot read (not JSON, or
     nested past its recursion limit), counts as missing.
     The length against ``pdd_steps`` is not checked here; the family's adapter
-    checks it when it retires the family refusal. Nor are the values: stock
+    checks it at injection (``minimax_h3_packing.assert_image_grid``). Nor are the values: stock
     builds the model from any list of numbers, an infinite one included, so
     the gate is no stricter than stock.
     """

@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from dgx_monarch import mesh as mesh_mod
-from dgx_monarch import mesh_lease, mesh_safety, mesh_setup
+from dgx_monarch import mesh_lease, mesh_safety, mesh_setup, mesh_setup_transition
 from dgx_monarch.mesh import MeshHandle
 from topology_transition_helpers import (
     _acks,
@@ -198,7 +198,9 @@ def test_setup_generation_interruption_leaves_old_ready_driver_dirty(monkeypatch
     assert all(not endpoint.envs for endpoint in workers.setup_endpoints)
 
 
-def test_caller_setup_timeout_cannot_shorten_group_cleanup_budget():
+def test_caller_setup_timeout_bounds_the_setup_and_not_the_group_cleanup(monkeypatch):
+    # One slice as long as it likes, so that the first wait is all that is left of the caller's own timeout.
+    monkeypatch.setattr(mesh_setup_transition, "SETUP_POLL_S", 3600.0)
     cleanup = _Future(_acks())
     setup_futures = [_Future({"rank": 0}), _Future({"rank": 1})]
     workers = _Workers([cleanup], setup_futures=setup_futures)

@@ -12,8 +12,8 @@ Text takes a separate shard for maskless joint attention and is discarded before
 the pixel stage. Projections and MLPs stay sequence-sharded, but each attention
 call gathers Q/K/V into stock stream order with the full stock head layout, runs
 stock attention, and returns each rank's rows. Sharded Ulysses and Ring attention
-miss the floor at 1024 (NRMS 0.265 on uly2, 0.338 on ring2; docs/VALIDATION.md,
-PixelDiT/PiD exact-gather evidence). PiD adds replicated LQ
+miss the floor for PixelDiT at 1024: NRMS 0.265 on uly2 and 0.338 on ring2
+(docs/VALIDATION.md, PixelDiT and PiD). PiD adds replicated LQ
 projection features shaped `(B, L, hidden)`; they take the same L shard as patch
 conditioning, including its optional pixel-stage feature. The fixed 300-token
 context needs no cfg padding.
@@ -36,6 +36,7 @@ from .base import (
     sp_gather,
     sp_rank,
     sp_world,
+    step_refusal,
 )
 
 log = get_logger(__name__)
@@ -282,10 +283,11 @@ class PixelDiTAdapter(Adapter):
             # Check PiD's required source latent before importing runtime modules.
             is_pid = hasattr(self, "lq_proj")
             if is_pid and lq_latent is None:
-                raise UnsupportedModelError(
-                    "PiD requires lq_latent; attach a low-res source latent via "
-                    "PiDConditioning (pid.py:201)."
-                )
+                raise UnsupportedModelError(step_refusal(
+                    RefusalClass.PHYSICS,
+                    "PiD requires lq_latent. Use PiDConditioning to attach a low-res "
+                    "source latent.",
+                ))
 
             import comfy.ldm.common_dit
             import torch.nn.functional as F
@@ -302,10 +304,12 @@ class PixelDiTAdapter(Adapter):
             if is_pid:
                 expected_c = self.lq_proj.latent_channels
                 if lq_latent.shape[1] != expected_c:
-                    raise UnsupportedModelError(
+                    raise UnsupportedModelError(step_refusal(
+                        RefusalClass.PHYSICS,
                         f"PiD lq_latent has {lq_latent.shape[1]} channels; this variant expects "
-                        f"{expected_c} (Flux1/SD3 = 16, Flux2 = 128)."
-                    )
+                        f"{expected_c} (Flux1/SD3 = 16, Flux2 = 128). Use a source latent "
+                        "with that channel count.",
+                    ))
                 ds = degrade_sigma.to(device=x.device, dtype=torch.float32).reshape(-1)
                 if ds.numel() == 1 and batch > 1:
                     ds = ds.expand(batch).contiguous()

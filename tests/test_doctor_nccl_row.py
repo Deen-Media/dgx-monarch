@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 import sys
 
+import pytest
+
 from dgx_monarch.cli import doctor, doctor_nccl
 from dgx_monarch.cli.probe_certainty import FAIL, OK, WARN, probe_row
 from dgx_monarch.config import ClusterConfig, HostConfig
@@ -70,7 +72,6 @@ def test_a_host_that_did_not_report_warns_as_unobserved():
         row = _row(per_host)
         assert row["status"] == WARN, per_host
         assert row["reason"] == "unobserved", per_host
-        assert "critical" not in row, per_host
 
 
 def test_an_unhashed_host_cannot_confirm_a_match_but_a_lone_host_needs_none():
@@ -94,10 +95,22 @@ def test_an_odd_version_code_formats_as_major_minor_patch():
     assert doctor_nccl._version("-5") == ""
 
 
-def test_no_input_marks_the_row_critical():
-    """No reading marks the row critical, so an unobserved NCCL row never sets the unknown exit code."""
-    for per_host in ({}, {"head": _host()}, {"head": _host(), "worker": _host(sha=HASH_B)}):
-        assert "critical" not in _row(per_host)
+@pytest.mark.parametrize("lines", [("", ""), (f"nccl_lib=23007 nccl_sha={HASH_A}\n", "")],
+                         ids=["no host reported", "one host reported"])
+def test_an_unobserved_row_never_sets_the_unknown_exit_code(monkeypatch, capsys, lines):
+    """Doctor prints the row and does not mark it critical, so its verdict stays that of the other rows."""
+    built = []
+
+    def record(*args, **kwargs):
+        built.append(probe_row(*args, **kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(doctor, "_row", record)
+    ok, _output, _ = _run_doctor(monkeypatch, capsys, {
+        "head": _REMOTE_OK + lines[0], "worker": _REMOTE_OK + lines[1]})
+    (row,) = [row for row in built if row["name"] == "NCCL library"]
+    assert row["reason"] == "unobserved" and "critical" not in row
+    assert ok is True
 
 
 def test_fields_reads_only_this_probes_line():

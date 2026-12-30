@@ -44,11 +44,13 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import base
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.krea2 import Krea2Adapter
 from gemm_layout_helpers import run_linears_in_single_steps, within_rounding
 from module_location_helpers import from_checkout
+from pad_rows_comfy_helpers import graph_pauses
 from rank_thread_helpers import take_torch_thread_count
 from test_flux_pad_exclusion import _LOCAL, _Harness, _install_stubs, _rank
 
@@ -90,7 +92,7 @@ def comfy_krea2():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            model_module = pytest.importorskip("comfy.ldm.krea2.model")
+            model_module = stock_module("comfy.ldm.krea2.model")
         finally:
             sys.argv = original_argv
         yield ops, model_module
@@ -370,6 +372,30 @@ def test_this_cpus_own_gemm_gives_stocks_output_to_rounding(
 ):
     run = _scenario(monkeypatch, comfy_krea2, text_rows, latent_hw, batch, own_gemm=True)
     assert all(within_rounding(out, run.stock) for out in run.outputs)
+
+
+@pytest.mark.parametrize("path", ["ulysses", "ring", "cfg"])
+def test_the_output_is_made_with_the_allocation_graph_paused(monkeypatch, comfy_krea2, path):
+    """Stock's ``forward`` opens the graph around ours on ComfyUI 0.50.0, and the output outlives it."""
+    paused, seen = graph_pauses(monkeypatch), []
+    model, args = _toy(comfy_krea2), _inputs(4, (4, 8), 1)
+    head, block = type(model.last), type(model.blocks[0])
+
+    def note(module, _args):
+        if path == "cfg" or threading.current_thread() is not threading.main_thread():   # not stock's own run
+            seen.append((type(module), paused()))
+
+    hook = torch.nn.modules.module.register_module_forward_pre_hook(note)
+    try:
+        if path == "cfg":
+            Krea2Adapter().inject_cfg_pad_forward(model)
+            model._forward(*args, transformer_options={})
+        else:
+            _run(monkeypatch, comfy_krea2, model, args, {}, pure_ulysses=path == "ulysses")
+    finally:
+        hook.remove()
+    assert {state for kind, state in seen if kind is head} == {True}
+    assert {state for kind, state in seen if kind is block} == {False}
 
 
 @pytest.mark.parametrize("text_rows,latent_hw", SHAPES)

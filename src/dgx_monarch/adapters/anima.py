@@ -33,7 +33,7 @@ from .attention_inputs import (
     refuse_unadopted_keywords,
     take_qkv,
 )
-from .attention_patches import assert_usp_scope
+from .attention_patches import assert_usp_scope, refuse_whole_stream_patches
 from .base import (
     Adapter,
     InjectionContext,
@@ -182,10 +182,11 @@ class AnimaAdapter(Adapter):
 
         def usp_forward(self, x, timesteps, context, fps=None, padding_mask=None, **kwargs):
             # Patchify, RoPE construction, and the output head use the full grid;
-            # only the block loop carries the H shard. Stock's attention runs
-            # attn1_patch and attn2_patch on the query rows a rank holds.
+            # only the block loop carries the H shard. Stock's block runs
+            # attn1_patch, attn2_patch and mlp_patch on the rows a rank holds.
             assert_usp_scope(kwargs.get("transformer_options"), "anima",
-                             ("attn1_patch", "attn2_patch"))
+                             ("attn1_patch", "attn2_patch", "mlp_patch"))
+            refuse_whole_stream_patches(kwargs.get("transformer_options"), "anima", ("post_input",))
             import comfy.ldm.common_dit
 
             orig_shape = list(x.shape)
@@ -224,7 +225,7 @@ class AnimaAdapter(Adapter):
             if x_B_T_H_W_D.dtype == torch.float16:
                 x_B_T_H_W_D = x_B_T_H_W_D.float()
 
-            # The zero H rows an odd patched height took to divide the shard are
+            # The zero H rows an odd patched height took to split evenly are
             # real keys after the block's adaLN. Named on every topology, pure
             # Ulysses drops them and ring or hybrid refuses them (class K,
             # ring_pad waiver).
@@ -245,7 +246,8 @@ class AnimaAdapter(Adapter):
             saved_order, orders[0] = orders[0], order
             try:
                 with scale_rows.real_rows(_SCALE_ROLES, streams):
-                    for block in self.blocks:
+                    for index, block in enumerate(self.blocks):
+                        block_kwargs["transformer_options"]["block_index"] = index
                         x_B_T_H_W_D = block(x_B_T_H_W_D, t_emb_B_T_D, context, **block_kwargs)
             finally:
                 pads[0], orders[0] = saved_pads, saved_order

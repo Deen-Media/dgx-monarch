@@ -121,10 +121,16 @@
     alive = false;
     revoke(media);
   });
-  function fullscreen() {
-    viewport?.requestFullscreen().catch((e) => {
-      media = { ...media, error: e.message };
-    });
+  // Why the browser refused fullscreen, and for which output. The output itself stays on show.
+  let refusedFullscreen = $state({ url: '', reason: '' });
+  async function fullscreen() {
+    const url = shown.url;
+    refusedFullscreen = { url: '', reason: '' };
+    try {
+      await viewport?.requestFullscreen();
+    } catch (cause) {
+      refusedFullscreen = { url, reason: cause instanceof Error ? cause.message : String(cause) };
+    }
   }
   function syncPlayback() {
     if (!sync || !video || !secondVideo) return;
@@ -173,10 +179,12 @@
    * viewer or the page. Anywhere else, over a video, or for a sideways scroll, it scrolls.
    */
   function wheel(event: WheelEvent) {
-    const image = event.target;
-    if (!(image instanceof HTMLImageElement) || !image.naturalWidth || !image.naturalHeight) return;
-    const natural = { width: image.naturalWidth, height: image.naturalHeight };
-    const before = image.getBoundingClientRect();
+    if (!(event.target instanceof HTMLImageElement)) return;
+    // A wipe draws both pictures in the box of the first one, so its zoom is that picture's.
+    const picture = (shown.compareUrl && comparison === 'wipe' && image) || event.target;
+    if (!picture.naturalWidth || !picture.naturalHeight) return;
+    const natural = { width: picture.naturalWidth, height: picture.naturalHeight };
+    const before = picture.getBoundingClientRect();
     // From Fit, start at the scale the image shows at, so the first step does not jump.
     const from = mode === 'actual' ? zoom : shownScale(before, natural);
     const next = wheelZoom(from, event.deltaX, event.deltaY, event.deltaMode);
@@ -189,7 +197,7 @@
       mode = 'actual';
       zoom = next;
     });
-    const shift = scrollToAnchor(anchor, image.getBoundingClientRect(), natural, pointer);
+    const shift = scrollToAnchor(anchor, picture.getBoundingClientRect(), natural, pointer);
     viewport.scrollLeft += shift.x;
     viewport.scrollTop += shift.y;
   }
@@ -248,6 +256,9 @@
         download={artifact.filename ?? artifact.id}>Download</a
       >{/if}
   </div>
+  {#if refusedFullscreen.url && refusedFullscreen.url === shown.url}<p role="alert" class="error">
+      Fullscreen was refused: {refusedFullscreen.reason}
+    </p>{/if}
   <div class="viewer-frame" class:working>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (the scrollable viewport supports keyboard panning) -->
     <div

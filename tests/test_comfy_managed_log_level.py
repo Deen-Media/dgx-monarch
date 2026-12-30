@@ -12,7 +12,7 @@ import ctypes
 import logging
 from types import SimpleNamespace
 
-from comfy_managed_helpers import _func, _tree
+from comfy_managed_helpers import SRC, _func, _tree
 from dgx_monarch.actor import comfy_dynamic
 
 
@@ -60,12 +60,13 @@ def test_the_level_is_set_after_the_library_loads_and_before_its_hooks_go_in():
 
 def test_nothing_in_the_pack_turns_the_loader_back_to_everything():
     """Debug and verbose levels bring the per-allocation callback back."""
-    tree = _tree("actor/comfy_dynamic.py")
-    names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    literals = {node.value for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-
-    assert not {"set_log_debug", "set_log_verbose", "set_log_vverbose"} & (names | literals)
+    louder = {"set_log_debug", "set_log_verbose", "set_log_vverbose"}
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        literals = {node.value for node in ast.walk(tree)
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        assert not louder & (names | literals), path.relative_to(SRC)
 
 
 def test_a_library_that_failed_to_load_is_left_for_the_typed_refusal():

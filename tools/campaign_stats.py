@@ -18,6 +18,10 @@ campaigns together so they share a header and consistent private LoRA labels:
         --campaign sweep349_2026-09=PATH/TO/out/cells \
         --campaign followon_2026-09=PATH/TO/out/cells
 
+The machines' names are learned from the records. Where no Worker journal line
+gives a machine's own name, or an address in the texts names a machine that the
+records do not, the export refuses until ``--machine`` names it.
+
 ``--check`` writes nothing and exits 1 on drift. With ``--campaign``, it checks
 exports and documents against source records. Without it, it checks documents
 against committed exports; no private records are needed.
@@ -29,10 +33,13 @@ import csv
 import gzip
 import importlib.util
 import io
+import ipaddress
 import json
+import os
 import re
 import sys
 import tomllib
+import urllib.parse
 import zlib
 from pathlib import Path
 from typing import Any, TextIO
@@ -48,6 +55,10 @@ ACTOR_PREFIX = re.compile(r"\[actor=.*?\}>\] ")
 SAFETENSORS_NAME = re.compile(r"[\w.+-]+\.safetensors")
 # A runner message can start mid-path, so the leading slash is optional.
 HOME = re.compile(r"(?<![A-Za-z0-9._-])/?(?:home|Users)/(?P<user>[A-Za-z0-9._-]+)")
+# An address by name, such as the driver's: http://NAME:8191, tcp!NAME:26600.
+ADDRESS = re.compile(r"\b(?:https?|wss?|tcp|metatls|ssh)(?:://|!)(?:[^\s/@\"'<>\\]*@)?"
+                     r"(?P<name>[A-Za-z0-9_][\w.-]*)(?::(?P<port>\d+))?")
+PRIVATE_DOMAINS = (".local", ".lan", ".home", ".internal", ".intranet", ".localdomain", ".arpa", ".ts.net")
 REFUSAL_TAG = re.compile(r"\[dgxm:(?P<cls>[A-Z])(?: guard=(?P<guard>[^\s\]]+))?(?: waivable=(?P<w>\d))?\]")
 KERNEL_LINE = re.compile(r"USP attention kernel: (\S+)")
 SLAB_LINE = re.compile(r"slab residency: ([\d.]+) GiB slab, reabsorbed (\d+) strays \(([\d.]+) GiB\)")
@@ -139,31 +150,84 @@ def sampled_hosts(leg: dict[str, Any]) -> list[str]:
     return [host for host in leg.get("memory") or {} if host != "memory_error"]
 
 
-def learn_hosts(campaigns: dict[str, list[tuple[str, dict[str, Any]]]]) -> dict[str, str]:
-    """Map machine names to ``head`` and ``sibling`` from the records themselves.
+def learn_hosts(campaigns: dict[str, list[tuple[str, dict[str, Any]]]],
+                named: dict[str, list[str]] | None = None) -> dict[str, str]:
+    """Map every name of each machine to ``head`` or ``sibling`` from the records themselves.
 
-    The head's name is the one its own worker journal lines carry; the sibling
-    is the other key of the memory and journal maps. No name is spelled here.
+    The sweep files the second machine's readings under the name its config
+    reaches it by (an ssh alias, an address, ``user@host``), while a message or
+    a log line carries the machine's own name, which its Worker journal lines
+    open with. Both are learned, with the name each record's pin reaches the
+    driver by, and ``named`` adds what the operator gave.
+    A machine whose own name neither gives could stand anywhere in the texts
+    unnoticed, so the export refuses then. No name is spelled here.
     """
-    head: set[str] = set()
-    others: set[str] = set()
+    named = named or {}
+    own: dict[str, set[str]] = {"head": set()}
     for records in campaigns.values():
         for _name, record in records:
-            for host, lines in (record.get("journal") or {}).items():
-                for line in lines:
-                    match = JOURNAL_LINE.match(line)
-                    if match and host == "head":
-                        head.add(match.group("host"))
-                if host != "head":
-                    others.add(host)
+            journal = record.get("journal") or {}
+            seen = {*journal, *((record.get("memory_floor") or {}).get("readings") or {})}
             for leg in (record.get("legs") or {}).values():
-                others.update(h for h in sampled_hosts(leg) if h != "head")
-            others.update(h for h in (record.get("memory_floor") or {}).get("readings", {}) if h != "head")
-    if len(head) > 1 or len(others) > 1:
-        raise CampaignStatsError("the records name more than one head or more than one sibling; extend learn_hosts")
-    mapping = dict.fromkeys(head, "head")
-    mapping.update(dict.fromkeys(others, "sibling"))
+                seen.update(sampled_hosts(leg))
+            for host in seen:
+                own.setdefault(host, set()).update(
+                    match.group("host") for line in journal.get(host) or () if (match := JOURNAL_LINE.match(line)))
+    mapping: dict[str, str] = {}
+    for label, keys in (("head", ["head"]), ("sibling", sorted(set(own) - {"head"}))):
+        given = set(named.get(label) or ())
+        learned = {name.split(".")[0].lower() for key in keys for name in own[key]}
+        told = {name.rpartition("@")[2].split(".")[0].lower() for name in given}
+        if (len(learned) > 1 and not learned <= told) or (
+                len(keys) > 1 and not all(own[key] or key in given for key in keys)):
+            raise CampaignStatsError(f"the records name more than one {label}; where they are one machine, "
+                                     f"give each of its names with --machine {label}=NAME")
+        if any(not own[key] for key in keys) and not (learned or given):
+            raise CampaignStatsError(f"no Worker journal line gives the {label}'s own host name, so the export "
+                                     f"cannot tell whether a text names it; give it with --machine {label}=NAME")
+        for name in {*given, *(name for key in keys for name in own[key]), *(set(keys) - {"head"})}:
+            host = name.rpartition("@")[2]
+            mapping.update(dict.fromkeys({name, host, host if _is_address(host) else host.split(".")[0]}, label))
+    for records in campaigns.values():
+        for _name, record in records:
+            for name in driver_names(record):
+                mapping.setdefault(name, "head")
     return mapping
+
+
+def driver_names(record: dict[str, Any]) -> list[str]:
+    """The name the record's pin reaches the driver's machine by, and with the account before it.
+
+    Loopback names no machine, so it stays.
+    """
+    parts = urllib.parse.urlsplit(str((record.get("pin") or {}).get("driver") or "").strip())
+    host = parts.hostname
+    if not host or host == "localhost" or (_is_address(host) and ipaddress.ip_address(host).is_loopback):
+        return []
+    account = parts.netloc.rpartition("@")[0]
+    return [host, f"{account}@{host}"] if account else [host]
+
+
+def names_unknown_machine(text: str) -> bool:
+    """Whether a scrubbed text still holds the address of a machine by a name the export does not know.
+
+    A public site's address (a domain, on the web's own ports) names no machine of the campaign.
+    """
+    for match in ADDRESS.finditer(text):
+        name, port = match.group("name").rstrip(".").lower(), match.group("port")
+        if (name in ("head", "sibling") or "localhost".startswith(name) or not re.search("[a-z]", name)):
+            continue
+        if port not in (None, "80", "443") or "." not in name or name.endswith(PRIVATE_DOMAINS):
+            return True
+    return False
+
+
+def _is_address(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name.strip("[]"))
+    except ValueError:
+        return False
+    return True
 
 
 def lora_labels(campaigns: dict[str, list[tuple[str, dict[str, Any]]]], public: set[str]) -> dict[str, str]:
@@ -186,12 +250,18 @@ class Scrubber:
     def __init__(self, hosts: dict[str, str], loras: dict[str, str]):
         self.hosts = hosts
         self.loras = loras
-        literal: dict[str, str] = dict(hosts)
+        # A name of six characters or more goes wherever it stands, also inside a
+        # longer word; a shorter one, such as an ssh alias, only as a whole name.
+        literal: dict[str, str] = {name: label for name, label in hosts.items() if len(name) >= 6}
         for name, label in loras.items():
             literal[name] = label + ".safetensors" if name.endswith(".safetensors") else label
             stem = name.removesuffix(".safetensors")
             if len(stem) >= 6:
                 literal.setdefault(stem, label)
+        # The file name without its folder and a stem of any length, as whole names too.
+        self.forms = {**hosts, **{form: label + ".safetensors" if form.endswith(".safetensors") else label
+                                  for name, label in loras.items() for form in sweep_records.lora_forms(name)}}
+        self._forms = sweep_records.names_replacer(self.forms)
         self.literal = literal
         alternation = "|".join(re.escape(k) for k in sorted(literal, key=lambda k: (-len(k), k)))
         self.pattern = re.compile(alternation) if alternation else None
@@ -204,6 +274,7 @@ class Scrubber:
     def text(self, value: str) -> str:
         if self.pattern is not None:
             value = self.pattern.sub(lambda m: self.literal[m.group(0)], value)
+        value = self._forms(value)
         value = HOME.sub(self._home, value)
         data = value.encode("utf-8")
         for rule in leak_check.RULES:
@@ -422,12 +493,19 @@ def read_export(path: Path) -> list[dict[str, str]]:
     return _read_export(path)[1]
 
 
-def build_exports(sources: dict[str, Path], repo: Path = REPO) -> tuple[dict[str, bytes], dict[str, list[dict[str, str]]]]:
+def build_exports(sources: dict[str, Path], repo: Path = REPO, named: dict[str, list[str]] | None = None,
+                  ) -> tuple[dict[str, bytes], dict[str, list[dict[str, str]]]]:
     """Scrub every record into a row; return one CSV per campaign over a shared header, and the rows."""
     campaigns = {name: load_records(path) for name, path in sources.items()}
-    scrub = Scrubber(learn_hosts(campaigns), lora_labels(campaigns, public_lora_names(repo)))
+    scrub = Scrubber(learn_hosts(campaigns, named), lora_labels(campaigns, public_lora_names(repo)))
     rows = {name: [flatten_record(name, file, record, scrub) for file, record in records]
             for name, records in campaigns.items()}
+    for name, campaign_rows in rows.items():
+        for row in campaign_rows:
+            if held := sorted(column for column, text in row.items() if names_unknown_machine(text)):
+                raise CampaignStatsError(f"{name}: record {row['record']} holds the address of a machine by a name that "
+                                         f"the records do not give ({', '.join(held)}); give the name with "
+                                         "--machine head=NAME or --machine sibling=NAME")
     header = header_for([row for campaign_rows in rows.values() for row in campaign_rows])
     exports = {}
     for name, campaign_rows in rows.items():
@@ -437,8 +515,10 @@ def build_exports(sources: dict[str, Path], repo: Path = REPO) -> tuple[dict[str
         # mid-path leaves a short account stub, which the scrub already replaced
         # and which a substring test would find in unrelated text.
         accounts = {user for user in scrub.users if len(user) >= 4}
-        survivors = [kind for kind, names in (("account", accounts), ("machine", scrub.hosts), ("LoRA", scrub.loras))
+        survivors = [kind for kind, names in (("account", accounts), ("machine or LoRA", scrub.literal))
                      if any(n.encode("utf-8") in data for n in names)]
+        if not survivors and sweep_records.surviving_names(data.decode("utf-8"), scrub.forms):
+            survivors.append("machine or LoRA")
         if survivors:
             raise CampaignStatsError(f"{name}{EXPORT_SUFFIX}: a scrubbed {' and '.join(survivors)} name survived")
         exports[name] = data
@@ -451,7 +531,10 @@ def _parse_sources(values: list[str]) -> dict[str, Path]:
         name, sep, path = value.partition("=")
         if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", name):
             raise SystemExit(f"--campaign wants NAME=CELLS_DIR, got {value!r}")
-        sources[name] = Path(path).expanduser()
+        folder = os.path.expanduser(path)  # Path.expanduser raises for a ~name that no account has
+        if folder.startswith("~"):
+            raise CampaignStatsError(f"--campaign {name}: no account here has the home folder that {path} names")
+        sources[name] = Path(folder)
     return sources
 
 
@@ -491,11 +574,12 @@ def _load_sibling(name: str):
     return module
 
 
-def run(sources: dict[str, Path], root: Path, check: bool, summary: Path | None) -> list[str]:
+def run(sources: dict[str, Path], root: Path, check: bool, summary: Path | None,
+        named: dict[str, list[str]] | None = None) -> list[str]:
     """Write (or compare) every output; return the drifted paths."""
     outputs: dict[Path, bytes] = {}
     if sources:
-        exports, _rows = build_exports(sources)
+        exports, _rows = build_exports(sources, named=named)
         for name, data in exports.items():
             outputs[REPORTS / f"{name}{EXPORT_SUFFIX}"] = gzip_bytes(data)
         parsed = {name: _read_csv(io.StringIO(data.decode("utf-8")), name) for name, data in exports.items()}
@@ -527,12 +611,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--campaign", action="append", default=[], metavar="NAME=CELLS_DIR",
                         help="a campaign name and its cells directory; repeat it for every campaign in one run")
+    parser.add_argument("--machine", action="append", default=[], metavar="head|sibling=NAME",
+                        help="a name of a machine that the records do not give; repeat it for every name")
     parser.add_argument("--root", type=Path, default=REPO, help="root to write or check (default: this repository)")
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when an output would change")
     parser.add_argument("--summary-json", type=Path, help="also write a per-group JSON summary (not with --check)")
     args = parser.parse_args(argv)
     try:
-        drift = run(_parse_sources(args.campaign), args.root, args.check, args.summary_json)
+        named: dict[str, list[str]] = {}
+        for value in args.machine:
+            label, _, name = value.partition("=")
+            if label not in ("head", "sibling") or not name.strip():
+                parser.error(f"--machine wants head=NAME or sibling=NAME, got {value!r}")
+            named.setdefault(label, []).append(name.strip())
+        drift = run(_parse_sources(args.campaign), args.root, args.check, args.summary_json, named)
     except CampaignStatsError as exc:
         print(f"campaign_stats: {exc}", file=sys.stderr)
         return 2

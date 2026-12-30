@@ -45,6 +45,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import fail_if_supported
 from dgx_monarch import attention_pins
 from module_location_helpers import from_checkout
 
@@ -88,7 +89,7 @@ def comfy():
         finally:
             sys.argv = original_argv
         if not hasattr(attention, "ComfyAttention"):
-            pytest.skip("this ComfyUI has no per-block attention pins")
+            fail_if_supported(attention, "per-block attention pins (ComfyAttention)")
         yield SimpleNamespace(utils=utils, attention=attention, patcher=patcher, management=management)
     finally:
         gone = [name for name, module in list(sys.modules.items())

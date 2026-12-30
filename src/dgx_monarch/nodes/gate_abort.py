@@ -296,6 +296,11 @@ def log_aborted_proof(logger: Any, tag: RefusalTag | None, retracted: bool,
     if tag is None:
         if driver_exit.exiting():
             return
+        if retracted:  # a refusal without a class tag, answered as a tagged one is
+            safe_call(logger.error,
+                      "FSDP clean-reload Gate met a refusal (%r); that combination is "
+                      "answered and the process-local denial was retracted", exc)
+            return
         safe_call(logger.error,
                   "FSDP clean-reload Gate aborted (%r); denying the exact FSDP "
                   "capability without residency quarantine", exc)

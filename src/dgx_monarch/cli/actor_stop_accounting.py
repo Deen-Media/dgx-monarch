@@ -71,7 +71,7 @@ def ended(named: str, *, proc_root: str = pi.PROC_ROOT) -> int | None:
     gone = 0
     for item in named.split(","):
         pid, starttime = (int(part) for part in item.split(":"))
-        if pi.alive_and_not_zombie(pid, starttime, proc_root) and not pi.reads_empty(pid, proc_root):
+        if pi.alive(pid, starttime, proc_root) and not pi.reads_empty(pid, proc_root):
             continue
         if pi.read_stat(pid, proc_root) is None and os.path.lexists(os.path.join(proc_root, str(pid))):
             return None

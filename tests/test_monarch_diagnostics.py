@@ -1,4 +1,4 @@
-"""Public 0.7 instrumentation only; no runtime actors or external backend."""
+"""Monarch's public instrumentation only; no runtime actors or external backend."""
 from __future__ import annotations
 
 import sys

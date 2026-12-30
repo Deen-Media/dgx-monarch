@@ -11,8 +11,8 @@ refuses class P (#152).
 
 Every file here is hand-made: a header and a few zero bytes, no weights. The
 stock side (what safetensors and ComfyUI's two load paths read from the same
-damages) is held against a real ComfyUI by the last two tests, which the
-comfy-canary job runs and ordinary CI skips.
+damages) is held against a real ComfyUI by the tests that take the ``stock`` or
+``real_comfy`` fixture, which the comfy-canary job runs and ordinary CI skips.
 """
 from __future__ import annotations
 
@@ -343,7 +343,7 @@ QUANT_PARSE_ERRORS = ("{not json", '{"format": "x"}', '{"layers": ["a"]}', '{"la
 @pytest.mark.parametrize("base", sorted(BASES))
 def test_a_file_no_stock_reader_can_read_keeps_no_verdict(models, base, damage):
     """Not a refusal: safetensors and ComfyUI's own reader both fail on each of these
-    (held against a real ComfyUI in tests/test_dropped_scale_gate.py), so the load fails
+    (held against a real ComfyUI by the ``no_stock_reader_reads`` test below), so the load fails
     by itself. This guards the other side of the fix: a gate that refused every failed
     read would refuse here."""
     name = _write(models, "none.safetensors", _no_header(base, damage))
@@ -363,13 +363,13 @@ def _heading(number: int) -> str:
 def test_a_read_that_fails_with_no_parse_verdict_refuses_class_p(models, base, monkeypatch):
     """The closed default (#152): no proof that stock cannot read the file, so no load.
 
-    A junk value nested past the parser's limit raises RecursionError in the strict
-    reader and in the lenient one. Whether ComfyUI's reader fails on it too depends on
+    A junk value nested past the parser's limit is an unreadable header to the strict
+    reader and raises RecursionError in the lenient one. Whether ComfyUI's reader fails on it too depends on
     the interpreter, not on the file, so the gate refuses."""
     meta, pairs, size = _pairs(base)
     junk = pairs[0][1][:-1] + ',"junk":' + DEEP + "}"
     name = _write(models, "junk.safetensors", _file(_raw([*meta, (pairs[0][0], junk), *pairs[1:]]), size))
-    with pytest.raises(RecursionError):
+    with pytest.raises(SafetensorsHeaderError, match=r"junk.safetensors: could not parse"):
         read_safetensors_header(models / name)
     text = _assert_on_both_paths(models, name, UNREAD)
     assert UNREAD == 152 and _heading(UNREAD).startswith("A render refuses because the header gate could not read")

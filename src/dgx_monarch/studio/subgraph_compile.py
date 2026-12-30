@@ -11,22 +11,25 @@ list. A widget with no saved value keeps the value of the inner widget it shows.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from itertools import accumulate, zip_longest
 from typing import Any
-from urllib.parse import quote
 
+from .subgraph_context import Context, Walk, input_node, sockets_of
 from .widget_values import (
     LINKED,
     MISSING,
+    bypassed_input,
+    drawn_inputs,
+    drawn_outputs,
     field_schema,
     finalize_inputs,
     layout_values,
     resolve_inputs,
     saved_primitive,
 )
-from .workflows import SCALAR_TYPES, WorkflowError, binding_id, graph_index, node_inputs
+from .workflows import SCALAR_TYPES, WorkflowError, graph_index, node_inputs
 
 _MISSING = MISSING
 # The older mapping names the instance's own interface input with this node id.
@@ -34,67 +37,6 @@ _INTERFACE = "-1"
 # Helper widgets of the page that hold no input of the node.
 _PAGE_ONLY = frozenset({"control_after_generate", "control_filter_list"})
 _SAVE_AGAIN = "open and save the workflow again in a current ComfyUI, or import its Export (API)"
-
-
-@dataclass
-class Context:
-    gid: str
-    graph: dict[str, Any]
-    nodes: dict[str, Any]
-    links: dict[str, tuple[str, int, str, int]]
-    path: tuple[str, ...]
-    parent: Context | None = None
-    host: dict[str, Any] | None = None
-    children: dict[str, Context] = field(default_factory=dict)
-    overrides: dict[tuple[str, str], Any] = field(default_factory=dict)
-    # This instance's saved widget values, by interface slot.
-    promoted: dict[int, Any] = field(default_factory=dict)
-    unique: bool = False
-    scope: str = field(init=False)
-
-    def __post_init__(self) -> None:
-        if self.parent is None:
-            self.scope = self.gid
-        else:
-            prefix = self.parent.scope if self.parent.path else "@instance/" + quote(self.parent.gid, safe="")
-            self.scope = prefix + "/" + quote(self.path[-1], safe="")
-
-    def execution_id(self, nid: str) -> str:
-        if not self.path:
-            return nid
-        return "__studio_subgraph__" + "/".join(quote(part, safe="") for part in (*self.path, nid))
-
-    def binding(self, nid: str, name: str) -> str:
-        return binding_id(self.scope, nid, name)
-
-    def keys(self, nid: str, name: str) -> tuple[str, ...]:
-        """Only a single reachable instance can accept a definition edit."""
-        key = self.binding(nid, name)
-        if self.path and self.unique:
-            return key, binding_id(self.gid, nid, name)
-        return (key,)
-
-    def lookup(self, nid: str, edits: Mapping[str, Any], linked: set[str]) -> Callable[[str], Any]:
-        """Expand choices with this instance's edits, then its promoted defaults."""
-        def edit(name: str) -> Any:
-            if name in linked:
-                return MISSING
-            for key in self.keys(nid, name):
-                if key in edits:
-                    return edits[key]
-            return self.overrides.get((nid, name), MISSING)
-        return edit
-
-
-def _input_node(graph: Mapping[str, Any]) -> str:
-    return str(graph.get("inputNode", {}).get("id", "-10"))
-
-
-def _sockets(node: Mapping[str, Any]) -> list[dict[str, Any]]:
-    sockets = node.get("inputs", [])
-    if not isinstance(sockets, list) or any(not isinstance(socket, dict) for socket in sockets):
-        raise WorkflowError("Malformed subgraph input sockets")
-    return sockets
 
 
 def _proxies(host: Mapping[str, Any]) -> list[Any]:
@@ -118,6 +60,8 @@ class Compiler:
         self.contexts: list[Context] = []
         self.slots: dict[str, list[int]] = {}
         self.feeds: dict[str, dict[int, list[tuple[str, int]]]] = {}
+        # Why the last input followed got nothing, when a muted or bypassed node is the reason.
+        self.unfed = ""
         expanded = 0
 
         def expand(gid: str, path: tuple[str, ...], ancestry: frozenset[str],
@@ -166,10 +110,12 @@ class Compiler:
         child = node.get("subgraph")
         return str(child.get("id", f"{gid}/node/{nid}")) if isinstance(child, dict) else str(node["type"])
 
-    def interfaces(self, gid: str) -> list[dict[str, Any]]:
-        interfaces = self.graphs[gid]["graph"].get("inputs", [])
+    def interfaces(self, gid: str, side: str = "inputs") -> list[dict[str, Any]]:
+        interfaces = self.graphs[gid]["graph"].get(side, [])
         if not isinstance(interfaces, list) or any(not isinstance(item, dict) for item in interfaces):
-            raise WorkflowError("Subgraph interface inputs must be objects in an array")
+            raise WorkflowError(f"Subgraph interface {side} must be objects in an array")
+        if any(isinstance(item.get("name"), (list, dict)) for item in interfaces):
+            raise WorkflowError(f"Subgraph interface {side} must have a string as the name")
         return interfaces
 
     def fed(self, gid: str, slot: int) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -183,10 +129,10 @@ class Compiler:
             feeds = self.feeds[gid] = {}
             for link in dict.fromkeys([*order, *links]):
                 origin, origin_slot, target, index = links.get(link, ("", 0, "", 0))
-                if origin == _input_node(graph):
+                if origin == input_node(graph):
                     feeds.setdefault(origin_slot, []).append((target, index))
         for nid, index in self.feeds[gid].get(slot, []):
-            sockets = _sockets(self.graphs[gid]["nodes"].get(nid, {}))
+            sockets = sockets_of(self.graphs[gid]["nodes"].get(nid, {}))
             if index < len(sockets):
                 yield nid, sockets[index]
 
@@ -229,10 +175,10 @@ class Compiler:
         node = context.nodes.get(nid)
         if node is None:
             raise WorkflowError("Promoted widget references a missing node")
-        for socket in _sockets(node):
+        for socket in sockets_of(node):
             if socket.get("name") == name and socket.get("link") is not None:
                 origin, slot, *_ = context.links.get(str(socket["link"]), ("", 0))
-                if origin == _input_node(context.graph) and slot in self.widget_slots(context.gid):
+                if origin == input_node(context.graph) and slot in self.widget_slots(context.gid):
                     return context, slot
                 raise WorkflowError("Promoted widget cannot override a connected input")
         if node.get("mode", 0) in {2, 4}:
@@ -293,27 +239,73 @@ class Compiler:
             store: dict[Any, Any] = target.promoted if isinstance(key, int) else target.overrides
             store[key] = copy.deepcopy(value)
 
-    def linked(self, context: Context, nid: str, index: int, socket: dict[str, Any], seen: frozenset[Any]) -> Any:
+    def linked(self, context: Context, nid: str, index: int, socket: dict[str, Any], walk: Walk) -> Any:
         if socket.get("link") is None:
             return _MISSING
         link = context.links.get(str(socket["link"]))
         if link is None or link[2:] != (nid, index):
             raise WorkflowError("Subgraph input link endpoint mismatch")
-        return self.source(context, link[0], link[1], seen)
+        if walk.reader is None and (context.parent is None or link[0] != input_node(context.graph)):
+            walk = replace(walk, reader=(context, nid, socket))
+        return self.source(context, link[0], link[1], walk)
 
-    def external_input(self, context: Context, slot: int, seen: frozenset[Any]) -> Any:
+    def named(self, context: Context, nid: str) -> str:
+        """A node for a message: its place, after the instances that hold it, and its type."""
+        node = context.nodes[nid]
+        kind = "a subgraph" if self.child_id(context.gid, nid, node) in self.graphs else node["type"]
+        return f"node {'/'.join((*context.path, nid))} ({kind})"
+
+    def drawn(self, context: Context, nid: str) -> list[tuple[Any, Any]]:
+        """The (name, type) of a node's inputs as ComfyUI's page counts them; an instance has its interface's."""
+        node = context.nodes[nid]
+        child = self.child_id(context.gid, nid, node)
+        if child in self.graphs:
+            return [(item.get("name"), item.get("type")) for item in self.interfaces(child)]
+        return drawn_inputs(node, self.info.get(node["type"], {}))
+
+    def handed_on(self, context: Context, nid: str, slot: int, walk: Walk) -> Any:
+        """What a bypassed node's output gives: the wire of the input ComfyUI's page picks, or nothing."""
+        node, inputs = context.nodes[nid], self.drawn(context, nid)
+        child = self.child_id(context.gid, nid, node)
+        kinds = ([item.get("type") for item in self.interfaces(child, "outputs")] if child in self.graphs
+                 else drawn_outputs(node, self.info.get(node["type"], {})))
+        if not 0 <= slot < len(kinds):
+            raise WorkflowError("Bypass output slot is missing")
+        wanted = None
+        if walk.reader is not None:
+            reader, target, socket = walk.reader
+            wanted = dict(self.drawn(reader, target)).get(socket.get("name"), socket.get("type"))
+        chosen = bypassed_input(inputs, kinds[slot], slot, wanted)
+        names = [name for name, _ in inputs]
+        name = None if chosen is None else names[chosen]
+        for index, socket in [] if chosen is None else self.socket_at(node, names, chosen):
+            if socket.get("link") is not None:
+                return self.linked(context, nid, index, socket, replace(walk, reader=None, bypassed=True))
+        self.unfed = f"{self.named(context, nid)} is bypassed and " + (
+            "has no input of that type to hand on" if chosen is None else f"hands on its input {name}, which has no wire")
+        return _MISSING
+
+    @staticmethod
+    def socket_at(node: dict[str, Any], names: list[Any], slot: int) -> list[tuple[int, dict[str, Any]]]:
+        """The one socket that belongs to the input at ``slot``, with its index, or none.
+
+        As in ComfyUI's page, the sockets of one name belong to the inputs of that name in their
+        order, and another socket of the name never fills in for one without a wire.
+        """
+        place = names[:slot].count(names[slot])
+        return [(index, socket) for index, socket in enumerate(sockets_of(node))
+                if socket.get("name") == names[slot]][place:place + 1]
+
+    def external_input(self, context: Context, slot: int, walk: Walk) -> Any:
         interfaces = self.interfaces(context.gid)
         if not 0 <= slot < len(interfaces):
             raise WorkflowError("Subgraph input slot is missing")
-        interface = interfaces[slot]
         if context.parent is None or context.host is None:
             raise WorkflowError("Subgraph has no owning instance")
-        sockets = context.host.get("inputs", [])
-        for index, socket in enumerate(sockets):
-            if socket.get("name") == interface.get("name"):
-                result = self.linked(context.parent, str(context.host["id"]), index, socket, seen)
-                if result is not _MISSING:
-                    return result
+        for index, socket in self.socket_at(context.host, [item.get("name") for item in interfaces], slot):
+            if socket.get("link") is not None:
+                # Where the wire brings nothing, the instance's own widget stays unread too.
+                return self.linked(context.parent, str(context.host["id"]), index, socket, walk)
         value = self.shown_value(context, slot)
         if isinstance(value, list):
             raise WorkflowError("A scalar widget cannot supply a link")
@@ -343,28 +335,24 @@ class Compiler:
                         return field_schema(name, spec).get("default", _MISSING)
         return _MISSING
 
-    def source(self, context: Context, nid: str, slot: int, seen: frozenset[Any]) -> Any:
+    def source(self, context: Context, nid: str, slot: int, walk: Walk) -> Any:
         key = (context.path, nid, slot)
-        if key in seen or len(seen) > 256:
+        if key in walk.seen or len(walk.seen) > 256:
             raise WorkflowError("Subgraph link cycle or excessive depth")
-        seen = seen | {key}
-        if context.parent is not None and nid == _input_node(context.graph):
-            return self.external_input(context, slot, seen)
+        walk = replace(walk, seen=walk.seen | {key})
+        if context.parent is not None and nid == input_node(context.graph):
+            return self.external_input(context, slot, walk)
         node = context.nodes.get(nid)
         if node is None:
             raise WorkflowError("Subgraph link references a missing node")
-        if node.get("mode", 0) == 2:
-            raise WorkflowError("A required source node is muted")
-        if node.get("mode", 0) == 4:
-            outputs, inputs = node.get("outputs", []), node.get("inputs", [])
-            if not 0 <= slot < len(outputs):
-                raise WorkflowError("Bypass output slot is missing")
-            candidates = [(index, item) for index, item in enumerate(inputs)
-                          if item.get("type") == outputs[slot].get("type") and item.get("link") is not None]
-            if len(candidates) != 1:
-                raise WorkflowError("Bypass needs one unambiguous input of the output type")
-            return self.linked(context, nid, *candidates[0], seen)
-        if node.get("mode", 0) != 0:
+        # A primitive writes its value into the widget it feeds whether it is muted, bypassed or neither.
+        mode = 0 if node["type"] == "PrimitiveNode" and node.get("mode", 0) in {2, 4} else node.get("mode", 0)
+        if mode == 2:
+            self.unfed = f"{self.named(context, nid)} is muted"
+            return _MISSING
+        if mode == 4:
+            return self.handed_on(context, nid, slot, walk)
+        if mode != 0:
             raise WorkflowError("Unsupported node execution mode")
         if nid in context.children:
             child = context.children[nid]
@@ -372,17 +360,21 @@ class Compiler:
             output_links = [link for link in child.links.values() if link[2:] == (output_node, slot)]
             if len(output_links) != 1:
                 raise WorkflowError("Subgraph output requires exactly one source")
-            return self.source(child, output_links[0][0], output_links[0][1], seen)
+            return self.source(child, output_links[0][0], output_links[0][1], walk)
         if node["type"] == "Reroute":
-            sockets = node.get("inputs", [])
+            sockets = node.get("inputs") or []
             if slot != 0 or len(sockets) != 1:
                 raise WorkflowError("Reroute needs one input")
-            return self.linked(context, nid, 0, sockets[0], seen)
+            return self.linked(context, nid, 0, sockets[0], walk)
         if node["type"] == "PrimitiveNode":
             from .workflow_compile import primitive_value
 
             if slot != 0:
                 raise WorkflowError("Unsupported primitive serialization")
+            if walk.bypassed:
+                # The page writes a primitive's value into the widget its wire ends on, and into no other.
+                self.unfed = f"the value of {self.named(context, nid)} does not pass a bypassed node"
+                return _MISSING
             saved = context.overrides.get((nid, "value"), saved_primitive(node))
             return primitive_value(self.value(context, nid, "value", saved))
         return [context.execution_id(nid), slot]
@@ -410,8 +402,10 @@ class Compiler:
     def compile(self) -> dict[str, Any]:
         from .workflow_compile import _validate_prompt
         prompt: dict[str, Any] = {}
+        refused: dict[str, str] = {}
         for context in self.contexts:
             for nid, node in context.nodes.items():
+                execution_id = context.execution_id(nid)
                 if nid in context.children or node["type"] in {"PrimitiveNode", "Reroute", "Note", "MarkdownNote"}:
                     continue
                 if node.get("mode", 0) in {2, 4}:
@@ -422,19 +416,25 @@ class Compiler:
                 if definition is None:
                     raise WorkflowError(f"Node type unavailable: {node['type']}")
                 serialized = layout_values(node, definition)
-                sockets = node.get("inputs", [])
-                if not isinstance(sockets, list) or any(not isinstance(item, dict) for item in sockets):
+                sockets = node.get("inputs") or []
+                if any(not isinstance(item.get("name"), str) for item in sockets):
                     raise WorkflowError("Malformed subgraph input sockets")
-                by_name = {item.get("name"): (index, item) for index, item in enumerate(sockets)}
+                by_name = {item["name"]: (index, item) for index, item in enumerate(sockets)}
                 linked = {name for name, (_, item) in by_name.items() if item.get("link") is not None}
                 if len(by_name) != len(sockets):
                     raise WorkflowError("Duplicate or unsupported subgraph input sockets")
 
-                received = {name: self.linked(context, nid, index, item, frozenset())
-                            for name, (index, item) in by_name.items() if name in linked}
-                # A wire selects no dynamic option; the value of an instance's widget does.
+                received, unfed = {}, {}
+                for name, (index, item) in by_name.items():
+                    if name in linked:
+                        self.unfed = ""
+                        received[name] = self.linked(context, nid, index, item, Walk())
+                        if received[name] is _MISSING and self.unfed:
+                            unfed[name] = self.unfed
+                # A wire selects no dynamic option; the value of an instance's widget does, and so does the
+                # node's own value where a muted or bypassed node left the wire without a source.
                 live = {name: LINKED if value is _MISSING or isinstance(value, list) else value
-                        for name, value in received.items()}
+                        for name, value in received.items() if name not in unfed}
                 lookup = context.lookup(nid, self.values, linked)
                 fields = resolve_inputs(definition, {**serialized, **live}, lookup, fill_defaults=True)
                 # The page fills a default only into a widget it draws, never into a bare socket. An inner
@@ -443,16 +443,16 @@ class Compiler:
                 defaults = {name: own["default"] for name, spec, _ in drawn
                             if "default" in (own := field_schema(name, spec)) and own["type"] in SCALAR_TYPES}
                 # Unlinked helper sockets carry nothing; an undeclared link cannot be typed.
-                known = {name for name, _, _ in fields}
+                known = {name for name, _, _ in fields} | set(unfed)
                 known.update(name for name, _, _ in drawn if name in linked and self.ignored(name, received, live))
                 # The file still has the sockets of the choice it saved, also where an edit picks another one.
                 known.update(name for name, _, _ in finalize_inputs(definition, serialized, fill_defaults=True)
                              if self.dropped(context, nid, name))
                 if unknown := [name for name in by_name if name in linked and name not in known]:
-                    raise WorkflowError(
-                        f"Duplicate or unsupported subgraph input sockets: {context.execution_id(nid)}.{unknown[0]}")
+                    refused[execution_id] = (
+                        f"Duplicate or unsupported subgraph input sockets: {execution_id}.{unknown[0]}")
                 inputs: dict[str, Any] = {}
-                for name, spec, _ in fields:
+                for name, spec, required in fields:
                     schema = field_schema(name, spec)
                     value = received.get(name, _MISSING)
                     if name in linked and any(key in self.values for key in context.keys(nid, name)):
@@ -464,11 +464,14 @@ class Compiler:
                             raise WorkflowError("A scalar widget cannot supply a link")
                     if value is not _MISSING:
                         inputs[name] = copy.deepcopy(value)
-                execution_id = context.execution_id(nid)
+                    elif required and name in unfed:
+                        refused.setdefault(execution_id, (
+                            f"{self.named(context, nid)} needs its input {name}, but {unfed[name]}. In ComfyUI, make that node "
+                            "active again, wire another source or mute this node too, then import the workflow again"))
                 if execution_id in prompt:
                     raise WorkflowError("Expanded subgraph execution identity collision")
                 prompt[execution_id] = {"class_type": node["type"], "inputs": inputs}
-        return _validate_prompt(prompt, self.info)
+        return _validate_prompt(prompt, self.info, refused)
 
 
 def compile_subgraphs(workflow: dict[str, Any], info: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:

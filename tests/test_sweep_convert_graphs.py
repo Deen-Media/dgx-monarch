@@ -1,14 +1,15 @@
 """The sweep converter keeps every edge connected and the graph folder current.
 
 A Reroute and a bypassed node are not in the API prompt, so an edge through
-one reads the node behind it, as Studio's own compiler reads it; an edge that
-cannot be resolved names its node at conversion. A template that does not
+one reads the node behind it; a shape whose answer the page takes from the
+node's schema names its node at conversion. A template that does not
 convert, or left its folder, leaves no graph behind for the matrix to derive
 cells from, and the matrix's convert form stops on a failure. CPU only: no
 driver, no ComfyUI import.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -20,6 +21,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from benchmark.sweep import convert, driver, matrix  # noqa: E402
+
+from dgx_monarch.studio.widget_values import bypassed_input  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +77,66 @@ def test_a_bypass_with_no_single_input_of_its_output_type_is_named():
         convert.convert(ui, _names)
 
 
+@pytest.mark.parametrize("inputs", [
+    (("a", "MODEL", None), ("b", "MODEL", 11)),  # the page hands on a, which has no wire
+    (("any", "*", 10), ("b", "MODEL", 11)),  # and here the input that takes any type
+    (("a", "MODEL", None),),
+], ids=["first unwired", "takes any type", "one unwired"])
+def test_a_bypass_never_hands_on_another_input_than_the_page(inputs):
+    ui = _loader_to_sampler([_node(2, "Blend", mode=4, inputs=inputs, outputs=("MODEL",))],
+                            [[10, 1, 0, 2, 0, "MODEL"], [11, 1, 0, 2, 1, "MODEL"], [12, 2, 0, 9, 0, "MODEL"]])
+    with pytest.raises(ValueError, match=r"node 2 \(Blend\) is bypassed"):
+        convert.convert(ui, _names)
+
+
+def test_a_bypass_converts_as_the_page_does_or_not_at_all():
+    """Every shape of up to three wired inputs, one output and its reader, against the rule Studio compiles by."""
+    kinds = ("MODEL", "CLIP", "*", "MODEL,CLIP")
+    other, refused, same = [], 0, 0
+    for inputs in (some for count in (1, 2, 3) for some in itertools.product(kinds, repeat=count)):
+        nodes = [_node(100 + place, "Source", outputs=(kind,)) for place, kind in enumerate(inputs)]
+        links = [[10 + place, 100 + place, 0, 2, place, kind] for place, kind in enumerate(inputs)]
+        wired = [(f"i{place}", kind, 10 + place) for place, kind in enumerate(inputs)]
+        for output, reader, slot in itertools.product(kinds, kinds, (0, 1)):
+            ui = {"nodes": [*nodes, _node(2, "Mid", mode=4, inputs=wired, outputs=("X",) * slot + (output,)),
+                            _node(9, "End", inputs=(("x", reader, 50),))],
+                  "links": [*links, [50, 2, slot, 9, 0, output]]}
+            page = bypassed_input([(name, kind) for name, kind, _ in wired], output, slot, reader)
+            try:
+                read = convert.convert(ui, _names)["9"]["inputs"]["x"]
+            except ValueError as named:
+                assert "node 2 (Mid) is bypassed" in str(named)
+                refused += 1
+                continue
+            same += 1
+            if page is None or read != [str(100 + page), 0]:
+                other.append((inputs, output, slot, reader, read, page))
+    assert other == [] and refused and same
+
+
+@pytest.mark.parametrize("rerouted", [False, True])
+def test_a_bypass_read_by_an_input_of_any_type_goes_by_place(rerouted):
+    links = [[10, 1, 1, 2, 0, "CLIP"], [11, 1, 0, 2, 1, "MODEL"], [12, 2, 0, 3 if rerouted else 9, 0, "*"]]
+    middle = [_node(2, "Pick", mode=4, inputs=(("clip", "CLIP", 10), ("model", "MODEL", 11)), outputs=("MODEL",))]
+    if rerouted:
+        middle.append(_node(3, "Reroute", inputs=(("", "*", 12),), outputs=("*",)))
+        links.append([13, 3, 0, 9, 0, "*"])
+    ui = _loader_to_sampler(middle, links)
+    assert convert.convert(ui, _names)["9"]["inputs"]["model"] == ["1", 0]
+    ui["nodes"][-1]["inputs"][0]["type"] = "*"  # the page hands this reader the clip
+    with pytest.raises(ValueError, match=r"node 2 \(Pick\) is bypassed"):
+        convert.convert(ui, _names)
+
+
+def test_a_primitives_value_does_not_pass_a_bypassed_node():
+    primitive = _node(1, "PrimitiveNode", outputs=("INT",)) | {"widgets_values": [42, "fixed"]}
+    ui = {"nodes": [primitive, _node(2, "Double", mode=4, inputs=(("n", "INT", 10),), outputs=("INT",)),
+                    _node(9, "Sampler", inputs=(("seed", "INT", 11),))],
+          "links": [[10, 1, 0, 2, 0, "INT"], [11, 2, 0, 9, 0, "INT"]]}
+    with pytest.raises(ValueError, match="a PrimitiveNode's value does not pass it"):
+        convert.convert(ui, _names)
+
+
 def test_a_muted_node_that_feeds_a_live_one_is_named():
     ui = _loader_to_sampler(
         [_node(2, "ModelPatch", mode=2, inputs=(("model", "MODEL", 10),), outputs=("MODEL",))],
@@ -105,7 +168,6 @@ def _primitive_into_seed(values: list) -> dict:
 
 
 def test_a_primitive_node_is_folded_into_the_widget_it_feeds():
-    # Studio folds a PrimitiveNode the same way (studio/workflow_compile.py).
     api = convert.convert(_primitive_into_seed([42, "randomize"]), lambda _class: ["seed"])
     assert sorted(api) == ["9"]
     assert api["9"]["inputs"]["seed"] == 42
@@ -115,6 +177,24 @@ def test_a_primitive_node_is_folded_into_the_widget_it_feeds():
 def test_a_primitive_node_the_converter_cannot_fold_is_named(values):
     with pytest.raises(ValueError, match=r"node 5 \(PrimitiveNode\)"):
         convert.convert(_primitive_into_seed(values), lambda _class: ["seed"])
+
+
+@pytest.mark.parametrize("values", [
+    ["16:9"], ["16:9", "fixed"], ["16:9", "increment-wrap"], ["16:9", "fixed", ""], ["16:9", "increment-wrap", "/9/"],
+    [], ["16:9", "sideways"], ["16:9", "", "fixed"], ["16:9", "fixed", "", ""],
+])
+def test_the_converter_and_studio_read_a_saved_primitive_alike(values):
+    """A combo's primitive keeps a control of its own and, behind it, the text that filters its choices."""
+    from dgx_monarch.studio.widget_values import saved_primitive
+
+    def answer(read):
+        try:
+            return read()
+        except ValueError:
+            return "refused"
+
+    converted = answer(lambda: convert.convert(_primitive_into_seed(values), lambda _class: ["seed"])["9"]["inputs"]["seed"])
+    assert converted == answer(lambda: saved_primitive({"widgets_values": values}))
 
 
 def _template(path: Path, kind: str = "Loader") -> None:

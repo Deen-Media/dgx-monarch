@@ -204,10 +204,11 @@ def render_columns(campaigns: dict[str, list[Row]], headers: dict[str, list[str]
            "", "## What was replaced", "",
            "- **LoRA files.** A LoRA file named in the repository's templates or `example_workflows/artifacts.toml` "
            "keeps its name. Every other LoRA file reads `lora_1`, `lora_2` and so on, numbered by first use "
-           "across the campaigns of one run, in every column, the journal and messages included. Its file stem, "
-           "if six characters or longer, is replaced the same way.",
-           "- **Machines.** Machine names read `head` and `sibling`, learned from the records: the head is the "
-           "name its own journal lines carry, the sibling the other host key.",
+           "across the campaigns of one run, in every column, the journal and messages included. Its file name "
+           "without the folder and its stem, of any length, are replaced the same way.",
+           "- **Machines.** Machine names read `head` and `sibling`. Each machine is replaced under its own name, "
+           "learned from its Worker journal lines, under the name the sweep's config reaches it by, and under "
+           "every name given with `--machine`.",
            "- **Paths and addresses.** Home directories read `~`, private, link-local and CGNAT addresses read "
            "`<ip>`, and anything else that matches a `tools/leak_check.py` rule reads `<redacted>`. The tool scans every "
            "output with those rules and refuses to write one that still matches.",
@@ -310,7 +311,10 @@ READING = (
     "comparison; FINDING differs from the expected outcome and includes crashes.",
     "- **Comparisons.** Scored does not mean passed. The CSV records each comparison method, result and "
     "reference. One-step, full-render and resident-versus-FSDP comparisons cannot be substituted for "
-    "one another. See [VALIDATION.md](VALIDATION.md) for the supported claims and remaining limitations.",
+    "one another. See [VALIDATION.md](VALIDATION.md) for the supported claims and remaining limitations. "
+    "In the stable-source campaign `ring2` on TORCH_CUDNN read above the 0.10 limit in 42 of its 45 "
+    "one-step comparisons with one GPU; the fault was repaired on 2026-09-15 "
+    "([VALIDATION](VALIDATION.md#campaign-ring2-cudnn)).",
     "- **Timings and memory.** The CSV retains per-leg times and sampled memory counters, including failed "
     "legs. Timing resolution is about 2 seconds; memory samples are about one second apart and do not "
     "establish absolute peaks. Detailed grouped statistics can be generated as described below.",

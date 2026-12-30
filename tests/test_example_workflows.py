@@ -177,10 +177,9 @@ _IDS = [path.name for path in TEMPLATES]
 _EVERY_ID = [str(path.relative_to(REPO)) for path in EVERY_TEMPLATE]
 
 # The testing-only set names its LoRA variants with this suffix, and only those
-# carry the placeholder LoRA. dgx-monarch-test-wan-scail2 and
-# dgx-monarch-test-wan-animate2-int8 keep the LoRA of the shipped graph they
-# copy, because that LoRA is part of the shipped recipe (tools/gen_templates.py
-# says so in the scail2 purpose line and the Wan-Animate 2 Note).
+# carry the placeholder LoRA. dgx-monarch-test-wan-scail2 keeps the LoRA of the
+# shipped graph it copies, because that LoRA is part of the shipped recipe
+# (tools/gen_templates.py says so in its purpose line).
 _LORA_VARIANT_SUFFIX = "-lora.json"
 _TEST_LORA_NAME = "test_lora_placeholder.safetensors"
 _TEST_LORA_STRENGTH = 0.8
@@ -329,6 +328,9 @@ def test_every_seed_ships_a_randomize_control(path: Path):
         where = f"{path.name}: node {node['id']!r} ({node['type']})"
         values = node["widgets_values"]
         named = node.get("dgxm_widgets")
+        # A seed that never reaches the render stays, so an unchanged queue comes from the cache.
+        idle = isinstance(named, dict) and (named.get("add_noise") == "disable" or "flowrvs" in path.name)
+        control = "fixed" if idle else _CONTROL_VALUE
         if isinstance(named, dict):
             names = list(named)
             assert seed in names, f"{where}: no {seed} widget in dgxm_widgets"
@@ -337,7 +339,7 @@ def test_every_seed_ships_a_randomize_control(path: Path):
                 f"{where}: {seed} is followed by {names[slot:slot + 1]}, not "
                 f"the {_CONTROL_WIDGET} the frontend stores there"
             )
-            assert named[_CONTROL_WIDGET] == _CONTROL_VALUE, (
+            assert named[_CONTROL_WIDGET] == control, (
                 f"{where}: dgxm_widgets holds "
                 f"{named[_CONTROL_WIDGET]!r} for {_CONTROL_WIDGET}"
             )
@@ -347,7 +349,7 @@ def test_every_seed_ships_a_randomize_control(path: Path):
             assert len(values) == 2 and isinstance(values[0], int), (
                 f"{where}: expected a seed and its control, got {values!r}"
             )
-        assert values[slot] == _CONTROL_VALUE, (
+        assert values[slot] == control, (
             f"{where}: positional slot {slot} holds {values[slot]!r}; a seed "
             f"that does not store {_CONTROL_VALUE!r} loads as fixed and makes "
             "a second Queue press a silent no-op"
@@ -963,6 +965,45 @@ def test_the_token_counter_checks_evenness_at_the_source_of_a_chain(
     assert count_t5_tokens.prompts_in(graph) == [("6", text)]
 
 
+@pytest.mark.parametrize(("name", "content"), [("absent.json", None), ("broken.json", "{"), ("folder", "")])
+def test_the_token_counter_names_a_file_it_cannot_read_and_does_not_call_it_odd(
+        tmp_path, monkeypatch, capsys, name, content):
+    path = tmp_path / name
+    if name == "folder":
+        path.mkdir()
+    elif content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, "--require-even", str(path)) == 2
+    assert name in capsys.readouterr().err
+
+
+def test_the_token_counter_names_a_tokenizer_file_it_cannot_load(tmp_path, monkeypatch, capsys):
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text("{}", encoding="utf-8")
+
+    def refuse(_path):
+        raise Exception("Model missing.")  # what the tokenizers library raises
+
+    monkeypatch.setattr(count_t5_tokens, "load_tokenizer", refuse)
+    assert count_t5_tokens.main(["--tokenizer", str(tokenizer), "--text", "a cat"]) == 2
+    error = capsys.readouterr().err
+    assert str(tokenizer) in error and "Model missing." in error
+
+
+def test_the_token_counter_says_that_it_does_not_follow_a_subgraph(tmp_path, monkeypatch, capsys):
+    document = _forwarded_prompt()
+    document["definitions"] = {"subgraphs": [{"name": "Prompt", "nodes": [
+        {"id": 3, "type": "CLIPTextEncode", "widgets_values": ["a cat"]}]}]}
+    graph = tmp_path / "subgraph.json"
+    graph.write_text(json.dumps(document), encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, str(graph)) == 2
+    error = capsys.readouterr().err
+    assert "node 3 in the subgraph 'Prompt'" in error and "--text" in error
+    document["definitions"]["subgraphs"][0]["nodes"][0]["type"] = "VAEDecode"
+    graph.write_text(json.dumps(document), encoding="utf-8")
+    assert _counter_main(monkeypatch, tmp_path, str(graph)) == 0
+
+
 def test_two_encoders_can_share_the_same_forwarded_text(tmp_path):
     document = _forwarded_prompt()
     document["nodes"].append({"id": 7, "type": "CLIPTextEncode", "inputs": [{"name": "text", "link": 3}]})
@@ -1071,7 +1112,7 @@ def test_every_chroma_prompt_counts_even(path: Path):
 
 
 def test_the_shipped_chroma_pair_stays_unequal():
-    # The shipped graph is the one that exercises cfg2's pad-and-mask path.
+    # The shipped graph is the one that exercises cfg2's pad-and-trim path.
     # Equal lengths would skip the padding and leave that path covered only by
     # a testing-only template.
     tokenizer = _real_tokenizer()
@@ -1080,7 +1121,7 @@ def test_the_shipped_chroma_pair_stays_unequal():
               for _, text in count_t5_tokens.prompts_in(_SHIPPED_CHROMA)]
     assert len(counts) == 2 and counts[0] != counts[1], (
         f"the shipped chroma prompts count {counts}; keep them different so "
-        "cfg2 still pads and masks the shorter side"
+        "cfg2 still pads the shorter side and trims it again"
     )
 
 
@@ -1205,8 +1246,8 @@ def test_the_shipped_flux1_note_matches_the_probe_the_adapter_names():
 
     Flux has named a pad-exclusion probe since 2026-09-09, so an odd stream
     pads and renders. A Note that says it refuses sends a user to shorten a
-    prompt that would have rendered. The Note also has to name the day the
-    fidelity legs ran and say they passed, because a reader decides on that
+    prompt that would have rendered. The Note also has to give the latest
+    reading of the padded path and its day, because a reader decides on that
     whether to trust a padded render.
     """
     from dgx_monarch.adapters.flux_family import FluxAdapter
@@ -1221,7 +1262,7 @@ def test_the_shipped_flux1_note_matches_the_probe_the_adapter_names():
     note = notes[0]
     assert "refuses instead of padding" not in note, (
         "the flux1 Note still tells a user an odd stream refuses; flux pads it "
-        "and drops the pad rows since 2026-09-09 (issue #376)"
+        "and drops the pad rows since 2026-09-09 (adapters/flux_family.py)"
     )
     assert "pad rows are excluded from every attention call" in note, (
         "the flux1 Note no longer says what happens to a stream that does not "
@@ -1230,12 +1271,11 @@ def test_the_shipped_flux1_note_matches_the_probe_the_adapter_names():
     assert "unmeasured" not in note, (
         "the flux1 Note still reads a padded render as unmeasured; the "
         "fidelity legs in benchmark/reports/flux_family_pad_fidelity_matrix"
-        ".toml ran on 2026-09-09 and passed"
+        ".toml ran on 2026-09-09 and passed, and read 0.0 on 2026-10-06"
     )
-    assert "ran on 2026-09-09 and passed" in note, (
-        "the flux1 Note no longer names the day the fidelity legs for the "
-        "padded path ran, which is the number a reader trusts a padded render "
-        "on"
+    assert "on 2026-10-06 BF16 uly2 matched the dp2 latents exactly" in note, (
+        "the flux1 Note no longer gives the latest reading of the padded path "
+        "and its day, which a reader trusts a padded render on"
     )
 
 
@@ -1262,8 +1302,9 @@ def test_wan_animate2_templates_keep_the_native_motion_contract(
     for required in ("reference_image", "pose_video", "clip_vision_output",
                      "positive_pose", "clip_vision_output_pose"):
         assert inputs[required] is not None, f"{name}: missing {required}"
-    scale, = nodes["ImageScale"]
-    assert scale["widgets_values"] == ["lanczos", 480, 832, "disabled"]
+    # The other Upscale Image cuts the reference for CLIP Vision (tests/test_driving_clip_crop_comfy.py).
+    scale, _reference = nodes["ImageScale"]
+    assert scale["widgets_values"] == ["lanczos", 480, 832, "center"]
     canvas, = nodes["GetImageSize"]
     canvas_inputs = {item["name"]: item["link"] for item in canvas["inputs"]}
     assert canvas_inputs["image"] is not None
@@ -1320,7 +1361,6 @@ def test_wan_animate2_templates_keep_the_native_motion_contract(
 # The sweep graphs copy a shipped Wan-Animate 2 Init and keep only a sweep Note,
 # so the Note checks above stay on the shipped set; their residency pins live here.
 _WAN_ANIMATE2_SWEEP = (
-    "dgx-monarch-test-wan-animate2-int8.json",
     "dgx-monarch-test-wan-animate2-distilled-int8.json",
 )
 _WAN_ANIMATE2 = [path for path in TEMPLATES if "wan-animate2" in path.name]

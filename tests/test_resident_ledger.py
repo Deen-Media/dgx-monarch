@@ -511,6 +511,7 @@ def test_the_store_leaves_the_other_slot_loaded_and_unmarked_after_a_drop(rig, m
     from dgx_monarch import mesh_safety
 
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 100 << 30)
     mm = sys.modules["comfy.model_management"]
     kept = store.uncond.base_patcher
     kept.load_device = "cuda:0"
@@ -527,6 +528,62 @@ def test_the_store_leaves_the_other_slot_loaded_and_unmarked_after_a_drop(rig, m
     assert store._gpu_evicted == {"uncond"}, "the global unload took the other slot's GPU weights"
 
 
+@pytest.mark.parametrize("slab", [False, True], ids=["stock load", "slab load"])
+@pytest.mark.parametrize("prior", [False, True], ids=["slot empty", "slot held"])
+@pytest.mark.parametrize(("integrated", "kept_in_place"), [(True, True), (False, False)])
+def test_a_failed_load_leaves_the_other_slots_model_where_it_is(
+        rig, monkeypatch, slab, prior, integrated, kept_in_place):
+    """The clean-up of a failed load runs ComfyUI's global unload. On unified memory the other
+    slot is pinned first, as a drop does; where it is moved after all, the store says so."""
+    import sys
+
+    from dgx_monarch import mesh_safety
+
+    store, _calls = rig
+    store.slab_weights = False
+    monkeypatch.delenv(resident_ledger.COPY_FREE_DROP_DISABLE_ENV, raising=False)
+    monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: integrated)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 100 << 30)
+    store.ensure("m.safetensors", None, STACK)
+    kept = store.current.base_patcher
+    kept.load_device = "cuda:0"
+    if prior:
+        store.ensure("old.safetensors", None, STACK, slot="uncond")
+    mm, at_unload = sys.modules["comfy.model_management"], []
+    unload = mm.unload_all_models
+    monkeypatch.setattr(mm, "unload_all_models", lambda: (at_unload.append(kept.offload_device), unload()))
+
+    def fails(*_args, **_kwargs):
+        raise RuntimeError("the second file cannot be read")
+
+    if slab:
+        store.slab_weights = True
+        monkeypatch.setattr(sys.modules["comfy.sd"], "load_diffusion_model", fails)
+    with pytest.raises(RuntimeError, match="the second file cannot be read"):
+        store.ensure("other.safetensors", None, STACK, slot="uncond", on_base_loaded=fails)
+    assert store.current is not None and store.uncond is None
+    assert at_unload and set(at_unload) == {"cuda:0" if kept_in_place else "cpu"}
+    assert store.snapshot()["gpu_evicted"] == ([] if kept_in_place else ["cond"])
+
+
+def test_a_model_an_earlier_unload_moved_stays_marked_after_a_failed_load(rig, monkeypatch):
+    from dgx_monarch import mesh_safety
+
+    store, _calls = rig
+    store.slab_weights = False
+    monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 100 << 30)
+    store.ensure("m.safetensors", None, STACK)
+    store._gpu_evicted.add("cond")
+
+    def fails(*_args):
+        raise RuntimeError("refused")
+
+    with pytest.raises(RuntimeError, match="refused"):
+        store.ensure("other.safetensors", None, STACK, slot="uncond", on_base_loaded=fails)
+    assert store.snapshot()["gpu_evicted"] == ["cond"]
+
+
 def test_a_store_wide_unload_stays_global(rig, monkeypatch):
     """``unload_all`` is the clear: ComfyUI must hold no model after it, the store's or any
     other, so it keeps the global unload even where a single drop would detach alone."""
@@ -536,6 +593,7 @@ def test_a_store_wide_unload_stays_global(rig, monkeypatch):
     store.slab_weights = False
     monkeypatch.delenv(resident_ledger.COPY_FREE_DROP_DISABLE_ENV, raising=False)
     monkeypatch.setattr(mesh_safety, "gpu_is_integrated", lambda: True)
+    monkeypatch.setattr(mesh_safety, "mem_available_bytes", lambda: 100 << 30)
     store.ensure("m.safetensors", None, STACK)
     store.ensure("other.safetensors", None, STACK, slot="uncond")
     assert resident_ledger.detaches_alone(store.current), "a single drop of this slot would detach alone"

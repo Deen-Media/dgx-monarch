@@ -150,6 +150,47 @@ def test_gate_unknown_dispatch_retains_phase_and_does_not_retry(tmp_path):
     assert calls.count(("POST", "/prompt")) == 1
 
 
+MISSED = StudioError("driver_unknown", "no complete response", 503)
+GONE = StudioError("driver_not_running", "nothing listens there", 503)
+RUNNING, IDLE = [{"queue_running": rows, "queue_pending": []} for rows in ([[1, "gate", {}, {}, []]], [])]
+ENDED = {"gate": {"status": {"completed": True, "status_str": "success"}}}
+
+
+@pytest.mark.parametrize(("histories", "queues", "expected"), [
+    ([{}, MISSED, {}, ENDED], [RUNNING, RUNNING], ("succeeded", "completed")),
+    ([{}, {}, ENDED], [MISSED, RUNNING], ("succeeded", "completed")),
+    ([{}, ENDED], [IDLE], ("succeeded", "completed")),  # it ended between the two reads
+    ([{}, {}], [IDLE, IDLE], ("unknown", "prompt_not_found")),
+    ([MISSED] * 5, [], ("unknown", "deadline")),
+    # Studio starts the driver only once the gate has ended, so the wait ends with the driver.
+    ([{}, GONE], [RUNNING], ("unknown", "driver_not_running")),
+    ([{}], [GONE], ("unknown", "driver_not_running")),
+], ids=["history-missed", "queue-missed", "ended-between", "driver-lost-it", "never-answers", "driver-ended",
+        "driver-ended-before-the-queue-read"])
+def test_a_gate_waits_past_a_poll_the_driver_did_not_answer(monkeypatch, tmp_path, histories, queues, expected):
+    clock = [0.0]
+    async def sleep(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(management_observe, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(management_observe, "_sleep", sleep)
+    monkeypatch.setattr(management_observe, "_find_gate_report", lambda path, identity: {"verdict": "PASS"})
+    def answer(rows):
+        row = rows.pop(0)
+        if isinstance(row, Exception):
+            raise row
+        return row
+    class Client:
+        async def request(self, method, path, data=None):
+            return answer(queues) if path == "/queue" else {"/object_info": {}, "/prompt": {"prompt_id": "gate"}}[path]
+        async def history_prompt(self, identity):
+            return answer(histories)
+    state, receipt = asyncio.run(management_observe.gate(
+        Client(), {"timeout_s": 15, "report_dir": str(tmp_path)},
+        {"schema_digest": digest({}), "run_id": "run", "source_prompt_id": "source", "prompt": {}}, lambda receipt: None))
+    assert (state, receipt["phase"], receipt["prompt_id"]) == (*expected, "gate")
+    assert histories == queues == []
+
+
 def test_gate_schema_drift_refuses_before_submission():
     class Client:
         async def request(self, method, path, data=None):
@@ -265,6 +306,17 @@ def test_record_append_and_replay_path_are_review_bound(tmp_path):
             asyncio.run(manager.record(params, "record", plan))
 
 
+def test_a_replay_of_a_long_recording_returns_every_row(tmp_path):
+    target = tmp_path / "ticks.jsonl"
+    target.write_text("".join(f'{{"t":{index}}}\n' for index in range(5000)))
+    target.chmod(0o600)
+    with closing(Store(tmp_path / "state")) as store:
+        manager = Management(store, SimpleNamespace(origin="http://127.0.0.1:8188"), None, None)
+        _, plan = manager.preview("top.replay", {"path": str(target)})
+        samples = manager.replay(plan)[1]["samples"]
+        assert (len(samples), samples[0]["t"], samples[-1]["t"]) == (5000, 0, 4999)
+
+
 @pytest.mark.parametrize(("exit_code", "outcome"), [(0, "legacy_updated"), (1, "legacy_incomplete"), (2, "legacy_refused"),
                                                     (3, "legacy_incomplete"), (75, "legacy_refused")])
 @pytest.mark.parametrize("with_config", [True, False])
@@ -294,6 +346,7 @@ def test_frozen_child_dispatches_exact_legacy_candidate(tmp_path, monkeypatch, e
                         SimpleNamespace(repo_snapshot=lambda target: RepoSnapshot("a" * 40, True, True)))
     monkeypatch.setattr(update_controller, "binding", lambda driver: {"bound": True})
     monkeypatch.setattr(update_controller.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(update_controller, "make_output_optional", lambda: None)  # it replaces this process's streams for good
     monkeypatch.setattr(management_update, "checkout_identity", lambda path: {"bound": True})
     monkeypatch.setattr(config_module, "load_cluster_config", lambda path: "selected-config")
     monkeypatch.setattr(update_inspect, "inspect_checkout", lambda *args: (metadata, ()))
@@ -477,6 +530,6 @@ def test_installed_child_refuses_path_or_hash_drift_before_lifecycle(tmp_path, m
     monkeypatch.setattr(runtime_provenance, "dgx_source_manifest_sha256", source_hash)
     monkeypatch.setattr(cli, "main", lambda argv: calls.append(argv) or 0)
     with pytest.raises(SystemExit) as exc:
-        exec(legacy_update._INSTALLED_CLI, {})  # noqa: S102 - exercise the fixed, trusted child program with mocked imports
+        exec(compile(legacy_update._INSTALLED_CLI, "<cli>", "exec", dont_inherit=True), {})  # noqa: S102 - exercise the fixed, trusted child program with mocked imports
     assert calls == ([] if drift == "path" else ["hash"] if drift == "hash" else ["hash", ["--config", "selected.toml", "restart"]])
     assert (exc.value.code == 0) is (drift is None)

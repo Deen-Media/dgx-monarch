@@ -97,12 +97,14 @@ def test_return_ownership_omits_missing_fields_and_counts_only_fixed_reasons():
 
 def test_stale_or_unavailable_return_ownership_does_not_report_zero_state():
     block = {"schema": 1, "available": True, "live_handoffs": 0}
-    for payload in ({"return_ownership": block, "telemetry_error": "stale"},
-                    {"workers": [{"return_ownership": block, "telemetry_error": "stale"}]},
-                    {"return_ownership": {**block, "available": False}}):
+    worker = 'scope="worker",worker_index="0"'
+    for payload, scope in (({"return_ownership": block, "telemetry_error": "stale"}, 'scope="driver"'),
+                           ({"workers": [{"return_ownership": block, "telemetry_error": "stale"}]}, worker),
+                           ({"return_ownership": {**block, "available": False}}, 'scope="driver"')):
         result = _metrics_text(payload)
         assert "dgxm_return_live_handoffs" not in result
-        assert "dgxm_return_ownership_available" in result
+        # An `== 0` alert fires for it.
+        assert f"dgxm_return_ownership_available{{{scope}}} 0\n" in result
 
 
 def test_failed_or_inflight_worker_poll_hides_cached_phase_and_ownership_counts():

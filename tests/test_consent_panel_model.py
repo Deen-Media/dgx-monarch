@@ -290,7 +290,7 @@ def _signatures(fixtures: list[dict]) -> list[str]:
 
 
 def test_the_render_signature_follows_server_ids_and_holds_still_when_nothing_changed():
-    """Review F5: a card or grant replaced under the same key and count must re-render."""
+    """A card or grant replaced under the same key and count must re-render."""
     active = {"key": "k-1", "id": "c-1", "kind": "rescue-slab", "artifact": "a.safetensors",
               "consent_source": "panel", "stale": False}
 

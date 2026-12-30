@@ -243,7 +243,7 @@ def test_unpublished_fresh_load_cleanup_cancellation_is_not_swallowed(
         lambda *_args, **_kwargs: (_ for _ in ()).throw(primary),
     )
 
-    def cancel_cleanup(self, error):
+    def cancel_cleanup(self, error, _before_unload):
         slab_lifetime.retain_failed_load_resource(self, error)
         raise cancellation
 
@@ -1015,6 +1015,13 @@ def test_cleanup_failed_load_publication_interruption_latches_process_poison(
     assert slab_lifetime.cleanup_pending()
     assert slab_lifetime.retained_resource_count() == 1
     assert all(resource.closed == 0 for resource in resources)
+
+    # An explicit unload closes the one owner it knows. Two were never noted, so the next load still refuses.
+    slab_lifetime.release_after_explicit_unload()
+    assert [resource.closed for resource in resources] == [1, 0, 0]
+    assert slab_lifetime.cleanup_pending()
+    with pytest.raises(RuntimeError, match=r"reset the Attached mesh .* an unload does not clear this"):
+        _store.ensure("a.safetensors", {}, [])
 
 
 def test_retained_only_cleanup_failure_latches_poison(rig, monkeypatch):

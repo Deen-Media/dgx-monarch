@@ -48,6 +48,7 @@ on:
       - "tests/test_cfg2_list_routes.py"
       - "tests/test_cfg_pair_kind.py"
       - "tests/test_cfg2_step_scales_comfy.py"
+      - "tests/test_dual_model_split_comfy.py"
       - "tests/real_comfy_helpers.py"
       - "tests/test_cfg_pad_stamp_delivery.py"
       - "tests/test_sequence_tag_forwards.py"
@@ -61,6 +62,7 @@ on:
       - "tests/test_cogvideo_pad_exclusion.py"
       - "tests/test_wan_pad_exclusion.py"
       - "tests/test_wan_frame_modulation.py"
+      - "tests/test_wan_norm_parity.py"
       - "tests/test_anima_pad_exclusion.py"
       - "tests/test_kandinsky5_pad_exclusion.py"
       - "tests/test_scale_rows_families.py"
@@ -71,15 +73,22 @@ on:
       - "tests/test_upstream_gate_damaged_header.py"
       - "tests/test_upstream_gate_extra_tensor.py"
       - "tests/test_forced_family_comfy.py"
+      # What it imports: the list of child and parent families.
+      - "tests/test_family_adapter_select.py"
       - "tests/test_fsdp_lora_replicated.py"
       - "tests/test_fsdp_quant.py"
       - "tests/test_fsdp_quant_bounds.py"
+      - "tests/test_fsdp_shard_build_ranks.py"
+      - "tests/test_fsdp_streaming_build.py"
+      - "tests/test_nvfp4_shard_scale.py"
+      - "tests/test_int8_gemm_option.py"
       - "tests/test_ideogram4_stock_equivalence.py"
 
       - "tests/test_hunyuan_stock_equivalence.py"
 
       # Check Ernie imports before running its forward-path harness.
       - "tests/test_ernie_stock_equivalence.py"
+      - "tests/test_flux3_adaln_parity.py"
       - "tests/test_flux3_comfy_exactness.py"
       - "tests/test_flux3_cond_branch.py"
       - "tests/test_flux_views_comfy_exactness.py"
@@ -99,6 +108,7 @@ on:
       - "tests/test_discrete_sampling_comfy.py"
       - "tests/test_aura_flow_sampling_comfy.py"
       - "tests/test_template_unit_input_comfy.py"
+      - "tests/test_driving_clip_crop_comfy.py"
       # Both H3 files above read the ComfyUI version through it, and every real-ComfyUI
       # test and canary script resolves COMFYUI_DIR / COMFY_DIR through checkout_dir_helpers.py.
       - "tests/checkout_dir_helpers.py"
@@ -146,6 +156,7 @@ on:
       - "tests/test_vae_decode_lost_fleet.py"
       - "tests/test_vae_decode_outside.py"
       - "tests/test_vae_decode_two_processes.py"
+      - "tests/test_vae_decode_unit_order.py"
       - "tests/test_vae_decode_piece.py"
       - "tests/test_vae_decode_h3_tiles.py"
       - "tests/test_vae_decode_h3_joining.py"
@@ -189,10 +200,15 @@ on:
       - "tests/test_render_request_time.py"
       - "tests/test_spend_queue_key.py"
       - "tests/test_worker_comfy_start.py"
+      - "tests/test_sweep_matrix.py"
+      - "tests/test_omnigen2_comfy_exactness.py"
+      - "tests/test_pixeldit_comfy_exactness.py"
+      - "tests/test_zimage_comfy_exactness.py"
       # No step runs these files, but the files the steps run import them. The
       # pad-exclusion file holds the Ernie, FLUX.3, Hunyuan, Ideogram4, Lens and
       # MOSS-Image two-rank harness. tests/test_canary_path_filter.py checks
       # that every repo file the steps import by name is listed here.
+      - "tests/attention_keyword_helpers.py"
       - "tests/attention_pin_helpers.py"
       - "tests/comfy_managed_helpers.py"
       - "tests/fake_model_base_helpers.py"
@@ -206,6 +222,7 @@ on:
       - "tests/test_driver_spend_price.py"
       - "tests/scale_rows_combo_helpers.py"
       - "tests/test_rank_readiness.py"
+      - "tests/stock_operand_helpers.py"
       - "tests/stock_prefix_checkouts.py"
       - "tests/test_scale_rows_coverage.py"
       - "tests/test_fsdp_lora.py"
@@ -213,7 +230,6 @@ on:
       - "tests/test_lens_order.py"
       - "tests/test_detect.py"
       - "tests/test_qwen_image_order.py"
-      - "tests/test_sweep_matrix.py"
       - "tests/test_mage_flow_stock_exact.py"
       # The entrypoint canary checks the web/js assets. The template and video
       # export canaries read the committed workflows, and the template canary
@@ -227,13 +243,13 @@ on:
       - "benchmark/gates.py"
       # The FP8 operations-rule step loads this file by path.
       - "tools/fp8_paths.py"
-      # The auto-topology step imports test_sweep_matrix.py, which loads these.
-      # report.py is not here: only test functions no step runs import it.
+      # test_sweep_matrix.py loads these, and the auto-topology step imports it.
       - "benchmark/sweep/__init__.py"
       - "benchmark/sweep/compare.py"
       - "benchmark/sweep/convert.py"
       - "benchmark/sweep/run.py"
       - "benchmark/sweep/records.py"
+      - "benchmark/sweep/report.py"
       # The media-load seam prunes inputs using this matrix's media map, and
       # the waiver history seam reads the driver's waiver run ids.
       - "benchmark/sweep/driver.py"
@@ -299,8 +315,8 @@ jobs:
         name: Install
         id: install
         run: |
-          # PEP 639 requires setuptools>=77 with --no-build-isolation; torch
-          # requires <82. Install within both constraints.
+          # PEP 639 requires setuptools>=77 with --no-build-isolation; the cap
+          # below 82 is this job's own, torch sets none.
           python -m pip install --upgrade pip "setuptools>=77,<82" wheel
           pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install -r ../ComfyUI/requirements.txt
@@ -388,7 +404,8 @@ jobs:
       # unequal length and one that ComfyUI's memory rule splits, each cfg rank
       # held to stock's call. Chroma, Qwen-Image, Mage-Flow and Lens: the same
       # for a pair with a ControlNet, and the NVFP4 scales on both sides of a step
-      # boundary. They skip in the regular CI job.
+      # boundary. Two models on cfg2: each rank's entries against ComfyUI's own
+      # two-model guider. They skip in the regular CI job.
       - name: cfg2 unequal and memory-split pairs vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -396,7 +413,7 @@ jobs:
         run: >-
           pytest -q tests/test_cfg2_unequal_pairs_comfy.py tests/test_cfg2_control_pairs_comfy.py
           tests/test_cfg2_list_routes_comfy.py
-          tests/test_cfg2_step_scales_comfy.py
+          tests/test_cfg2_step_scales_comfy.py tests/test_dual_model_split_comfy.py
       # The sequence tag that keeps an equal pair on cfg2 reads each mask as
       # ComfyUI's extra_conds hands it on; each branch against the real
       # sharded forward. It skips in the regular CI job.
@@ -410,7 +427,8 @@ jobs:
       # under the shared nvfp4 scale with NaN pad rows, once more with the
       # forward entered again inside a block, and the families whose stock
       # forward runs an attention hook on a rank's rows with such a hook
-      # marked shard-local. They skip in the regular CI job.
+      # marked shard-local. Wan's norm takes the branch on every rank that it
+      # takes on one GPU. They skip in the regular CI job.
       - name: Pad rows and the shared nvfp4 scale vs comfy master (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -418,6 +436,7 @@ jobs:
         run: >-
           pytest -q tests/test_cogvideo_pad_exclusion.py tests/test_wan_pad_exclusion.py
           tests/test_wan_frame_modulation.py
+          tests/test_wan_norm_parity.py
           tests/test_anima_pad_exclusion.py tests/test_kandinsky5_pad_exclusion.py
           tests/test_scale_rows_families.py tests/test_scale_rows_flags.py
           tests/test_scale_rows_every_family.py tests/test_scale_rows_flag_layouts.py
@@ -469,11 +488,20 @@ jobs:
       # chunks keep every scale whole, its gather hooks round-trip through
       # FSDP2's own init ops, a one-rank gloo forward computes with it, and a
       # split, chunk or narrow takes the bounds torch takes or refuses by name.
-      # Both files need comfy-kitchen, which ComfyUI's requirements install
-      # here and ci.yml does not, so they skip in the regular CI job.
-      - name: FSDP quantized weight vs comfy-kitchen (CPU)
+      # The third file stages that weight on its device field by field. The
+      # fourth holds the activation scale that the ranks share to
+      # QuantizedTensor.from_float, and the fifth reads the INT8 decode cache
+      # through the INT8 GEMM option's proxy. The sixth builds a small model on
+      # every rank of two and of four, and the ranks' rows put together are the
+      # file's. All need comfy-kitchen, which
+      # ComfyUI's requirements install here and ci.yml does not, so these cases
+      # skip in the regular CI job.
+      - name: Quantized weights and scales vs comfy-kitchen (CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest -q tests/test_fsdp_quant.py tests/test_fsdp_quant_bounds.py
+        run: >-
+          pytest -q tests/test_fsdp_quant.py tests/test_fsdp_quant_bounds.py
+          tests/test_fsdp_streaming_build.py tests/test_nvfp4_shard_scale.py
+          tests/test_int8_gemm_option.py tests/test_fsdp_shard_build_ranks.py
       # Compare Ideogram4's sharded forward with ComfyUI operand by operand.
       # Ordinary CI lacks ComfyUI and skips this file. Equality also requires
       # a CPU GEMM that gives a row the same bits at a rank's row count as at
@@ -551,6 +579,13 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_flux3_cond_branch.py
+      # An INT8 linear after the kept rows runs comfy-kitchen's INT8 GEMM and
+      # gives stock's bits. The cases that need a GPU skip here.
+      - name: FLUX.3 fused-norm parity vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_flux3_adaln_parity.py
       # UltraTex's view grid, token drop and view references (ComfyUI 0.45.0)
       # through Flux 2's Ulysses forward against stock, every fused-norm launch
       # at stock's rows, and preprocess_token_masks and the forward under a
@@ -642,6 +677,17 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_moss_image_comfy_exactness.py tests/test_moss_image_parity.py
+      # Toy models of these families: the sharded forward on rank threads returns
+      # what ComfyUI's own forward returns.
+      - name: OmniGen2, PixelDiT and Z-Image sharded forwards vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: >-
+          pytest -q
+          tests/test_omnigen2_comfy_exactness.py
+          tests/test_pixeldit_comfy_exactness.py
+          tests/test_zimage_comfy_exactness.py
       # LTX's stock-row parity route (adapters/ltx_parity.py): a toy LTXAV
       # against two rank threads, every gate and fused AdaLN call at its
       # stream's stock rows, the paired rope, and each rank's output.
@@ -693,7 +739,7 @@ jobs:
           COMFYUI_DIR: ../ComfyUI
         run: >-
           pytest -q tests/test_discrete_sampling_comfy.py tests/test_aura_flow_sampling_comfy.py
-          tests/test_template_unit_input_comfy.py
+          tests/test_template_unit_input_comfy.py tests/test_driving_clip_crop_comfy.py
       # MiniMax-H3-Image (ComfyUI 0.45.0): the sharded forward against stock at
       # world 1 and through the threaded two-rank harness, pad rows excluded.
       - name: MiniMax-H3-Image sharded forward vs comfy master (CPU)
@@ -790,14 +836,6 @@ jobs:
         run: >-
           pytest -q
           tests/test_render_memory_price.py::test_the_bound_mirrors_comfys_own_formula
-      # Run the real-ComfyUI files and canary wrappers in one process to expose
-      # sys.modules leaks that isolated runs miss. conftest.py identifies the
-      # leaking file. Every real-ComfyUI test resolves COMFYUI_DIR (or COMFY_DIR)
-      # through tests/checkout_dir_helpers.py. Every test file another step of this
-      # job runs is listed here too, which tests/test_canary_path_filter.py checks.
-      # After green per-file and ci.yml runs, failures here can reflect cross-file
-      # leaks, CPU-wheel or ComfyUI dependency differences, or the current-ComfyUI
-      # case in test_int8_linear_layout.py, which runs only in this step.
       # The Worker loads ComfyUI's built-in extra nodes with ComfyUI's own loader
       # before its custom packs, as ComfyUI does: a pack that imports
       # comfy_extras.nodes_latent first would otherwise meet the circular import
@@ -827,6 +865,15 @@ jobs:
           tests/test_render_request_time.py
           tests/test_spend_queue_key.py
           tests/test_worker_comfy_start.py
+      # Run the real-ComfyUI files and canary wrappers in one process to expose
+      # sys.modules leaks that isolated runs miss. conftest.py identifies the
+      # leaking file. Every real-ComfyUI test resolves COMFYUI_DIR (or COMFY_DIR)
+      # through tests/checkout_dir_helpers.py. Every test file another step of this
+      # job runs is listed here too, which tests/test_canary_path_filter.py checks.
+      # After green per-file and ci.yml runs, failures here can reflect cross-file
+      # leaks, CPU-wheel or ComfyUI dependency differences, or the current-ComfyUI
+      # cases of a file that no other step of this job names, which run only in
+      # this step.
       - name: Real-comfy test files in one process (cross-file leaks, CPU)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
@@ -851,6 +898,10 @@ jobs:
           tests/test_fsdp_lora_replicated.py
           tests/test_fsdp_quant.py
           tests/test_fsdp_quant_bounds.py
+          tests/test_fsdp_shard_build_ranks.py
+          tests/test_fsdp_streaming_build.py
+          tests/test_nvfp4_shard_scale.py
+          tests/test_int8_gemm_option.py
           tests/test_ideogram4_stock_equivalence.py
           tests/test_qwen_text_projections.py
           tests/test_worker_latent_size_tags.py
@@ -859,6 +910,7 @@ jobs:
           tests/test_hunyuan_stock_equivalence.py
           tests/test_ernie_stock_equivalence.py
           tests/test_boogu_comfy_exactness.py
+          tests/test_flux3_adaln_parity.py
           tests/test_flux3_comfy_exactness.py
           tests/test_flux3_cond_branch.py
           tests/test_flux_views_comfy_exactness.py
@@ -882,7 +934,7 @@ jobs:
           tests/test_h3_sigma_shift_comfy.py
           tests/test_discrete_sampling_comfy.py
           tests/test_aura_flow_sampling_comfy.py
-          tests/test_template_unit_input_comfy.py
+          tests/test_template_unit_input_comfy.py tests/test_driving_clip_crop_comfy.py
           tests/test_p_h3_image_comfy_exactness.py
           tests/test_h3_head_form_comfy.py
           tests/test_h3_sharded_masked_rows_comfy.py
@@ -903,11 +955,13 @@ jobs:
           tests/test_cfg2_control_pairs_comfy.py
           tests/test_cfg2_list_routes_comfy.py
           tests/test_cfg2_step_scales_comfy.py
+          tests/test_dual_model_split_comfy.py
           tests/test_cfg_pad_stamp_delivery.py
           tests/test_sequence_tag_forwards.py
           tests/test_cogvideo_pad_exclusion.py
           tests/test_wan_pad_exclusion.py
           tests/test_wan_frame_modulation.py
+          tests/test_wan_norm_parity.py
           tests/test_anima_pad_exclusion.py
           tests/test_kandinsky5_pad_exclusion.py
           tests/test_scale_rows_families.py
@@ -935,6 +989,10 @@ jobs:
           tests/test_spend_queue_key.py
           tests/test_worker_comfy_start.py
           tests/test_worker_ephemeral_release.py
+          tests/test_sweep_matrix.py
+          tests/test_omnigen2_comfy_exactness.py
+          tests/test_pixeldit_comfy_exactness.py
+          tests/test_zimage_comfy_exactness.py
 
   vae-decode-split-against-comfy:
     name: vae-decode-split-against-comfy-${{ matrix.comfy }}-py${{ matrix.python }}
@@ -965,31 +1023,44 @@ jobs:
       - *clone_release
       - *install
       # Worker-assisted VAE decode replays ComfyUI's own tile loop and MiniMax
-      # H3's chunked decode with simulated ranks, and the bytes must match
-      # stock; the first file also pins the stock seams the split replays. The
-      # second loads a small real Wan VAE through Load VAE and holds what the
-      # driver decides before a split: the file name a Worker loads, a keyword
-      # latent, a CPU decode, an unreadable environment and quantized layers.
-      # The third traces a generated CPU unit for each supported decoder and
-      # checks that removing the entry point from the evidence is detected.
-      # The fourth builds ComfyUI's own VAEs, under DynamicVRAM on the driver and
-      # stock on a Worker, and checks the weight digest maps each file's entries
-      # onto the model, an entry ComfyUI builds that the file lacks included.
-      # The next eight hold what lets a stock ComfyUI split at all: the attention
-      # both sides share, the DynamicVRAM loader's records, code from outside
-      # ComfyUI and torch, a lost Worker, and whole decodes of every family with
-      # the Worker in a second process, first as ComfyUI is on a CPU and then with
-      # what it sets up on a CUDA host, its attention function and comfy-kitchen's
-      # backends, alone and beside node packs, this pack's own start and the
-      # launcher's options. Two more hold the test piece, one small decode on both sides
-      # before a Worker gets a unit, and a Worker with a variable that its maths
-      # library reads and the driver lacks. The whole decodes run here for every
-      # family with DynamicVRAM, at the default VAE dtype and with --bf16-vae, and
-      # for HunyuanVideo 1.5 and MiniMax H3 with --fp32-vae too. The other VAE dtype
-      # flags and the classic loader have the mark beyond_ci: a full run of the
-      # suite beside a ComfyUI takes them, and this job counts them as deselected.
-      # The regular CI job has no ComfyUI, so they skip there. One process runs all
-      # of them, which also shows what one of these files leaves behind for another.
+      # H3's chunked decode, and the bytes must match stock. What the files hold,
+      # named without their prefix test_vae_:
+      # - decode_split_comfy: the split against stock with simulated ranks, and
+      #   the stock seams it replays.
+      # - decode_driver_side: what the driver decides before a split, on a small
+      #   real Wan VAE: the file name a Worker loads, a keyword latent, a CPU
+      #   decode, an unreadable environment and quantized layers.
+      # - decode_coverage: a traced CPU unit of each supported decoder; removing
+      #   the entry point from the evidence is detected.
+      # - decode_arguments, _captures, _classes, _bookkeeping, _callback_state,
+      #   _history, _stock_guards: what the census of a decoder's code tells
+      #   apart, and what it may leave out.
+      # - weight_fingerprint: the weight digest maps each file's entries onto
+      #   ComfyUI's own VAEs, under DynamicVRAM on the driver and stock on a
+      #   Worker, an entry ComfyUI builds that the file lacks included.
+      # - decode_attention, _dynamic_loader, _library, _outside, _lost_fleet: the
+      #   attention both sides share, the DynamicVRAM loader's records, code from
+      #   outside ComfyUI and torch, a lost Worker.
+      # - decode_two_processes, _gpu_host, _as_installed: whole decodes of every
+      #   family with the Worker in a second process: as ComfyUI is on a CPU, with
+      #   what it sets up on a CUDA host (its attention function and
+      #   comfy-kitchen's backends), and beside node packs, this pack's own start
+      #   and the launcher's options.
+      # - decode_unit_order: a unit reaches a Worker in the memory order that the
+      #   driver's own decode gives it.
+      # - decode_piece, _worker_variable: the test piece, one small decode on both
+      #   sides before a Worker gets a unit, and a Worker with a variable that its
+      #   maths library reads and the driver lacks.
+      # - decode_h3_tiles, _h3_joining, _repeated_checks: MiniMax H3's tiles with
+      #   unequal free memory, how its chunks get into the picture, and the check
+      #   that runs again at every unit.
+      # The whole decodes run here for every family with DynamicVRAM, at the
+      # default VAE dtype and with --bf16-vae, and for HunyuanVideo 1.5 and
+      # MiniMax H3 with --fp32-vae too. The other VAE dtype flags and the classic
+      # loader have the mark beyond_ci: a full run of the suite beside a ComfyUI
+      # takes them, and this job counts them as deselected. The regular CI job has
+      # no ComfyUI, so they skip there. One process runs all of them, which also
+      # shows what one of these files leaves behind for another.
       - name: Worker-assisted VAE decode split vs comfy master (CPU)
         env:
           COMFYUI_DIR: ../ComfyUI
@@ -1011,6 +1082,7 @@ jobs:
           tests/test_vae_decode_lost_fleet.py
           tests/test_vae_decode_outside.py
           tests/test_vae_decode_two_processes.py
+          tests/test_vae_decode_unit_order.py
           tests/test_vae_decode_piece.py
           tests/test_vae_decode_h3_tiles.py
           tests/test_vae_decode_h3_joining.py

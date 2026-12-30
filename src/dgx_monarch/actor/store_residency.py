@@ -56,8 +56,7 @@ from .capacity_quote import (  # noqa: F401 - re-exported for the ladder's calle
     default_resolve_lora_path,
     managed_required_bytes,
 )
-from .rescue_offer import _PANEL_ACTION, _RESCUE_SPEC, build_descriptor, memo_context
-from .rescue_offer import host_name as _host
+from .rescue_offer import _PANEL_ACTION, _RESCUE_SPEC
 
 log = get_logger(__name__)
 
@@ -85,7 +84,8 @@ class ResidencyDecision:
     consent_id: str = ""
     slab_fit: SlabFit | None = None
     # The managed and FSDP rungs price in their own units, which no ``StockFit``
-    # can hold: their wall's own block is kept here so the journal can quote it.
+    # can hold: their wall's own block is kept here so the journal can quote it
+    # (the managed one comes from ``preload_capacity_check``).
     measured: dict[str, Any] | None = None
 
     @property
@@ -145,11 +145,9 @@ def resolve(
     )
     fit = _stock_fit(row)
     slab_fit = _slab_fit(row)
-    if row.verdict == capacity_quote.VERDICT_REFUSE and row.rung != RUNG_COMFY_MANAGED:
-        # The managed rung is the exception: its wall is preload_capacity_check,
-        # which prices the load again just before ComfyUI and raises the managed
-        # card. A raise here would take the bare branch below, which drops the
-        # managed card's staging cause, fixes and entry pointer.
+    if row.verdict == capacity_quote.VERDICT_REFUSE:
+        # Never the managed rung: without ``pinned_staging`` its row makes no claim, and
+        # preload_capacity_check prices that load and words its refusal.
         if row.use_slab and slab_fit is not None:
             store_slab_admit.admit(slab_fit, unet_name, reserve_bytes=reserve_bytes,
                                    tail=actor_footprint.block_clause(row.slab_measured))
@@ -284,8 +282,8 @@ def preload_capacity_check(
     lora_low_rss: bool = False,
     resolve_lora_path: Callable[[str], str] | None = None,
     stock_probe: Callable[[str, dict], StockFit] | None = None,  # charges a classic stack's bake
-) -> None:
-    """Apply the capacity preflight for the selected rung.
+) -> dict[str, Any] | None:
+    """Apply the capacity preflight for the selected rung; the managed one returns its figures.
 
     Every rung is priced here, including the slab ones: this is the last
     monarch-owned moment before ComfyUI is entered, so a refusal raised from it
@@ -311,7 +309,7 @@ def preload_capacity_check(
                 lora_stack=lora_stack if lora_low_rss else None,
                 resolve_lora_path=resolve_lora_path or default_resolve_lora_path),
             unet_name, reserve_bytes=reserve_bytes)
-        return
+        return None
     if decision.rung != RUNG_COMFY_MANAGED:
         if fsdp_launch:
             # resolve() already priced the FSDP transient; the stock full-copy
@@ -337,32 +335,32 @@ def preload_capacity_check(
                 block = capacity_fit.preflight_wall_measured(size, available, required, False)
                 raise StockLoadCapacityError(refusal(
                     RefusalClass.CAPACITY,
-                    f"the FSDP launch cannot load {unet_name}: {load_kind}; the load needs "
+                    f"the FSDP launch cannot load {unet_name} here: {load_kind}; the load needs "
                     f"{required / 2**30:.1f} GiB including the "
                     f"{capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES / 2**30:.1f} GiB host floor, "
                     f"but only {available / 2**30:.1f} GiB is available. "
                     f"What would fit: {wall_remedy.shard_build(block)}.",
                     guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING) + "\n" + measured_tag(block))
-            return
+            return None
         fit = (stock_probe or capacity_fit.stock_load_fit)(path, model_options)
         if fit.applies:
             if not fit.fits:
                 raise StockLoadCapacityError(refusal(
                     RefusalClass.CAPACITY,
-                    f"stock residency cannot load {unet_name}: the load needs "
+                    f"stock residency cannot load {unet_name} here: the load needs "
                     f"{fit.required_gib} GiB ({fit.terms}), but only {fit.avail_gib} GiB is available. "
                     f"What would fit: {wall_remedy.stock(fit.measured())}.",
                     guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING) + _wire_tail(fit, None))
-            return
+            return None
         preflight(path, unet_name, model_options)
-        return
+        return None
     # File size cannot predict a dtype cast, and host memory does not bound a
     # discrete GPU's model capacity.
     if model_options.get("dtype") is not None or not mesh_safety.gpu_is_integrated():
-        return
+        return None
     avail = mesh_safety.mem_available_bytes()
     if avail is None:
-        return
+        return None
     if pinned_staging is None:
         from . import comfy_dynamic
 
@@ -370,8 +368,9 @@ def preload_capacity_check(
     size = os.path.getsize(path) if os.path.exists(path) else 0
     floor = capacity_fit.ABSOLUTE_HOST_FLOOR_BYTES
     required = managed_required_bytes(size, pinned_staging)
+    measured = capacity_fit.preflight_wall_measured(size, avail, required, required <= avail)
     if required <= avail:
-        return
+        return measured
     staging = (
         (f"ComfyUI is staging through a pinned host buffer here, so the charge is "
          f"{PINNED_STAGING_FACTOR:.2f}x the checkpoint, or {required / 2 ** 30:.1f} GiB "
@@ -395,35 +394,10 @@ def preload_capacity_check(
         f"is {size / 2 ** 30:.1f} GiB and only {avail / 2 ** 30:.1f} GiB of unified "
         f"memory is available, {reported_shortfall_gib(required - avail)} GiB short of what this "
         f"load needs. {staging}. What would fit: "
-        f"{wall_remedy.managed(capacity_fit.preflight_wall_measured(size, avail, required, False))}. "
+        f"{wall_remedy.managed(measured)}. "
         "This refusal is capacity-protective (class C, "
         "StockLoadCapacityError family); nothing was loaded and nothing was quarantined.",
         guard=RESCUE_GUARD, waivable=False, troubleshooting=_TROUBLESHOOTING))
-
-
-def _descriptor(
-    *,
-    unet_name: str,
-    path: str,
-    fit: StockFit,
-    model_options: dict,
-    file_identity: Callable[[str], str],
-    family_hint: str | None,
-    node_options: dict | None = None,
-    lora_stack: list | None = None,
-) -> ConsentDescriptor:
-    """The ladder's seam onto ``rescue_offer.build_descriptor``.
-
-    It passes this module's own ``memo_context`` and ``_host`` rather than the
-    builder's defaults, so a diagnostic that replaces either name here still
-    reaches the descriptor that a refusal carries.
-    """
-    return build_descriptor(
-        unet_name=unet_name, path=path, fit=fit, model_options=model_options,
-        file_identity=file_identity, family_hint=family_hint,
-        node_options=node_options, lora_stack=lora_stack,
-        context=memo_context, host=_host,
-    )
 
 
 def describe(stored: Any) -> dict[str, Any]:

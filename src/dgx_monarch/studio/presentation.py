@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from decimal import ROUND_HALF_UP, Context, Decimal
 from typing import Any, TypeGuard
 
 PRESENTATION_VERSION = 1
@@ -75,7 +76,10 @@ def format_metric(value: object, unit: str, *, source_units: bool = False) -> st
         return "unknown"
     number = float(value) / (float(spec["divisor"]) if source_units else 1)
     suffix = "" if unit == "count" else f" {unit}"
-    return f"{number:.{spec['precision']}f}{suffix}"
+    # An exact half goes away from zero, as the browser's toFixed takes it; str.format takes the even digit.
+    # The context holds the longest float, 309 digits before the point.
+    shown = Decimal(number).quantize(Decimal(1).scaleb(-int(spec["precision"])), ROUND_HALF_UP, Context(prec=400))
+    return f"{shown:f}{suffix}"
 
 
 def format_duration_clock(value: object) -> str:

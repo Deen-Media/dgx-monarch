@@ -27,12 +27,13 @@ leads the prompt error with them.
 """
 from __future__ import annotations
 
+import re
 import threading
 from typing import Any
 
 from . import box_names
 from .log import get_logger
-from .refusal import parse_leading_refusal_tag, read_rank
+from .refusal import RANK_ATTRIBUTE, parse_leading_refusal_tag, read_rank
 
 log = get_logger(__name__)
 # The attribute a receive point leaves on Monarch's error for a lost Worker.
@@ -53,12 +54,18 @@ def name(exc: BaseException, handle: Any, index: int | None = None) -> None:
         log.debug("could not name the box of a Worker error (%r)", err)
 
 
+# Names that look like ordinary words and open an error text. One with a capital inside ("ComfyUI") needs no entry.
+_NAMES = frozenset(("Anima", "Boogu", "Chroma", "Comfy", "Flux", "Git", "Kandinsky", "Krea", "Lens", "Monarch", "Python",
+                    "Qwen", "Ring", "Studio", "Ulysses", "Wan"))
+
+
 def lead(text: str, words: str) -> str:
     """``words`` ahead of a message's first word, after its tag when it has one.
 
     A first word that is a capitalized ordinary word ("Actor call ...") is
-    lowercased behind the words; an acronym ("CUDA error") is not. Text that
-    already carries the words is returned as it is.
+    lowercased behind the words; an acronym ("CUDA error") and a name ("Wan
+    ...", "ComfyUI's ...") are not. Text that already carries the words is
+    returned as it is.
     """
     if not words:
         return text
@@ -66,7 +73,8 @@ def lead(text: str, words: str) -> str:
     head, body = text.split("] ", 1) if tagged else ("", text)
     if body.startswith(words):
         return text
-    if body[:1].isupper() and body[1:2].islower():
+    first = re.split(r"[^\w]", body, maxsplit=1)[0]
+    if first[:1].isupper() and first[1:].islower() and first not in _NAMES:
         body = body[:1].lower() + body[1:]
     return (f"{head}] " if tagged else "") + words + body
 
@@ -78,9 +86,10 @@ def _name(exc: BaseException, handle: Any, index: int | None) -> None:
         _note_loss(exc, handle)
     target = inner if isinstance(inner, BaseException) else exc
     text = _message(target)
-    if text is None:
-        return
-    text, rank = read_rank(text)
+    marked = getattr(target, RANK_ATTRIBUTE, None)
+    rank = marked if type(marked) is int else None
+    if text is not None:
+        text, rank = read_rank(text)
     if not wrapped and rank is None:
         return
     world = _world(handle)
@@ -93,7 +102,8 @@ def _name(exc: BaseException, handle: Any, index: int | None) -> None:
         labels = box_names.fleet_labels(handle, world)
         if 0 <= rank < len(labels):
             words = box_names.on_box(labels[rank])
-    _set(target, lead(text, words))
+    if text is not None:  # any other error keeps its arguments, and the wrapper alone names the box
+        _set(target, lead(text, words))
     if not wrapped:
         return
     message = getattr(exc, "message", None)

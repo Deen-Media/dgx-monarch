@@ -13,6 +13,7 @@ tests/test_krea2_text_rows.py can check which rows each part of it sees.
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import types
@@ -59,7 +60,10 @@ def krea2_comfy_stub(monkeypatch):
     common_dit.pad_to_patch_size = lambda x, patch: x  # the toy patch is 1
     layers.timestep_embedding = lambda t, dim: torch.zeros(*t.shape, dim, dtype=torch.float64)
     comfy.ldm, ldm.common_dit, ldm.flux, flux_pkg.layers = ldm, common_dit, flux_pkg, layers
-    for name, module in (("comfy", comfy), ("comfy.ldm", ldm),
+    prefetch = types.ModuleType("comfy.model_prefetch")
+    prefetch.pause_malloc_graph = contextlib.nullcontext
+    comfy.model_prefetch = prefetch
+    for name, module in (("comfy", comfy), ("comfy.ldm", ldm), ("comfy.model_prefetch", prefetch),
                          ("comfy.ldm.common_dit", common_dit),
                          ("comfy.ldm.flux", flux_pkg),
                          ("comfy.ldm.flux.layers", layers)):

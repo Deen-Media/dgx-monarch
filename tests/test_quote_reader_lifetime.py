@@ -1,5 +1,7 @@
 """Drive the quote reader slots with inline callbacks and virtual time."""
 
+import threading
+import time
 from functools import partial
 from types import SimpleNamespace
 from weakref import ref
@@ -70,7 +72,8 @@ def rig(monkeypatch):
             self.invoke(partial(state.pool._run, self))
 
     monkeypatch.setattr(wait, "threading", SimpleNamespace(
-        Thread=Slot, Condition=_Condition, current_thread=lambda: state.active))
+        Thread=Slot, Condition=_Condition, current_thread=lambda: state.active,
+        enumerate=lambda: list(state.scheduled)))
     monkeypatch.setattr(wait, "time", SimpleNamespace(monotonic=lambda: state.now))
     monkeypatch.setattr(wait, "driver_exit", SimpleNamespace(
         exiting=lambda: state.exiting, carrying_quiet=lambda fn: fn))
@@ -215,12 +218,26 @@ def test_start_failure_never_loses_a_scheduled_reader(rig, error, scheduled):
         orphan.invoke(orphan.target)
         assert orphan not in pool.jobs
     else:
-        # The caller alone cannot distinguish the two interruption windows.
-        assert not calls
-        return
+        assert not calls and not pool.starting  # no thread came to be: its slot is free again
     assert pool.submit(fresh, lambda: calls.append(fresh), 1)
     rig.scheduled[-1].step()
     assert calls == [fresh]
+
+
+def test_a_thread_limit_reached_for_a_while_costs_no_slot(monkeypatch):
+    """Real threads: more failed starts than there are slots, then a start that works."""
+    launch = next(name for name in ("_start_joinable_thread", "_start_new_thread") if hasattr(threading, name))
+
+    def none_left(*args, **kwargs):
+        raise RuntimeError("can't start new thread")
+
+    pool, answered = wait._Readers(2), threading.Event()
+    with monkeypatch.context() as patch:
+        patch.setattr(threading, launch, none_left)
+        assert not any(pool.submit(object(), answered.set, time.monotonic() + 30) for _ in range(5))
+    assert not pool.starting and not pool.jobs
+    assert pool.submit(object(), answered.set, time.monotonic() + 30)
+    assert answered.wait(30)
 
 
 @pytest.mark.parametrize("idle", [True, False])

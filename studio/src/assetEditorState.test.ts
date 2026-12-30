@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { compileModule } from 'svelte/compiler';
 import { componentFunctions } from './renderHarness.js';
+import { leaveSession } from './sessionScope.ts';
 
 // Compile the actual rune module, as connection.test.ts does.
 async function stateModule() {
@@ -105,6 +106,16 @@ test('the shared editor state is one object per tab', () => {
   assert.equal(assetEditor.mode, 'input');
 });
 
+test('Disconnect takes the message about an upload with its receipt, and keeps the work', () => {
+  assetEditor.target = 'node:image';
+  assetEditor.receipt = { id: 'a', width: 4, height: 2, binding_value: 'studio/a.png' };
+  assetEditor.error = 'Asset studio/a.png uploaded, but the draft or editor changed.';
+  leaveSession();
+  assert.deepEqual([assetEditor.receipt, assetEditor.error], [null, '']);
+  assert.equal(assetEditor.target, 'node:image');
+  assetEditor.target = '';
+});
+
 const replaceCode = await componentFunctions('./components/AssetEditor.svelte', ['replace']);
 const png = (name: string) => ({ name, size: 10, type: 'image/png' });
 
@@ -124,7 +135,6 @@ function paintedEditor() {
   const first = canvas(4, 2);
   first.paint(3);
   editor.capture(first);
-  let wipes = 0;
   // Each mount has its own handler and decoder, but both see the same editor.
   function mount() {
     const decode = Promise.withResolvers<void>();
@@ -137,9 +147,8 @@ function paintedEditor() {
       'editor',
       'URL',
       'Image',
-      'wipe',
       `'use strict'; const limit = 2 * 1024 * 1024; ${replaceCode} return replace;`,
-    )(editor, urls, Image, () => wipes++);
+    )(editor, urls, Image);
     return { replace, decode };
   }
   function preserved() {
@@ -150,7 +159,6 @@ function paintedEditor() {
     assert.equal(editor.mode, 'mask');
     assert.equal(editor.target, 'node:image');
     assert.equal(editor.receipt, receipt);
-    assert.equal(wipes, 0);
     const restored = canvas(4, 2);
     maskCanvas(restored, editor);
     assert.deepEqual(restored.getContext().getImageData(), first.getContext().getImageData());

@@ -153,20 +153,26 @@ def test_a_render_that_meets_a_running_cleanup_waits_for_it_and_attaches(driver,
     four renders refused over 70 s). It waits for that stop and attaches."""
     release = threading.Event()
     handle = _reconcile_running(driver, release)
-    timer = threading.Timer(0.5, release.set)
-    timer.start()
+
+    def waits():
+        return any("waits for the driver's stop of the previous Worker fleet" in line for line in list(driver.lines))
+
+    def end_the_stop():
+        _until(waits)
+        time.sleep(0.5)
+        release.set()
+
     started = time.monotonic()
+    threading.Thread(target=end_the_stop, daemon=True).start()
     try:
         fresh = (mesh_mod.ensure_live(handle) if door == "ensure_live"
                  else mesh_mod.get_mesh(mode="cluster", config_path=SOURCE))
     finally:
-        timer.cancel()
         release.set()
     assert time.monotonic() - started >= 0.4  # it waited for the running stop
     assert fresh is not handle and handle.teardown_complete
     assert len(handle.procs.stops) == 1 and len(driver.dials) == 2  # no stop of its own
-    assert any("waits for the driver's stop of the previous Worker fleet" in line
-               for line in driver.lines)
+    assert waits()
 
 
 def test_a_status_poll_that_meets_a_running_cleanup_does_not_wait(driver):  # noqa: F811

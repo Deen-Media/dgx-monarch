@@ -9,6 +9,9 @@ on a rank on a CUDA device. These tests use the rig of
 """
 from __future__ import annotations
 
+import io
+import mmap
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -91,6 +94,24 @@ def test_the_crossed_figures_name_the_term(rig, monkeypatch):  # noqa: F811
     assert "and 2.7 GiB of shared memory the rank had yet to map" in str(raised.value)
 
 
-def test_the_reading_of_this_process_is_a_count_of_bytes():
-    mapped = backup_agreement._mapped_shared_bytes()
-    assert mapped is None or (isinstance(mapped, int) and mapped >= 0)
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/status")
+def test_the_reading_of_this_process_counts_the_bytes_it_maps():
+    """A shared mapping this test makes and touches shows at its size in bytes."""
+    size = 64 * 1024 ** 2
+    before = backup_agreement._mapped_shared_bytes()
+    with mmap.mmap(-1, size) as shared:  # anonymous and shared: what RssShmem counts
+        for offset in range(0, size, mmap.PAGESIZE):
+            shared[offset] = 1
+        mapped = backup_agreement._mapped_shared_bytes()
+    # The kernel may keep a few pages for each CPU out of the count for a while.
+    assert mapped - before == pytest.approx(size, abs=2 * 1024 ** 2)
+
+
+@pytest.mark.parametrize("text,mapped", [
+    ("Name:\tworker\nRssAnon:\t    4096 kB\nRssShmem:\t    2048 kB\nThreads:\t3\n", 2048 * 1024),
+    ("Name:\tworker\nRssAnon:\t    4096 kB\n", None),
+    ("RssShmem:\tunreadable kB\n", None),
+])
+def test_the_reading_takes_the_shared_line_in_kib(monkeypatch, text, mapped):
+    monkeypatch.setattr(backup_agreement, "open", lambda *_args, **_kwargs: io.StringIO(text), raising=False)
+    assert backup_agreement._mapped_shared_bytes() == mapped

@@ -45,6 +45,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters import base, chroma_text, mage_flow
 from dgx_monarch.adapters.base import InjectionContext
 from dgx_monarch.adapters.mage_flow import MageFlowAdapter
@@ -87,7 +88,7 @@ def comfy_mage():
             import comfy.options as options
             options.enable_args_parsing()
             ops = pytest.importorskip("comfy.ops")
-            model = pytest.importorskip("comfy.ldm.mage_flow.model")
+            model = stock_module("comfy.ldm.mage_flow.model")
         finally:
             sys.argv = original_argv
         yield ops, model

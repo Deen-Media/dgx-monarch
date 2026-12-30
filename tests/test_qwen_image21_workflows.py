@@ -89,16 +89,12 @@ def test_qwen21_edit_preserves_one_to_ten_reference_order_and_rgba_inputs():
         source = by_id[source_id]
         assert source["type"] == "JoinImageWithAlpha"
         load_id, load_slot = _linked_source(graph, source, "image")
-        assert load_slot == 0
+        assert (load_id, load_slot) == (refs[index - 1]["id"], 0), f"image {index}"
         loaded = by_id[load_id]
         assert loaded["type"] == "LoadImage"
         filename = loaded["widgets_values"][0]
         assert filename.endswith("_rgba.png"), filename
         assert _linked_source(graph, source, "alpha") == (load_id, 1)
-    first_join = _by_id(graph)[_linked_source(graph, cond, "images.image_1")[0]]
-    last_join = _by_id(graph)[_linked_source(graph, cond, "images.image_10")[0]]
-    assert _linked_source(graph, first_join, "image")[0] == refs[0]["id"]
-    assert _linked_source(graph, last_join, "image")[0] == refs[-1]["id"]
     assert refs[-1]["widgets_values"][0] == "qwen21_mask_rgba.png"
     assert not _nodes(graph, "QwenImage21Cache"), "public workflow keeps cache off by default"
 

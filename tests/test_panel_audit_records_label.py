@@ -49,7 +49,7 @@ globalThis.document = {
   querySelectorAll: () => [],
 };
 globalThis.window = { confirm: () => false };
-globalThis.getComputedStyle = () => ({ color: 'rgb(230, 230, 230)' });
+globalThis.getComputedStyle = () => ({ backgroundColor: 'rgb(17, 19, 24)', color: 'rgb(230, 230, 230)' });
 globalThis.requestAnimationFrame = () => 0;
 globalThis.setInterval = () => 1;
 globalThis.clearInterval = () => {};

@@ -1,9 +1,11 @@
-"""Fused-norm parity for the Flux-family and Qwen Image 2.1 sharded blocks (issue #54).
+"""Fused-norm parity for the sharded blocks of the Flux family, HunyuanImage 2.1 and
+HunyuanVideo 1.5, Kandinsky 5 and Qwen Image 2.1 (issue #54).
 
 comfy-kitchen's fused AdaLN picks its CUDA kernel by a call's kernel rows, so a
 rank's window, normalized in a call sized to the window, can take the other
-kernel than stock's call over the whole stream (DESIGN.md, the parity rule;
-adapters/flux3_adaln_parity.py). On 2026-11-07 uly2 at 512 square read
+kernel than stock's call over the whole stream: comfy-kitchen up to 0.2.41
+switches at 1024 rows, from 0.2.42 on a GB10 does so only below a width of 512
+(DESIGN.md, the parity rule; adapters/flux3_adaln_parity.py). On 2026-11-07 uly2 at 512 square read
 one-step NRMS 0.006 to 0.062 against one GPU on Flux 1, Flux 2, Chroma and
 Qwen Image 2.1 for that reason, while 1024 square read bit-identical: there a
 rank's windows hold more than 1024 rows, as stock's calls do.
@@ -18,7 +20,13 @@ single block's at the joint rows. Qwen Image 2.1's sharded forward
 (adapters/qwen_image21.py) gives its target blocks the prefix plus the whole
 target as the ``joint`` count, and ``bind_qwen21_norm_parity`` fills
 ``_modulated_norm``'s first call to it; its second call redoes the prefix
-rows, which every rank already holds whole. Options without the count, and
+rows, which every rank already holds whole. The Hunyuan models build the same
+two Flux blocks and take the Flux route (adapters/hunyuan.py). Kandinsky 5's
+visual block normalizes through ``apply_scale_shift_norm``, a fused call from
+ComfyUI 0.50.0 on and torch's own norm before, and
+``bind_kandinsky5_norm_parity`` fills its three calls to the ``visual`` count.
+On comfy-kitchen 0.2.45 all three read bit-identical to one GPU without the
+fill. Options without the count, and
 every topology without sequence parallelism, run the class forward unchanged.
 The op is row-local, so the filled call returns stock's bits for the window's
 rows.
@@ -37,10 +45,14 @@ log = get_logger(__name__)
 
 NORM_ROWS = "dgxm_stock_norm_rows"
 QWEN21_NORM_GLOBAL = "_modulated_norm"
+KANDINSKY5_NORM_GLOBAL = "apply_scale_shift_norm"
 # The stock Qwen Image 2.1 block forward's parameters, which the bound forward
 # repeats; a ComfyUI that changes them leaves the block unbound and logged.
 _QWEN21_FORWARD_PARAMETERS = ("self", "x", "mod", "pe", "attn_fn", "prefix_len",
                               "transformer_options")
+# The same for Kandinsky 5's visual block.
+_KANDINSKY5_FORWARD_PARAMETERS = ("self", "visual_embed", "text_embed", "time_embed", "freqs",
+                                  "transformer_options")
 # Each Flux-family norm module and the stream whose rows its call covers.
 _FLUX_NORMS = (("img_norm1", "img"), ("img_norm2", "img"), ("txt_norm1", "txt"),
                ("txt_norm2", "txt"), ("pre_norm", "joint"))
@@ -78,6 +90,8 @@ def _flux_parity_norm(stock_norm, plan: list[tuple[Any, int]]):
             "flux-family norm parity: a stock block made a fused-norm call that is "
             "not one of its streams' calls, so ComfyUI changed the block; "
             "tests/test_adaln_parity_blocks.py names the change against an installed ComfyUI")
+        if not rows:  # a stream without rows, as Hunyuan's text without a prompt
+            return stock_norm(x, norm, scale, shift)
         return at_stock_rows(lambda call: stock_norm(call, norm, scale, shift), x, rows)
 
     return modulated_norm
@@ -155,11 +169,41 @@ def bind_qwen21_norm_parity(block: Any) -> bool:
     return True
 
 
+def bind_kandinsky5_norm_parity(block: Any) -> bool:
+    """Bind a Kandinsky 5 visual block so ``apply_scale_shift_norm`` runs at stock's rows.
+
+    The count is the ``visual`` entry of the call's ``transformer_options``
+    (``with_norm_rows``), the whole visual stream; options without it run the class
+    forward. A class forward that reads no such global, or takes other parameters, is
+    left unbound. Returns whether the block was bound.
+    """
+    found = _routable_forward(block, KANDINSKY5_NORM_GLOBAL)
+    if found is None or tuple(inspect.signature(found).parameters) != _KANDINSKY5_FORWARD_PARAMETERS:
+        return False
+    stock_forward: types.FunctionType = found
+
+    def forward(self, visual_embed, text_embed, time_embed, freqs, transformer_options={}):
+        rows = ((transformer_options or {}).get(NORM_ROWS) or {}).get("visual")
+        if rows is None:
+            return stock_forward(self, visual_embed, text_embed, time_embed, freqs, transformer_options)
+
+        def wrap(stock_norm):
+            def scale_shift_norm(norm, x, scale, shift):
+                return at_stock_rows(lambda call: stock_norm(norm, call, scale, shift), x, rows)
+            return scale_shift_norm
+
+        routed = route_global(stock_forward, KANDINSKY5_NORM_GLOBAL, wrap)
+        return routed(self, visual_embed, text_embed, time_embed, freqs, transformer_options)
+
+    block.forward = types.MethodType(forward, block)
+    return True
+
+
 def bind_blocks(blocks, binder, family: str) -> None:
     """Bind every block a sharded forward runs; log the classes left unbound.
 
-    A block whose class forward stopped reading its norm global, or a Qwen
-    Image 2.1 block whose forward takes other parameters, runs unrouted: the
+    A block whose class forward stopped reading its norm global, or a Qwen Image 2.1
+    or Kandinsky 5 block whose forward takes other parameters, runs unrouted: the
     path every render took before the route, bit-identical at the shipped
     sizes and off one GPU at 512 square. The Worker log names it, and the
     real-ComfyUI check in tests/test_adaln_parity_blocks.py names it in CI.

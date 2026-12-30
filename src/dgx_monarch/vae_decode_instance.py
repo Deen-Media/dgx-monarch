@@ -1,8 +1,8 @@
 """A decoder object's own attributes, read without running any of its code.
 
 A layer that ComfyUI built without weights reads here as torch's constructor
-leaves it (``as_constructed``). Leaf module: the standard library and
-``vae_decode_code`` only.
+leaves it (``as_constructed``). Leaf module: the standard library,
+``vae_decode_code`` and ``vae_decode_instructions`` only.
 """
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ def _empty(obj: Any) -> bool:
     """A precision-only stand-in can declare a literal empty list of sites."""
     named = _lookup(type(obj), "named_modules")
     return (type(named) is types.FunctionType and not attributes(obj)
-            and [(i.opname, i.arg) for i in instructions_of(named) if i.opname not in ("RESUME", "NOP")]
+            and [(i.opname, i.arg) for i in instructions_of(named.__code__) if i.opname not in ("RESUME", "NOP")]
             == [("BUILD_LIST", 0), ("RETURN_VALUE", None)])
 
 

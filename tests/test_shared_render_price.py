@@ -203,6 +203,30 @@ def test_a_box_without_a_worker_pays_nothing_more(site, monkeypatch):
     _price(site, model)
 
 
+@pytest.mark.parametrize("name", ["Krea 2 FP8", "Wan Animate 2 INT8"])
+def test_a_box_without_a_worker_is_not_asked_for_the_renders_memory(site, monkeypatch, name):
+    """ComfyUI runs here and the Workers run on two other boxes: nothing samples on this one, so
+    its memory refuses nothing and its models stay loaded. Wan Animate 2 has a check of its own
+    for the pose pass."""
+    _size, bound = _arm(site, monkeypatch, name, {row[0]: row[1:2] + row[3:7] for row in LOADS}.get(name))
+    site.box.mem = bound // 2
+    calls = rig._comfy(monkeypatch, site.box, models=((rig.H3VideoVAE, STEP),))
+    asked = []
+    monkeypatch.setattr(render_preflight.mesh_safety, "activation_footprint_preflight",
+                        lambda *_a, **_k: asked.append("pose"))
+    away = _model()
+    away.mesh.handle.owns_hosts = True
+    away.mesh.handle.config = SimpleNamespace(worker_args={}, hosts=(
+        SimpleNamespace(name="192.0.2.2"), SimpleNamespace(name="192.0.2.3")))
+    _price(site, away)
+    assert asked == [] and calls.unload == 0
+    _refused(site, _model())            # a Worker on this box: the same reading still refuses
+    assert calls.unload == 1
+    site.box.mem = 2 ** 50
+    _price(site, _model())
+    assert asked == (["pose"] if name == "Wan Animate 2 INT8" else [])
+
+
 @pytest.mark.parametrize("asked", [lambda cfg: {"cfg": cfg}, lambda cfg: {"guider": {"cfg": cfg}}], ids=["sampler", "guider"])
 def test_the_renders_own_cfg_decides_the_layout(site, monkeypatch, asked):
     """LongCat under auto on four Sparks: at CFG 1 the four share one picture. Above it auto splits the prompt

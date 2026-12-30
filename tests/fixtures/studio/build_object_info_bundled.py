@@ -60,7 +60,8 @@ def referenced(workflows: list[dict[str, Any]]) -> dict[str, set[str]]:
 
 # Any short extension or a slash marks a file name. In a list that holds file names, every such
 # choice no workflow references goes, so a recorded file of a type FILE_SUFFIX lacks, such as a
-# .tif image or a .m4a sound, cannot carry a private name into the fixture.
+# .tif image or a .m4a sound, cannot carry a private name into the fixture. A list in which every
+# choice ends so, with a letter in the ending (a number such as 1.5 has none), is one of files too.
 LOOKS_LIKE_FILE = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 
 
@@ -72,13 +73,20 @@ def _looks_like_file(choice: Any) -> bool:
     return _file_like(choice) or (isinstance(choice, str) and LOOKS_LIKE_FILE.search(choice) is not None)
 
 
+def _holds_files(choices: list[Any]) -> bool:
+    """Whether a choice list names files: one choice is surely a file, or all of them read as one."""
+    return any(_file_like(choice) for choice in choices) or (bool(choices) and all(
+        isinstance(choice, str) and (ending := LOOKS_LIKE_FILE.search(choice)) is not None
+        and not ending.group(0)[1:].isdigit() for choice in choices))
+
+
 def _is_upload_spec(options: dict[str, Any]) -> bool:
     """True when ComfyUI marks an input as a file upload selector regardless of choice suffixes."""
     return any(isinstance(key, str) and key.endswith("_upload") and bool(val) for key, val in options.items())
 
 
 def _trim_choices(choices: list[Any], names: set[str], added: set[str], *, is_upload: bool = False) -> list[Any]:
-    if not is_upload and not any(_file_like(choice) for choice in choices):
+    if not is_upload and not _holds_files(choices):
         return choices
     if is_upload:
         kept = [choice for choice in choices if choice in names]
@@ -116,7 +124,7 @@ def _file_lists(spec: Any) -> list[tuple[list[Any], bool]]:
         for group in ("required", "optional"):
             for child in (tpl.get(group) or {}).values():
                 found.extend(_file_lists(child))
-    return [(choices, upload) for choices, upload in found if upload or any(_file_like(choice) for choice in choices)]
+    return [(choices, upload) for choices, upload in found if upload or _holds_files(choices)]
 
 
 def _strip(value: Any) -> Any:
@@ -236,8 +244,8 @@ def stock_text_classes(recording: dict[str, Any]) -> dict[str, dict[str, bool]]:
 def write_stock_text_classes(classes: dict[str, dict[str, bool]], path: Path) -> None:
     """Write the list one class to a line, so a new recording's change reads as a short diff."""
     lines = [f"  {json.dumps(kind)}: {json.dumps(inputs)}" for kind, inputs in classes.items()]
-    about = ("Every stock ComfyUI class in the recorded driver /object_info with a text input and a text or "
-             "conditioning output: each text input, true when its box is multi-line. "
+    about = ("Every stock ComfyUI class with a text input and a text or conditioning output, in the ComfyUI "
+             "versions that README.md names: each text input, true when its box is multi-line. "
              "build_object_info_bundled.py writes it, and Studio's text-through rule needs a row for each class.")
     path.write_text("{\n" + f' "about": {json.dumps(about)},\n "classes": {{\n' + ",\n".join(lines) + "\n }\n}\n")
 

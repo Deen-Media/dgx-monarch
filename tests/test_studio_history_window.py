@@ -31,7 +31,7 @@ def test_history_window_shrinks_then_regrows_step_by_step():
 
     async def scenario():
         app = web.Application()
-        app.router.add_get("/history", history)
+        app.router.add_get("/api/history", history)
         async with TestServer(app) as upstream:
             client = ComfyClient(str(upstream.make_url("/")))
             await client.start()
@@ -79,7 +79,7 @@ def test_history_window_shrinks_to_one_row_and_refuses_below_it():
 
     async def scenario():
         app = web.Application()
-        app.router.add_get("/history", history)
+        app.router.add_get("/api/history", history)
         async with TestServer(app) as upstream:
             client = ComfyClient(str(upstream.make_url("/")))
             await client.start()

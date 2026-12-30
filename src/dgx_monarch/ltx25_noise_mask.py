@@ -157,7 +157,7 @@ def mask_on(prompt: Mapping[str | int, Any], path: list[tuple[str | int, object]
             return even if _is_even(prompt, _inputs(node).get("mask")) else Mask.UNEVEN
         if kind == "LTXVFreezeLatent":
             return even
-        if ((kind == "LTXVAddGuide" and _lora_takes_a_reduced_guide(prompt, node))
+        if ((kind == "LTXVAddGuide" and guide_reduction(prompt, node) > 1)
                 or (kind == "LTXVAddLatentGuide" and _guide_is_smaller(prompt, node, grids, path[-1][0]))):
             return Mask.UNEVEN  # ComfyUI spreads the guide's rows and masks the gaps between them
         if _leaves_a_mask(node) or (kind == _CONCAT and _audio_is_masked(prompt, node)):
@@ -266,14 +266,14 @@ def video_only_checkpoint(prompt: Mapping[str | int, Any]) -> bool:
     return bool(names) and all(_file_facts("diffusion_models", name)[0] for name in names)
 
 
-def _lora_takes_a_reduced_guide(prompt: Mapping[str | int, Any], guide: object) -> bool:
-    """Whether the IC-LoRA wired to this guide asks for one smaller than the canvas."""
+def guide_reduction(prompt: Mapping[str | int, Any], guide: object) -> int:
+    """How many times smaller than the canvas, along each side, the IC-LoRA wired to this guide asks for it."""
     parameters = link_target(prompt, guide, "iclora_parameters")
     if parameters is None:
-        return False
+        return 1
     loader = link_target(prompt, prompt[parameters], "iclora_model")
     name = _inputs(prompt[loader]).get("lora_name") if loader is not None else None
-    return isinstance(name, str) and _file_facts("loras", name)[1] > 1
+    return _file_facts("loras", name)[1] if isinstance(name, str) else 1
 
 
 def unplaced_mask_clauses(count: int) -> list[str]:

@@ -21,7 +21,9 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from .matrix import load_config
+from dgx_monarch.config_schema import ClusterConfigError, home_path
+
+from .matrix import read_config
 from .run import Sampler
 
 # The four figures a leg is read at. File pages are the sum of the two file LRU
@@ -147,14 +149,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration-s", type=float, default=0.0,
                         help="stop after this many seconds; 0 samples until a signal")
     args = parser.parse_args(argv)
-    if args.summary:
-        print(summary_for(Path(args.summary).expanduser()), end="")
+    try:
+        summary_file = home_path(args.summary, "--summary") if args.summary else None
+        out = home_path(args.out, "--out") if args.out else None
+    except ClusterConfigError as exc:
+        parser.error(str(exc))
+    if summary_file:
+        print(summary_for(summary_file), end="")
         return 0
-    if not args.out:
+    if not out:
         parser.error("pass --out with the file to write, or --summary with a file to read")
-    sibling = load_config(Path(args.config))["sibling"] if args.config else ""
+    sibling = read_config(parser, args.config)["sibling"] if args.config else ""
     hosts = hosts_for(sibling, args.host)
-    summary = sample(hosts, Path(args.out).expanduser(), args.leg, args.duration_s)
+    summary = sample(hosts, out, args.leg, args.duration_s)
     print(json.dumps(summary, indent=2, default=str))
     if failed := summary.get("memory_error"):
         print(f"sampling failed: {failed}; any rows written before that are still in "

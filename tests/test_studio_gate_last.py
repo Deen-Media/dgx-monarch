@@ -1,8 +1,8 @@
 """`dgxm gate --last` and Studio's gate.last gate the same prompt with one graph.
 
-The CLI asks ComfyUI for `history?max_items=1`; Studio reads the bounded
-/history window. ComfyUI keeps history in completion order, so both must take
-the newest entry, whatever queue number ComfyUI stored with it.
+Both read the last 200 entries of ComfyUI's history and must take the prompt
+that finished last, whatever queue number ComfyUI stored with it and wherever
+a prompt id that was sent twice stands.
 """
 from __future__ import annotations
 
@@ -39,10 +39,13 @@ def graph(seed: int, sampler: str = "euler") -> dict:
         "noise_seed": seed, "cfg": 1.5, "sampler_name": sampler, "scheduler": "simple"}}}
 
 
-def entry(number, identity: str, seed: int, sampler: str = "euler") -> dict:
-    # ComfyUI stores [number, prompt_id, graph, extra_data, outputs_to_execute].
+def entry(number, identity: str, seed: int, sampler: str = "euler", ended: int | None = None) -> dict:
+    # ComfyUI stores [number, prompt_id, graph, extra_data, outputs_to_execute], and a time in each status message.
+    messages = [] if ended is None else [
+        ["execution_start", {"prompt_id": identity, "timestamp": ended - 5000}],
+        ["execution_success", {"prompt_id": identity, "timestamp": ended}]]
     return {"prompt": [number, identity, graph(seed, sampler), {}, ["2"]],
-            "status": {"completed": True, "status_str": "success"}, "outputs": {}}
+            "status": {"completed": True, "status_str": "success", "messages": messages}, "outputs": {}}
 
 
 # Normal order, a Queue Front prompt (number negated) and an explicit number
@@ -51,6 +54,12 @@ ORDERS = {
     "ordered_int": [entry(1, "first", 101), entry(-5, "front", 202, "heun"), entry(2, "newest", 303)],
     "queue_front_last": [entry(1, "first", 101), entry(2, "second", 303), entry(-5, "newest", 202, "heun")],
     "float_number_last": [entry(1, "first", 101), entry(-5, "front", 202, "heun"), entry(2.0, "newest", 404)],
+    # The id "newest" was sent twice: its entry was replaced where it stood, before the prompt that ran between.
+    "same_id_again": [entry(1, "first", 101, ended=10_000), entry(3, "newest", 303, ended=90_000),
+                      entry(2, "between", 202, "heun", ended=50_000)],
+    # Two prompts that ended in one millisecond, and one entry without a time: the order decides.
+    "one_moment": [entry(1, "first", 101, ended=10_000), entry(2, "newest", 303, ended=10_000)],
+    "no_time": [entry(1, "first", 101, ended=90_000), entry(2, "newest", 303)],
 }
 
 
@@ -65,12 +74,12 @@ def run_cli(monkeypatch, tmp_path: Path, history: dict) -> tuple[int, dict]:
 
     def urlopen(target, timeout=None):
         url = getattr(target, "full_url", target)
-        if url == "http://127.0.0.1:8195/history?max_items=1":
-            return io.BytesIO(json.dumps(comfy_history(history, 1)).encode())
-        if url == "http://127.0.0.1:8195/prompt":
+        if url == "http://127.0.0.1:8195/api/history?max_items=200":
+            return io.BytesIO(json.dumps(comfy_history(history, 200)).encode())
+        if url == "http://127.0.0.1:8195/api/prompt":
             submitted.append(json.loads(target.data)["prompt"])
             return io.BytesIO(b'{"prompt_id": "gate-run"}')
-        if url == "http://127.0.0.1:8195/history/gate-run":
+        if url == "http://127.0.0.1:8195/api/history/gate-run":
             return io.BytesIO(b'{"gate-run": {"status": {"status_str": "success"}}}')
         raise OSError(f"unexpected request {url}")
 
@@ -142,7 +151,8 @@ def test_studio_refuses_empty_or_graphless_history(history, tmp_path):
 
 UPLOAD = "studio/0123abcd.png"
 UPLOAD_SCHEMA = {**SCHEMA, "LoadImage": {"input": {"required": {"image": [["example.png"], {"image_upload": True}]}},
-                                         "output": ["IMAGE"]}}
+                                         "output": ["IMAGE"]},
+                 "PreviewImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": True}}
 
 
 def test_studio_gates_a_last_prompt_that_loaded_a_stored_upload(tmp_path):
@@ -156,6 +166,7 @@ def test_studio_gates_a_last_prompt_that_loaded_a_stored_upload(tmp_path):
 
     source = graph(5)
     source["3"] = {"class_type": "LoadImage", "inputs": {"image": UPLOAD}}
+    source["4"] = {"class_type": "PreviewImage", "inputs": {"images": ["3", 0]}}  # without it the file is never read
     history = {"newest": {"prompt": [1, "newest", source, {}, ["2"]],
                           "status": {"completed": True, "status_str": "success"}, "outputs": {}}}
 

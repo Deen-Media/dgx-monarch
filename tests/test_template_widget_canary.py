@@ -34,7 +34,7 @@ def test_create_video_chroma_subsampling_must_be_allowed_and_offered():
     master = {"optional": {"chroma_subsampling": ("COMBO", {"options": ["auto", "444", "422", "420"]}),
                            "codec": ("COMBO", {"options": ["none", "auto", "h264", "av1", "prores"]})}}
     assert canary.create_video_enum_errors(master, {"chroma_subsampling": "auto", "codec": "none"}) == []
-    # ComfyUI 0.44.0 offers prores; 0.43 does not, so no template may hold it.
+    # ComfyUI offers prores too, but it is not among the codecs a shipped template may hold.
     assert "is not one of" in canary.create_video_enum_errors(master, {"codec": "prores"})[0]
     assert "is not one of" in canary.create_video_enum_errors(master, {"chroma_subsampling": "none"})[0]
     narrow = {"optional": {"codec": ("COMBO", {"options": ["none"]})}}

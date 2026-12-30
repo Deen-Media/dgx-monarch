@@ -1,6 +1,7 @@
 """Durable provisional ownership for one ModelStore fresh-load transaction."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ..transfer_utils import raise_with_distinct_cause, reconcile_error
@@ -75,13 +76,14 @@ class FreshLoadOwnership:
         if failure is not None:
             raise_with_distinct_cause(failure, failure_cause)
 
-    def cleanup(self, error: BaseException) -> bool:
+    def cleanup(self, error: BaseException, before_unload: Callable[[], None] | None = None) -> bool:
         """Clean a failed load while preserving this prepublished root."""
         cleaned = slab_lifetime.cleanup_failed_load(
             None,
             error,
             "model-store failed load",
             resources=(self,),
+            before_unload=before_unload,
         )
         if cleaned:
             slab_lifetime.confirm_prepublished_resource(

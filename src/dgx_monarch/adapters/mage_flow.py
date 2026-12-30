@@ -14,6 +14,7 @@ import torch
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from . import cfg_pad_rows, mage_nvfp4_scale
+from .attention_patches import assert_usp_scope
 from .base import (
     Adapter,
     InjectionContext,
@@ -23,6 +24,7 @@ from .base import (
     shard_seq,
     sp_gather,
     sp_rank,
+    step_refusal,
     usp_options,
 )
 from .chroma_text import full_row_text_projections
@@ -121,6 +123,8 @@ class MageFlowAdapter(Adapter):
 
         def usp_forward(self, x, timestep, context, attention_mask=None, ref_latents=None,
                         transformer_options={}, control=None, **kwargs):
+            # Stock's blocks run attn1_patch on a rank's own rows, and the loop below double_block.
+            assert_usp_scope(transformer_options, "mage_flow", ("attn1_patch", "double_block"))
             # TextEncodeMageFlowEdit can carry the VLM's all-valid mask. It equals
             # no bias in real arithmetic, though not in bits: stock still passes
             # the all-zero bias to every block. Discard only that exact no-op
@@ -128,7 +132,7 @@ class MageFlowAdapter(Adapter):
             if attention_mask is not None and _mask_is_noop(attention_mask):
                 attention_mask = None
             if attention_mask is not None:
-                raise UnsupportedModelError(refusal(
+                raise UnsupportedModelError(step_refusal(
                     RefusalClass.PHYSICS,
                     "mage_flow: this render carries an encoder attention mask. The "
                     "sharded Ulysses kernel cannot preserve that text-key bias. Use "

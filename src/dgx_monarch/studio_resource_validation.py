@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
-from .cli.private_group import ACCESS_LIST_SOURCE, has_access_list
+from .cli.private_group import SOURCE, others_can_write
 
 
 def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, str]:
@@ -15,11 +15,9 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
     expected source digest. Empty legacy packages have no Studio resource table.
     """
     import ast
-    import grp
     import hashlib
     import os
     import pathlib
-    import pwd
     import re
     import stat
 
@@ -35,17 +33,8 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
                 raise RuntimeError("unsafe Studio resource")
             if before.st_mode & 0o002:
                 raise RuntimeError("world-writable Studio resource")
-            if before.st_mode & 0o020:
-                try:
-                    owner = pwd.getpwuid(os.geteuid()).pw_name
-                    group = grp.getgrgid(before.st_gid)
-                    members = {entry.pw_name for entry in pwd.getpwall() if entry.pw_gid == before.st_gid} | set(group.gr_mem)
-                except KeyError as exc:
-                    raise RuntimeError("unknown Studio resource group ownership") from exc
-                # An access list's mask shows as the group bits: with one, a named entry
-                # may let another account write though the group is private.
-                if members - {owner} or has_access_list(descriptor):
-                    raise RuntimeError("Studio resource is writable by another owner")
+            if others_can_write(before, descriptor):
+                raise RuntimeError("Studio resource is writable by another owner")
             chunks, total = [], 0
             while chunk := os.read(descriptor, 1024 * 1024):
                 total += len(chunk)
@@ -113,10 +102,10 @@ def validate_studio_resources(root: str, require_all: bool = True) -> dict[str, 
 def studio_resource_validation_source() -> str:
     """Embed this fixed validator in isolated scripts, never candidate imports.
 
-    The text also defines ``has_access_list`` (cli/private_group), after the
-    validator, which calls it only when it runs.
+    The text also defines ``others_can_write`` and what it calls (``SOURCE`` of
+    cli/private_group), after the validator, which calls it only when it runs.
     """
-    return inspect.getsource(validate_studio_resources) + "\n\n" + ACCESS_LIST_SOURCE
+    return inspect.getsource(validate_studio_resources) + "\n\n" + SOURCE
 
 
 # The manifest rules validate_studio_resources applies, repeated here because that

@@ -20,7 +20,7 @@ import torch
 from .. import accuracy_waiver
 from ..log import get_logger
 from . import base, scale_rows
-from .attention_patches import assert_usp_scope
+from .attention_patches import assert_usp_scope, refuse_whole_stream_patches
 from .base import (
     RING_PAD_GUARD,
     Adapter,
@@ -32,6 +32,7 @@ from .base import (
     sp_gather,
 )
 from .stock_attention import stock_attention_options
+from .wan_norm_parity import one_gpus_rows
 from .wan_timestep import FrameRows
 
 log = get_logger(__name__)
@@ -48,7 +49,7 @@ def _ring_degree() -> int:
 
 
 def dividing_frames(rows_at: Callable[[int], int], frames: int, world: int) -> list[int]:
-    """The nearest video frame counts, one below and one above, whose stream divides ``world``.
+    """The nearest video frame counts, one below and one above, whose stream ``world`` divides.
 
     ``frames`` is the video's own latent frame count and ``rows_at(f)`` the
     whole sharded stream's length at ``f`` latent frames, so rows that grow with
@@ -100,7 +101,7 @@ def refuse_padded_ring(family: str, rows: int, world: int, pad_rows: int, heads:
         options.append("render on topology 'single' (for a batch of one, single needs mode=local "
                        "with gpus_per_host=1)")
     assert_ulysses_only_padding(ring, pad_rows, remedy=(
-        f"{family}: {rows} patched tokens do not divide the {world} ranks. "
+        f"{family}: the {world} ranks do not divide {rows} patched tokens. "
         + "; or ".join(options)))
 
 
@@ -109,7 +110,7 @@ def named_pads(pads: list, orig_len: int, local_len: int, family: str, heads: in
                frames: int | None = None, per_frame: int = 0):
     """Name one sharded stream's tail pad rows for a Wan variant's block loop.
 
-    The zero rows an odd stream took to divide the shard get zero RoPE, so
+    The zero rows an odd stream took to split evenly get zero RoPE, so
     each is a zero key, and logit 0 still takes softmax weight. Named on every
     topology, pure Ulysses drops them and ring or hybrid refuses them before
     the loop (class K, ring_pad waiver), naming the video frame counts whose
@@ -234,6 +235,7 @@ class WanAdapter(Adapter):
             # Stock's block runs attn1_patch and attn2_patch on the rows a rank holds
             # (attention_patches.py); stock MultiTalk installs the second.
             assert_usp_scope(transformer_options, family, ("attn1_patch", "attn2_patch"))
+            refuse_whole_stream_patches(transformer_options, family, ("double_block",))
             from comfy.ldm.wan.model import sinusoidal_embedding_1d
 
             transformer_options = stock_attention_options(transformer_options)
@@ -285,7 +287,7 @@ class WanAdapter(Adapter):
             blocks_replace = transformer_options.get("patches_replace", {}).get("dit", {})
             transformer_options["total_blocks"] = len(self.blocks)
             transformer_options["block_type"] = "double"
-            # The zero rows an odd stream took to divide the shard get zero RoPE,
+            # The zero rows an odd stream took to split evenly get zero RoPE,
             # so each is a zero key: logit 0 still takes softmax weight. Named on
             # every topology, pure Ulysses drops them and ring or hybrid refuses
             # them (class K, ring_pad waiver). The same rows stay out of the
@@ -299,7 +301,7 @@ class WanAdapter(Adapter):
                         "wan", orig_len, base.sp_world(), len(pads[0]), getattr(self, "num_heads", 0),
                         None if frames[0] is None else stream_rows_at(orig_len, frames[0], per_frame),
                         frames[0])
-                with frame_rows.reading(rows), scale_rows.real_rows(
+                with frame_rows.reading(rows), one_gpus_rows(base.sp_world(), orig_len), scale_rows.real_rows(
                         WAN_SCALE_ROLES, {"x": scale_rows.stream((orig_len, x.shape[1]))}):
                     for i, block in enumerate(self.blocks):
                         transformer_options["block_index"] = i

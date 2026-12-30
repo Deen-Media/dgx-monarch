@@ -141,6 +141,5 @@ def test_preload_failure_hint_says_what_each_import_failure_is(error, says, neve
 
 
 def test_preload_failure_hint_falls_back_to_skip_list():
-    assert _preload_failure_hint(RuntimeError("pack initialization failed")) == (
-        "add it to DGXM_SKIP_NODE_PACKS so the worker skips it"
-    )
+    hint = _preload_failure_hint(RuntimeError("pack initialization failed"))
+    assert hint.startswith("write DGXM_SKIP_NODE_PACKS=") and hint.endswith("so the worker skips it")

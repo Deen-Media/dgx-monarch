@@ -72,9 +72,10 @@ _SPECS: tuple[KindSpec, ...] = (
         title="Load {artifact} with slab residency",
         risk=("Stock residency cannot fit this checkpoint on this box, so the load "
               "would be killed out of memory."),
-        evidence=("Slab residency maps the weights from the file instead of copying "
-                  "them, and every byte is verified against the checkpoint while it "
-                  "loads."),
+        evidence=("Slab residency reads the checkpoint straight into the one copy that "
+                  "the GPU uses, instead of through a second one. While it loads, a sample "
+                  "of every tensor is compared with the file; DGXM_SLAB_CERTIFY=full on "
+                  "the Workers compares every byte."),
         primary_label="Load with slab residency",
         env_var="DGXM_ALLOW_SLAB_RESCUE",
         auto_eligible=True,
@@ -104,8 +105,8 @@ _SPECS: tuple[KindSpec, ...] = (
         title="Use slab residency for {artifact} before it is vouched",
         risk=("This model family has not passed an identity gate under slab "
               "residency, so image identity on this path is unproven."),
-        evidence=("The load is still byte-verified against the checkpoint, and a "
-                  "later gate failure still quarantines slab for this combination."),
+        evidence=("The load still compares a sample of every tensor with the checkpoint, "
+                  "and a later gate failure still quarantines slab for this combination."),
         primary_label="Use slab residency anyway",
         env_var="DGXM_ALLOW_UNVOUCHED_SLAB",
         auto_eligible=False,
@@ -208,8 +209,8 @@ _SPECS: tuple[KindSpec, ...] = (
         # Kept for protocol-v9 ledger compatibility. The PixelDiT guard retired
         # after exact-gather passed world-2 hardware parity.
         wired=False,
-        measured=("1-step NRMS 0.265 on uly2 and 0.338 on ring2 against a certified "
-                  "dp2/single reference, floor 0.10, measured 2026-07-13"),
+        measured=("1-step NRMS 0.265 on uly2 and 0.338 on ring2 for PixelDiT against a dp2 "
+                  "render that equalled one GPU, floor 0.10, measured 2026-07-13"),
     ),
     KindSpec(
         kind="waive-known-wrong:shard-quant",

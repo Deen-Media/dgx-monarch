@@ -9,18 +9,22 @@ memo on slow storage, ``nvidia-smi`` under its 3 s timeout, the source-tree
 hash of the first ``status``) would hold cancel, the lease heartbeat and the
 RDMA acknowledgement behind it.
 
-``artifact_identity``, ``capacity_quote`` and ``status`` therefore hand their
-bodies to this thread and await them. It is one thread per actor, so those
-three still run one at a time among themselves, as they did on the loop, and
-the caches they share see no new concurrency; beside the GPU thread they run
-as before. The thread is made at first use, so an actor that never answers
-one of them makes none.
+``artifact_identity``, ``capacity_quote``, ``dual_bake_prequote`` and
+``status`` therefore hand their bodies to this thread and await them. It is
+one thread per actor, so they still run one at a time among themselves, as
+they did on the loop, and the caches they share see no new concurrency; beside
+the GPU thread they run as before. The thread is made at first use, so an
+actor that never answers one of them makes none.
 
 A read stuck on dead storage holds this thread. Each endpoint therefore waits
-a stated limit (``Limit``), below the driver's own wait for that call, and
-then answers ``IoThreadStalled``: the answer is unknown, never a guessed
-value. A read still queued when its caller stops waiting is skipped, never run
-late. A caller that stops waiting marks the thread stalled by the read in hand
+a stated limit (``Limit``) and then answers ``IoThreadStalled``: the answer is
+unknown, never a guessed value. The limit lies below the driver's own wait for
+that call, with two exceptions. The loader preflight's capacity question stops
+after 10 s (nodes/old_model_clear.py) and takes silence for no answer. A render
+with two models waits for ``artifact_identity`` only what is left of the 30 s
+its preflight has in all (dual_bake_wait.py), and then refuses. A read
+still queued when its caller stops waiting is skipped, never run late. A caller
+that stops waiting marks the thread stalled by the read in hand
 (its own, or one queued before it), and every read asked while that mark
 stands, or while the read in hand has run past its own limit, answers at once;
 the mark clears when that read returns. A read that raises a TimeoutError of
@@ -51,7 +55,7 @@ class Limit(NamedTuple):
     seconds: float
 
 
-# Each below the driver's own wait for that call, so the driver reads the typed answer.
+# Each below the driver's wait for that call, so the driver reads the typed answer (two exceptions, above).
 STATUS = Limit("status", 8.0)  # nodes/pending_load_relief.py waits 10 s for status
 QUOTE = Limit("the capacity quote", 25.0)  # capacity_agreement.CAPACITY_QUOTE_DEADLINE_S is 30 s
 IDENTITY = Limit("the artifact identity", 110.0)  # mesh_rpc waits 120 s for artifact_identity

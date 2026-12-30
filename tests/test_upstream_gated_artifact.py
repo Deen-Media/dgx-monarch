@@ -56,7 +56,7 @@ def _write_checkpoint(path: Path, keys: list[str]) -> Path:
 
 @pytest.fixture
 def models(tmp_path, monkeypatch):
-    """Three artifacts on disk and the `folder_paths` both sites resolve with."""
+    """Four artifacts on disk and the `folder_paths` both sites resolve with."""
     names = {"l2p": L2P_KEYS, "dct": DCT_KEYS, "latent": ZIMAGE_KEYS, "ltx": LTX_KEYS}
     for name, keys in names.items():
         _write_checkpoint(tmp_path / f"{name}.safetensors", keys)
@@ -137,7 +137,7 @@ def test_the_refusal_is_class_p_with_no_guard_and_no_panel_sentence(
 def test_the_card_names_the_upstream_gate_and_the_working_alternatives(
         models, monkeypatch):
     text = _driver_refusal(models, monkeypatch, models.l2p)
-    for token in ("#279", "14055", "local_decoder", "dec_net", "2.8", "129",
+    for token in ("the L2P forward lands", "14055", "local_decoder", "dec_net", "2.8", "129",
                   "nothing was quarantined"):
         assert token in text
     assert "latent Z-Image checkpoint" in text

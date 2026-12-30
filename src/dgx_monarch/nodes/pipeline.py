@@ -383,14 +383,15 @@ class RenderPipeline:
 
         model, _bound_handle = common._bind_packed_render_model(
             model, latent, cfg_value)
+        # First, as on the sequential path: what no waiver clears answers before the ring's card below.
+        from . import attention_waiver_preflight
+
+        attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
         # A padded H3 ring, or a SCAIL ring above two, refuses before the gate and setup; the sequential
         # path runs the same check at the gate's entry (auto_gate.maybe_auto_gate),
         # which a pipelined render reaches only when it needs a ceremony.
         h3_ring_pad.preflight_for_render(model, request, latent, cfg_value)
         adaptive_steps.preflight_for_render(model, request, latent, cfg_value)
-        from . import attention_waiver_preflight
-
-        attention_waiver_preflight.preflight_before_gate(model, request, latent, cfg_value)
         if model is not None and common.auto_gate_required(
                 model, request.get("kind", ""), latent, cfg_value,
                 *(() if request.get("uncond_model") is None else (request["uncond_model"],))):

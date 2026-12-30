@@ -1,4 +1,4 @@
-"""A mask the Flux family's sharded forward cannot apply refuses on every rank, before any runs.
+"""What a sharded forward cannot apply refuses on every rank, before any runs.
 
 ComfyUI's Apply Style Model node with strength_type attn_bias attaches an
 attention mask to the one conditioning it receives, and the Flux family's
@@ -14,6 +14,10 @@ Without a cfg split every rank runs the same prompts, and the forward's own
 guard refuses on all of them alike. There the scan leaves an entry that ComfyUI
 may never run to that guard. A request that takes no step calls no model, so it
 returns its latent on every topology.
+
+References of the ``index_timestep_zero`` method on Flux, Flux 2, LongCat-Image
+and Qwen-Image, and any text mask on Qwen-Image, take the same path, on the
+driver and on the Worker.
 """
 from __future__ import annotations
 
@@ -406,4 +410,160 @@ def test_the_worker_reads_the_request_beside_its_other_two_scans():
                 and ast.unparse(node.items[0].context_expr).startswith("sample_adoption.agreement(")]
     calls = [ast.unparse(node.value.func) for node in section.body
              if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)]
-    assert calls == ["refuse_moss_image_attention_bias", "refuse_unproven_views", "refuse_masked_request"]
+    assert calls == ["refuse_moss_image_attention_bias", "refuse_unproven_views", "refuse_unshardable_render"]
+
+
+# --- References that mark a span of the image's tokens, and Qwen-Image's masks ----------------
+
+SPAN_FAMILIES = ("flux", "flux2", "longcat", "qwen_image")
+ZERO = "index_timestep_zero"
+
+
+def _referenced(method: str | None = ZERO, **extras) -> list:
+    named = {} if method is None else {"reference_latents_method": method}
+    return _prompt(reference_latents=[torch.zeros(1, 4, 8, 8)], **named, **extras)
+
+
+def _masked() -> list:
+    """A text mask without the image shape beside it, as a Qwen-Image encoder ships one."""
+    return _prompt(attention_mask=torch.ones(1, TEXT + STYLE))
+
+
+def _assert_other_refusal(caught, text: str) -> None:
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
+    assert text in str(caught.value) and "gpus_per_host=1" in str(caught.value)
+
+
+@pytest.mark.parametrize("side", ["positive", "negative"])
+@pytest.mark.parametrize("preset", sorted(SHARDED))
+@pytest.mark.parametrize("family", SPAN_FAMILIES)
+def test_every_rank_refuses_references_that_mark_a_span_before_sampling(harness, family, preset, side):
+    request = _ksampler(**{side: _referenced()})
+    with pytest.raises(UnsupportedModelError) as caught:
+        harness.run(_worker(preset, family=family), request)
+    _assert_other_refusal(caught, f"{family}: reference latents use the 'index_timestep_zero' method")
+    assert harness.clones == [] and harness.sampled == []
+
+
+@pytest.mark.parametrize("side", ["positive", "negative"])
+@pytest.mark.parametrize("preset", sorted(SHARDED))
+@pytest.mark.parametrize("family", SPAN_FAMILIES)
+def test_the_driver_refuses_marked_references_before_dispatch(monkeypatch, family, preset, side):
+    _sniff(monkeypatch, family)
+    with pytest.raises(UnsupportedModelError) as caught:
+        _drive(preset, _ksampler(**{side: _referenced()}))
+    _assert_other_refusal(caught, f"{family}: reference latents use the 'index_timestep_zero' method")
+
+
+@pytest.mark.parametrize("side", ["positive", "negative"])
+def test_the_driver_refuses_a_qwen_image_mask_before_dispatch(monkeypatch, side):
+    _sniff(monkeypatch, "qwen_image")
+    with pytest.raises(UnsupportedModelError) as caught:
+        _drive("uly2+cfg2", _ksampler(**{side: _masked()}))
+    _assert_other_refusal(caught, "qwen_image: this render's conditioning carries an attention mask")
+
+
+@pytest.mark.parametrize("edit_2511", [True, False])
+def test_the_driver_takes_the_files_method_for_references_that_name_none(monkeypatch, edit_2511):
+    """A Qwen-Image-Edit 2511 file says so by a key, which ComfyUI's detection reads too."""
+    from dgx_monarch.adapters import detect
+
+    _sniff(monkeypatch, "qwen_image")
+    keys = {"model.diffusion_model.img_in.weight"} | (
+        {"model.diffusion_model.__index_timestep_zero__"} if edit_2511 else set())
+    monkeypatch.setattr(detect, "read_safetensors_keys", lambda _path: (keys, {}))
+    _drive("uly2+cfg2", _ksampler(positive=_referenced("index")))
+    unnamed = _ksampler(positive=_referenced(None))
+    if not edit_2511:
+        _drive("uly2+cfg2", unnamed)
+        return
+    with pytest.raises(UnsupportedModelError) as caught:
+        _drive("uly2+cfg2", unnamed)
+    _assert_other_refusal(caught, "'index_timestep_zero' method")
+
+
+def test_a_file_whose_keys_cannot_be_read_passes_the_driver(monkeypatch):
+    """Every Worker rank asks its loaded model for the method."""
+    from dgx_monarch.adapters import detect
+
+    _sniff(monkeypatch, "qwen_image")
+
+    def unreadable(_path):
+        raise OSError("gone")
+
+    monkeypatch.setattr(detect, "read_safetensors_keys", unreadable)
+    _drive("uly2+cfg2", _ksampler(positive=_referenced(None)))
+
+
+@pytest.mark.parametrize("side", ["positive", "negative"])
+def test_every_rank_refuses_a_qwen_image_mask_before_sampling(harness, side):
+    with pytest.raises(UnsupportedModelError) as caught:
+        harness.run(_worker("uly2+cfg2", family="qwen_image"), _ksampler(**{side: _masked()}))
+    _assert_other_refusal(caught, "qwen_image: this render's conditioning carries an attention mask")
+    assert harness.clones == [] and harness.sampled == []
+
+
+@pytest.mark.parametrize(("family", "holder"), [("qwen_image", "itself"), ("flux2", "params")])
+def test_references_that_name_no_method_take_the_loaded_models(monkeypatch, harness, family, holder):
+    """A Qwen-Image-Edit 2511 file sets the method on the model, and Flux holds it in its params."""
+    model = torch.nn.Module()
+    if holder == "itself":
+        model.default_ref_method = ZERO
+    else:
+        model.params = types.SimpleNamespace(default_ref_method=ZERO)
+    patcher = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=model), object_patches={})
+    monkeypatch.setattr(sample_protocol.store_fsdp, "ensure", lambda *_args, **_kwargs: (patcher, "hot"))
+    named = _ksampler(positive=_referenced("index"))
+    harness.run(_worker("uly2", family=family), named)
+    assert harness.sampled == [named]
+    with pytest.raises(UnsupportedModelError) as caught:
+        harness.run(_worker("uly2", family=family), _ksampler(positive=_referenced(None)))
+    _assert_other_refusal(caught, "'index_timestep_zero' method")
+
+
+@pytest.mark.parametrize(("family", "preset", "request_of"), [
+    ("flux2", "uly2+cfg2", lambda: _ksampler(positive=_referenced("offset"))),
+    ("flux2", "uly2+cfg2", lambda: _ksampler(positive=_referenced(None))),
+    ("flux2", "uly2+cfg2", lambda: _ksampler(positive=_prompt(reference_latents=[], reference_latents_method=ZERO))),
+    ("flux2", "uly2+cfg2", lambda: _ksampler(positive=_prompt(reference_latents_method=ZERO))),
+    ("chroma", "uly2+cfg2", lambda: _ksampler(positive=_referenced())),   # its forward reads no reference
+    ("flux2", "uly2", lambda: _ksampler(negative=_referenced(), cfg=1.0)),
+    ("flux2", "uly2", lambda: _ksampler(positive=_referenced()) | {"denoise": 0.0}),
+    ("qwen_image", "cfg2", lambda: _ksampler(_referenced(), _masked())),
+    ("flux2", "single", lambda: _ksampler(positive=_referenced())),
+])
+def test_a_request_the_forward_can_run_renders_with_its_references(monkeypatch, harness, family, preset, request_of):
+    request = request_of()
+    _sniff(monkeypatch, family)
+    _drive(preset, request)
+    harness.run(_worker(preset, family=family), request)
+    assert harness.sampled == [request]
+
+
+@pytest.mark.parametrize("family", ["flux", "flux2", "longcat"])
+def test_the_flux_forward_refuses_a_marked_span_with_the_same_text(monkeypatch, harness, family):
+    from dgx_monarch.adapters import ADAPTERS
+
+    for name in ("comfy", "comfy.ldm", "comfy.ldm.flux", "comfy.ldm.flux.layers"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules["comfy.ldm.flux.layers"].timestep_embedding = None  # imported before the guard, never called
+    adapter = next(a for a in ADAPTERS if a.family == family)
+    model = flux_test._FakeChromaDoubleBlockOnly()
+    adapter.inject_usp(model, InjectionContext(topology_sp=2, usp_attention=None))
+    with pytest.raises(UnsupportedModelError) as forward:
+        model.forward_orig(
+            torch.zeros(1, 2, 4), torch.zeros(1, 2, 3), torch.zeros(1, 5, 4),
+            torch.zeros(1, 5, 3), torch.zeros(1), None, timestep_zero_index=[[1, 2]])
+    with pytest.raises(UnsupportedModelError) as scan:
+        harness.run(_worker("uly2", family=family), _ksampler(positive=_referenced()))
+    assert str(forward.value) == str(scan.value)
+
+
+def test_the_header_is_worth_reading_only_for_what_some_family_refuses():
+    """The driver asks this before it reads a checkpoint's header for the family."""
+    from dgx_monarch.adapters.flux_shared import may_be_unshardable
+
+    for prompt, worth in ((_styled(), True), (_masked(), True), (_referenced(), True), (_referenced(None), True),
+                          (_referenced("index"), False), (_prompt(), False)):
+        assert may_be_unshardable(SHARDED["uly2+cfg2"], _ksampler(negative=prompt)) is worth
+        assert not may_be_unshardable(STOCK_FORWARD["cfg2"], _ksampler(negative=prompt))

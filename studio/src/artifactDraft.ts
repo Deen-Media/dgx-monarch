@@ -46,17 +46,16 @@ export function artifactDraft(artifact: Artifact, job: Job, operation?: string):
   const named = large.some((found) => found.input) ? large.filter((found) => found.input) : large;
   if (named.length)
     throw new Error(
-      `Settings not loaded: ${named.map((found) => found.text).join(', ')}. A draft field holds whole numbers exactly only up to ${Number.MAX_SAFE_INTEGER}, so the draft is unchanged; Copy named inputs in the gallery keeps every digit.`,
+      `Settings not loaded: ${named.map((found) => found.text).join(', ')}. Studio loads recorded settings only when each whole number in them is from -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, so the draft is unchanged; Copy named inputs in the gallery keeps every digit.`,
     );
   return structuredClone(restoreDraft(draft));
 }
 
 /**
- * The whole numbers above 2**53 - 1 a draft would hold, each named by its prompt input
- * (`node id.input name`) or its path. A draft holds plain numbers, so it would carry such a
- * number rounded and send it changed: exactJob's BigInt gives the digits, and a number the
- * browser already rounded has none. A float of 1e21 or more is none of these: the draft holds
- * it as the record does and sends it in exponent form, so it loads.
+ * The whole numbers above 2**53 - 1 in recorded settings, each named by its prompt input
+ * (`node id.input name`) or its path. None of them loads: exactJob's BigInt gives the digits for
+ * the message, and a number the browser already rounded has none. A float of 1e21 or more is none
+ * of these: the draft holds it as the record does and sends it in exponent form, so it loads.
  */
 function largeNumbers(value: unknown, path: string[] = []): { input: boolean; text: string }[] {
   if (typeof value === 'bigint' || lostDigits(value)) {
@@ -87,6 +86,14 @@ export function reuseNotice(operation?: string): string {
   return operation
     ? `Output lineage attached. Set the corresponding workflow asset input before generating ${operation}.`
     : 'Recorded settings loaded into a new editable draft.';
+}
+
+/**
+ * The output to compare the shown one with. An output chosen for both sides, as when the
+ * comparison is picked under Recent outputs, shows once.
+ */
+export function secondSide(shown: Artifact | null, comparison: Artifact | null): Artifact | null {
+  return comparison?.id === shown?.id ? null : comparison;
 }
 
 /** The snapshot's current copy of a chosen artifact, or the chosen copy when the snapshot omits it. */

@@ -15,10 +15,11 @@ joined in order. Each call's batch count is 1 whatever memory reads, so the
 result is one fixed tensor for a given input, and it is stock's own: image i's
 latent is what stock gives for image i alone.
 
-On a DGX Spark with the one VAE measured (FLUX.2's, 2026-11-11, 4 and 6 images
-at 1024 and 2048) this was never slower than the whole batch (0.86 to 1.0 of
-its time) and peaked at 2.28 GiB where six 2048 images in one batch took
-12.41. Other image VAEs are exact by construction and were not timed.
+What it costs depends on the VAE. On a DGX Spark at 1024, four and six images
+one a call took 0.86 to 0.96 of the whole batch's time with the UltraTex VAE and
+1.115 and 1.142 with the FLUX.1 and Chroma autoencoder (docs/VALIDATION.md). Six
+2048 images peaked at 2.28 GiB where one batch took 12.41. Other image VAEs are
+exact by construction and were not timed.
 
 What it changes against a box without this pack: a stock ComfyUI with room for
 the whole batch encodes each image beside the others and gets other bits (one
@@ -29,17 +30,18 @@ they are compared on the same bits.
 Scope. On by default at node import where the reading is: Linux, with the
 driver's CUDA device integrated (it shares the host's memory).
 ``DGXM_DISABLE_VAE_ENCODE_ITEM=1`` on the driver turns it off; the reading's
-own switch does not. Encode only: ``VAE.decode`` is not wrapped. With the VAE
-measured above a decode gave the same result in any batch, and one image a
-call read up to 10 percent slower; no other VAE's decode was measured.
+own switch does not. Encode only: ``VAE.decode`` is not wrapped. With the UltraTex
+VAE a decode gave the same result in any batch, and one image a
+call read up to 12 percent slower; no other VAE's decode was measured.
 ``VAE.encode_tiled`` is not wrapped either. A video VAE is left whole (its frames are one item along
 time), and so is anything that is not an image VAE.
 
 The image test is stock's own. ``VAE.encode`` treats the first dimension as
 separate items exactly when ``latent_dim`` is 2, or 3 with ``not_video`` set
-(``comfy/sd.py``); the audio VAEs with a 2-D latent carry
-``extra_1d_channel`` and take a waveform, not a 4-D image batch. If ComfyUI
-stops setting any of the three attributes, the call is left whole.
+(``comfy/sd.py``). An audio VAE can have a 2-D latent too. It takes a
+waveform, which is no 4-D image batch and is left whole for that; most also
+carry ``extra_1d_channel``, MiniMax H3's does not. If ComfyUI stops setting any
+of the three attributes, the call is left whole.
 
 It steps aside, once and for the life of the process, when ComfyUI does not
 behave as this version expects: a call with arguments it does not know, a

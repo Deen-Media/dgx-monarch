@@ -1,4 +1,5 @@
 import type { Job, OperationCapability, OperationRecord, OperationRequest } from './contracts';
+import { faultSentence, nodeFaults, type NodeFaults } from './nodeFaults.ts';
 
 /**
  * Read a failed job's `error` for display. Every field comes from the recorded text: the class
@@ -44,6 +45,8 @@ export interface JobFailure {
   /** The docs/TROUBLESHOOTING.md entry the message cites, or null. */
   troubleshooting: number | null;
   consent: ConsentRequest | null;
+  /** The nodes and inputs a refused prompt failed on. */
+  faults: NodeFaults;
 }
 
 export const TEXT_LIMIT = 4000;
@@ -122,9 +125,31 @@ function flatAndFinite(value: unknown): boolean {
 }
 
 /**
+ * What JSON.parse does not tell of a payload it accepts: whether an object holds a key twice, and
+ * how the block writes its version, since 1.0 reads as the same number as 1.
+ */
+function spelling(payload: string): { repeated: boolean; version: string } {
+  const open: (Set<string> | null)[] = [];
+  const tokens = payload.match(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+  let version = '';
+  for (const [index, token] of tokens.entries()) {
+    if (token === '{') open.push(new Set());
+    else if (token === '[') open.push(null);
+    else if (token === '}' || token === ']') open.pop();
+    else if (tokens[index + 1] === ':') {
+      const key = JSON.parse(token) as string,
+        keys = open[open.length - 1];
+      if (keys?.has(key)) return { repeated: true, version };
+      keys?.add(key);
+      if (key === 'version' && open.length === 1) version = tokens[index + 2];
+    }
+  }
+  return { repeated: false, version };
+}
+
+/**
  * The one consent block in the text, read as dgx_monarch.consent_descriptor.parse reads it, and
- * the text without it. A missing, repeated, oversized or malformed block yields no request. One
- * difference: JSON.parse keeps the last of two equal keys, where the Python parse refuses.
+ * the text without it. A missing, repeated, oversized or malformed block yields no request.
  */
 function descriptor(text: string): { consent: ConsentRequest; rest: string } | null {
   if (count(text, DESCRIPTOR_BEGIN) !== 1) return null;
@@ -140,11 +165,16 @@ function descriptor(text: string): { consent: ConsentRequest; rest: string } | n
   } catch {
     return null;
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || body.version !== 1) return null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const { repeated, version } = spelling(payload);
+  if (repeated || version !== '1') return null;
   if (typeof body.kind !== 'string' || !KIND.test(body.kind)) return null;
   if (!REQUIRED.every((name) => typeof body[name] === 'string' && body[name] !== '')) return null;
   if (body.family_hint != null && typeof body.family_hint !== 'string') return null;
   if (!flatAndFinite(body.measured)) return null;
+  const loras = body.lora_names === undefined ? [] : body.lora_names;
+  if (!Array.isArray(loras) || !loras.every((name) => typeof name === 'string' && name))
+    return null;
   const end = start + DESCRIPTOR_BEGIN.length + payload.length + DESCRIPTOR_END.length;
   return {
     consent: {
@@ -182,16 +212,20 @@ export function jobFailure(error: Job['error']): JobFailure | null {
   const lead = tag
     ? `Refused, class ${tag.refusalClass} (${CLASS_TITLES[tag.refusalClass]})`
     : code;
+  const faults = nodeFaults(error);
   return {
     code,
     refusalClass: tag?.refusalClass ?? null,
     guard: tag?.guard ?? null,
     waivable: tag?.waivable ?? false,
     headline,
-    summary: [lead, headline].filter(Boolean).join(': '),
+    summary: [[lead, headline].filter(Boolean).join(': '), faultSentence(faults)]
+      .filter(Boolean)
+      .join(' '),
     text: bounded(shown, TEXT_LIMIT),
     ...remedyOf(shown),
     consent: block?.consent ?? null,
+    faults,
   };
 }
 
@@ -241,6 +275,7 @@ export interface PendingCard {
   id: string;
   consent_id?: unknown;
   title?: unknown;
+  [field: string]: unknown;
 }
 
 function cards(value: unknown): PendingCard[] {
@@ -250,6 +285,18 @@ function cards(value: unknown): PendingCard[] {
           !!card && typeof card.key === 'string' && typeof card.id === 'string',
       )
     : [];
+}
+
+/** The pending requests a consent review's plan names: the one it chose, or all it lists. */
+export function planCards(plan: OperationRecord): PendingCard[] {
+  if (plan.action !== CONSENT_OPERATION) return [];
+  const { card, pending } = (plan.adapter_plan ?? {}) as { card?: unknown; pending?: unknown };
+  return cards(card ? [card] : pending);
+}
+
+/** Whether accepting the request lets a render go on with math known to be wrong. */
+export function waivesAccuracy(card: PendingCard): boolean {
+  return card.style === 'accuracy' || card.class === 'K';
 }
 
 /**

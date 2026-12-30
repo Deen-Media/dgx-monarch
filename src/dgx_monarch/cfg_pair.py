@@ -11,14 +11,16 @@ two batch-1 calls on one GPU too, and cfg2's per-cond dispatch
 
 The records that carry the scope, as the table stands, each for the kinds in
 its ``pair_quants``: Chroma row 20 (BF16, FP8 storage and INT8), Chroma row 19
-(BF16 and INT8), Krea2 row 15 (BF16), Qwen-Image row 68 (FP8 storage) and Boogu
-row 79 (FP8 storage). Each of those families wraps its text as
+(BF16 and INT8), Krea2 row 15 (BF16), Qwen-Image row 68 (FP8 storage), OmniGen2
+row 81 (FP16, the one kind it grants) and Boogu row 79 (FP8 storage). Each of
+those families wraps its text as
 ``CONDRegular``, which concatenates only at equal shape: Chroma's T5 rows
 through Flux's ``extra_conds`` (its cfg2 pads the pair to one length and trims
 each row back to stock's unpadded call), Krea2's and Qwen-Image's rows through
 their own ``extra_conds`` (their cfg2 pads the pair and cuts each entry back by
-its stamped count, adapters/cfg_pad_rows.py), and Boogu's Qwen3-VL rows beside
-its ``num_tokens`` constant. Different row counts therefore never fold, and
+its stamped count, adapters/cfg_pad_rows.py), and OmniGen2's rows beside its
+``num_tokens`` constant (its cfg2 pads nothing), which Boogu's Qwen3-VL rows share
+with its ``extra_conds``. Different row counts therefore never fold, and
 that is the one fact read here. Anima is not one of them: stock pads its text to 512
 rows in ``extra_conds``, which every Worker runs as stock does since
 2026-11-10, so its Qwen3 rows decide nothing about the fold, and its cfg2 row

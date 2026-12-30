@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import TypeGuard, cast
 
+from .. import start_noise_rows
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
 from ..topology import Topology, topology_from_preset
@@ -64,11 +65,13 @@ def indivisible_batch_refusal(preset: object, topo: Topology, batch: int) -> Val
         troubleshooting=16))
 
 
-def validate_render_topology(model, topo: Topology, latent_samples, request: Mapping | None = None) -> None:
+def validate_render_topology(model, topo: Topology, latent_samples, request: Mapping | None = None,
+                             batch_index: object = None) -> None:
     """Reject unusable explicit DP/CFG shapes on the driver before NCCL/setup.
 
     With the render's ``request``, also an adaptive-step sampler under dp with
-    FSDP (``adaptive_steps``), on the world the render runs.
+    FSDP (``adaptive_steps``), on the world the render runs, and a latent whose
+    ``batch_index`` list does not fit its batch (``start_noise_rows``).
     """
     if getattr(topo, "cfg", 1) > 1 and is_direct_nested_tensor(
         latent_samples, "input latent samples"
@@ -101,6 +104,7 @@ def validate_render_topology(model, topo: Topology, latent_samples, request: Map
         from .adaptive_steps import refuse
 
         refuse(request, topo)
+        start_noise_rows.refuse_list(request, batch_index, batch, topo.dp)
 
 
 # ComfyUI's own latent sources whose batch this walk can read from the graph
@@ -110,8 +114,8 @@ def validate_render_topology(model, topo: Topology, latent_samples, request: Map
 # no claim here costs a late answer, never a wrong one.
 #
 # The census covers shipped and testing-only templates so supported
-# latent sources receive a pre-load check. It includes TextEncodeQwenImage21
-# and WanAnimate2ToVideo; test_mage_flow_templates.py covers Mage Flow.
+# latent sources receive a pre-load check, the Wan image-to-video nodes among
+# them; test_mage_flow_templates.py covers Mage Flow.
 LITERAL_BATCH_LATENT_CLASSES = frozenset({
     "EmptyLatentImage",
     "EmptySD3LatentImage",
@@ -124,23 +128,28 @@ LITERAL_BATCH_LATENT_CLASSES = frozenset({
     "EmptyChromaRadianceLatentImage",
     "EmptyHunyuanImageLatent",
     "EmptyHunyuanVideo15Latent",
+    # Without a start image this node makes one latent whatever its batch_size
+    # says. One divides over no dp above 1, so a refusal here is right either way.
+    "Wan22ImageToVideoLatent",
     # These native conditioning nodes emit their sampling latent on output 2.
-    # Qwen's schema has no batch input and always creates one latent; the other
-    # two expose a literal batch_size widget.
+    # Qwen's schema has no batch input and always creates one latent; the others
+    # expose a literal batch_size widget.
+    "BerniniConditioning",
     "TextEncodeMageFlowEdit",
     "TextEncodeQwenImage21",
     "WanAnimate2ToVideo",
+    "WanImageToVideo",
+    "WanSCAILToVideo",
 })
 
 # Only the output a dgx-monarch sampler's latent_image links to counts. The
-# three conditioning nodes below also expose positive and negative outputs;
+# conditioning nodes below also expose positive and negative outputs;
 # treating either as a latent source would turn a malformed graph into an early
 # batch claim about data the sampler cannot consume. Read-only after import.
 _LITERAL_BATCH_LATENT_OUTPUT_SLOTS = {
     **dict.fromkeys(LITERAL_BATCH_LATENT_CLASSES, 0),
-    "TextEncodeMageFlowEdit": 2,
-    "TextEncodeQwenImage21": 2,
-    "WanAnimate2ToVideo": 2,
+    **dict.fromkeys(("BerniniConditioning", "TextEncodeMageFlowEdit", "TextEncodeQwenImage21",
+                     "WanAnimate2ToVideo", "WanImageToVideo", "WanSCAILToVideo"), 2),
 }
 
 # Empty-latent sources the census knows and this walk cannot price: the node
@@ -213,9 +222,9 @@ def _takes_loader(prompt: Mapping, inputs: Mapping, loader_id: str) -> bool:
 def _literal_batches(prompt: object, loader_id: str | None = None) -> list[int]:
     """Batch sizes this graph states as literals for one loader, in graph order.
 
-    Only a dgx-monarch sampler ComfyUI may run (``graph_live.live_nodes``)
-    whose model or guider provably comes from ``loader_id`` counts, and
-    Fleet never does. Its ``latent_image`` link is
+    Only a dgx-monarch sampler ComfyUI is certain to run (the sure walk of
+    ``graph_live.live_nodes``) whose model or guider provably comes from
+    ``loader_id`` counts, and Fleet never does. Its ``latent_image`` link is
     followed only straight into an allowlisted latent output. A source with a
     literal positive ``batch_size`` is priced directly; Qwen Image 2.1 is the
     one native provider whose pinned schema always emits batch one. Everything
@@ -224,7 +233,7 @@ def _literal_batches(prompt: object, loader_id: str | None = None) -> list[int]:
     if not isinstance(prompt, Mapping) or loader_id is None:
         return []
     found: list[int] = []
-    live = live_nodes(prompt)   # a sampler ComfyUI never runs splits no batch
+    live = live_nodes(prompt, sure=True)   # a sampler ComfyUI may skip refuses nothing here
     for key, node in prompt.items():
         if str(key) not in live:
             continue

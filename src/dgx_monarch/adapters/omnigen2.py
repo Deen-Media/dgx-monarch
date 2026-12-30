@@ -16,12 +16,14 @@ from __future__ import annotations
 import torch
 
 from ..log import get_logger
+from ..refusal import RefusalClass, refusal
 from .base import (
     Adapter,
     InjectionContext,
     UnsupportedModelError,
     shard_seq,
     sp_gather,
+    step_refusal,
     usp_options,
 )
 from .stock_attention import stock_attention_options
@@ -51,12 +53,40 @@ def _assert_uniform_batch(seq_lengths) -> None:
     """
     lengths = [int(s) for s in seq_lengths]
     if lengths and min(lengths) != max(lengths):
-        raise UnsupportedModelError(
+        raise UnsupportedModelError(step_refusal(
+            RefusalClass.PHYSICS,
             f"omnigen2 USP: this batch has non-uniform per-entry sequence lengths {lengths} "
             "(ragged ref-image or prompt sizes). The maskless sharded main loop cannot key-pad "
-            "the shorter rows. Render such batches on topology 'single' (mode=local with "
-            "gpus_per_host=1), or split them into uniform-size sub-batches (docs/MODELS.md)."
-        )
+            "the shorter rows. Use topology 'single' for such batches (mode=local with "
+            "gpus_per_host=1), or split them into uniform-size sub-batches (docs/MODELS.md).",
+        ))
+
+
+def refuse_undivided_stream(rows: int, degree: int) -> None:
+    """Refuse one model call whose joined stream the ring cannot share evenly.
+
+    Ring attention has no point at which it sees the full sequence and could leave
+    pad rows out. The driver asks before the first step, every rank in its forward.
+    """
+    if rows % degree == 0:
+        return
+    if degree == 2:
+        larger = ""
+    elif degree % 2:
+        larger = "cfg2 needs an even number of GPUs. "
+    else:
+        larger = (f"On {degree} GPUs cfg2 needs a batch that is a multiple of {degree // 2}; "
+                  "for a batch of one use a cluster of two. ")
+    raise UnsupportedModelError(refusal(
+        RefusalClass.PHYSICS,
+        f"omnigen2: the text, reference image and picture tokens of one model call add up to {rows}, "
+        f"and ring attention over {degree} GPUs needs a multiple of {degree}. The length of a prompt "
+        "changes the sum. Use cfg2 as the Init node's topology at a CFG above 1: each prompt then runs "
+        f"whole on one GPU, so every length works. {larger}Two prompts of the same length can round differently "
+        "there than on one GPU. At CFG 1.0 use one GPU: topology 'single' with mode=local and "
+        "gpus_per_host=1.",
+        troubleshooting=77,
+    ))
 
 
 def _requested_ulysses_degree() -> int:
@@ -160,9 +190,8 @@ class Omnigen2Adapter(Adapter):
             hidden_states = torch.cat([text_hidden_states, combined_img_hidden_states], dim=1)
 
             # Shard the joined stream and rotary identically. temb is per-batch
-            # and remains replicated. Omnigen2 is ring-only at world 2, and Ring
-            # has no full-sequence point where synthetic pad rows can be excluded,
-            # so refuse rather than silently attending zero keys.
+            # and remains replicated. A pad row would be attended as a zero key.
+            refuse_undivided_stream(hidden_states.shape[1], ctx.topology_sp)
             usp_opts = usp_options(transformer_options, attn)
             hidden_states, combined_len = shard_seq(
                 hidden_states, dim=1, allow_padding=False,

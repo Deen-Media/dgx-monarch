@@ -2,8 +2,8 @@
 
 ``consent_store`` owns the memo's shape, its locks and its log lines; this module
 only reads and writes the file at the path it is given, so the store's callers
-and tests keep patching ``consent_store.MEMO_PATH`` alone. It imports nothing of
-the package: the store stays a stdlib-light driver module.
+and tests keep patching ``consent_store.MEMO_PATH`` alone. Of the package it
+imports the lock wait alone: the store stays a stdlib-light driver module.
 
 A read tells three things apart. A missing file is an empty memo. A file the OS
 will not let us read (``ConsentStoreError``) says nothing about its bytes, so a
@@ -21,6 +21,8 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
+
+from . import file_lock
 
 
 class ConsentStoreError(OSError):
@@ -79,9 +81,16 @@ def acquire_thread_lock(lock: threading.Lock, deadline: float | None, path: str)
 
 
 def acquire_file_lock(fcntl_mod: Any, lock_fd: int, deadline: float | None, path: str) -> None:
-    """Acquire the cross-process memo flock within ``deadline`` or raise ``MemoTimeoutError``."""
+    """Acquire the cross-process memo flock within ``deadline`` or raise ``MemoTimeoutError``.
+
+    A caller without a deadline waits ``file_lock.WRITE_DEADLINE_S``: it holds the process
+    lock meanwhile, which every render takes to look a consent up.
+    """
     if deadline is None:
-        fcntl_mod.flock(lock_fd, fcntl_mod.LOCK_EX)
+        if not file_lock.flock_within(lock_fd, fcntl_mod.LOCK_EX, file_lock.WRITE_DEADLINE_S,
+                                      path=f"{path}.lock"):
+            raise MemoTimeoutError(f"consent memo {path!r} was not written: "
+                                   + file_lock.missed(f"{path}.lock", file_lock.WRITE_DEADLINE_S))
         return
     while True:
         if deadline_exceeded(deadline):
@@ -145,7 +154,8 @@ def set_aside(path: str) -> str:
     """Keep the file under the first free ``<path>.corrupt-<n>`` name and return it.
 
     The memo's name is free afterwards. An earlier set-aside file is never
-    replaced. The caller holds the store's locks, so no writer races the name.
+    replaced. The caller holds the store's locks, so no writer races the name,
+    and it syncs the directory once it has said where the bytes went.
     """
     for number in range(1, 10_000):
         aside = f"{path}.corrupt-{number}"
@@ -165,7 +175,6 @@ def set_aside(path: str) -> str:
     else:
         raise ConsentStoreError(f"consent memo {path!r} could not be set aside: every "
                                 f"{path}.corrupt-<n> name is taken; move them away")
-    fsync_parent(path)
     return aside
 
 

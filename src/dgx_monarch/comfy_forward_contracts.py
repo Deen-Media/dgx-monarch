@@ -1,7 +1,10 @@
 """ComfyUI seam contracts used by adapter-owned model-family forwards.
 
-``comfy_surface.TOUCHPOINTS`` includes four groups: helper leaves, rebound
-methods, stock callers of rebound methods, and stock callees used by adapters.
+``comfy_surface.TOUCHPOINTS`` includes six groups (``FAMILY_FORWARD_TOUCHPOINTS``):
+helper leaves, the rules for a list of prompts, rebound methods, stock callers of
+rebound methods, stock callees used by adapters, and what model patches read.
+``STOCK_FORMS`` lists the forwards that differ between supported releases; the canary
+asserts the one form that a tree has.
 Rebound methods declare exact parameters and variadics because prefix checks
 cannot detect same-arity reordering or additions absorbed by ``**kwargs``.
 
@@ -125,6 +128,8 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     # Stock FLUX.3 hands the pop its dtype and block scope, as the bound forward does.
     _call("comfy.model_prefetch", "prefetch_queue_pop", "malloc_scope",
           positional=("queue", "device", "module", "dtype")),
+    # Krea 2 and Qwen Image 2.1 make what outlives a call with the allocation graph paused.
+    _call("comfy.model_prefetch", "pause_malloc_graph"),
     # Ernie's pure-Ulysses attention builds q and k on stock's inference
     # branch: the norm weights cast for comfy-kitchen's fused kernel, then
     # released, exactly as ErnieImageAttention.forward does.
@@ -138,9 +143,8 @@ HELPER_LEAF_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ldm.flux3.model", "modulated_norm", positional=("x", "norm", "scale", "shift")),
     # MOSS-Image's sharded blocks read these globals from Block.forward's own
     # module: the fused norm launches at stock's rows (adapters/moss_image_seams.py),
-    # directly or, since 60aade0bb, through the module's modulate, which the
-    # inject-time tree check requires on that form only, and the head calls
-    # the norm itself on the gathered rows. The class sits here, ahead of its
+    # through the module's modulate, which the inject-time tree check requires,
+    # and the head calls the norm itself on the gathered rows. The class sits here, ahead of its
     # rebound _forward, so a missing class is named first.
     _attr("comfy.ldm.moss_image.model", "MOSSImage"),
     _call("comfy.ldm.moss_image.model", "modulated_rms_norm",
@@ -303,9 +307,9 @@ REWRITTEN_FORWARD_CALLEE_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.ldm.wan.model", "WanAttentionBlock.forward",
           "transformer_options", positional=("self", "x", "e", "freqs", "context")),
     # MOSS-Image's sharded forward checks the stock tree at inject, calls
-    # stock's rope in each of its three forms (five names are the prefix all
-    # three share; the seam picks the call by the exact names), and runs
-    # stock's Block and TextEmbedder code on stock's call shapes.
+    # stock's rope in the one form this release knows (the seam reads the exact
+    # names, with the ones after these five, and refuses any other form), and
+    # runs stock's Block and TextEmbedder code on stock's call shapes.
     _attr("comfy.ldm.moss_image.model", "Block"),
     _attr("comfy.ldm.moss_image.model", "TextEmbedder"),
     _call("comfy.ldm.moss_image.model", "MOSSImage.rope",

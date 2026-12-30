@@ -1167,10 +1167,13 @@ fi
         "HOME": str(home), "TORCH_METADATA_VERSION": "2.12.0+cu132", "REAL_PYTHON": sys.executable,
         "DGXM_TORCHAUDIO_DONOR": "", "PATH": _path(home), "TMPDIR": str(scratch), "SIGNAL_NAME": signal_name,
     }
+    # A run started under nohup or in the background hands its ignored signals on, and bash cannot take one back.
+    number = getattr(signal, f"SIG{signal_name}")
     result = subprocess.run(["bash", str(SCRIPT), "--comfy"], cwd=REPO, env=env, text=True,
-                            capture_output=True, start_new_session=True, timeout=60)
+                            capture_output=True, start_new_session=True, timeout=60,
+                            preexec_fn=lambda: signal.signal(number, signal.SIG_DFL))
 
-    assert result.returncode == -getattr(signal, f"SIG{signal_name}"), result.stderr
+    assert result.returncode == -number, result.stderr
     assert (home / "second-signal-sent").exists()
     assert list(scratch.iterdir()) == []
 

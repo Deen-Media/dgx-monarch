@@ -96,19 +96,23 @@ The plan lists the kept tables in `kept_tables` with the warning
 name, and the closing summary names them. A kept table must pass the same
 checks as the rest of the file, for the hosts you list. One that fails, such
 as a `host_targets` entry for a host you dropped, appears in `refused_tables`
-and blocks the apply until you correct or remove it in the existing file.
+and blocks the apply until you correct or remove it in the existing file. So
+does a table that no release knows.
 Setup also refuses an existing file that is not valid TOML, since it cannot
-tell which tables the file holds. `dgxm init` and Studio's init action write
-a new file without these tables.
+tell which tables the file holds. `dgxm init` and Studio's init action keep the
+same tables over an existing file, all of `[worker_args]` included. They show the
+difference and name each table that goes before they write: one that would not
+load in the new file, or one that no release knows. A file that is not TOML
+keeps nothing. Comments in a kept table go.
 
 ## `[cluster]`
 
 | key | default | meaning |
 |---|---|---|
-| `client_bind` | none (**required** for any cluster-mode attach) | Monarch client bind on the driver's fabric IP, e.g. `tcp://192.0.2.11:0` (an RFC 5737 documentation address; use your own). It is required because the default transport advertises whatever the hostname resolves to: a loopback-only name is refused, and a LAN or Tailscale address takes the mesh off the fabric or times out the attach ([TROUBLESHOOTING #1](TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)). |
+| `client_bind` | none (**required** for any cluster-mode attach) | Monarch client bind on the driver's fabric IP, e.g. `tcp://192.0.2.11:0` (an RFC 5737 documentation address; use your own). It is required because the default transport advertises whatever the hostname resolves to: a loopback-only name is refused, and a LAN or Tailscale address takes the mesh off the fabric or times out the attach ([TROUBLESHOOTING #1](TROUBLESHOOTING.md#1-attach-fails-with-mesh_attach_config_timeout)). With two or more hosts a loopback address is refused, unless every host is on loopback. |
 | `fabric_profile` | `single-node` | named NCCL/GLOO/UCX env set, see [Fabric profiles](#fabric-profiles). A multi-host file that omits this key or selects `single-node` is rejected, and a name with no shipped profile needs its own `[fabric.<name>]` table. |
 | `transport_security` | none | `"trusted_fabric"` or absent; any other value fails the load. See [Worker transport security](#worker-transport-security). |
-| `nccl_master_addr` | first host's IP | literal-IP rendezvous address for the data plane |
+| `nccl_master_addr` | first host's IP | literal-IP rendezvous address for the data plane; with two or more hosts a loopback address is refused, unless every host is on loopback |
 | `nccl_master_port` | `29777` | first of the rendezvous ports. A ComfyUI uses 16 of the 256 ports that start here, picked by its process id, one for each setup in turn; a Fleet, where every rank has a group of its own, uses the port 32 plus its rank above that one, on its own box. A port another fleet of the session holds, or that is in use on the driver's box, is passed over ([TROUBLESHOOTING #3](TROUBLESHOOTING.md#3-next-render-hangs-at-nccl-rendezvous-after-a-crash)). |
 | `python` | `python3` | interpreter with torchmonarch and the ComfyUI dependencies, at the same path on every host |
 | `comfy_dir` | auto-detect | ComfyUI root; per-host override via `hosts[].comfy_dir` |
@@ -126,10 +130,14 @@ readiness share this observation budget. Host attachment and its configuration
 push retain their separate existing timeouts and retry policy. A timeout is
 not permission to reuse an unsettled mesh or restart a persistent Worker.
 When the budget expires in cluster mode, the driver stops the processes it
-spawned but keeps its transport poisoned, so every later queue refuses until
-ComfyUI restarts. Raise `startup_timeout_s` before that restart if the budget
-was too short. The edit does not touch the Worker units: only the driver reads
-this budget. Monarch separately holds a message to an actor that is still
+spawned, and once that stop is confirmed the next render builds a fresh fleet
+in the same ComfyUI session. Without that confirmation, renders refuse until
+every host shows those processes gone ([TROUBLESHOOTING
+#69](TROUBLESHOOTING.md#69-worker-bring-up-is-interrupted-during-spawn-rollback-or-client-lease-startup)).
+Raise `startup_timeout_s` before you queue again if the budget was too short.
+The edit does not touch the Worker units and needs no restart: only the driver
+reads this budget, each time it builds a fleet. Monarch separately holds a
+message to an actor that is still
 starting for up to 30 s (`HYPERACTOR_PENDING_ACTOR_DELIVERY_TIMEOUT`); that hold
 is upstream's default, not this budget, and raising `startup_timeout_s` does not
 lengthen it ([measured start](VALIDATION.md#ownership-and-actor-start-review-2026-10-13)).
@@ -139,7 +147,7 @@ lengthen it ([measured start](VALIDATION.md#ownership-and-actor-start-review-202
 These settings configure the native runtime independently of NCCL's fabric
 profile. They do not enable latent RDMA: `cluster.rdma_latent_return` remains
 `false`. [Selected-rail checks](VALIDATION.md#native-rdma) qualify only their
-recorded workload/runtime/hardware; positive-step qualification is limited to the recorded at-threshold case.
+recorded workload/runtime/hardware; positive-step qualification is limited to the recorded at-threshold case and one full render.
 
 | key | default | meaning |
 |---|---|---|
@@ -195,7 +203,10 @@ matches, as on a driver box without a Worker, it uses `target` and logs one
 WARNING. With native return on, the driver checks every host's resolved target
 before it starts any process. Conflicting ambient
 environment variables are refused on every mesh build, in local mode too:
-`OTEL_EXPORTER_OTLP_ENDPOINT` while export is off, a `MONARCH_RDMA_*` name the
+`OTEL_EXPORTER_OTLP_ENDPOINT` while export is off,
+`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` with export on or off, a `MONARCH_RDMA_*`
+name the
 policy does not set, and `DGXM_RDMA_QP_SPLIT` or another policy variable set to
 a value other than the policy's. A Worker refuses to start on a mismatched
 `DGXM_RDMA_QP_SPLIT`, the only one of these its environment filter keeps
@@ -305,8 +316,8 @@ as well as their clocks agree. Attached-cluster admin, SQL and process-stack
 capture remain unavailable because the upstream admin API does not return a
 stoppable owned handle. The integration does not manufacture a Job around
 persistent Workers to obtain those features; [DESIGN.md section
-5.8](DESIGN.md#58-progress-logging-observability) records the 0.7.0 facts
-behind that decision.
+5.8](DESIGN.md#58-progress-logging-observability) records the facts behind that
+decision.
 
 ### Metrics reference
 
@@ -376,10 +387,10 @@ Each managed Worker unit carries `cluster.rdma_latent_return` and the policy
 resolved from these tables, except `startup_timeout_s`. After you edit a setting
 the unit carries, `dgxm restart` refuses with `POLICY_STALE` before it stops any
 Worker, `dgxm up` refuses each stale host and names the cause, and
-`dgxm doctor` marks the host's `worker policy` row `STALE`. When restart gets no
-answer from a host's check, as after an SSH transport error, it keeps the old
-order: it stops every Worker, and `dgxm up` then refuses the stale host. Stop
-ComfyUI, then run `dgxm update --verify --target HEAD`: a verified update of
+`dgxm doctor` marks the host's `worker policy` row `STALE`. A host whose check
+goes unanswered, as after an SSH transport error, is a refusal too: `dgxm
+restart` stops no Worker. Stop ComfyUI, then run `dgxm update --verify --target
+HEAD`: a verified update of
 the installed commit renders the units from the current file, restarts the
 Workers and keeps its rollback. [TROUBLESHOOTING #113](TROUBLESHOOTING.md#113-lifecycle-commands-refuse-with-policy_stale-after-a-policy-edit)
 has the details.
@@ -474,9 +485,10 @@ and the next render loads them again. The `FP8 matmul (actors)` row of
 GPU, compute capability 12.1. `dgxm status` prints the value when the file sets
 the key, and `dgxm status --json` always carries it.
 
-`worker_vae_decode = "auto"` turns on Worker-assisted VAE decode: the stock VAE
-Decode and VAE Decode (Tiled) nodes split a video decode over the Workers
-where the VAE allows it and the decode is large enough to get faster
+`worker_vae_decode = "auto"` turns on Worker-assisted VAE decode: ComfyUI's VAE
+Decode (Tiled) node, and on MiniMax H3 plain VAE Decode too, splits a video
+decode over the Workers where the VAE allows it and the decode is large enough
+to get faster
 ([MODELS.md](MODELS.md#worker-assisted-vae-decode)),
 byte-identical to the one-host tiled decode. Absent or `"off"`, the default,
 every decode stays on the driver. It is the one key here only the driver
@@ -506,14 +518,14 @@ from `[worker_args]`. It makes the rank it names refuse inside the model load,
 after every rank has priced the load and before any weight is read, which is
 the only way to exercise the post-load readiness exchange on hardware
 ([docs/TROUBLESHOOTING.md
-#99](TROUBLESHOOTING.md#99-a-render-refuses-saying-an-acceptance-fault-was-injected-on-that-rank),
-and the test in docs/VALIDATION.md). It stays off unless `DGXM_ACCEPTANCE=1` is
+#99](TROUBLESHOOTING.md#99-a-render-refuses-saying-an-acceptance-fault-was-injected-on-that-rank)).
+It stays off unless `DGXM_ACCEPTANCE=1` is
 set on the same worker. It is an environment variable for two reasons: worker
 args reach every rank, so they cannot name one, and they ride inside every
 render's capability context, where a debug knob would re-prove every PASS in
 the ledger. The worker reads both variables at setup and logs them at WARNING,
 armed or ignored. Both names are on the worker loop's reviewed inheritance
-list and among the six a Worker reads from its `worker.env`, which is the way
+list and among the names a Worker reads from its `worker.env`, which is the way
 to set them ([Setting a Worker-side variable](#setting-a-worker-side-variable));
 neither carries a credential, and together they can only make one rank refuse
 a load. Never set either on a box that is rendering.
@@ -540,7 +552,9 @@ A few diagnostic switches are read by a Worker, not by the driver:
 `DGXM_DISABLE_BACKUP_FREE`, and the debug faults `DGXM_FAULT_LOAD_RANK` and
 `DGXM_FAULT_BACKUP_RANK` with `DGXM_ACCEPTANCE`. They are environment
 variables because a worker argument reaches every rank and rides in every
-render's capability context. No render needs one.
+render's capability context. No render needs one. One more variable belongs to a
+box and not to a diagnosis: `DGXM_SKIP_NODE_PACKS`, the custom node packs that this
+box's Workers leave out.
 
 **The way that works on every Worker: one file.** On the box whose Worker
 should take the switch, as the Worker's user, write
@@ -548,19 +562,24 @@ should take the switch, as the Worker's user, write
 
 ```
 DGXM_DISABLE_BACKUP_FREE=1
+DGXM_SKIP_NODE_PACKS=pack-folder-one,pack-folder-two
 ```
 
 Make it `chmod 600`, then **Reset attached mesh** (or any other recycle). Each
 actor reads the file as it starts, so no service restarts and no unit is
 touched. To undo it, remove the line or the file and recycle again.
 
-- Only those six names are read. Any other line is ignored, and the Worker's
-  log names it once: the name, never its value.
+- Only the six switches and `DGXM_SKIP_NODE_PACKS` are read. Any other line is
+  ignored, and the Worker's log names it once: the name, never its value.
 - The file must be a regular file owned by the Worker's user and not writable
   by group or others. A symbolic link is not followed. A file that fails this
   is ignored, and the Worker's log says why.
-- A value is plain: letters, digits and `_ . : -`, at most 64 of them.
-- It is never silent. Each actor logs one WARNING as it starts,
+- A switch takes a plain value: letters, digits and `_ . : -`, at most 64 of them.
+  `DGXM_SKIP_NODE_PACKS` takes folder names as they stand under `custom_nodes`, with
+  commas between them and no path; a value with a `/` or a `\` sets nothing, and the
+  log says so.
+- It is never silent. The packs left out are named in one INFO line as the Worker
+  starts. For the switches each actor logs one WARNING as it starts,
   `Worker switches set on this box: NAME=value (worker.env), ...`. The
   driver's log repeats it at every setup as `Worker switches set on <host>:
   ...`, and the Worker's status carries the list as `worker_switches`.
@@ -590,7 +609,7 @@ that unit (dgxm starts none that has a drop-in of yours), or, on a local mesh,
 from the environment ComfyUI starts in. The Worker's line says where each
 switch came from, `(environment)` or `(worker.env)`.
 
-**Other Worker variables.** The file is for the six switches alone. The
+**Other Worker variables.** The file is for the names above alone. The
 worker loop passes on a short reviewed list of other names
 ([INSTALL.md](INSTALL.md), "Both launch modes"), such as
 `TORCHINDUCTOR_CACHE_DIR`; those reach a Worker only from a unit that does
@@ -602,10 +621,10 @@ Worker runs with its own defaults for them.
 
 | key | default | meaning |
 |---|---|---|
-| `name` | none | ssh-reachable hostname or literal IP. `dgxm` reaches the host over ssh by this name. The driver also resolves the first host's name to tell whether rank 0 shares its box. Only when the name resolves to the driver's own box do the loader and render preflights charge rank 0's checkpoint weights to the driver's memory, and only then does the MiniMax H3 activation preflight run. A name the driver cannot resolve, such as an alias only `~/.ssh/config` knows, counts as remote, so the driver skips that charge and that preflight. A check that asks more than 60 seconds after a failed lookup starts another in the background and waits for it a quarter of a second at most, so a resolver that failed once does not leave the box remote for the session, and an ssh alias does not hold each render. `@` is rejected; `:` is accepted only in a literal IPv6 address, so SSH/rsync destination syntax cannot be rewritten. |
-| `address` | **required** unless `name` is a literal IP (then `tcp://<name>:26600`) | Worker service bind. It must be the fabric IP. A hostname-derived bind is refused at config load: Ubuntu's `127.0.1.1 <hostname>` /etc/hosts line would bind the service to loopback (DESIGN §5.1). Write the bare URL: each Worker start serves its own new proc id on it, and the driver reads that id before every attach ([TROUBLESHOOTING #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). |
+| `name` | none | ssh-reachable hostname or literal IP. `dgxm` reaches the host over ssh by this name. The driver also resolves the first host's name to tell whether rank 0 shares its box. Only when the name resolves to the driver's own box do the loader and render preflights charge rank 0's checkpoint weights to the driver's memory, and only then does the MiniMax H3 activation preflight run. A name the driver cannot resolve, such as an alias only `~/.ssh/config` knows, counts as remote, so the driver skips that charge and that preflight. Guided setup refuses such a name with `host_N_location_unknown` ([TROUBLESHOOTING #76](TROUBLESHOOTING.md#76-an-operator-workflow-refuses-reports-unknown-or-leaves-worker-services-stopped)). A check that asks more than 60 seconds after a failed lookup starts another in the background and waits for it a quarter of a second at most, so a resolver that failed once does not leave the box remote for the session, and an ssh alias does not hold each render. `@` is rejected; `:` is accepted only in a literal IPv6 address, so SSH/rsync destination syntax cannot be rewritten. |
+| `address` | **required** unless `name` is a literal IP (then `tcp://<name>:26600`) | Worker service bind. It must be the fabric IP; with two or more hosts a loopback address is refused, unless every host is on loopback. A hostname-derived bind is refused at config load: Ubuntu's `127.0.1.1 <hostname>` /etc/hosts line would bind the service to loopback (DESIGN §5.1). Write the bare URL: each Worker start serves its own new proc id on it, and the driver reads that id before every attach ([TROUBLESHOOTING #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach)). |
 | `gpus` | `1` | GPUWorker actors to spawn on this host (1..64); every host must declare the same count |
-| `ssh_user` | current user | lifecycle ssh user. `@` and `:` are rejected as destination delimiters. |
+| `ssh_user` | current user | lifecycle ssh user. `@` and `:` are rejected as destination delimiters. On the entry of the machine `dgxm` runs on, only the account that runs it is accepted: the Worker commands refuse another name there. |
 | `comfy_dir` | cluster default | per-host ComfyUI root |
 
 Host order is rank order; the first host is the NCCL master.
@@ -627,8 +646,9 @@ that is missing or cannot be executed, `dgxm up`, `down`, `restart`,
 `install-service` and `uninstall` change nothing there and name
 `FAILED_WORKER_INTERPRETER`. One that starts and ends with an error changes
 nothing either: the first three name `FAILED_LIFECYCLE_LOCK`, the other two its
-exit code, each with its last error line. Repair the venv, or stop the Worker
-by hand with `systemctl --user stop dgxm-worker.service`.
+exit code, each with its last error line. Repair the venv, or, once every
+render on that Worker is finished or stopped, stop it by hand with `systemctl
+--user stop dgxm-worker.service`.
 
 ## `[studio]` (optional)
 
@@ -639,14 +659,14 @@ driver, the Worker commands and the TUI ignore what it holds.
 
 | key | default | meaning |
 |---|---|---|
-| `driver` | none | The ComfyUI driver origin on this computer, such as `http://127.0.0.1:8191`. Write it in canonical form: `http` or `https`, a lowercase host, no default port (`:80` for http, `:443` for https), and no path (not even a trailing `/`), query, fragment, user or password; Studio names the canonical spelling when it refuses another. The host must name this computer: an address in `127.0.0.0/8`, `[::1]` or `localhost`. Listen addresses such as `0.0.0.0` and `[::]` and IPv6 zones (`%`) are refused. For a driver on another computer, type `dgxm studio --driver` instead. |
+| `driver` | none | The ComfyUI driver origin on this computer, such as `http://127.0.0.1:8188`. Write it in canonical form: `http` or `https`, a lowercase host, no default port (`:80` for http, `:443` for https), and no path (not even a trailing `/`), query, fragment, user or password; Studio names the canonical spelling when it refuses another. The host must name this computer: an address in `127.0.0.0/8`, `[::1]` or `localhost`. Listen addresses such as `0.0.0.0` and `[::]` and IPv6 zones (`%`) are refused. For a driver on another computer, type `dgxm studio --driver` instead. |
 | `port` | `8220` | Studio's own port, from `1024` to `65535`. Studio always binds `127.0.0.1`; an SSH tunnel forwards this port. |
 | `driver_service` | none | A ComfyUI systemd user unit, such as `comfyui-driver.service`, that the Studio service starts with it. `dgxm studio up` checks that the unit serves `driver`. Studio stops or restarts it only when it runs with `--allow-management`. It must not name a Worker unit or `dgxm-studio.service`. |
 | `driver_command` | none | Text the Driver not running page shows as the command that starts the driver. Studio never runs it. It must be 1 to 512 printable ASCII characters, so no control, bidirectional or zero-width character can make the text on the page differ from what Copy writes. Everyone with the Studio token can read it, so it must hold no secret. |
 
 ```toml
 [studio]
-driver = "http://127.0.0.1:8191"
+driver = "http://127.0.0.1:8188"
 port = 8220
 driver_service = "comfyui-driver.service"
 driver_command = "bash /home/user/start-comfyui.sh"
@@ -683,11 +703,9 @@ Before you add the table:
 2. A byte edit retires the fleet. In cluster mode the Init node fingerprints
    the file's bytes on every Queue, so adding or editing `[studio]` retires
    the attached fleet like any other edit. Edit it when no render runs.
-3. Only guided setup keeps the table. `dgxm setup --apply` keeps `[studio]`
-   when it rewrites the file ([Re-running setup](#re-running-setup)).
-   `dgxm init` and Studio's init action write a new file without `[studio]`,
-   as they drop `[monarch]` and `[fabric.*]`; the reviewed diff shows the
-   removal. After either, add the table again. An installed Studio service
+3. A rewrite keeps the table. `dgxm setup --apply`, `dgxm init` and Studio's
+   init action keep `[studio]` when they rewrite the file ([Re-running
+   setup](#re-running-setup)). An installed Studio service
    keeps the values it was written with, and `dgxm studio open` names the
    fields that differ.
 
@@ -712,11 +730,13 @@ A `[fabric.<name>]` table extends the shipped profile of that name, overriding
 any value it sets, or defines a new profile. It accepts only bounded scalar
 `NCCL_*`, `GLOO_*`, and `UCX_*` tuning values. TOML booleans become the
 conventional environment values `1` and `0`, and a `nan` or `inf` value is
-refused. Variables whose underscore-delimited names contain `FILE`, `DEST`,
-`PLUGIN`, `COMMAND`, or `MODULE_DIR` tokens can load code, run a program or
-write arbitrary paths (`UCX_STATS_DEST = "file:..."`, `UCX_GDB_COMMAND`) and
+refused. Variables whose underscore-delimited names contain `FILE`, `DIR`,
+`DEST`, `LIB`, `PLUGIN` or `COMMAND` can load code, run a program or write
+arbitrary paths (`UCX_STATS_DEST = "file:..."`, `UCX_GDB_COMMAND`,
+`UCX_CONFIG_DIR`, `NCCL_IBVERBS_LIB`) and
 are rejected on the driver, then revalidated inside each actor before they
-reach `os.environ`.
+reach `os.environ`. `NCCL_GIN_GDAKI_MAX_DEST_RD_ATOMIC` alone is accepted, because
+it sets a count.
 
 Shipped profiles:
 
@@ -734,12 +754,15 @@ Shipped profiles:
 
 When no interface that a host's configured `NCCL_SOCKET_IFNAME` selects is
 up, its worker rewrites the profile's socket, UCX and HCA variables from the
-RDMA rails it finds up and logs a warning; `dgxm doctor` warns when the same
-holds on the host it runs on. The value is read as NCCL reads it: a
+RDMA rails it finds up and logs a warning; `dgxm doctor` checks the same on
+every configured host, and its `<host> fabric` row warns, or fails where no
+RDMA rail is ACTIVE there. The value is read as NCCL reads it: a
 comma-separated list of name prefixes, `=` before the list for exact names,
 `^` before it to exclude what it names. A selector that selects an interface
 that is up, such as `=eth7`, `eth` or `^docker,lo`, is left as written. An
-exclusion holds only while an interface it allows is up. When none is, the
+exclusion holds only while an interface it allows is up; one that reports no
+state, such as a tunnel, counts as up, and loopback does not count. When none
+is, the
 rewrite takes every RDMA rail that is up, one your selector excludes included,
 and the warning names the rails it took. To keep a rail out of NCCL for good,
 take its link down on that host. The `RDMA rails` row of `dgxm doctor` then

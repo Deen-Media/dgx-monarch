@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 import pytest
 
-from dgx_monarch.studio.history import page_jobs
+from dgx_monarch.studio.grid_views import live_view
+from dgx_monarch.studio.history import page_artifacts, page_jobs
 from dgx_monarch.studio.job_artifacts import import_artifacts
 from dgx_monarch.studio.jobs import Jobs
 from dgx_monarch.studio.store import Store
+from dgx_monarch.studio.wire_records import snapshot_rows
 
 DATED = "%date:yyyy-MM-dd%"
 
@@ -152,3 +156,54 @@ def test_a_settled_job_keeps_the_record_beside_its_final_state(store, state):
     job = store.get("jobs", "job")
     assert job["state"] == ("succeeded" if state == "running" else state)
     assert [row["filename"] for row in job["skipped_outputs"]["files"]] == ["a.flac"]
+
+
+def _graphs_with_load_video():
+    root = Path(__file__).resolve().parents[1] / "example_workflows"
+    for path in sorted(root.glob("dgx-monarch-*.json")):
+        nodes = json.loads(path.read_text(encoding="utf-8")).get("nodes", [])
+        given = [node["id"] for node in nodes if node["type"] == "LoadVideo"]
+        saved = [node["id"] for node in nodes if node["type"] in {"SaveVideo", "SaveImage"}]
+        if given:
+            yield pytest.param(given, saved, id=path.stem)
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["ran", "cached"])
+@pytest.mark.parametrize(("given", "saved"), list(_graphs_with_load_video()))
+def test_the_video_a_job_was_given_is_no_output_of_it(store, given, saved, cached):
+    """ComfyUI's Load Video reports its own input file under images, and after every node that ran when it is cached."""
+    assert saved
+    saved_job(store)
+    loads = {str(node): {"images": [{"filename": f"driving-{node}.mp4", "subfolder": "", "type": "input"}],
+                         "animated": [True]} for node in given}
+    saves = {str(node): {"images": [{"filename": f"render-{node}.mp4", "subfolder": "video", "type": "output"}],
+                         "animated": [True]} for node in saved}
+    import_artifacts(store, "job", {**saves, **loads} if cached else {**loads, **saves})
+    assert set(listed(store)) == {f"render-{node}.mp4" for node in saved}
+    assert "skipped_outputs" not in store.get("jobs", "job")
+
+
+def test_a_preview_in_the_temporary_store_stays_an_intermediate_output(store):
+    saved_job(store)
+    import_artifacts(store, "job", {"4": {"images": [{"filename": "seen.png", "type": "temp"}]},
+                                    "5": {"clips": [{"filename": "given.mp4", "type": "input"}]}})
+    assert {name: row["intermediate"] for name, row in listed(store).items()} == {"seen.png": True}
+
+
+def test_an_input_file_an_earlier_build_recorded_is_not_listed_as_an_output(store):
+    """The uploaded input beside it belongs to no job, and a live preview names no store: both stay."""
+    saved_job(store)
+    import_artifacts(store, "job", {"9": {"images": [{"filename": "render.mp4", "type": "output"}]}}, completed_at=5)
+    [render] = store.all("artifacts")
+    store.create("artifacts", {**render, "id": "old", "filename": "driving.mp4", "type": "input"})
+    store.create("artifacts", {"id": "upload", "filename": "driving.mp4", "type": "input", "kind": "input", "job_id": None})
+    store.create("artifacts", {"id": "live", "kind": "image", "job_id": "job", "source": "live_preview",
+                               "intermediate": True})
+    rows, omitted = snapshot_rows(store)
+    assert {row["id"] for row in rows["artifacts"]} == {render["id"], "upload", "live"}
+    assert not omitted.get("artifacts")
+    assert {row["id"] for row in page_artifacts(store, {})["items"]} == {render["id"], "upload", "live"}
+    assert [row["id"] for row in page_artifacts(store, {"job_id": "job", "intermediate": "false"})["items"]] == [render["id"]]
+    [cell] = live_view(store, {"id": "grid", "cells": [{"job_id": "job", "attempts": ["job"]}]})["cells"]
+    assert set(cell["artifact_ids"]) == {render["id"], "live"}
+    assert store.get("artifacts", "old")["filename"] == "driving.mp4"  # what names it can still open it

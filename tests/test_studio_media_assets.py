@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import struct
+import zlib
 
 import pytest
 from PIL import Image, PngImagePlugin
@@ -48,8 +49,8 @@ def encoded(image, format_name="PNG", **options):
     return data.getvalue()
 
 
-SAMPLES = (0, 128, 129, 256, 20000, 32767, 32768, 65535)
-AT_EIGHT_BITS = (0, 0, 1, 1, 78, 127, 128, 255)
+SAMPLES = (0, 128, 129, 256, 19950, 20000, 20001, 32767, 32768, 65535)
+AT_EIGHT_BITS = (0, 0, 1, 1, 78, 78, 78, 127, 128, 255)
 
 
 def grey16():
@@ -69,10 +70,60 @@ def test_a_16_bit_grey_image_keeps_its_shades():
 
 
 def test_a_16_bit_grey_image_keeps_its_transparent_shade():
+    """Only that shade: the ones beside it are the same grey at 8 bits."""
     data, _ = upload(encoded(grey16(), transparency=20000))
     with Image.open(io.BytesIO(data)) as result:
         assert [result.getpixel((column, 0))[3] for column in range(len(SAMPLES))] == [
             0 if sample == 20000 else 255 for sample in SAMPLES]
+
+
+def png(width, depth, colour, row, mark):
+    """One row of a PNG with a transparent mark, as the file format writes them."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, 1, depth, colour, 0, 0, 0))
+            + chunk(b"tRNS", mark) + chunk(b"IDAT", zlib.compress(b"\0" + row)) + chunk(b"IEND", b""))
+
+
+@pytest.mark.parametrize("marked", [(0xABCD,) * 3, (0x1234, 0xABCD, 0x0001)])
+def test_a_16_bit_colour_image_keeps_its_transparent_colour(marked):
+    """Only that colour: one with the same high bytes, and one that is its low bytes at 8 bits, stay."""
+    red, green, blue = marked
+    pixels = [marked, (red, green, blue ^ 1), tuple((value & 255) << 8 for value in marked), (red ^ 1, green, blue)]
+    data, _ = upload(png(4, 16, 2, b"".join(struct.pack(">3H", *pixel) for pixel in pixels), struct.pack(">3H", *marked)))
+    with Image.open(io.BytesIO(data)) as result:
+        assert [result.getpixel((column, 0)) for column in range(4)] == [
+            (*(value >> 8 for value in pixel), 255 if column else 0) for column, pixel in enumerate(pixels)]
+
+
+@pytest.mark.parametrize(("depth", "row", "shades"), [
+    (2, bytes([0b00011011]), (0, 85, 170, 255)), (4, bytes([0x01, 0x5F]), (0, 17, 85, 255))])
+def test_a_grey_image_of_few_shades_keeps_its_transparent_one(depth, row, shades):
+    for column, shade in enumerate(shades):
+        data, _ = upload(png(4, depth, 0, row, struct.pack(">H", shade * (2 ** depth - 1) // 255)))
+        with Image.open(io.BytesIO(data)) as result:
+            assert [result.getpixel((place, 0)) for place in range(4)] == [
+                (grey, grey, grey, 0 if place == column else 255) for place, grey in enumerate(shades)]
+
+
+@pytest.mark.parametrize("older", [False, True])
+@pytest.mark.parametrize("marked", [0, 1])
+def test_a_1_bit_grey_image_keeps_its_transparent_shade(monkeypatch, marked, older):
+    """Pillow before 12.2 leaves the mark at 0 or 1, though it opens the samples as 0 and 255."""
+    from dgx_monarch.studio import media_assets
+
+    if older:
+        found = media_assets._marked
+
+        def as_before(data, image, stored):
+            image.info["transparency"] = marked
+            return found(data, image, stored)
+        monkeypatch.setattr(media_assets, "_marked", as_before)
+    data, _ = upload(png(4, 1, 0, bytes([0b01100000]), struct.pack(">H", marked)))
+    with Image.open(io.BytesIO(data)) as result:
+        assert [result.getpixel((place, 0)) for place in range(4)] == [
+            (bit * 255,) * 3 + (0 if bit == marked else 255,) for bit in (0, 1, 1, 0)]
 
 
 @pytest.mark.parametrize("mode", ["I", "I;16"])
@@ -274,7 +325,7 @@ def test_image_decode_leaves_global_warning_filters_untouched_and_checks_pixels_
 
     class _FakeImg:
         def __init__(self, *, width: int, height: int, fail_load: bool = False):
-            self.format, self.mode, self.info = "PNG", "RGB", {}
+            self.format, self.mode, self.info, self.tile = "PNG", "RGB", {}, []
             self.width = width
             self.height = height
             self._fail_load = fail_load

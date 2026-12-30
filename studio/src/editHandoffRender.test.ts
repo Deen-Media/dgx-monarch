@@ -114,8 +114,11 @@ const REASON =
 
 test('under Edit, Generate and Review settings stay off with the reason while the image input is empty', () => {
   const empty = body('');
-  for (const tag of buttons(empty)) assert.match(tag, /disabled/);
-  assert.ok(empty.includes(`<small class="warning">${REASON}</small>`));
+  // A screen reader reads the reason with either button, so the element it names has to exist.
+  for (const tag of buttons(empty))
+    assert.match(tag, /disabled=""[^>]* aria-describedby="generate-reason"/);
+  assert.ok(empty.includes(`<small id="generate-reason" class="warning">${REASON}</small>`));
+  assert.doesNotMatch(empty, /generate-issues/);
   // A driver whose input store is empty lists no choice, so no field check catches the gap.
   const none = body('', {}, []);
   for (const tag of buttons(none)) assert.match(tag, /disabled/);

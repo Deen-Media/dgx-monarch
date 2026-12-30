@@ -14,17 +14,22 @@ The decision reads the prompt from the loader to the nodes that render its
 model, collecting the LoRA stack on the way, and asks what the first-use gate
 (``auto_gate.maybe_auto_gate``) would do for each one. It defers only when a
 ceremony will run. Any doubt keeps the eager load: a Fleet consumer, a
-BasicScheduler (DGX Monarch), which loads the model itself before the
+Basic Scheduler (DGX Monarch), which loads the model itself before the
 ceremony, a node this walk does not know, a linked LoRA widget, a chain that
 reaches no loader, or any error. A wrong prediction costs nothing extra either way: an unneeded
 deferral moves the load to the first render, and a missed one is the double
 load this module removes.
+
+``dropped_for_a_node_behind`` covers the other placement no render keeps: a
+Qwen Image 2.1 Cache node behind the loader puts its policy into the options
+the Workers key the model by, so the first render would drop a model placed
+without them and load the file again.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..log import get_logger
 from .graph_live import is_link, live_nodes
@@ -36,13 +41,19 @@ log = get_logger(__name__)
 # its swap cycle with no proof render (nodes/gate_nothing_to_gate.py).
 REASON = "the identity gate unloads every rank and loads it fresh before the first render"
 
-# Read-only after import. Model transforms that keep the gate's combination.
+# The same for a load the cache node's options would replace.
+CACHE_REASON = ("the Qwen Image 2.1 Cache node's setting is part of the load, "
+                "and a load without it would be dropped")
+
+# Read-only after import. Model transforms between a loader and a rendering node.
+# All keep the gate's combination but the cache, whose policy is part of it.
 _PASSTHROUGH = frozenset({
     "DGXMonarchModelSamplingAuraFlow", "DGXMonarchModelSamplingDiscrete",
     "DGXMonarchModelSamplingMiniMaxH3", "DGXMonarchModelSamplingSD3",
     "DGXMonarchSkipLayerGuidance", "DGXMonarchMiniMaxH3ContextWindows",
     "DGXMonarchQwenImage21Cache",
 })
+_CACHE = "DGXMonarchQwenImage21Cache"
 _LORA = "DGXMonarchLoraLoader"
 # Read-only after import: each loader class and the model slot it fills.
 _LOADERS = {"DGXMonarchUNETLoader": "cond", "DGXMonarchUncondUNETLoader": "uncond"}
@@ -57,6 +68,40 @@ _EXPLICIT_GATE = "DGXMonarchIdentityGate"
 # ``store_fsdp.ensure``) before any ceremony, which then drops that load: a
 # deferral saves nothing there, so such a graph keeps the eager load.
 _LOADS_ITSELF = frozenset({"DGXMonarchBasicScheduler"})
+
+
+class _CachePolicy(NamedTuple):
+    """One cache node on the way, beside the (name, strength) of a LoRA."""
+
+    device: str
+    dtype: str
+
+
+_Stack = list[tuple[str, float] | _CachePolicy]
+
+
+def dropped_for_a_node_behind(prompt: object, unique_id: object) -> bool:
+    """Whether a node behind this loader changes the key its placement is kept under."""
+    try:
+        if not isinstance(prompt, Mapping) or unique_id is None:
+            return False
+        nodes = {str(key): node for key, node in prompt.items() if isinstance(node, Mapping)}
+        live = live_nodes(nodes)
+        pending, seen = [str(unique_id)], set()
+        while pending:
+            source = pending.pop()
+            for key, name in _consumers(nodes, live, source):
+                kind = nodes[key].get("class_type")
+                if name != "model" or key in seen or not (kind == _LORA or kind in _PASSTHROUGH):
+                    continue
+                if kind == _CACHE:
+                    return True
+                seen.add(key)
+                pending.append(key)
+        return False
+    except Exception as exc:
+        log.debug("loader deferral not decided (%r); the loader places the model now", exc)
+        return False
 
 
 def ceremony_drops_load(spec: Any, handle: Any, prompt: object, unique_id: object) -> bool:
@@ -106,10 +151,25 @@ def _lora_entry(node: Mapping) -> tuple[str, float]:
     return name, float(strength)
 
 
-def _endpoints(nodes, live, loader: str) -> list[tuple[str, str, list[tuple[str, float]]]]:
-    """(rendering node, its model input, the LoRA stack on the way) for this loader."""
-    found: list[tuple[str, str, list[tuple[str, float]]]] = []
-    pending: list[tuple[str, list[tuple[str, float]]]] = [(loader, [])]
+def _cache_entry(node: Mapping) -> _CachePolicy:
+    inputs = node.get("inputs") or {}
+    device, dtype = inputs.get("device", "off"), inputs.get("dtype", "default")
+    if not isinstance(device, str) or not isinstance(dtype, str):
+        raise LookupError("a cache widget is linked")
+    return _CachePolicy(device, dtype)
+
+
+def _with_stack(model: Any, stack: _Stack) -> Any:
+    for entry in stack:
+        model = (model.with_qwen_image21_cache(entry._asdict()) if isinstance(entry, _CachePolicy)
+                 else model.with_lora(*entry))
+    return model
+
+
+def _endpoints(nodes, live, loader: str) -> list[tuple[str, str, _Stack]]:
+    """(rendering node, its model input, the LoRAs and cache policies on the way) for this loader."""
+    found: list[tuple[str, str, _Stack]] = []
+    pending: list[tuple[str, _Stack]] = [(loader, [])]
     seen: set[tuple[str, tuple]] = set()
     while pending:
         source, stack = pending.pop()
@@ -121,6 +181,8 @@ def _endpoints(nodes, live, loader: str) -> list[tuple[str, str, list[tuple[str,
             if kind == _LORA and name == "model":
                 entry = _lora_entry(nodes[key])
                 pending.append((key, stack if entry[1] == 0.0 else [*stack, entry]))
+            elif kind == _CACHE and name == "model":
+                pending.append((key, [*stack, _cache_entry(nodes[key])]))
             elif kind in _PASSTHROUGH and name == "model":
                 pending.append((key, stack))
             elif (kind in _GATED or kind == _EXPLICIT_GATE) and name in ("model", "model_negative"):
@@ -132,9 +194,9 @@ def _endpoints(nodes, live, loader: str) -> list[tuple[str, str, list[tuple[str,
     return found
 
 
-def _chain_to_loader(nodes: Mapping[str, Mapping], link: object) -> tuple[Mapping, list[tuple[str, float]]]:
-    """Walk one model input back to its loader: (loader node, LoRA stack in load order)."""
-    stack: list[tuple[str, float]] = []
+def _chain_to_loader(nodes: Mapping[str, Mapping], link: object) -> tuple[Mapping, _Stack]:
+    """Walk one model input back to its loader: (loader node, what ``_endpoints`` collects, in load order)."""
+    stack: _Stack = []
     for _hop in range(64):
         if not is_link(link) or str(link[0]) not in nodes:  # type: ignore[index]
             raise LookupError("the model input reaches no node")
@@ -146,6 +208,8 @@ def _chain_to_loader(nodes: Mapping[str, Mapping], link: object) -> tuple[Mappin
             entry = _lora_entry(node)
             if entry[1] != 0.0:
                 stack.append(entry)
+        elif kind == _CACHE:
+            stack.append(_cache_entry(node))
         elif kind not in _PASSTHROUGH:
             raise LookupError(f"{kind} sits on the model chain")
         link = (node.get("inputs") or {}).get("model")
@@ -160,16 +224,12 @@ def _spec_from_loader(model: Any, node: Mapping, stack, slot: str) -> Any:
     if not isinstance(unet, str) or not isinstance(dtype, str):
         raise LookupError("a loader widget is linked")
     options = {} if dtype == "default" else {"weight_dtype": dtype}
-    spec = ModelSpec(mesh=model.mesh, unet_name=unet, options=options, slot=slot)
-    for name, strength in stack:
-        spec = spec.with_lora(name, strength)
-    return spec
+    return _with_stack(ModelSpec(mesh=model.mesh, unet_name=unet, options=options, slot=slot), stack)
 
 
 def _combination(nodes, endpoint: str, slot_input: str, model: Any, stack) -> tuple[Any, dict | None]:
     """The gate's (model, unconditional request) for one rendering node."""
-    for name, strength in stack:
-        model = model.with_lora(name, strength)
+    model = _with_stack(model, stack)
     node = nodes[endpoint]
     if node.get("class_type") != "DGXMonarchDualModelGuider":
         return model, None

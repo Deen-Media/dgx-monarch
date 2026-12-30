@@ -22,7 +22,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import skip_or_fail
+from comfy_version_helpers import H3_ADDITIONS_RELEASE, H3_RELEASE, skip_or_fail
 from dgx_monarch import h3_sigma_shift
 from dgx_monarch.actor import model_sampling_render, sampling
 from dgx_monarch.nodes.model_sampling import DGXMonarchModelSamplingMiniMaxH3
@@ -62,10 +62,11 @@ def comfy():
                 import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
                 if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
-                    skip_or_fail(options, f"the MiniMax H3 nodes ({exc.name})")
+                    skip_or_fail(options, f"the MiniMax H3 nodes ({exc.name})", since=H3_RELEASE)
                 raise
             if not hasattr(nodes_minimax_h3, "PH3ImageConditioning"):
-                skip_or_fail(options, "nodes_minimax_h3.PH3ImageConditioning (p-h3-image)")
+                skip_or_fail(options, "nodes_minimax_h3.PH3ImageConditioning (p-h3-image)",
+                             since=H3_ADDITIONS_RELEASE)
             import comfy.ldm.minimax.model
             import comfy.model_sampling
         finally:

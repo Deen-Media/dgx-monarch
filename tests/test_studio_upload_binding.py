@@ -14,6 +14,7 @@ from PIL import Image
 
 from dgx_monarch.studio import SCHEMA_VERSION
 from dgx_monarch.studio.comfy import ComfyClient
+from dgx_monarch.studio.contracts import digest
 from dgx_monarch.studio.server import create_app
 from dgx_monarch.studio.store import Store
 from dgx_monarch.studio.submission_guard import schema_identity, upload_view
@@ -40,6 +41,8 @@ class Driver:
         self.drop_view = False
         # Seconds /view waits before it answers, as a busy driver does.
         self.view_delay = 0.0
+        # When set, /view answers only once this event is set.
+        self.view_held: asyncio.Event | None = None
         # The type of each /view request, in order.
         self.views: list[str] = []
         # When set, /view answers a held input file with this status, as a server fault or a
@@ -79,6 +82,8 @@ class Driver:
         async def view(request):
             self.views.append(request.query.get("type", ""))
             await asyncio.sleep(self.view_delay)
+            if self.view_held is not None:
+                await self.view_held.wait()
             if self.drop_view:
                 request.transport.close()
                 return web.Response(status=500)
@@ -107,13 +112,13 @@ class Driver:
         async def queue(request):
             return web.json_response({"queue_running": [], "queue_pending": []})
 
-        app.router.add_get("/object_info", object_info)
-        app.router.add_post("/upload/image", upload)
-        app.router.add_get("/view", view)
-        app.router.add_post("/prompt", prompt)
-        app.router.add_get("/queue", queue)
-        app.router.add_get("/history", empty)
-        app.router.add_get("/system_stats", empty)
+        app.router.add_get("/api/object_info", object_info)
+        app.router.add_post("/api/upload/image", upload)
+        app.router.add_get("/api/view", view)
+        app.router.add_post("/api/prompt", prompt)
+        app.router.add_get("/api/queue", queue)
+        app.router.add_get("/api/history", empty)
+        app.router.add_get("/api/system_stats", empty)
         return app
 
 
@@ -166,7 +171,7 @@ def test_upload_bind_preview_and_submit_through_the_companion(tmp_path, form):
             assert status == 200, preview
             assert preview["prompt"]["1"]["inputs"]["image"] == binding
             # The driver's own schema, not the widened view, names the review.
-            assert preview["schema_digest"] != "" and binding not in str(system.driver.object_info())
+            assert preview["schema_digest"] == digest(system.driver.object_info())
             status, job = await system.call("POST", "/jobs", json={"preview_id": preview["id"], "idempotency_key": "submit"})
             assert status == 202, job
             for _ in range(50):
@@ -332,7 +337,9 @@ def test_a_grid_axis_over_stored_uploads_previews_and_submits(tmp_path, form):
             assert status == 200, grid
             assert grid["ready"] and [cell["errors"] for cell in grid["cells"]] == [[], []]
             # The review keeps the driver's own schema digest, not the widened view's.
-            assert all(value not in str(system.driver.object_info()) for value in values)
+            assert grid["schema_digest"] == digest(system.driver.object_info())
+            reviews = [system.store.get("previews", cell["preview_id"]) for cell in grid["cells"]]
+            assert {review["schema_digest"] for review in reviews} == {grid["schema_digest"]}
             status, run = await system.call("POST", "/grids", json={"preview_id": grid["id"], "idempotency_key": "upload-grid"})
             assert status == 202, run
             for _ in range(100):
@@ -441,20 +448,31 @@ def _copies(system, output):
     return [row for row in system.store.all("artifacts") if row.get("source_artifact_id") == output]
 
 
+async def until(condition):
+    for _ in range(3000):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the copy never reached the point the test holds it at")
+
+
 def test_a_copy_the_browser_gave_up_on_is_bound_by_the_next_press_and_never_made_twice(tmp_path):
     # The browser abandons a companion request after 20 seconds (studio/src/api.ts), queued
     # behind thumbnails or not, and the companion finishes the handler it left. Send to edit
     # stores one copy per output, so the next press binds the copy that finished.
-    import aiohttp
-
     async def scenario():
         async with companion(tmp_path) as system:
             output = saved_output(system)
-            system.driver.view_delay = 0.5
+            system.driver.view_held = asyncio.Event()
             body = {"kind": "input", "artifact_id": output}
-            with pytest.raises(TimeoutError):
-                await system.call("POST", "/assets", json=body, timeout=aiohttp.ClientTimeout(total=0.1))
-            await asyncio.sleep(1.0)
+            press = asyncio.create_task(system.call("POST", "/assets", json=body))
+            await until(lambda: system.driver.views)
+            press.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await press
+            await asyncio.sleep(0.1)  # the companion sees that its client left
+            system.driver.view_held.set()
+            await until(lambda: _copies(system, output))
             (stored,) = _copies(system, output)
             status, copied = await system.call("POST", "/assets", json=body)
             assert status == 201 and copied["id"] == stored["id"], copied
@@ -625,16 +643,9 @@ def test_a_copy_alive_at_shutdown_sends_nothing_after_the_driver_session_closes_
     @web.middleware
     async def logged(request, handler):
         events.append(f"driver {request.method} {request.path}")
-        if held_in == "driver read" and request.path == "/view":
+        if held_in == "driver read" and request.path == "/api/view":
             await asyncio.get_running_loop().run_in_executor(None, let_go.wait, 30)
         return await handler(request)
-
-    async def until(condition):
-        for _ in range(3000):
-            if condition():
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError("the copy never reached the point the test holds it at")
 
     async def scenario():
         upstream_app = driver.app()
@@ -671,12 +682,13 @@ def test_a_copy_alive_at_shutdown_sends_nothing_after_the_driver_session_closes_
             await web.SockSite(runner, listener).start()
             headers = {"Authorization": "Bearer " + token, "X-DGXM-Schema": SCHEMA_VERSION}
             async with aiohttp.ClientSession() as browser:
-                with pytest.raises(TimeoutError):
-                    await browser.post(f"http://{host}/api/v1/assets", headers=headers,
-                                       json={"kind": "input", "artifact_id": output},
-                                       timeout=aiohttp.ClientTimeout(total=0.2))
-            await until(converting.is_set if held_in.startswith("image conversion")
-                        else lambda: "driver GET /view" in events)
+                press = asyncio.ensure_future(browser.post(f"http://{host}/api/v1/assets", headers=headers,
+                                                           json={"kind": "input", "artifact_id": output}))
+                await until(converting.is_set if held_in.startswith("image conversion")
+                            else lambda: "driver GET /api/view" in events)
+                press.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await press
             copies.extend(assets[0].copying.values())
             events.append("shutdown")
             try:
@@ -694,8 +706,8 @@ def test_a_copy_alive_at_shutdown_sends_nothing_after_the_driver_session_closes_
     asyncio.run(scenario())
     shutdown, closed = events.index("shutdown"), events.index("client.close")
     # The copy had started before shutdown and had not finished: it read the output, uploaded nothing.
-    assert "driver GET /view" in events[:shutdown], events
-    assert "driver POST /upload/image" not in events, events
+    assert "driver GET /api/view" in events[:shutdown], events
+    assert "driver POST /api/upload/image" not in events, events
     assert not [event for event in events[closed:] if event.startswith("driver ")], events
     assert not [event for event in events[shutdown:] if event.startswith("store.") and event != "store.close"], events
     (copy,) = copies

@@ -166,7 +166,7 @@ def test_every_note_names_its_files_its_floors_and_its_limits(name):
     note = _note(_ui(SHIPPED / f"{name}.json"))
     for required in (dit, ENCODER, VAE, ENCODER_INT8, "CLIP type moss_image",
                      f"{scheduler} scheduler", "add no shift node", "Apache-2.0",
-                     "0.42.0 or newer", "Auto picks Ulysses on a configured pair.",
+                     "0.45.0 or newer", "Auto picks Ulysses on a configured pair.",
                      # What the 2026-10-21 hardware tests showed.
                      "In the 2026-10-21 hardware tests, uly2 ", EVIDENCE[name],
                      "ring2 with a LoRA failed its first-use gate",
@@ -187,12 +187,12 @@ def test_every_note_names_its_files_its_floors_and_its_limits(name):
             assert required in note, f"{name}: the Note does not name {required!r}"
     else:
         assert lora in note and DMD in note and "use one LoRA at a time" in note
-        # The stock comparison of 2026-10-21 ran the classic bake of earlier
-        # releases; this release bakes the weight stock's cast computes, which
-        # has not run against stock on this family (TROUBLESHOOTING 145).
-        assert "0.0489 to 0.0635 one-step NRMS from stock's default render" in note
-        assert "the classic bake of earlier releases" in note
-        assert "not yet measured against stock on this family" in note
+        # What docs/MODELS.md records of this release's bake against stock, and
+        # no reading of the classic bake that earlier releases ran.
+        assert ("on 2026-12-27 all 8 steps with the DMD2 LoRA at 1.0 were bytes equal to "
+                "ComfyUI's own nodes, on uly2 and on one GPU") in note
+        assert "The DMD LoRA and other strengths were not read again" in note
+        assert "NRMS from stock" not in note and "not yet measured" not in note
         assert "It also differs from stock ComfyUI's default loader" not in note
         # The graph always carries a LoRA, so neither ring2 nor INT8 applies.
         assert "ring2 is not supported on this graph" in note

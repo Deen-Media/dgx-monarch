@@ -4,7 +4,9 @@ This page assumes ComfyUI is installed, the dgx-monarch Git checkout lives in
 its `custom_nodes` directory, and `dgxm doctor` is green. Follow
 [INSTALL.md](INSTALL.md) for the source installation. If ComfyUI is missing,
 start with the
-[official ComfyUI manual-install guide](https://docs.comfy.org/installation/manual_install).
+[official ComfyUI manual-install guide](https://docs.comfy.org/installation/manual_install),
+but install torch with [the line in INSTALL](INSTALL.md#torch-2-16): the guide's own
+command takes torch 2.16, on which this release does not run.
 Terms are defined in [CONCEPTS.md](CONCEPTS.md).
 
 Keep ComfyUI in the foreground. Leaving ComfyUI does not stop the Worker
@@ -89,10 +91,11 @@ with the pack: at start it copies each one ComfyUI's input folder lacks and
 never replaces a file already there (set `DGXM_DEMO_INPUTS=off` to skip this);
 a demo file you delete comes back at the next start unless the switch is off.
 They are drawn shapes, a stick figure and a synthetic music loop, so a template
-opens and runs; load your own images, clips and music for real work. If a
-family is blocked, its Note says so and names the
-[TROUBLESHOOTING.md](TROUBLESHOOTING.md) entry that explains the hold; the Wan
-SCAIL Preview graph includes this warning.
+opens and runs; load your own images, clips and music for real work. Read a
+graph's Note before you queue it: it says what the project has tested and what
+the graph cannot do. The Wan SCAIL Preview graph's Note, for one, says that the
+driver can refuse the render for memory and names the
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md) entry.
 
 <a id="first-distributed-render"></a>
 
@@ -207,18 +210,20 @@ with this graph's positive and negative prompts. Do not substitute Schnell's
 four-step schedule: this is a different checkpoint.
 
 Queue once after the approved service startup and successful Doctor checks.
-Allow the first-use gate to finish; do not disable it to avoid a wait. Save the
-output PNG, workflow, prompt ID, and relevant logs. Queue the same saved workflow
+Save the output PNG, workflow, prompt ID, and relevant logs. Queue the same
+saved workflow
 with a different seed to check that a second render succeeds without reusing
 a cached image.
 
-For this stock, LoRA-free recipe, the first-use gate can report `INCONCLUSIVE`
-with `inconclusive_kind=no_material`: there is no optimized residency or LoRA
-path to compare. This specific result is expected, leaves the render on stock
-residency, and does not prevent installation acceptance when the image and
-both-Spark evidence below are complete. Record the result as reported, not as
-`PASS`. Other inconclusive reasons, errors, or failures need investigation;
-do not disable the gate or enable optimizations to remove the message.
+With these settings the first-use gate does not run, so there is no wait for it
+and it records nothing: with no LoRA, no FSDP, and `lora_low_rss` and
+`slab_weights` both off, it has no other load path to compare. That does not
+prevent installation acceptance when the image and both-Spark evidence below
+are complete; report that no gate ran, not a `PASS`. If you leave the two
+settings on `auto`, the gate loads the model, renders nothing and records
+`INCONCLUSIVE` with `inconclusive_kind=no_material`, which is expected for this
+recipe. Other inconclusive reasons, errors, or failures need investigation; do
+not disable the gate or enable optimizations to remove the message.
 [Troubleshooting #66](TROUBLESHOOTING.md#66-the-gate-says-inconclusive-on-a-graph-with-no-lora)
 explains the distinction and reuse of this result.
 
@@ -334,8 +339,15 @@ do not establish a clean-machine installation.
 The first render of a model, residency and LoRA combination runs an identity
 check through a normal DGX Monarch sampler if no current Gate result applies
 (Fleet KSampler reuses an existing compatible `PASS` instead of running the
-check). Expect a wait of several minutes before an image appears. Later renders
-of the same combination reuse the stored result and skip that check. A final
+check). The check shows that the model gives the same picture after a swap or a
+reload; it does not compare with a render in ComfyUI itself. With a LoRA, on
+Krea 2 and FLUX.2,
+and under FSDP it runs two to four short test renders of your own graph first,
+which can take minutes. A graph with no LoRA stack whose model takes no slab
+residency, as most templates without a LoRA, runs no test render: the check
+loads the model, records that there is nothing to compare, and your render
+starts. Later renders of the same combination reuse the stored result and skip
+that check. A final
 status other than `PASS` does not stop your render: the driver turns unverified
 memory optimizations (slab weights, low-RSS LoRAs) off and renders on the stock
 path. If a model with no LoRA does not fit that way and you accept the slab

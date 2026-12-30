@@ -103,6 +103,21 @@ test('a run that fails or is cancelled leaves no earlier output on screen', () =
   }
 });
 
+test('a job of unknown outcome, or a lost one, is not said to have no output', () => {
+  for (const [state, tag, says] of [
+    ['unknown', 'Outcome unknown', /may still run or have finished\. Reconcile it in Queue/],
+    ['lost', 'Lost', /cannot tell whether it ran/],
+  ] as const) {
+    const view = pendingView({ state });
+    assert.equal(view.tag, tag);
+    assert.match(view.note, says);
+    assert.doesNotMatch(`${view.tag} ${view.heading} ${view.note}`, /no (new )?output/i);
+    // An output or a file that is known goes before either.
+    assert.equal(pendingView({ state, listed: true }).tag, 'Not shown');
+    assert.equal(pendingView({ state, skipped: 'The job saved a.glb.' }).tag, 'Not listed');
+  }
+});
+
 test('a tab that submitted nothing clears for a job in flight, not for an unknown outcome', () => {
   const { tracker, poll } = setup();
   tracker.selected = output('chosen', 'old');

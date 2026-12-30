@@ -44,7 +44,7 @@ def assert_ulysses_only_padding(ring_world: int, n_pad_rows: int,
             "attend the synthetic pad rows (left-edge corruption, "
             "measured 2026-07-10). "
             + (remedy or "Use a uly* topology, a single one (mode=local with "
-               "gpus_per_host=1), or a resolution and prompt lengths whose token counts divide the SP degree")
+               "gpus_per_host=1), or a resolution and prompt lengths whose token counts are multiples of the SP degree")
             + " (docs/ADAPTERS.md).",
             guard=RING_PAD_GUARD,
             waivable=True,
@@ -91,7 +91,7 @@ def ulysses_head_counts(model: Any) -> tuple[int, ...]:
 
 
 def ulysses_heads_incompatible(counts: tuple[int, ...], degree: int) -> tuple[int, ...]:
-    """Sorted head counts not divisible by ``degree``, or () when every count divides."""
+    """Sorted head counts not divisible by ``degree``, or () when every count is."""
     if degree <= 1 or not counts:
         return ()
     return tuple(sorted({int(c) for c in counts if int(c) % degree != 0}))
@@ -106,7 +106,7 @@ def ulysses_heads_remedy(
     """Working alternatives when Ulysses ``degree`` cannot split a model's heads.
 
     Names a smaller Ulysses preset only when every participating model has known
-    head counts that divide that preset (unknown never proves fit). Always offers
+    head counts that this preset divides (unknown never proves fit). Always offers
     topology 'single'.
     """
     import math
@@ -128,7 +128,7 @@ def refuse_indivisible_ulysses_heads(
     degree: int,
     named_counts: tuple[tuple[str, tuple[int, ...]], ...],
 ) -> None:
-    """Refuse Ulysses ``degree`` when any named model's head counts do not divide it."""
+    """Refuse Ulysses ``degree`` when any named model's head counts are no multiple of it."""
     if degree <= 1:
         return
     bad: list[tuple[str, tuple[int, ...]]] = []
@@ -154,7 +154,7 @@ def refuse_indivisible_ulysses_heads(
     raise UnsupportedModelError(refusal(
         RefusalClass.PHYSICS,
         f"Ulysses degree {degree} (uly{degree}) splits attention heads {degree} ways, "
-        f"and {' and '.join(parts)} do not divide {degree}. Use {remedy}",
+        f"and {' and '.join(parts)} do not split {degree} ways. Use {remedy}",
     ))
 
 
@@ -182,7 +182,7 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
     """
     why, routes = ulysses_routes(counts, degree, words)
     size_text = (sizes(degree) if callable(sizes) else sizes) or (
-        f"a resolution and prompt lengths whose token counts divide {degree}"
+        f"a resolution and prompt lengths whose token counts are multiples of {degree}"
     )
     if not why:
         return (f"{routes[0]}, or topology 'single' on one GPU (mode=local with gpus_per_host=1), "

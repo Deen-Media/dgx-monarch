@@ -7,11 +7,13 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import Any
 
 from ..config import HostConfig
-from ..restart_words import START
+from ..restart_words import RESTART, START
 from .release_slot import TROUBLESHOOTING as _SLOT_ENTRY
+from .update_repository import git_said
 from .update_types import Certainty
 
 _BASE = ".local/share/dgx-monarch"
@@ -24,7 +26,8 @@ def _names(hosts: Sequence[HostConfig]) -> str:
 
 
 def _say(line: str) -> None:
-    print(line, file=sys.stderr)
+    with suppress(OSError, ValueError):  # a line lost with the terminal must not keep the old Workers stopped
+        print(line, file=sys.stderr)
 
 
 def _prior_source(snapshot: dict[str, Any]) -> tuple[str, str]:
@@ -82,6 +85,22 @@ def report_compensation(results: Sequence[tuple[HostConfig, Certainty]], prior_m
         _say(f"compensation could not confirm the old release on: {_names(unconfirmed)}")
     elif not prior_matches:
         _say("compensation finished on every host it reached, but the old release did not read back on every host")
+
+
+def say_settings_from_before(workers: str) -> None:
+    """The Workers' units and this update's config in memory are from before cluster.toml changed."""
+    _say(f"cluster.toml changed, or could not be read, while the update ran: {workers} with "
+         f"the settings from before the update. For the new file, {RESTART}, which names another command where the "
+         "change needs one")
+
+
+def say_merge_failed(stderr: str | None, moved: bool | None = None) -> None:
+    """The driver commit's own failure, whose reason only git knows; ``moved`` is what a look at the commit showed.
+
+    Git moves the checkout before its upkeep and its summary of the changes, so its error alone proves neither.
+    """
+    end = "may not have been" if moved is None else "was" if moved else "was not"
+    _say(f"the driver's checkout {end} moved to the new release's commit; git said: {git_said(stderr)}")
 
 
 def report_prior_start(results: Sequence[tuple[HostConfig, Certainty]]) -> None:

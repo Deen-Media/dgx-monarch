@@ -14,6 +14,7 @@ import torch
 
 from dgx_monarch.adapters.base import InjectionContext, UnsupportedModelError
 from dgx_monarch.adapters.qwen_image import QwenImageAdapter
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 
 
 def test_declared_contract():
@@ -58,9 +59,10 @@ def test_usp_real_mask_raises_typed():
     # Ulysses all-to-all cannot carry. Only the sharded forward rejects.
     fake = _usp_fake()
     _inject_usp(fake)
-    with pytest.raises(UnsupportedModelError, match="mask"):
+    with pytest.raises(UnsupportedModelError, match="mask") as caught:
         fake._forward(torch.zeros(1, 16, 1, 8, 8), torch.zeros(1), torch.zeros(1, 8, 3584),
                       attention_mask=torch.zeros(1, 8))
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 def test_usp_edit_2511_timestep_zero_raises_typed():
@@ -69,9 +71,10 @@ def test_usp_edit_2511_timestep_zero_raises_typed():
     # `_modulate` and `_apply_gate`); reject it before it renders wrong on shards.
     fake = _usp_fake("index_timestep_zero")
     _inject_usp(fake)
-    with pytest.raises(UnsupportedModelError, match="index_timestep_zero"):
+    with pytest.raises(UnsupportedModelError, match="index_timestep_zero") as caught:
         fake._forward(torch.zeros(1, 16, 1, 8, 8), torch.zeros(1), torch.zeros(1, 8, 3584),
                       ref_latents=[torch.zeros(1, 16, 1, 8, 8)])
+    assert parse_leading_refusal_tag(str(caught.value)).refusal_class is RefusalClass.PHYSICS
 
 
 def test_usp_plain_index_ref_editing_passes_the_2511_gate():

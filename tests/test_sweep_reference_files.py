@@ -824,10 +824,27 @@ def test_missing_image_backend_still_checks_later_frames_without_retaining_earli
             raise ImportError(f"no {missing_pkg}")
         return real_import(name, *args, **kwargs)
 
+    held: set[int] = set()
+    held_at_each_read: list[int] = []
+
+    class Frame(bytes):
+        def __del__(self):
+            held.discard(id(self))
+
+    checked = compare._checked
+
+    def counted(*args):
+        held_at_each_read.append(len(held))
+        raw = Frame(checked(*args))
+        held.add(id(raw))
+        return raw
+
+    monkeypatch.setattr(compare, "_checked", counted)
     monkeypatch.setattr(builtins, "__import__", block_pkg)
     result = compare.compare_frames(
         candidates, references, candidate_digests=cand_digests, reference_digests=ref_digests,
     )
+    assert held_at_each_read == [0, 1, 0, 1]  # the first pair is gone when the second is read
     if tamper_second:
         assert result == {"error": "reference file ref_00002_.png changed between check and decode"}
     else:

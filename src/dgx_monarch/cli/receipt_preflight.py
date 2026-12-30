@@ -13,8 +13,8 @@ def check_receipt_destination(path: str | os.PathLike[str]) -> Path:
 
     It walks the folders with the writer's own walk (``private_parent`` without
     creating), so each existing part is opened and checked as publication
-    opens it: a real directory it can open, a group- or world-writable one
-    only if sticky, the receipt's own folder this user's. The folder that will
+    opens it: a real directory it can enter, a group- or world-writable one
+    only if sticky, the receipt's own folder this user's and readable. The folder that will
     hold the receipt must let this user create in it, and the file must not
     exist yet. A folder without hard links is no reason to refuse: the writer
     then creates the final name exclusively. A path taken after this check is

@@ -9,8 +9,8 @@
     ReportError,
     GraphConnection,
   } from '../contracts';
-  import { exportJSON } from '../files';
-  import { readDraftJSON } from '../exactJson';
+  import { exportJSON, jsonName } from '../files';
+  import { readExactFile } from '../exactJson';
   import { checkImportFile, checkRequestBody, type StudioClient } from '../api';
   import { filterKeyAction, loadWorkflow, workflowChoices, workflowTitle } from '../workflowChoice';
   import { operationChoices, outputSummary, workflowTraits } from '../workflowTraits';
@@ -124,7 +124,7 @@
   let invalid = $derived(fieldIssues(bindings, draft.values, draft.workflow, names, unsettled));
   const liveBindingIds = $derived(new Set(bindings.map((b) => b.id)));
   const liveDurationKeys = $derived(new Set(durations.map((g) => g.key)));
-  const controlKeyLive = (key: string) => {
+  function controlKeyLive(key: string) {
     if (key.startsWith('layout:') && key.endsWith(':order')) {
       return liveBindingIds.has(key.slice('layout:'.length, -':order'.length));
     }
@@ -135,7 +135,7 @@
     }
     if (key.startsWith('lora:')) return draft.lora_stack.length > 0;
     return true;
-  };
+  }
   $effect(() => {
     let stale = false;
     const next: Record<string, string> = {};
@@ -204,8 +204,16 @@
       stopped ||
       !!editNeed,
   );
-  // The footer names the issues under Generate unless the driver or a submit line takes the place.
-  let summarized = $derived(!stopped && !confirmation && issues.length > 0);
+  // The footer names the issues under Generate unless the driver, a submit line or the image that
+  // Edit needs takes the place. The two buttons point at the reason that shows.
+  let summarized = $derived(!stopped && !confirmation && !editNeed && issues.length > 0);
+  let reasonId = $derived(
+    stopped || (editNeed && !confirmation)
+      ? 'generate-reason'
+      : summarized
+        ? 'generate-issues'
+        : undefined,
+  );
   // The template being inspected shows until the inspection ends; then the draft's own.
   let choosing = $state('');
   $effect(() => {
@@ -238,14 +246,12 @@
     if (binding.schema?.dynamic) void rebind(values);
     else changeDraft({ values });
   }
+  /** Load a workflow file with every digit it holds; a number no browser can hold is refused by name. */
   async function importWorkflow(file: File | undefined) {
     if (!file) return;
     try {
       checkImportFile(file.size, requestLimit, 'Workflow file');
-      const workflow = readDraftJSON(
-        await file.text(),
-        'Workflow file',
-      ) as WorkflowEntry['workflow'];
+      const workflow = readExactFile(await file.text()) as WorkflowEntry['workflow'];
       checkRequestBody({ workflow }, requestLimit, 'This workflow');
       await inspect(workflow, file.name);
     } catch (e) {
@@ -311,7 +317,7 @@
       disabled={!draft.workflow}
       onclick={() => {
         try {
-          exportJSON(draft.workflow, `${draft.workflowName || 'workflow'}.json`);
+          exportJSON(draft.workflow, jsonName(draft.workflowName || 'workflow'));
         } catch (e) {
           fail(e);
         }
@@ -440,19 +446,19 @@
         class="review-settings"
         onclick={() => prepareJob(true)}
         disabled={generateOff}
-        aria-describedby={summarized ? 'generate-issues' : undefined}>Review settings</button
+        aria-describedby={reasonId}>Review settings</button
       ><button
         class="primary generate"
         onclick={() => prepareJob()}
         disabled={generateOff}
-        aria-describedby={summarized ? 'generate-issues' : undefined}
-        >Generate <span>↗</span></button
+        aria-describedby={reasonId}>Generate <span>↗</span></button
       >
     </div>
-    {#if stopped}<small class="warning">Start the driver first; see Driver not running above.</small
+    {#if stopped}<small id="generate-reason" class="warning"
+        >Start the driver first; see Driver not running above.</small
       >{:else if confirmation}<small class="submit-confirmation" aria-hidden="true"
         >{confirmation}</small
-      >{:else if editNeed}<small class="warning">{editNeed}</small
+      >{:else if editNeed}<small id="generate-reason" class="warning">{editNeed}</small
       >{:else if summarized}<IssueSummary
         {issues}
         blocking={invalid.length + controlIssues.length}

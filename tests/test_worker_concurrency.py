@@ -43,12 +43,14 @@ def _endpoints():
 
 def test_worker_exposes_endpoints():
     names = {n for n, _ in _endpoints()}
-    # Endpoints the driver dispatches; the test fails if one disappears.
-    assert {
-        "setup", "load_model", "load_uncond_model", "unload", "sample",
-        "compute_sigmas", "status", "provenance_baseline", "clear_vram",
-        "teardown_group", "ack_latent_handoff",
-    } <= names
+    # The driver's whole call surface: one that disappears, or a new one, fails here.
+    assert names == {
+        "ack_latent_handoff", "apply_worker_args", "artifact_identity", "cancel_sample",
+        "capacity_quote", "clear_vram", "compute_sigmas", "dual_bake_prequote",
+        "dual_bake_release", "gate_fsdp_reload_cycle", "gate_swap_cycle", "load_model",
+        "load_uncond_model", "provenance_baseline", "renew_client_lease", "sample", "setup",
+        "status", "teardown_group", "unload", "vae_decode",
+    }
 
 
 def test_all_endpoints_are_async():
@@ -361,8 +363,9 @@ def test_provenance_baseline_orders_after_gpu_work_while_status_stays_concurrent
         await asyncio.sleep(0)
 
         assert not baseline.done()
+        # The load holds until the event below, so the wait only bounds a fault.
         assert await asyncio.wait_for(
-            _body(GPUWorker.status)(worker), timeout=0.1
+            _body(GPUWorker.status)(worker), timeout=5
         ) == {"diagnostic": "responsive"}
 
         release.set()

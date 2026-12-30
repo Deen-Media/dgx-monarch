@@ -1,6 +1,7 @@
 """The words a stock price prints for what it charges, and for a credit.
 
-``capacity_fit`` re-exports these, so every caller keeps reading them there.
+``capacity_fit`` re-exports three of these, ``hot_swap_sentence``,
+``stock_second_term`` and ``stock_terms``, for the callers that read them there.
 A credited LoRA change names what the Worker already holds: the file's own copy
 (``capacity_lora_bake.credit_hot_swap``) and, when the agreement credited it,
 ComfyUI's host copy of the weights the held stack patches (its backup). The
@@ -8,6 +9,13 @@ figures come from ``capacity_fit.gib``, the one rounding every block and card
 prints, read at call time because that module imports this one.
 """
 from __future__ import annotations
+
+from collections.abc import Iterable
+from itertools import takewhile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .actor.capacity_quote import RankPrice
 
 
 def _gib(value: int) -> float:
@@ -72,6 +80,21 @@ def bake_sentences(measured: dict, *, name_the_term: bool = False) -> str:
     return words + (f" B{note[3:]}." if note.startswith("; b") else "")
 
 
+def shown(measured: dict) -> dict:
+    """The block as a sentence prints it. The request's other model can need more than
+    the box has, which leaves less than nothing for this one, and nobody has -2 GiB."""
+    avail = measured.get("mem_available_gib")
+    return {**measured, "mem_available_gib": 0.0} if isinstance(avail, (int, float)) and avail < 0 else measured
+
+
+def other_model_first(quotes: Iterable[RankPrice], quote: RankPrice) -> str:
+    """Names what the request's other model takes, where ``quote`` was priced on what that leaves."""
+    taken = sum(row.spent_bytes() or 0 for row in takewhile(lambda row: row is not quote, quotes))
+    word = "unconditional" if quote.slot == "cond" else "conditional"
+    return (f" The {word} model of this request takes {_gib(taken)} GiB first, and the amount available is "
+            "what that leaves.") if taken else ""
+
+
 def hot_swap_sentence(where: str, unet_name: str, needed: float, weights: float,
                       avail: float, short: str, backup: float = 0.0, stack: float = 0.0) -> str:
     """The fleet card's sentence for a credited price that still falls short.
@@ -85,4 +108,5 @@ def hot_swap_sentence(where: str, unet_name: str, needed: float, weights: float,
             f"available, {short} GiB short.")
 
 
-__all__ = ["bake_sentences", "hot_swap_sentence", "stock_second_term", "stock_terms"]
+__all__ = ["bake_sentences", "hot_swap_sentence", "other_model_first", "shown", "slab_second_term",
+           "stock_second_term", "stock_terms"]

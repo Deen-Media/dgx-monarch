@@ -7,8 +7,7 @@ load. This module patches ``comfy.model_management.module_size``, which
 
 Stock ``module_size`` sums state-dict ``nbytes``. For FSDP2 DTensors, that is
 the global size, so the load loop can charge the full checkpoint on every
-rank and partially load an otherwise fitting shard. Measurement M6 in
-docs/VALIDATION.md records this failure.
+rank and partially load an otherwise fitting shard.
 
 Sum ``local_nbytes`` instead. Plain tensors retain their stock byte count,
 so the process-wide patch changes only DTensor accounting.

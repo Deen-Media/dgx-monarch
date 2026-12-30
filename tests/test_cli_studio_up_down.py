@@ -263,6 +263,21 @@ def test_up_restores_the_previous_unit_when_enable_fails(rig: Rig):
     assert verbs == ["daemon-reload", "enable", "daemon-reload"]
 
 
+@pytest.mark.parametrize("installed", [True, False], ids=["over a unit", "first"])
+def test_up_restores_the_previous_unit_when_systemd_loads_another_file(rig: Rig, installed):
+    """Another file under the unit's name wins, so what up wrote must not wait there for the next reload."""
+    config = rig.config()
+    if installed:
+        rig.install(rig.settings(config), driver="http://127.0.0.1:8192")
+    before = rig.unit_path.read_text() if installed else None
+    rig.loaded = {"FragmentPath": OTHER_FRAGMENT}
+    result = _up(rig, config=config)
+    assert (result.code, result.err.strip()) == (1, f"{unit.SHADOWED} FragmentPath={OTHER_FRAGMENT}")
+    assert (rig.unit_path.read_text() if rig.unit_path.exists() else None) == before
+    verbs = [call[2] for call in rig.calls if call[:2] == ["systemctl", "--user"] and call[2] != "show"]
+    assert verbs == ["daemon-reload", "daemon-reload"]
+
+
 def test_up_reports_a_restart_systemd_refused(rig: Rig):
     rig.fails["restart"] = (1, "Job for dgxm-studio.service failed because the control process exited.")
     result = _up(rig)
@@ -288,6 +303,26 @@ def test_up_refuses_a_held_lock_and_a_busy_port(rig: Rig):
     assert result.code == 1
     assert result.err.splitlines() == [sign_in.PORT_IN_USE, "See which program holds it: ss -ltnp 'sport = :8220'"]
     assert _snapshot(rig) == set()
+
+
+def test_up_with_a_running_unit_refuses_a_companion_on_the_new_state_directory(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch):
+    config = rig.config()
+    rig.install(rig.settings(config))
+    rig.serve()
+    monkeypatch.setenv("XDG_STATE_HOME", str(rig.tmp / "other"))
+    moved = launch.default_state_dir()
+    assert moved != rig.state
+    rig.hold_lock(moved)
+    rig.hold_lock()  # as the running unit does
+    before = rig.unit_path.read_text()
+    result = _up(rig, config=config)
+    assert (result.code, result.err.strip()) == (1, unit.LOCK_HELD)
+    assert rig.unit_path.read_text() == before and rig.started == []
+    # Back on its own directory the unit's own lock is no obstacle.
+    monkeypatch.setenv("XDG_STATE_HOME", str(rig.state.parents[1]))
+    rig.serve(TOKEN, at=rig.now + 0.1)
+    assert _up(rig, config=config).code == 0
 
 
 def test_up_prints_management_removed_when_the_flag_is_dropped(rig: Rig):
@@ -371,6 +406,7 @@ def test_down_reads_back_removes_leftovers_and_reports_dropins(rig: Rig):
     assert result.out.splitlines() == [
         studio_command.LEFT_DROPINS.format(paths=dropins / "override.conf"),
         studio_command.REMOVED.format(state=rig.state)]
+    assert result.out.splitlines()[0].endswith(f" {dropins / 'override.conf'}"), "no full stop behind a path to copy"
     assert (dropins / "override.conf").exists()
 
 
@@ -534,4 +570,5 @@ def test_down_keeps_the_unit_when_the_stop_readback_gets_no_answer(rig: Rig, mon
     monkeypatch.setattr(studio_command, "_run", run)
     result = rig.cli("studio", "down")
     assert (result.code, result.err.strip()) == (probe_certainty.UNKNOWN_EXIT, studio_command.LOST_ANSWER)
+    assert result.err.strip().endswith(f"systemctl --user status {unit.UNIT_NAME}"), "no full stop behind a command to copy"
     assert rig.unit_path.exists() and rig.systemctl("daemon-reload") == []

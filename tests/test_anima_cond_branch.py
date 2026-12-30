@@ -15,9 +15,10 @@ read one-step NRMS 0.028 against stock on hardware. The bind is FLUX.3's
 (tests/test_flux3_cond_branch.py).
 
 Every test runs real ComfyUI on the CPU, on a tiny Anima that ComfyUI's own
-loader detects. CPU kernels give the same bits at batch 1 and batch 2, so
-here the latent cannot tell the branches apart; the tests compare what
-reaches the model. The Worker's load hook binds on every topology. The bound
+loader detects. CPU kernels give the same bits at batch 1 and batch 2 on
+aarch64, and nearly the same elsewhere, so here the latent cannot tell the
+branches apart; the tests compare what reaches the model. The Worker's load
+hook binds on every topology. The bound
 conds equal stock's under inference mode and hold no inference tensor. The
 Worker's KSampler path, on a thread outside inference mode, makes stock's
 model calls input for input and runs the adapter once per conditioning;
@@ -43,6 +44,7 @@ import pytest
 import torch
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
+from comfy_version_helpers import stock_module
 from dgx_monarch.adapters.anima import AnimaAdapter
 from module_location_helpers import from_checkout
 
@@ -65,7 +67,7 @@ def _same(candidate: torch.Tensor, reference: torch.Tensor) -> bool:
 PAIRS = {"differing": ((14, 12), (9, 7)), "equal": ((14, 12), None)}
 _SINGLE = {"cfg": 1, "ulysses": 1, "ring": 1, "dp": 1, "fsdp": False}
 _TOPOLOGIES = {"single": (_SINGLE, 1), "dp2": ({**_SINGLE, "dp": 2}, 2),
-               "cfg2": ({**_SINGLE, "cfg": 2}, 2)}
+               "cfg2": ({**_SINGLE, "cfg": 2}, 2), "uly2": ({**_SINGLE, "ulysses": 2}, 2)}
 
 
 def _is_comfy_module(name: str) -> bool:
@@ -92,7 +94,7 @@ def comfy():
                 pytest.skip("no ComfyUI on sys.path (comfy-canary job covers it)")
             import comfy.options as options
             options.enable_args_parsing()
-            anima = pytest.importorskip("comfy.ldm.anima.model", reason="this ComfyUI predates Anima")
+            anima = stock_module("comfy.ldm.anima.model")
             import comfy.lora
             import comfy.model_base
             import comfy.ops
@@ -309,8 +311,8 @@ def test_the_workers_load_hook_binds_extra_conds_on_every_topology(monkeypatch, 
     bound = vars(patcher.model)["extra_conds"]
     cells = [cell.cell_contents for cell in bound.__func__.__closure__ or ()]
     assert comfy.model_base.Anima.extra_conds in cells
-    # No sequence parallelism here, so the forward stays stock's.
-    assert "_forward" not in vars(patcher.model.diffusion_model)
+    # Only sequence parallelism replaces the forward.
+    assert ("_forward" in vars(patcher.model.diffusion_model)) == (topology["ulysses"] > 1)
     positive, _negative = _pair()
     out = _off_mode(lambda: patcher.model.extra_conds(**_extra_conds_kwargs(positive)))
     assert set(out) == {"c_crossattn"}
@@ -362,8 +364,9 @@ def test_the_workers_ksampler_makes_stocks_model_calls_after_the_load_hook(monke
     input bit for bit, the adapter twice a render in inference mode, and
     stock's latent. Without the hook a pair whose rows differ runs as two
     batch-1 calls a step and cfg's fold test answers no; an equal pair folds
-    there too, but the adapter runs at batch 2 on every call. The latent is
-    stock's either way on the CPU, so the calls are the check."""
+    there too, but the adapter runs at batch 2 on every call. The unbound
+    latent is stock's to the bit on aarch64 and within 2e-5 elsewhere, so the
+    calls are the check."""
     positive, negative = _pair(pair)
     stock = _load(comfy)
     stock_probe = _Probe(comfy, stock)

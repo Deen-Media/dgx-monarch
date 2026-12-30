@@ -1,8 +1,8 @@
 """benchmark/flux2_cross_topology_matrix.toml is well formed.
 
 The toml parses and passes run_matrix.py's own case validators, without a
-render. It is the candidate side of the offline Flux2 cross-topology
-comparison (docs/VALIDATION.md, Flux2 stock-reference record, 2026-07-28).
+render. It is the candidate side of an offline comparison with stock ComfyUI on
+one GPU; docs/VALIDATION.md, under Flux2, has the one-step figure that came of it.
 """
 from __future__ import annotations
 
@@ -89,6 +89,6 @@ def test_no_case_sets_a_reference_field():
     # The reference leg runs in a standalone single-GPU harness outside this
     # repository, never as an in-matrix `reference` cell: that cell keeps the
     # candidate's mesh and model resident while stock loads beside them, which
-    # one box cannot hold (docs/VALIDATION.md, same record).
+    # one box cannot hold.
     for merged in _merged_cases().values():
         assert "reference" not in merged

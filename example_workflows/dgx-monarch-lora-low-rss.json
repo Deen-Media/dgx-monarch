@@ -301,7 +301,7 @@
    ],
    "size": [
     560,
-    137
+    212
    ],
    "flags": {},
    "order": 7,
@@ -312,7 +312,7 @@
     "Node name for S&R": "Note"
    },
    "widgets_values": [
-    "LoRA stack on unified memory. lora_low_rss=auto turns low-RSS mode on for DGX Spark: it frees comfy's backup of the original weights, about the size of the LoRA-covered model, and stack changes stay exact. A stack change restores the weights from the checkpoint bytes and bakes them again with the same values in seconds. Replace the placeholder LoRA names with your own."
+    "LoRA stack on unified memory. lora_low_rss=auto turns low-RSS mode on for DGX Spark: it frees comfy's backup of the original weights, about the size of the LoRA-covered model, and stack changes stay exact. A stack change restores the weights from the checkpoint bytes and bakes them again with the same values in seconds. Replace the placeholder LoRA names with your own. The first render of a new model, LoRA and residency combination runs the identity gate before any pixels, on this graph's mesh and topology: proof renders of at most two steps, from a fresh load before and after the swap or reload under test, must match bit for bit, and with slab residency on, one more render with slab off must match too. Allow a few minutes for these two to four proof renders. Later renders of the same combination skip the gate."
    ],
    "title": "DGX Monarch | LoRA stack with low-RSS mode"
   },

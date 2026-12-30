@@ -5,6 +5,7 @@ import importlib.util
 import os
 import re
 import sys
+from typing import Any
 
 from ..log import get_logger
 from ..transfer_utils import failure_summary, safe_call
@@ -36,6 +37,13 @@ def _package_or_prestartup_hint() -> str:
             f"python ({sys.executable})")
 
 
+# Read here, and taken from the Worker's own file by worker_switches: a managed unit clears
+# every variable set for it, so the hint names the file. One name or several with commas.
+SKIP_ENV = "DGXM_SKIP_NODE_PACKS"
+_SKIP_HINT = (f"write {SKIP_ENV}=<the pack's folder name> into ~/.config/dgx-monarch/worker.env on this "
+              "box, give that file mode 0600 and reset the attached mesh, so the worker skips it")
+
+
 def _import_hint(cause: ImportError, prestartup: bool = False) -> str:
     """The fix for one import failure, by what its words say happened."""
     also = f"; {_PRESTARTUP_HINT}" if prestartup else ""
@@ -51,7 +59,7 @@ def _import_hint(cause: ImportError, prestartup: bool = False) -> str:
             "load-order fault, not a missing package, so installing requirements does not fix it. "
             "Where the module is ComfyUI's own (comfy_extras), the Worker's load of ComfyUI's "
             "extras failed first and its journal line says why; otherwise report it to the pack, "
-            f"or add the pack to DGXM_SKIP_NODE_PACKS so the worker skips it{also}"
+            f"or {_SKIP_HINT}{also}"
         )
     missing_name = re.search(r"cannot import name '([^']+)' from '([^']+)'", text)
     if missing_name:
@@ -106,7 +114,7 @@ def preload_failure_hint(exc: BaseException, prestartup: bool = False) -> str:
         )
     if prestartup:
         return _package_or_prestartup_hint()
-    return "add it to DGXM_SKIP_NODE_PACKS so the worker skips it"
+    return _SKIP_HINT
 
 
 def preload_builtin_extras() -> None:
@@ -146,7 +154,60 @@ def preload_builtin_extras() -> None:
                   "ComfyUI reports at its own start: %s", len(failed), ", ".join(str(name) for name in failed))
 
 
+class _PolicyUnavailable(Exception):
+    """This ComfyUI build requires a pack policy, and it could not be applied or asked."""
+
+
+def _pack_policy() -> Any:
+    """ComfyUI's pack policy where this build requires one, set up as main.py does, else None.
+
+    A build an organization ships can refuse packs by a signed policy, and ComfyUI
+    then asks it before every pack. A stock build requires none, and a ComfyUI
+    without the module has none.
+    """
+    try:
+        import app.governance as governance
+    except ModuleNotFoundError as exc:
+        if exc.name in ("app", "app.governance"):
+            return None
+        raise _PolicyUnavailable(failure_summary(exc)) from exc
+    except Exception as exc:
+        raise _PolicyUnavailable(failure_summary(exc)) from exc
+    if not getattr(governance, "GOVERNANCE_REQUIRED", False):
+        return None
+    try:
+        governance.initialize()
+    except SystemExit as exc:  # how ComfyUI ends its own start here, after it logged the cause
+        raise _PolicyUnavailable("ComfyUI's own line above says why") from exc
+    except Exception as exc:
+        raise _PolicyUnavailable(failure_summary(exc)) from exc
+    return governance
+
+
+def _policy_refusal(policy: Any, module_path: str) -> str | None:
+    """Why the policy refuses this pack, or None when it may load."""
+    try:
+        refusal = policy.pack_refusal(module_path)
+    except Exception as exc:
+        raise _PolicyUnavailable(failure_summary(exc)) from exc
+    return None if refusal is None else str(refusal)
+
+
 def load_custom_node_modules() -> None:
+    """Import host custom-node packs, unless this ComfyUI build's pack policy cannot be asked."""
+    try:
+        _load_packs()
+    except _PolicyUnavailable as exc:
+        safe_call(
+            log.error,
+            "this ComfyUI build requires its organization's custom-node policy, and this Worker could "
+            "not apply it (%s), so it loads no further custom node pack; a sampler or guider from a "
+            "pack does not work here until it can (docs/TROUBLESHOOTING.md #11)",
+            exc,
+        )
+
+
+def _load_packs() -> None:
     """Import host custom-node packs under ComfyUI's exact module keys.
 
     ComfyUI's built-in extra nodes load first, as ComfyUI loads them before
@@ -177,11 +238,13 @@ def load_custom_node_modules() -> None:
     extras_loaded = False
     skip = _SKIP_NODE_PACKS | {
         value.strip()
-        for value in os.environ.get("DGXM_SKIP_NODE_PACKS", "").split(",")
+        for value in os.environ.get(SKIP_ENV, "").split(",")
         if value.strip()
     }
     eligible = 0
     already_loaded = 0
+    refused = 0
+    policy = None
     failed = 0
     loaded = 0
     for base in bases:
@@ -210,11 +273,18 @@ def load_custom_node_modules() -> None:
                 already_loaded += 1
                 continue
             if not extras_loaded:
+                policy = _pack_policy()
                 preload_builtin_extras()
                 add_comfy_modules_path()
                 extras_loaded = True
+            if policy is not None and (refusal := _policy_refusal(policy, module_path)) is not None:
+                refused += 1
+                safe_call(log.warning, "%s This Worker does not load it either.", refusal)
+                continue
             try:
-                spec = importlib.util.spec_from_file_location(sys_name, init_file)
+                make_spec = (importlib.util.spec_from_file_location if policy is None
+                             else policy.pack_module_spec)
+                spec = make_spec(sys_name, init_file)
                 if spec is None or spec.loader is None:
                     raise ImportError(
                         f"could not construct an import spec for custom node {init_file}"
@@ -257,7 +327,8 @@ def load_custom_node_modules() -> None:
         safe_call(
             log.info,
             "preloaded 0 custom node pack(s) for by-reference deserialization "
-            "(%d already loaded, %d failed)",
+            "(%d already loaded, %d failed%s)",
             already_loaded,
             failed,
+            f", {refused} refused by this ComfyUI build's policy" if refused else "",
         )

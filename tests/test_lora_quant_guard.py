@@ -24,9 +24,11 @@ import torch
 from dgx_monarch import lora_quant_guard
 from dgx_monarch.actor import model_store as ms
 from dgx_monarch.actor.store_detect import LivePrecisionEvidence
-from dgx_monarch.adapters import detect, layer_records
+from dgx_monarch.adapters import cfg_parallel, detect, layer_records
 from dgx_monarch.adapters.base import UnsupportedModelError
 from dgx_monarch.adapters.moss_image import MOSSImageAdapter
+from dgx_monarch.adapters.pixeldit_comfy import PixelDiTAdapter
+from dgx_monarch.loader_options import SUPPORTED_WEIGHT_DTYPES
 from dgx_monarch.nodes import cogvideo_sampling
 from dgx_monarch.nodes import fleet as fleet_mod
 from dgx_monarch.nodes import model_patch_preflight as preflight
@@ -383,7 +385,7 @@ def test_the_driver_refuses_an_unmeasured_kind_on_a_sharded_layout_before_dispat
         assert adapter.sp_quant_refusal_reason in text
         assert "Use dp2 with an even batch, or mode=local with gpus_per_host=1" in text
 
-    refused(_model(unet_name="w4a4.safetensors"), "a layer record of the file", "w4a4")
+    refused(_model(unet_name="w4a4.safetensors"), "the file by its layer records", "w4a4")
     sniff_real["result"] = ("moss_image", "w4a8")
     refused(_model(unet_name="int8.safetensors"), "the file's header", "w4a8")
     sniff_real["result"] = ("moss_image", "bf16")
@@ -461,6 +463,56 @@ def test_the_drivers_sharded_refusal_names_the_kind_behind_an_fp8_header(fp8_fil
         preflight.preflight_model_patches(_model(unet_name=name), topology_from_preset(open_preset, world), {})
 
 
+_INT8_HEADER_FILES = {"int8.safetensors": "int8", "w4a4.safetensors": "w4a4", "bare.safetensors": None}
+
+
+@pytest.mark.parametrize("preset", ["uly2", "ring2"])
+@pytest.mark.parametrize("name", sorted(_INT8_HEADER_FILES))
+def test_the_driver_refuses_an_int8_file_of_a_family_that_admits_bf16_alone(files, sniff_real, name, preset):
+    """PixelDiT admits BF16 only, so every rank loaded a whole INT8 file before the Worker refused it."""
+    kind = _INT8_HEADER_FILES[name]
+    sniff_real["result"] = ("pixeldit_comfy", "int8")
+    with pytest.raises(UnsupportedModelError) as caught:
+        preflight.preflight_model_patches(_model(unet_name=name), topology_from_preset(preset, 2), {})
+    text = str(caught.value)
+    tail = ", and on a layout that shards the tokens or the cfg batch this family admits only bf16. "
+    if kind is None:
+        assert text.startswith("[dgxm:P] pixeldit_comfy: the file's header reads as quant=int8, as the header "
+                               "of an INT8 and a ConvRot W4A4 file both do" + tail), text
+    else:
+        assert text.startswith(
+            f"[dgxm:P] pixeldit_comfy: the file by its layer records reads as quant={kind}" + tail), text
+    preflight.preflight_model_patches(_model(unet_name=name), topology_from_preset("single", 1), {})
+
+
+@pytest.mark.parametrize("option", sorted(SUPPORTED_WEIGHT_DTYPES))
+@pytest.mark.parametrize("adapter", [MOSSImageAdapter, PixelDiTAdapter], ids=["moss_image", "pixeldit"])
+def test_the_driver_and_the_worker_agree_on_every_format_whatever_the_loaders_option(
+        files, fp8_files, monkeypatch, sniff_real, adapter, option):
+    """ComfyUI keeps a quantized layer as the file has it, so the option names the kind of plain layers only."""
+    paths = {**files, **fp8_files}
+    monkeypatch.setattr(sys.modules["folder_paths"], "get_full_path", lambda _kind, name: paths.get(name))
+    formats = {"int8.safetensors": ("int8", "int8"), "w4a4.safetensors": ("int8", "w4a4"),
+               "grouped": ("w4a8", "w4a8"), "plain": ("bf16", "fp8" if option.startswith("fp8") else "bf16"),
+               **{name: ("fp8", kind) for name, (_formats, kind) in _FP8_HEADER_FILES.items() if kind}}
+    topo = topology_from_preset("uly2", 2)
+
+    def refusal_of(call) -> str:
+        try:
+            call()
+        except UnsupportedModelError as exc:
+            return str(exc)
+        return ""
+
+    for name, (header, kind) in formats.items():
+        sniff_real["result"] = (adapter.family, header)
+        model = ModelSpec(mesh=_model().mesh, unet_name=name, options={"weight_dtype": option}, loras=())
+        driver = refusal_of(lambda: preflight.preflight_sharded_quant(model, topo))  # noqa: B023
+        worker = refusal_of(lambda: cfg_parallel.assert_sp_quant_supported(adapter(), 2, kind))  # noqa: B023
+        assert bool(driver) is bool(worker), (name, option, driver, worker)
+        assert not driver or f"reads as quant={kind}, " in driver, (name, option, driver)
+
+
 @pytest.mark.parametrize("preset,world", [("single", 1), ("dp2", 2)])
 def test_the_driver_leaves_an_unmeasured_kind_alone_where_nothing_is_sharded(files, sniff_real, preset, world):
     topo = topology_from_preset(preset, world)
@@ -472,7 +524,7 @@ def test_the_driver_leaves_an_unmeasured_kind_alone_where_nothing_is_sharded(fil
 def test_the_driver_checks_the_unconditional_models_kind_on_a_sharded_layout(files, sniff_real):
     uncond = {"unet_name": "w4a4.safetensors", "loras": []}
     sniff_real["by_name"] = {"int8.safetensors": ("moss_image", "bf16")}
-    with pytest.raises(UnsupportedModelError, match="a layer record of the file reads as quant=w4a4"):
+    with pytest.raises(UnsupportedModelError, match="the file by its layer records reads as quant=w4a4"):
         preflight.preflight_model_patches(
             _model(unet_name="int8.safetensors"), topology_from_preset("uly2", 2), {"uncond_model": uncond})
 

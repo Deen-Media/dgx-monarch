@@ -20,6 +20,7 @@ from dgx_monarch.tui import data as tui_data
 from dgx_monarch.tui.app import DgxmTopApp
 from dgx_monarch.tui.hosts_panel import hosts_text
 from dgx_monarch.tui.presentation import THEMES, breakdown_slab
+from typescript_helpers import typescript_node
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web/js"
@@ -202,12 +203,13 @@ def test_studio_chart_slab_rule_matches_the_python_rule():
     workers = [worker for _, worker, _ in CASES if worker is not None] + [
         [], "text", {"memory": []}, {"memory": {"slab_gib": -1}}, {"memory": {"slab_gib": True}},
         {"memory": {"weight_residency": 3}}, {"memory_error": None, "memory": dict(BASE)}]
+    node = typescript_node("run Studio's metric history")
     module = ROOT / "studio/src/telemetryHistory.ts"
     program = (f"import {{ slabReading }} from {json.dumps(module.as_uri())};\n"
                f"const values = {json.dumps(workers)}.map(slabReading);\n"
                "values.push(slabReading(undefined));\n"
                "process.stdout.write(JSON.stringify(values));")
-    result = subprocess.run([_node(), "--input-type=module", "-e", program], capture_output=True,
+    result = subprocess.run([node, "--input-type=module", "-e", program], capture_output=True,
                             text=True, timeout=30, check=True)
     # The Python rule reads tui/data.py's meta; Studio reads the Worker entry itself.
     expected = [slab_reading(_meta(worker) if isinstance(worker, dict) else worker) for worker in workers]
@@ -233,7 +235,7 @@ globalThis.document = {
     querySelectorAll: () => [],
 };
 globalThis.window = globalThis;
-globalThis.getComputedStyle = () => ({ color: "rgb(230, 230, 230)" });
+globalThis.getComputedStyle = () => ({ backgroundColor: "rgb(17, 19, 24)", color: "rgb(230, 230, 230)" });
 globalThis.payloads = JSON.parse(process.argv[2]);
 const { refreshOnce } = await import("./web/js/dgx_monarch_panel.js");
 const cards = (node, found = []) => {

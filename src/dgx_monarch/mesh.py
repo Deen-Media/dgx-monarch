@@ -119,6 +119,7 @@ class MeshHandle:
     setup_cleanup_state: mesh_setup.SetupCleanupState | None = None
     asked_config_path: str = ""       # config_path as asked; a local config records no source
     config_fingerprint: str = "local"
+    dialed_ids: dict[str, str] = field(default_factory=dict, repr=False)  # mesh_attach.dialed_by
     defunct: bool = False             # the fleet died or was retired; evicted from cache
     replacement_blocked: str | None = None
     _replacement_retryable: bool = field(default=False, repr=False)
@@ -508,8 +509,7 @@ def get_mesh(
                 if new_transport:
                     _TRANSPORT_CLAIM_GENERATION = generation
                     _TRANSPORT_MODE = wanted_transport
-                mesh_factory.begin_creation_cleanup(
-                    cleanup_claim, fleet_handoff, reserve_transport=True)
+                mesh_factory.begin_creation_cleanup(cleanup_claim, fleet_handoff)
             from .monarch_launch import prepare_driver, restore_driver
             # Admit before recycling: a config edit the attach or the driver refuses keeps the working fleet.
             if use_cluster and (refused := mesh_attach.settings_refusal(config, _TRANSPORT_BIND)):
@@ -566,7 +566,7 @@ def get_mesh(
                 config=config, hosts=hosts, procs=procs, workers=workers,
                 world=proposed_world, gpus_per_host=gph, n_hosts=n_hosts,
                 comfy_dir=comfy, owns_hosts=owns_hosts, asked_config_path=config_path,
-                config_fingerprint=config_digest, _selection_claim=_selection_claim)
+                config_fingerprint=config_digest, dialed_ids=fleet_handoff.dialed_ids, _selection_claim=_selection_claim)
             if creation_attempt is None:  # defensive: admission publishes it first
                 raise MeshAttachError("mesh creation lost its owner-tagged attempt")
             creation_attempt.handle = handle
@@ -604,7 +604,8 @@ def get_mesh(
             blocked = blocked or ("ProcMesh spawn callback cleanup is unconfirmed" if fleet_handoff.callback_cleanup_unconfirmed else None)
             if blocked:
                 _TRANSPORT_POISON = "mesh creation failed; owned ProcMesh cleanup unconfirmed"
-                blocked_text = mesh_teardown.publish_creation_block(handle, mesh_factory.safe_failure_evidence(blocked))
+                blocked_text = mesh_teardown.publish_creation_block(
+                    handle, mesh_factory.safe_failure_evidence(blocked), config)
                 primary_text = mesh_factory.safe_failure_evidence(primary)
                 mesh_factory.safe_note(primary, f"owned ProcMesh cleanup after mesh creation failed: {blocked_text}")
                 _TRANSPORT_POISON = (f"mesh creation failed ({primary_text}); owned "

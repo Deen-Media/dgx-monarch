@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from dgx_monarch.vae_decode_census import _follow
 from dgx_monarch.vae_decode_code import NoCensus, _Reader
@@ -78,22 +79,33 @@ def test_unfinished_traversal_cannot_be_mistaken_for_diagnostic_only_code():
 
 
 def test_a_matching_outer_name_does_not_make_a_diagnostic_safe():
-    class VAE:
-        def decode(self):
-            return self.first_stage_model.current_patcher.gain
+    """A class named comfy.sd.VAE that is not ComfyUI's gets no exemption: the read in its decode refuses,
+    and the same class without that read passes."""
+    from dgx_monarch.vae_decode_graph import Graph
 
-    VAE.__module__, VAE.__qualname__ = "comfy.sd", "VAE"
-    VAE.decode.__module__, VAE.decode.__qualname__ = "comfy.sd", "VAE.decode"
-    VAE.decode.__code__ = VAE.decode.__code__.replace(co_qualname="VAE.decode")
-    vae = VAE()
-    _, model, patcher = _linked()
-    vae.first_stage_model, vae.patcher = model, patcher
-    reader = _Reader()
-    reader.of_class(VAE)
-    _traverse(reader, _consumer)
-    assert VAE.decode not in reader.references
-    with pytest.raises(NoCensus, match="placement"):
-        reader.check_placement({"current_patcher"}, vae, SimpleNamespace(nodes=[("", model)]))
+    def reads(self):
+        return self.first_stage_model.current_patcher.gain
+
+    def harmless(self):
+        return self.first_stage_model.gain
+
+    def check(decode):
+        VAE = type("VAE", (), {"decode": decode})
+        VAE.__module__ = decode.__module__ = "comfy.sd"
+        decode.__qualname__ = "VAE.decode"
+        decode.__code__ = decode.__code__.replace(co_qualname="VAE.decode")
+        vae, model, patcher = VAE(), torch.nn.Identity(), _Object()
+        vae.first_stage_model = patcher.model = model
+        model.current_patcher = vae.patcher = patcher
+        reader = _Reader()
+        reader.of_class(VAE)
+        _traverse(reader, _consumer)
+        assert decode not in reader.references
+        reader.check_placement({"current_patcher"}, vae, Graph(model))
+
+    check(harmless)
+    with pytest.raises(NoCensus, match="reads unchecked placement state current_patcher"):
+        check(reads)
 
 
 def _traverse(reader, fn):

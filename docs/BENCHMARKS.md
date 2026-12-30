@@ -15,7 +15,7 @@ comparison fields. Times below are seconds unless marked otherwise.
 |---|--:|--:|---|
 | Krea2 RAW | 74.1 s | 48.1 s | BF16, 1536x1536, 8 steps, CFG 1, CFG++ sampler, Ulysses |
 | Ideogram4 | 36.0 s | 26.0 s | FP8-scaled dual-model, 1024x1024, 20 steps, CFG 7, Ulysses |
-| MiniMax H3 video/audio | 42:03 | 23:07 | INT8 ConvRot, 1280x720, 241 frames, 20 steps, CFG 1, exact-attention Ulysses; times are minutes:seconds |
+| MiniMax H3 video/audio | 41:55 | 23:07 | INT8 ConvRot, 1280x720, 241 frames, 20 steps, CFG 1, exact-attention Ulysses, 2026-08-15; sampling alone, of a first render; times are minutes:seconds; neither Spark capped |
 | MiniMax H3 image to video, 15 s | 83:31 | 50:30 | INT8 ConvRot with the Triton GEMM, 1344x768, 362 frames, 20 steps, CFG 1, exact attention; one GPU is one rank on the sibling with the driver on the head, a first render with the sample timeout raised; two GPUs is uly2, a second render that loaded the model again; times are minutes:seconds; head capped at 2100 MHz, sibling uncapped; [details](#minimax-h3-speed-and-memory-by-clip-length-2026-10-29-to-2026-10-30-head-capped) |
 | Qwen Image 2.1 | 24.7 s | 15.7 s | BF16, resolution 1024, 25 steps, CFG 1, Euler/simple, Qwen Image 2.1 Cache in the graph, Ulysses, 2026-12-27; sampling of the second render of a session, latents bytes equal on one GPU and two; first Spark capped at 2100 MHz. Not timed without the cache on two GPUs |
 | FLUX.3 Klein | 10.2 s | 6.7 s | Step-distilled BF16, 1024x1024, 16 steps, CFG 1, Euler, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
@@ -23,8 +23,10 @@ comparison fields. Times below are seconds unless marked otherwise.
 | MOSS-Image | 90.0 s | 60.5 s | SFT BF16, 1024x1024, 50 steps, CFG 3, Euler/simple, layer-22 skip, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 | Kromoss | 88.7 s | 59.9 s | BF16, 1024x1024, 50 steps, CFG 3, Euler/simple, layer-22 skip, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 
+Every row is a record of the build and date it names, not of this release.
 Krea2 and Ideogram4 use the [Ulysses comparison tests](VALIDATION.md#ulysses-comparisons).
-Their times are warm full renders of the same graph on one GPU and two GPUs. The first Spark had a 2100 MHz GPU clock cap; the second was uncapped. Separate one-step probes produced identical decoded pixels;
+Their times are warm full renders of the same graph on one GPU and two GPUs, on
+2026-10-06 with ComfyUI 0.37.0. The first Spark had a 2100 MHz GPU clock cap; the second was uncapped. Separate one-step probes produced identical decoded pixels;
 that does not establish equality at every step of the full render.
 
 The Krea2 row times the shipped template's graph, whose DGX Monarch KSampler
@@ -33,11 +35,15 @@ runs `euler_cfg_pp`, with RAW BF16 loaded. On a pair, `auto` takes cfg2 (row
 [Campaign K](#campaign-k-cfg2-against-uly2-2026-10-14-head-capped) cell a01
 timed both at 1536: sampler walls of 44.8 s on uly2 and 36.3 s on
 cfg2, with cfg2 bit-identical to one GPU. Sampler walls leave out text
-encoding and VAE decode, so they do not compare with the table's times.
+encoding and VAE decode, so they do not compare with the times of the Krea2
+row.
 
 The [H3 comparison](VALIDATION.md#evidence-minimax-h3-t2va-fl2va-ref2va-av)
-used stock ComfyUI for the one-GPU timing. One Monarch worker took 42:20,
-and its output matched the exact-attention pair. This is a different recipe
+ran on 2026-08-15 with ComfyUI 0.33.0, and used stock ComfyUI for the one-GPU
+timing. Its times are the sampling of the first render of a fresh process,
+without model load, text encoding and VAE decode. One Monarch worker took 42:20,
+and every byte of its video and audio latents equalled those of the
+exact-attention pair. This is a different recipe
 from the shorter September H3 runs below, whose audio comparison was missing.
 
 The
@@ -63,7 +69,8 @@ and in 31.1 to 31.7 s on uly2 with other prompts, whose cfg2 time was 21.8 to 22
 
 - **Hardware**: two NVIDIA DGX Spark (GB10, 121.6 GiB unified memory each),
   paired over ConnectX-7 200G RoCE on both rails. Idle baseline ~7 GiB per box.
-- **Warm renders only.** Every leg queues twice with the same graph, steps, cfg,
+- **Warm renders**, except where a row or a section says first render. Every leg
+  queues twice with the same graph, steps, cfg,
   and files; the first queue pays model loads, the first-use identity gate,
   and shape compiles, and is discarded. The second queue (seed changed so the
   execution cache cannot serve it) is the published elapsed time. Observed run-to-run
@@ -78,8 +85,11 @@ and in 31.1 to 31.7 s on uly2 with other prompts, whose cfg2 time was 21.8 to 22
   mode on one Spark, as the pack-overhead control. Dual legs run the family's
   tested topology across both Sparks.
 - The unrestricted-clock stills tables were measured on August 21, 2026,
-  using ComfyUI `76135e55`, dgx-monarch 1.0.0 and torch 2.12.0+cu132. Ideogram4 was remeasured
-  on August 25. Later tables state their own clock and software conditions.
+  using ComfyUI `76135e55`, dgx-monarch 1.0.0 and torch 2.12.0+cu132. Ideogram4's
+  Monarch and pair times were measured again on August 25, on ComfyUI `7d9d0c39`; its
+  stock time is of August 21. The capped measurement of 2026-10-06 under
+  [Selected results](#selected-results) read the same 36.0 and 26.0 s. Later tables
+  state their own clock and software conditions.
 
 <a id="stills-warm-render-time-seconds-2026-08-21-neither-box-capped"></a>
 
@@ -108,7 +118,7 @@ Reading the table:
   pair from 100.1 to 26.0 s. Both ranks still returned identical tensors.
 - Sol-Attn is a video lever and is not a column here; the MiniMax H3 video
   [validation record](VALIDATION.md#evidence-minimax-h3-t2va-fl2va-ref2va-av)
-  records its separate 2.58-2.69x comparisons against one GPU.
+  records its separate 2.57-2.68x comparisons against one GPU.
 
 ## Stills: peak memory (GiB, `used` = MemTotal - MemAvailable)
 
@@ -256,12 +266,12 @@ Method:
 
 Reading the table:
 
-- **cfg2 beat uly2 in every cell but Krea2 RAW INT8 below 1536.** Elsewhere
-  it ran 1.17x (Chroma INT8 at 1280) to 1.66x (Qwen-Image at 1152) faster
-  than uly2 and 1.96x to 2.10x faster than one GPU, and its slowest warm leg
-  beat uly2's fastest. Krea2 RAW INT8 read 0.97x, 0.98x and 1.03x against
-  uly2 at 1152, 1216 and 1280, and 1.08x at 1536: its uly2 leg ran 1.83x to
-  2.07x faster than one GPU, against 1.59x to 1.64x on BF16, so the split had
+- **cfg2 beat uly2 in every cell but Krea2 RAW INT8 at 1152 and 1216.** On
+  every other file it ran 1.17x (Chroma INT8 at 1280) to 1.66x (Qwen-Image at
+  1152) faster than uly2 and 1.96x to 2.10x faster than one GPU, and its
+  slowest warm leg beat uly2's fastest. Krea2 RAW INT8 read 0.97x, 0.98x and
+  1.03x against uly2 at 1152, 1216 and 1280, and 1.08x at 1536: its uly2 leg
+  ran 1.83x to 2.07x faster than one GPU, against 1.59x to 1.64x on BF16, so the split had
   less to gain.
 - **cfg2 was bit-identical to one GPU in every cell but LongCat.** LongCat
   read 1-step NRMS 0.006 to 0.007, and its full-schedule latent differed,
@@ -276,7 +286,9 @@ Reading the table:
   below 1.2 MP (row 47). Since 2026-11-07 rows 79 and 47, and Chroma's rows
   20 and 19, take only a prompt pair whose text rows differ, as on the
   templates
-  ([equal pairs](VALIDATION.md#campaign-k-equal-pairs)). Row 47 was withdrawn
+  ([equal pairs](VALIDATION.md#campaign-k-equal-pairs)). Since 2026-11-24 row 19
+  takes every FP8 pair again, and rows 20 and 79 take an equal pair of an MXFP8,
+  NVFP4 or cast file. Row 47 was withdrawn
   on 2026-11-10: its one-GPU reference differed from stock ComfyUI
   ([Anima](VALIDATION.md#anima-text-branch-fix)). Each upper band ends
   at the largest size measured.
@@ -504,6 +516,7 @@ pin an approximate attention kernel, so the one-GPU leg ran it under the
 Sol-Attn waiver; uly2 drops the pins and runs the exact kernel. These walls
 are recorded only and never make a row. A ratio between the two divides by
 the pinned kernel, not by the exact one-GPU path, so the table gives none.
+Measured on 2026-10-22 ([VALIDATION](VALIDATION.md#evidence-moss-image-sft)).
 
 | Size | One GPU, pinned kernel, waived (warm) | uly2 (warm) | uly2 per step | uly2 against the pinned one-GPU render |
 |--:|--:|--:|--:|---|
@@ -592,7 +605,10 @@ results above.
 
 All rows use Torch Flash with residency optimizations and LoRA off. `C`
 means the one-step comparison returned CHECK; the time is valid but the
-comparison did not pass. A dash means no measurement exists.
+comparison did not pass. A dash means no measurement exists. Two ring2 cells,
+Krea2 RAW fp8_scaled and Lens Turbo, first refused class K for a padded ring;
+their times are from renders under the granted ring-pad accuracy waiver
+([TROUBLESHOOTING #55](TROUBLESHOOTING.md#55-rendering-under-an-accuracy-waiver-and-what-the-stamp-means)).
 
 | Family (artifact, recipe) | One GPU | uly2 | cfg2 | ring2 | Fastest PASS vs one GPU |
 |---|--:|--:|--:|--:|--:|
@@ -636,9 +652,11 @@ Reading the table:
   refused them, so that row is left out. The sweep's artifact matcher did not
   match Flux 1 Dev's file, so the Flux 1 graph ran with Schnell.
 - **Other quants and topologies.** Chroma, Ideogram4, Krea2 and Lens each ran
-  more quants than this table shows. They are in
-  [CAMPAIGN_RESULTS.md](CAMPAIGN_RESULTS.md), with every other topology,
-  kernel and template the campaign ran.
+  more quants than this table shows. Their times, and those of every other
+  topology, kernel and template the campaign ran, are in the exports under
+  `benchmark/reports/`; `tools/campaign_stats.py --summary-json` groups them
+  ([CAMPAIGN_RESULTS.md](CAMPAIGN_RESULTS.md#detailed-analysis)). The campaign
+  pages themselves count verdicts by family.
 
 <a id="campaign-render-times-video-2026-09-27-to-2026-09-28-head-capped"></a>
 
@@ -783,9 +801,11 @@ GEMM throughput across M on the families' own linears, same box and cap
 At 1024 rows, the only point listed below 4096, the kernel ran at 0.92 to
 1.20 times CUTLASS: 8 percent slower at worst, on the Ideogram4 qkv linear, and
 20 percent faster at best, on the H3 mlp-out linear. From 4096 rows up the
-kernel is at or above CUTLASS on every shape but one reading (Ideogram4
-adaln at 8192 rows, 0.96), and from 6144 rows up CUTLASS loses more than half
-its throughput on the wide linears while the Triton kernel holds about 175 TOPS.
+kernel is at or above CUTLASS in every reading but three: Ideogram4 adaln at
+8192 rows (0.96), Chroma attn-out at 6144 (0.98) and Ideogram4 attn-out at
+12288 (0.998). From 6144 rows up CUTLASS falls to 40 to 46 percent of its peak
+on the H3 mlp-in linear and to 49 to 70 percent on the four other wide ones,
+while the Triton kernel holds 165 to 186 TOPS there.
 
 <a id="minimax-h3-speed-and-memory-by-clip-length-2026-10-29-to-2026-10-30-head-capped"></a>
 <a id="a-15-second-clip-on-the-pair-2026-10-29"></a>
@@ -925,9 +945,12 @@ with a different recipe: the pruned NVFP4 DiT and an NVFP4 text encoder, 14
 steps, the KJNodes head-group attention and chunked feed-forward patches
 (exact), torch 2.13.0+cu130 on Windows and SageAttention. The same post gives
 99.6 s for 124 frames, 2208 s at coarse chunking and an out-of-memory failure
-without the chunking patches. Per step that is about 37 s against the pair's
-136 s at 362 frames, and 7 s against the pair's 26 s and one Spark's 42 s at
-124 frames: the 5090 holds about 3.6 times the pair's pace at both lengths.
+without the chunking patches. Per step that is 7.1 s at 124 frames and 37 s at
+362. This page does not know whether those times hold more than the sampling, so
+here are both of the pair's, from the second renders on exact attention in the
+table above. Sampling alone took 22.6 s a step at 124 frames and 136 s at 362,
+3.2 and 3.7 times as long as the 5090. The whole prompt took 26.5 s a step at 124
+frames and 151.5 s at 362, 3.7 and 4.1 times as long.
 
 ### MiniMax H3, a 15 second clip on one GPU and on two (2026-12-27)
 
@@ -960,9 +983,9 @@ seconds:
 | Pair, 5 s, 124 frames, exact, pruned INT8 | 77 | 39.3 | 570.1 / 530.1 | 452.5 / 452.3 |
 
 This release gains less: on 2026-12-27, with torch's attention and the checks
-that a split now makes, 124 frames at 1344x768 took 34.9 s split against 40.4 s
-on one Spark in the first decode of a session, and 31.9 s against 37.7 s in the
-second ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27)).
+that a split now makes, 124 frames at 1344x768 took 33.7 s split against 38.4 s
+on one Spark in the first decode of a session, and 27.1 s against 38.2 s in the
+second ([VALIDATION](VALIDATION.md#split-decode-6f90cb91)).
 
 Two readings give the driver-alone decode. Execution fell by 37.7 s at equal
 sampling, and 37.7 s added to the split's 39.3 s makes 77 s. On the head's

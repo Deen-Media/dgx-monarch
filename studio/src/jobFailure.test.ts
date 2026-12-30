@@ -20,7 +20,8 @@ const RESCUE = {
   consent_id: '0123456789abcdef0123456789abcdef',
   context_fingerprint: 'c0ffee00c0ffee00',
   env_fallback: 'DGXM_ALLOW_SLAB_RESCUE',
-  evidence: 'weights will be byte-verified against the checkpoint during load',
+  evidence:
+    'a sample of every tensor will be compared with the checkpoint during the load (DGXM_SLAB_CERTIFY=full on the Workers compares every byte)',
   family_hint: 'flux',
   file_identity: 'size:35000000000:mtime:1760000000',
   human_reason:
@@ -118,6 +119,7 @@ test('a plain message is shown whole, with its code and first sentence', () => {
     remedy: '',
     troubleshooting: null,
     consent: null,
+    faults: { lines: [], more: 0 },
   });
   assert.equal(jobFailure({ code: 'prompt_rejected' })?.summary, 'prompt_rejected');
   assert.equal(jobFailure(null), null);

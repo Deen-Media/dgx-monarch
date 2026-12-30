@@ -11,12 +11,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .contracts import StudioError
+from .contracts import StudioError, cut_text
 
 PENDING_LIMIT = 64
 IDENTITY_BYTES = 512
+TEXT_CHARS = 240
+SENTENCE_CHARS = 2000
+# The fields of the driver's card that a plan keeps, each with its longest text. The plan is what the owner
+# agrees to, so it says all that the ComfyUI panel's card says; a sentence that is cut says so.
 # The consent id lets a reviewer match a listed request to the job whose refusal asked for it.
-_SHOWN = ("kind", "class", "title", "artifact", "risk", "occurrences", "seen_at", "consent_id")
+_SHOWN = {**dict.fromkeys(("kind", "class", "style", "title", "artifact", "runs", "occurrences", "seen_at",
+                           "consent_id"), TEXT_CHARS),
+          **dict.fromkeys(("numbers", "detail", "risk", "evidence", "measured"), SENTENCE_CHARS)}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -26,9 +32,9 @@ def _identity(value: Any) -> str | None:
     return value
 
 
-def _shown(value: Any) -> Any:
+def _shown(value: Any, limit: int = TEXT_CHARS) -> Any:
     if isinstance(value, str):
-        return _CONTROL.sub(" ", value)[:240]
+        return cut_text(_CONTROL.sub(" ", value), limit)
     if value is None or type(value) in {bool, int, float}:
         return value
     return None
@@ -45,7 +51,10 @@ def pending_cards(state: Any) -> list[dict[str, Any]]:
             continue
         key, pending_id = _identity(card.get("key")), _identity(card.get("id"))
         if key and pending_id:
-            cards.append({"key": key, "id": pending_id, **{name: _shown(card.get(name)) for name in _SHOWN if name in card}})
+            primary = card.get("primary")
+            cards.append({"key": key, "id": pending_id,
+                          **{name: _shown(card[name], limit) for name, limit in _SHOWN.items() if name in card},
+                          "accept_label": _shown(primary.get("label") if isinstance(primary, dict) else None)})
     return cards
 
 

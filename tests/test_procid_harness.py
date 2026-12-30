@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -57,7 +59,6 @@ def test_loop_retries_bounded_bind_conflict_and_preserves_port_floor(tmp_path, m
     monkeypatch.setattr(mod.actor_ledger, "read_ledger", lambda home: {"loop": {"proc_id": f"id-{Path(home).name}"}})
 
     stopped_ports: list[int] = []
-    real_stop = mod._Loop.stop
 
     def record_stop(self):
         stopped_ports.append(self.port)
@@ -82,7 +83,29 @@ def test_loop_retries_bounded_bind_conflict_and_preserves_port_floor(tmp_path, m
     assert loop.proc_id == "id-a"
     assert calls == [41001, 41002, 41003]
     assert stopped_ports == [41001, 41002]
-    assert real_stop is not None
+
+
+def test_loop_stop_kills_a_loop_that_outlives_sigterm_and_waits_for_its_port(monkeypatch):
+    mod = _load_loop_module(monkeypatch)
+    sent: list[tuple[int, int]] = []
+
+    class _Stubborn(_FakeProc):
+        def wait(self, timeout: float | None = None) -> int:
+            if sent[-1][1] != signal.SIGKILL:
+                raise subprocess.TimeoutExpired("worker loop", timeout or 0.0)
+            return super().wait(timeout)
+
+    listening = [False, True, True]  # taken from the end
+    monkeypatch.setattr(mod.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(mod, "_listening", lambda _port: listening.pop())
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    loop = mod._Loop.__new__(mod._Loop)
+    loop.proc, loop.port = _Stubborn(77, None), 41009
+
+    loop.stop()
+
+    assert sent == [(77, signal.SIGTERM), (77, signal.SIGKILL)]
+    assert loop.proc.waited == [10.0] and listening == []
 
 
 def test_loop_exhausts_bounded_bind_retries_and_reports_stderr(tmp_path, monkeypatch):

@@ -1447,6 +1447,7 @@ def test_pin_conflict_details_are_local_and_absent_from_receipt(monkeypatch, tmp
     else:
         assert "ultralytics" in result.message and "tests/__init__.py" in result.message
     receipt = json.dumps(result.receipt)
+    assert result.receipt["notes"][0] == "driver_pin_drift"
     assert "ultralytics" not in receipt and "tests/__init__.py" not in receipt
     assert str(tmp_path) not in receipt
     assert cleaned == [True]

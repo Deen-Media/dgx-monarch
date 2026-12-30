@@ -58,13 +58,16 @@ def doctor_payload(
 ) -> dict[str, object]:
     """Doctor rows and the summary counts the prose report prints.
 
-    The caller supplies the failure count the exit code uses.
+    The caller supplies the failure count the exit code uses. A row that says
+    why it has no plain verdict keeps its ``reason`` token, and ``critical``
+    where the exit code rests on it (probe_certainty.probe_row).
     """
     checks = [
         {
             "check": str(row.get("name", "")),
             "state": doctor_state(row.get("status", "")),
             "detail": str(row.get("detail", "")),
+            **{key: row[key] for key in ("reason", "critical") if key in row},
         }
         for row in rows
     ]

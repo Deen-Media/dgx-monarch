@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import types
 from types import SimpleNamespace
 
@@ -28,8 +29,10 @@ from dgx_monarch import (
 )
 from dgx_monarch.log import get_logger
 from dgx_monarch.nodes import (
+    auto_gate,
     common,
     gate_capacity_stop,
+    gate_fsdp,
     gate_inconclusive,
     gate_process_state,
     render_preflight,
@@ -232,14 +235,50 @@ def test_the_fsdp_proof_keeps_its_own_price(monkeypatch, tmp_path, check):
     assert check.calls == []
 
 
-@pytest.mark.parametrize(("worker_args", "path"), [
-    ({"slab_weights": True}, "the slab path"),
-    ({}, "the slab path"),
-    ({"slab_weights": False, "lora_low_rss": True}, "the lazy-swap path"),
-    ({"comfy_managed": True}, "comfy-managed residency"),
+@pytest.mark.parametrize(("worker_args", "family", "loras", "path"), [
+    ({"slab_weights": True}, "minimax_h3", 0, "the slab path"),
+    ({}, "krea2", 0, "the slab path"),
+    ({}, None, 0, "the slab path"),
+    ({}, "minimax_h3", 0, "stock residency"),
+    ({}, "minimax_h3", 1, "the lazy-swap path"),
+    ({"compile_dit": True}, "krea2", 0, "stock residency"),
+    ({"slab_weights": False, "lora_low_rss": True}, "minimax_h3", 1, "the lazy-swap path"),
+    ({"lora_low_rss": False}, "minimax_h3", 1, "stock residency"),
+    ({"comfy_managed": True}, "minimax_h3", 1, "comfy-managed residency"),
 ])
-def test_the_stop_names_the_path_it_could_not_fit(worker_args, path):
-    assert proved_path(worker_args) == path
+def test_the_stop_names_the_path_it_could_not_fit(monkeypatch, tmp_path, check, worker_args, family, loras, path):
+    """Under auto only the vouched families take slab, and the user whose stock proof
+    did not fit must not read that slab was tried."""
+    from dgx_monarch.adapters import detect
+
+    header = SimpleNamespace(get_full_path=lambda *_name: None if family is None else "a file")
+    monkeypatch.setitem(sys.modules, "folder_paths", header)
+    monkeypatch.setattr(detect, "sniff_checkpoint", lambda _path: (family, "bf16"))
+    check.refusal = _refused()
+    ledger = gate_ledger.GateLedger(str(tmp_path))
+    model = SimpleNamespace(unet_name="model.safetensors", mesh=SimpleNamespace(worker_args=worker_args))
+    for fsdp, named in ((False, path), (True, "the sharded FSDP path")):
+        with pytest.raises(CeremonyCapacityStop) as raised:
+            gate_capacity_stop.stop_unless_request_fits(
+                model, {}, {}, (ledger, "combo", "artifact", "commit", {}, "model.safetensors"),
+                origin="auto_first_use", run_id="", loras=loras, worker_args=worker_args, fsdp=fsdp)
+        assert f"this request cannot fit {named}, so it recorded" in str(raised.value)
+
+
+def test_an_fsdp_lora_ceremony_names_the_sharded_path_it_could_not_fit(monkeypatch, tmp_path, check):
+    """With a LoRA stack a sharded topology takes this check, not the clean-reload price,
+    and its Workers never run the slab path the policy asks for."""
+    check.refusal = _refused()
+    _handle, ledger, model = _cross_mode_rig(monkeypatch, tmp_path, [], dict(SLAB))
+    model.mesh.topology_preset = "auto"
+    monkeypatch.setattr(common, "_resolve_topology_for_latent",
+                        lambda *_args: ({"fsdp": True, "world": 2}, False, ""))
+    with pytest.raises(CeremonyCapacityStop) as raised:
+        _run(model)
+    assert "this request cannot fit the sharded FSDP path, so it recorded" in str(raised.value)
+    assert ledger.records[0][4]["inconclusive_reasons"] == [
+        "the request's capacity check refused the sharded FSDP path before the proof "
+        "render, so the ceremony ran none"]
 
 
 # 2. The vocabulary.
@@ -350,6 +389,113 @@ def test_the_automatic_path_renders_stock_and_the_next_request_checks_again(
     assert lines[0].endswith(STOP_SENTENCE)
 
 
+@pytest.mark.parametrize("claimed_by", ["a stopped check", "a one-sigma schedule"])
+def test_a_render_that_waited_answers_as_the_claiming_one_did(monkeypatch, tmp_path, check, claimed_by):
+    """Neither records a verdict nor takes a lever. The render that waited read an ERROR,
+    which turns the graph's residency settings off for the session."""
+    stopped = claimed_by == "a stopped check"
+    held, go = threading.Event(), threading.Event()
+    _handle, _ledger, model = _cross_mode_rig(monkeypatch, tmp_path, [], dict(SLAB))
+    token = ("waited", claimed_by)
+    monkeypatch.setattr(common, "_auto_gate_context", lambda *_args: ("unknown", token))
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_ACTIVE", threading.local())
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_RUNNING", set())
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_WAIT_S", 60.0)
+    answers = {}
+
+    def hold():
+        held.set()
+        assert go.wait(60)
+
+    def ceremony(*_args, **_kwargs):
+        hold()
+        raise CeremonyCapacityStop(f"{_refused()} {STOP_SENTENCE}")
+
+    def no_proof(_request):
+        hold()
+
+    if stopped:
+        monkeypatch.setattr(gate_mod, "run_identity_ceremony", ceremony)
+    else:
+        monkeypatch.setattr(auto_gate, "proof_request", no_proof)
+
+    def render(name):
+        answers[name] = common._maybe_auto_gate(
+            model, {"kind": "ksampler", "noise_seed": 1, "steps": 20, "cfg": 1.0},
+            {"samples": torch.zeros(1)}, 1.0, 20)
+
+    waiting = threading.Event()
+    condition = gate_process_state._AUTO_GATE_CONDITION
+    wait_for = condition.wait_for
+
+    def noted(*args, **kwargs):
+        waiting.set()
+        return wait_for(*args, **kwargs)
+
+    monkeypatch.setattr(condition, "wait_for", noted, raising=False)
+    threads = [threading.Thread(target=render, args=(name,)) for name in ("claims", "waits")]
+    threads[0].start()
+    assert held.wait(60)
+    threads[1].start()
+    assert waiting.wait(60)
+    go.set()
+    for thread in threads:
+        thread.join(60)
+
+    answer = gate_inconclusive.CAPACITY_STOP_DISPATCH_VERDICT if stopped else None
+    assert answers == {"claims": answer, "waits": answer}
+    assert answer in gate_inconclusive.NO_QUARANTINE_VERDICTS
+
+
+@pytest.mark.parametrize("stopped", ["the request", "the clean reload"])
+def test_a_render_that_waited_under_fsdp_reads_the_same_refusal(monkeypatch, stopped):
+    """FSDP has no stock residency to fall back to, so the claiming render refuses with what
+    did not fit. The one that waited read an ERROR, a failed proof that never ran."""
+    fsdp = {"resolved_topology": {"fsdp": True}}
+    if stopped == "the request":
+        refusal_raised = CeremonyCapacityStop(f"{_refused()} {STOP_SENTENCE}")
+    else:
+        fsdp["proof_scope"] = gate_fsdp.FSDP_PROOF_SCOPE
+        refusal_raised = gate_fsdp.FsdpGateProofError("the clean reload does not fit", verdict="INCONCLUSIVE")
+    held, go, waiting = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(common, "_auto_gate_context", lambda *_args: ("unknown", ("waited", stopped, "", json.dumps(fsdp))))
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_ACTIVE", threading.local())
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_RUNNING", set())
+    monkeypatch.setattr(gate_process_state, "_AUTO_GATE_WAIT_S", 60.0)
+    condition = gate_process_state._AUTO_GATE_CONDITION
+    wait_for = condition.wait_for
+    monkeypatch.setattr(condition, "wait_for", lambda *a, **k: waiting.set() or wait_for(*a, **k), raising=False)
+
+    def ceremony(*_args, **_kwargs):
+        held.set()
+        assert go.wait(60)
+        raise refusal_raised
+
+    monkeypatch.setattr(gate_mod, "run_identity_ceremony", ceremony)
+    answers = {}
+
+    def render(name):
+        try:
+            answers[name] = common._maybe_auto_gate(
+                SimpleNamespace(unet_name="m", loras=()), {"kind": "ksampler", "steps": 4}, {}, 1.0, 4)
+        except Exception as exc:
+            answers[name] = exc
+
+    threads = [threading.Thread(target=render, args=(name,)) for name in ("claims", "waits")]
+    threads[0].start()
+    assert held.wait(60)
+    threads[1].start()
+    assert waiting.wait(60)
+    go.set()
+    for thread in threads:
+        thread.join(60)
+    assert answers["claims"] is refusal_raised
+    assert type(answers["waits"]) is type(refusal_raised) and str(answers["waits"]) == str(refusal_raised)
+    assert vars(answers["waits"]) == vars(refusal_raised)
+    (kept,) = [answer for token, answer in gate_process_state._LEFT_OPEN.items() if token[:2] == ("waited", stopped)]
+    assert kept.__traceback__ is None  # no render's tensors stay alive in it
+
+
 def test_an_fsdp_lora_stop_refuses_typed(monkeypatch, check):
     """A resolved FSDP topology has no stock residency to fall back to, so the
     stop's class C refusal answers the render."""
@@ -358,7 +504,8 @@ def test_an_fsdp_lora_stop_refuses_typed(monkeypatch, check):
     monkeypatch.setattr(common, "_auto_gate_context", lambda *_args: ("unknown", token))
     monkeypatch.setattr(gate_process_state, "_AUTO_GATE_ACTIVE", SimpleNamespace(on=False))
     monkeypatch.setattr(gate_process_state, "_AUTO_GATE_RUNNING", set())
-    stop = CeremonyCapacityStop(f"{_refused()} {STOP_SENTENCE}")
+    stop = CeremonyCapacityStop(
+        f"{_refused()} {STOP_SENTENCE.replace('the slab path', proved_path(SLAB, fsdp=True))}")
 
     def ceremony(*_args, **_kwargs):
         raise stop

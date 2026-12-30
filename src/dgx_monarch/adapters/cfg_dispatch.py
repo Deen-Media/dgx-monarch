@@ -41,7 +41,8 @@ _ABSENT = object()
 
 # Keys comfy tests by presence that ``comfy_calls`` does not read: a default cond
 # runs only where the rest of its slot leaves the latent uncovered, and a gligen
-# patch is a new object on every call. A cond carrying one keeps the slice path.
+# patch is a new object on every call. A cond carrying one keeps the slice path,
+# unless the family's declared constants differ: ``conds_fold`` asks them first.
 _UNREAD_COND_KEYS = ("default", "gligen")
 
 CFG_PATHS = ("slice", "dispatch")

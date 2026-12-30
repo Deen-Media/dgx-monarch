@@ -1,6 +1,6 @@
 """The shipped consent panel, run under Node with a minimal DOM and a fake ComfyUI api.
 
-Review F5: a poll that replaces a card or an active grant under the same key and
+A poll that replaces a card or an active grant under the same key and
 count must rebuild the row, so the next click names the id the driver serves now.
 The model test covers row selection; this one drives web/js/dgx_monarch_consent.js
 itself, its click closures included. It skips when node is not installed.
@@ -64,6 +64,10 @@ const send = (name, requestId) => events.dispatchEvent(new CustomEvent(name, { d
 // ComfyUI takes a request and accepts its prompt, whichever Queue button sent it.
 const takePrompt = (id) => { send('promptQueueing', id); send('promptQueued', id); };
 globalThis.setInterval = (run) => { poll = run; return 1; };
+// The browser's own dialogs, each answered yes and noted.
+const asked = [];
+globalThis.window = globalThis.self = globalThis;
+for (const name of ['confirm', 'alert', 'prompt']) globalThis[name] = () => { asked.push(name); return true; };
 globalThis.fake_app = {
   registerExtension() {},
   // As the frontend does it: the request gets its id at once, promptQueued follows
@@ -86,8 +90,10 @@ globalThis.fake_api = {
       // A step's `reply` is the driver's answer to its click; a plain 200 otherwise.
       // `lost` is a click no answer came back for, and `then` is what the driver
       // serves from its answer on.
-      const { status = 200, body = { ok: true }, lost, then } = reply || {};
+      // `plain` is a refusal in plain text, as aiohttp sends the origin check's.
+      const { status = 200, body = { ok: true }, lost, then, plain } = reply || {};
       if (then) payload = then;
+      if (plain) return new Response(plain, { status });
       if (lost) throw new TypeError(lost);
       return { ok: status < 400, status, json: async () => structuredClone(body) };
     }
@@ -121,7 +127,14 @@ for (const step of steps) {
     // Prompts accepted between the driver's answer and the panel's next read.
     meanwhile = step.meanwhile || [];
     const zone = step.click.zone === 'active' ? active : pending;
-    if (step.click.toggle) {
+    if (step.click.every) {
+      // Every button as it was drawn, one after the other.
+      const drawn = step.click.every === 'active' ? active : pending;
+      for (const node of walk(drawn).filter((node) => node.tag === 'button')) {
+        node.onclick();
+        await settle();
+      }
+    } else if (step.click.toggle) {
       // A standing toggle: flip the checkbox beside its text, as a click does.
       const label = walk(zone).find((node) => node.tag === 'label'
         && node.children.some((child) => child.textContent === step.click.toggle));
@@ -134,7 +147,7 @@ for (const step of steps) {
     }
     await settle();
   }
-  out.push({ ...shown, posted: posted.slice(sent), prompts: prompts.splice(0) });
+  out.push({ ...shown, posted: posted.slice(sent), prompts: prompts.splice(0), asked: asked.splice(0) });
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -580,7 +593,27 @@ const ROW = (id, rev) => ({
   consent_source: 'panel', stale: false,
 });
 
-if (scenario === 'stale_get_race') {
+if (scenario === 'prompt_before_the_first_answer') {
+  const events = new EventTarget();
+  const waits = [];
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => { waits.push(ms); return timeout.call(AbortSignal, ms); };
+  const first = deferred();
+  let answer = first.promise;
+  globalThis.fake_api = {
+    addEventListener: (...args) => events.addEventListener(...args),
+    fetchApi: () => answer,
+  };
+  const { consentZones, startConsentPolling } = await import(panel);
+  startConsentPolling();
+  events.dispatchEvent(new CustomEvent('promptQueued', { detail: { requestId: 1 } }));
+  await settle();
+  const { active } = consentZones();
+  const before = active.style.display;
+  first.resolve(okResp({ pending: [], active: [], auto_rescue: false }));
+  await settle();
+  process.stdout.write(JSON.stringify({ before, after: active.style.display, text: text(active), waits }));
+} else if (scenario === 'stale_get_race') {
   const gets = [];
   const posts = [];
   let postReply = okResp({ ok: true, already: false });
@@ -773,3 +806,26 @@ def test_concurrent_replacement_during_failing_post_clears_stale_error_and_prese
     non_ok = _run_scenario("non_success_notice_preserved")
     assert "teardown timed out" in non_ok["pendingText"]
     assert "Toggle saved without sync." in non_ok["pendingText"]
+
+
+def test_the_standing_settings_show_when_a_prompt_was_queued_before_the_first_answer():
+    out = _run_scenario("prompt_before_the_first_answer")
+    assert out["before"] == "none"
+    assert out["after"] == ""
+    assert "Auto-allow capacity rescue" in out["text"]
+
+
+def test_a_read_waits_longer_than_the_route_may_take():
+    from dgx_monarch.nodes import consent_routes
+
+    waits = _run_scenario("prompt_before_the_first_answer")["waits"]
+    assert waits and min(waits) > consent_routes._READ_TIMEOUT_S * 1000
+
+
+def test_a_click_the_origin_check_refuses_shows_the_drivers_reason():
+    reason = "consent Origin does not match the request Host"
+    step = {"payload": _payload([card("p-1")])}
+    _, shown = _run_panel([
+        {**step, "click": {"zone": "pending", "label": "Load with slab residency"},
+         "reply": {"status": 403, "plain": reason}}, step])
+    assert f"Could not allow: {reason}" in shown["pending"]

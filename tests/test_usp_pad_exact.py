@@ -327,7 +327,8 @@ def test_a_segment_outside_one_streams_dropped_rows_refuses():
     from dgx_monarch.refusal import RefusalClass, parse_refusal_tag
 
     q, k, v = _tokens(6, seed=29)
-    for drop, kv_drop in (([5], [5]), ([2, 5], [5])):
+    one_stream = [5]  # a self-attention hands the same list on both sides
+    for drop, kv_drop in ((one_stream, one_stream), ([2, 5], [5])):
         with pytest.raises(base.UnsupportedModelError) as caught:
             attend_without_pads(q, k, v, drop_rows=drop, kv_drop_rows=kv_drop,
                                 groups=None, attend=_attend, segment_rows=[2])

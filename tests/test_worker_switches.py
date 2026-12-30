@@ -1,9 +1,10 @@
 """A Worker's diagnostic switches from the one file its user owns (``actor/worker_switches.py``).
 
 A managed unit clears its environment, so the file is the way to set a
-Worker-side switch there. These tests hold what makes that safe: six names
-and no other, a file only the Worker's user can write, the environment's
-precedence, a read at every actor start, and never a silent switch.
+Worker-side switch there. These tests hold what makes that safe: six switches,
+DGXM_SKIP_NODE_PACKS and no other name, a file only the Worker's user can write,
+the environment's precedence, a read at every actor start, and never a silent
+switch.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgx_monarch import mesh_setup
+from dgx_monarch import mesh_safety, mesh_setup
 from dgx_monarch.actor import (
     backup_agreement,
     context_room,
@@ -91,6 +92,14 @@ def test_a_name_that_is_not_a_diagnostic_switch_is_ignored_and_named_without_its
     assert "very-private" not in caplog.text and "evil.so" not in caplog.text and "/elsewhere" not in caplog.text
 
 
+def test_a_path_among_the_packs_to_leave_out_sets_nothing_and_is_said(tmp_path, caplog):
+    path = _file(tmp_path, "DGXM_SKIP_NODE_PACKS=/srv/custom_nodes/pack\n")
+    environ: dict[str, str] = {}
+    with caplog.at_level(logging.WARNING):
+        assert worker_switches.apply(environ, path) == ()
+    assert environ == {} and "takes the packs' folder names" in caplog.text and "/srv" not in caplog.text
+
+
 @pytest.mark.parametrize("value", ["", "$(reboot)", "a b", "x" * 65, "1;2"])
 def test_a_switch_with_no_plain_value_is_not_set_and_is_said(tmp_path, caplog, value):
     path = _file(tmp_path, f"DGXM_FAULT_LOAD_RANK={value}\n")
@@ -120,8 +129,39 @@ def test_a_switch_set_only_in_the_environment_is_still_named(tmp_path, caplog):
     environ = {"DGXM_DISABLE_COPY_FREE_DROP": "1", "DGXM_FAULT_LOAD_RANK": "a value; with spaces"}
     with caplog.at_level(logging.WARNING):
         active = worker_switches.apply(environ, tmp_path / "absent")
-    assert active == ("DGXM_DISABLE_COPY_FREE_DROP=1 (environment)", "DGXM_FAULT_LOAD_RANK=<set> (environment)")
+    assert active == ("DGXM_DISABLE_COPY_FREE_DROP=1 (environment)",)
     assert "with spaces" not in caplog.text
+
+
+@pytest.mark.parametrize("name", [name for name in worker_switches.NAMES if "FAULT" not in name])
+@pytest.mark.parametrize("value", ["0", "no", "off", "false", "enabled"])
+def test_a_switch_its_reader_takes_as_off_is_not_said_to_be_on(tmp_path, monkeypatch, caplog, name, value):
+    path = _file(tmp_path, f"{name}={value}\n")
+    environ: dict[str, str] = {}
+    with caplog.at_level(logging.INFO):
+        assert worker_switches.apply(environ, path) == ()
+    monkeypatch.setenv(name, value)
+    assert environ == {name: value} and not mesh_safety.env_enabled(name)
+    assert "turns one of the Worker's own steps off" not in caplog.text
+    assert f"change nothing by their own rule: {name}={value} (worker.env)" in caplog.text
+
+
+@pytest.mark.parametrize("rank,acceptance,load,backup", [
+    ("0", "1", True, True), ("1", "1", True, True), ("1", "yes", False, True), ("1", "0", False, False),
+    ("one", "1", False, False)])
+def test_a_fault_is_on_when_its_reader_would_arm_it(tmp_path, monkeypatch, rank, acceptance, load, backup):
+    environ = {load_fault.RANK_ENV: rank, backup_agreement.FAULT_RANK_ENV: rank,
+               load_fault.ACCEPTANCE_ENV: acceptance}
+    active = " ".join(worker_switches.apply(environ, tmp_path / "absent"))
+    assert (load_fault.RANK_ENV in active, backup_agreement.FAULT_RANK_ENV in active) == (load, backup)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    here = int(rank) if rank.isdecimal() else 0
+    try:
+        assert (load_fault.arm(here), backup_agreement._fault_here(here)) == (load, backup)
+    finally:
+        monkeypatch.delenv(load_fault.RANK_ENV)
+        load_fault.arm(0)
 
 
 def test_a_file_another_user_owns_is_ignored_and_said(tmp_path, monkeypatch, caplog):

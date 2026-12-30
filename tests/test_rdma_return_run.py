@@ -140,6 +140,7 @@ class Hosts:
         self.fleet = fleet
 
     def spawn_procs(self, **kwargs):
+        from monarch._src.actor import proc_mesh
         from monarch._src.actor.host_mesh import HostMesh
 
         from dgx_monarch.monarch_launch import actor_environment
@@ -147,7 +148,11 @@ class Hosts:
         assert called_as(HostMesh.spawn_procs, self, **kwargs)["per_host"] == {"procs": 1}
         self.fleet.processes = [Process(self.fleet, actor_environment(self.fleet.config, host.name))
                                 for host in self.fleet.config.hosts]
-        return Procs(self.fleet, self.fleet.processes)
+        procs = Procs(self.fleet, self.fleet.processes)
+        procs._host_mesh = self  # both as ProcMesh.from_host_mesh does
+        for callback in proc_mesh._proc_mesh_spawn_callbacks:
+            callback(procs)
+        return procs
 
 
 class Fleet:

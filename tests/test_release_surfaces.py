@@ -132,7 +132,7 @@ def test_public_repository_links_follow_the_remote_default_branch():
 
 # Import gates whose package stays out of the dev extra, each with its reason.
 # Any `comfy.*` gate joins them: ComfyUI is never a dependency, the host
-# application owns it, so those suites are expected to skip off a rig.
+# application owns it, so those suites skip where no ComfyUI is installed.
 GATES_OUTSIDE_THE_DEV_EXTRA = {
     "monarch.actor": "torchmonarch is a runtime dependency, declared above",
     "numpy": "torch brings it; a direct pin would only drift",
@@ -146,14 +146,15 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "device, so they run on a rig and skip on every hosted runner"),
     "comfy_kitchen.tensor": (
         "comfy-kitchen ships with ComfyUI, which the host application owns; "
-        "the quantized-shard suite behind this gate runs on a rig venv, and "
-        "the wrapper's structural ops are exercised there against the real "
-        "QuantizedTensor rather than a stand-in"),
+        "the ComfyUI canary installs it and runs the quantized-shard suite "
+        "behind this gate against the real QuantizedTensor rather than a "
+        "stand-in"),
     "comfy_kitchen.int8_decode": (
         "comfy-kitchen ships with ComfyUI, which the host application owns; the "
-        "test behind this gate reads the real extension's INT8 decode functions "
-        "through the INT8 GEMM proxy on a rig venv, and the stub-backed proxy "
-        "test beside it runs everywhere"),
+        "ComfyUI canary installs it and runs the file of the test behind this "
+        "gate, which reads the real extension's INT8 decode functions through "
+        "the INT8 GEMM proxy; the stub-backed proxy test beside it runs "
+        "everywhere"),
     "comfy_aimdo.host_buffer": (
         "comfy-aimdo ships with ComfyUI's dynamic VRAM, which the host "
         "application owns; the test behind this gate runs stock ComfyUI's "
@@ -162,7 +163,7 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
     "comfy.model_base": (
         "ComfyUI itself, which the host application owns; the render-memory "
         "canary behind this gate pins the mirrored formula against comfy's "
-        "own memory_required on a rig where comfy resolves"),
+        "own memory_required where comfy resolves, as in the ComfyUI canary"),
     "comfy.model_management": (
         "ComfyUI itself; the same render-memory canary reads the flash-path "
         "switch it mirrors"),
@@ -359,7 +360,7 @@ def test_ci_requires_exact_sdist_and_python_module_membership():
         if step.get("name") == "Validate wheel installability and source completeness"
     )
     inline = run.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    compile(inline, str(workflow_path), "exec")
+    compile(inline, str(workflow_path), "exec", dont_inherit=True)
     assert ".claude/worktrees/sdist-ignore-sentinel.md" in workflow
     assert "ignored Claude worktree content leaked into sdist" in workflow
 

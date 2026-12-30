@@ -109,8 +109,14 @@ def test_an_initializer_cannot_travel_as_a_callback(comfy, route):
 
 @pytest.mark.parametrize("name", ["reset_parameters", "_lazy_load_from_state_dict", "_load_from_state_dict"])
 def test_an_initializer_lookup_in_a_decoder_stays_local(name):
-    module = ModuleType("example.operation")
-    source = f"def forward(self, x): return self.child.{name}(x)"
-    exec(compile(source, "operation.py", "exec"), vars(module))  # noqa: S102 - fixed test names
-    with pytest.raises(code.NoCensus):
-        _proof("bias", None, module.forward)
+    def forward(called):
+        module = ModuleType(__name__ + ".operation")  # the decoder's own package, whose functions are read
+        source = f"def forward(self, x): return self.child.{called}(x)"
+        exec(compile(source, "operation.py", "exec"), vars(module))  # noqa: S102 - fixed test names
+        return module.forward
+
+    assert _proof("bias", None, forward("harmless"))
+    with pytest.raises(code.NoCensus) as refused:
+        _proof("bias", None, forward(name))
+    # The reason shown names this test's function; the one it came from names the check.
+    assert "may call a parameter initializer" in str(refused.value.__context__)

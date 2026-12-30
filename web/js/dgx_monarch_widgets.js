@@ -6,17 +6,18 @@
 // precedence on load. Older saves use the Init node's widget-order history:
 // array length identifies each layout except disable_mmap (see INIT_ORDERS).
 //
-// The stock nodes in NAMED_STOCK save and restore the same map. Each gained a
-// widget that an older ComfyUI this project supports lacks, and the templates
-// follow master, so that ComfyUI reads their later values one slot off; the
-// map puts each back by name (src/dgx_monarch/stock_widget_drift.py).
+// The stock nodes in NAMED_STOCK save and restore the same map. The templates
+// follow ComfyUI's main branch, so each of these can hold a value for a widget
+// that the running ComfyUI lacks. Where that widget stands between others, the
+// values after it would shift by one place; the map puts each back by name
+// (src/dgx_monarch/stock_widget_drift.py).
 //
 // tests/test_init_widget_order.py pins the latest layout to INPUT_TYPES and
 // requires append-only widget additions.
 import { app } from "../../scripts/app.js";
 
 // tests/test_stock_widget_drift.py keeps this list equal to stock_widget_drift.NEWER.
-const NAMED_STOCK = ["CreateVideo", "Ideogram4Scheduler", "TextEncodeQwenImage21"];
+const NAMED_STOCK = ["Ideogram4Scheduler", "TextEncodeQwenImage21"];
 
 // Saved Init widget orders. Append new layouts by
 // copying the last row and appending the new widget; keep arrays literal for

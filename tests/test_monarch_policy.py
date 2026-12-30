@@ -648,9 +648,10 @@ def test_an_endpoint_the_start_environment_holds_stays_ambient(isolated_policy, 
 
 def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch, tmp_path):
     """The Worker loop applies the same policy before Monarch loads, so its
-    service log shows the text the driver raises. Of the three variables only
-    DGXM_RDMA_QP_SPLIT passes the Worker's environment filter."""
+    service log shows the text the driver raises. Of the four variables above
+    only DGXM_RDMA_QP_SPLIT passes the Worker's environment filter."""
     import subprocess
+    import tempfile
     from pathlib import Path
 
     monkeypatch.setenv("DGXM_RDMA_QP_SPLIT", "2")
@@ -659,11 +660,13 @@ def test_worker_start_refuses_with_the_driver_text(isolated_policy, monkeypatch,
     home = tmp_path / "home"
     home.mkdir()
     src = Path(policy.__file__).resolve().parents[1]
-    result = subprocess.run(
-        [sys.executable, "-m", "dgx_monarch.cli.worker_loop", "--address", "tcp://127.0.0.1:26651"],
-        env={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-             "PYTHONPATH": str(src), "DGXM_RDMA_QP_SPLIT": "2"},
-        capture_output=True, text=True, timeout=60, check=False)
+    # A HOME this long sends the scratch folder to the fallback, the folder a real Worker uses.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="dgxm-") as runtime:
+        result = subprocess.run(
+            [sys.executable, "-m", "dgx_monarch.cli.worker_loop", "--address", "tcp://127.0.0.1:26651"],
+            env={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "XDG_RUNTIME_DIR": runtime,
+                 "PYTHONPATH": str(src), "DGXM_RDMA_QP_SPLIT": "2"},
+            capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode != 0
     assert result.stderr.splitlines()[-1] == f"dgx_monarch.config_schema.ClusterConfigError: {caught.value}"
     assert "monarch._rust_bindings" not in result.stderr
@@ -673,10 +676,12 @@ def test_worker_start_conflicting_policy_stops_before_listener_startup(isolated_
     """Conflicting ambient policy refuses inside worker_loop.main before Monarch transport or listener startup."""
     import types
 
-    from dgx_monarch.cli import actor_ledger, worker_loop
+    from dgx_monarch.cli import actor_ledger, worker_loop, worker_process_env
 
     home = tmp_path / "home"
     home.mkdir()
+    # A HOME this long sends the scratch folder to the fallback, the folder a real Worker uses.
+    monkeypatch.setattr(worker_process_env, "_FALLBACK_RUNTIME_ROOT", tmp_path)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DGXM_RDMA_QP_SPLIT", "2")
     monkeypatch.setattr(sys, "argv", ["worker_loop", "--address", "tcp://127.0.0.1:26651"])

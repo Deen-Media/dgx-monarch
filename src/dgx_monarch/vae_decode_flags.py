@@ -170,7 +170,7 @@ def machine(device: Any) -> dict[str, str]:
 def sized_by_free_memory() -> str:
     """Why this driver splits no decode, or nothing: the start options under which attention goes by free memory.
 
-    The option counts, not the function in use: ComfyUI on a CPU takes the same functions without any option. It counts
+    The option counts, not the function in use: ComfyUI on a CPU takes such functions without any option. It counts
     for every family, also for a decoder without that attention.
     """
     args = getattr(sys.modules.get("comfy.cli_args"), "args", None)

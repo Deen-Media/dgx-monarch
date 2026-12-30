@@ -1,5 +1,6 @@
 """Topology dataclass + auto-mode table behavior."""
 import hashlib
+import itertools
 
 import pytest
 
@@ -48,9 +49,10 @@ def test_presets_all_valid_at_world_8():
 
 
 def test_ring_fsdp_refuses_typed():
-    """A reload changes ring attention output (measured 2026-08-27: NRMS
-    0.004436 on flux1 bf16 with uly2 exact), so the clean-reload gate can
-    never certify ring+fsdp and the topology refuses it before any load."""
+    """A ring render after a reload differed from the one before it (measured
+    2026-08-27: NRMS 0.004436 on flux1 bf16 with uly2 exact). The pair was not
+    measured again, so the topology still refuses it before any load, and the
+    refusal says that and no more."""
     from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 
     with pytest.raises(ValueError) as raised:
@@ -61,7 +63,8 @@ def test_ring_fsdp_refuses_typed():
     # kind, a new kind burns the current protocol number and must ship the
     # next one, and no waiver is designed.
     assert tag.guard is None
-    assert "uly2+fsdp" in str(raised.value) and "#340" in str(raised.value)
+    assert "uly2+fsdp" in str(raised.value) and "NRMS 0.004436" in str(raised.value)
+    assert "was not measured again" in str(raised.value) and "never" not in str(raised.value)
 
 
 def test_auto_rejects_unresolved():
@@ -162,7 +165,7 @@ def test_sage_gate_fp8_only_high_res():
 @pytest.mark.parametrize("megapixels", [1.77, 2.4, 8.0])
 def test_qwen_image_fp8_auto_keeps_the_declared_kernel(megapixels):
     """In the 2026-09 campaign SAGE at Ulysses read 1-step NRMS 0.162 on the
-    shipped graph (docs/VALIDATION.md, 2026-10-05 record),
+    shipped graph (docs/VALIDATION.md, "Qwen-Image automatic kernel choice"),
     over the 0.10 floor, while TORCH_FLASH read 0.082. Row 71 keeps uly2 and
     leaves the Init node's kernel in place. Below 1.77 MP row 68 takes cfg2."""
     decision = choose_auto_topology(
@@ -441,9 +444,6 @@ def test_world_one_takes_no_note():
 
 # Auto never resolves a cfg-plus-sequence composite.
 
-_WORLD_TWO_AUTO_ROWS = "a1a0738c21f59124e6004a1f7eba20fe46526b892b1e9863b9e2db750a52f2c0"
-
-
 def _auto_rows(world: int) -> list[str]:
     """Each sampled auto decision at this world, as one sortable line each.
 
@@ -482,18 +482,23 @@ def test_two_spark_pair_auto_rows_match_the_scoped_cfg_policy():
 
 
 def test_auto_never_resolves_cfg_plus_sequence():
-    """No world, batch or family reaches a composite the table never names."""
-    for world in (2, 3, 4, 6, 8, 16):
-        for family in sorted({rule.family for rule in AUTO_TABLE}):
-            for batch in (1, 2, 3, 4):
-                try:
-                    topology = choose_auto_topology(
-                        family, "fp8", 1.0, world, cfg_value=3.5, batch_size=batch
-                    ).topology
-                except UnsupportedModelError:
-                    continue
-                assert topology.cfg == 1 or topology.sequence_parallel == 1, (
-                    f"{family} world {world} batch {batch}: {topology.describe()}")
+    """No world, batch or family reaches a composite the table never names.
+
+    A pair whose halves differ, so that the cfg rows are reached at all."""
+    cfg_rows = refused = 0
+    for world, family, batch in itertools.product(
+            (2, 3, 4, 6, 8, 16), sorted({rule.family for rule in AUTO_TABLE}), (1, 2, 3, 4)):
+        for quant, megapixels in (("fp8", 1.0), ("fp8", 1.5), ("bf16", 1.0)):
+            try:
+                topology = choose_auto_topology(family, quant, megapixels, world, cfg_value=3.5,
+                                                batch_size=batch, pair_differs=True).topology
+            except UnsupportedModelError:
+                refused += 1
+                continue
+            cfg_rows += topology.cfg > 1
+            assert topology.cfg == 1 or topology.sequence_parallel == 1, (
+                f"{family} {quant} {megapixels} MP world {world} batch {batch}: {topology.describe()}")
+    assert cfg_rows > 40 and refused > 20, (cfg_rows, refused)
 
 
 @pytest.mark.parametrize("world", [4, 8])
@@ -527,8 +532,8 @@ def test_the_escape_list_keeps_the_cfg_composite_and_says_who_owns_it():
     Every preset that tiles world 4 is unmeasured at world 4 on a two-rank
     rig, so dropping only the composite would imply the other two carry
     evidence they do not have (docs/TROUBLESHOOTING.md #21 offers uly4 as an
-    operator choice the same way). uly2+cfg2 is also the only one of the three
-    that keeps ring at 1, where a padded Krea2 sequence gets the exact ulysses
+    operator choice the same way). uly2+cfg2 also keeps ring at 1, as uly4
+    does, where a padded Krea2 sequence gets the exact ulysses
     exclusion instead of the ring refusal in
     adapters/base.assert_ulysses_only_padding. docs/DESIGN.md section 5.9 puts
     a typed preset on the operator; auto still refuses to derive it.
@@ -557,7 +562,7 @@ def test_a_non_cfg_row_still_folds_leftover_dp_into_ring():
 
 # Families whose shipped files pin comfy-kitchen's attention kernels per block:
 # the FLUX.3 Klein and MOSS-Image INT8 ConvRot files (docs/MODELS.md), and every
-# MiniMax-H3-Image DiT file once that family registers.
+# MiniMax-H3-Image DiT file.
 _PINNING_FAMILIES = ("flux3", "moss_image", "minimax_h3_image")
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gc
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 from ..log import get_logger
@@ -30,6 +31,10 @@ _RETAINED_FAILED_LOAD_RESOURCES: list[tuple[Any, BaseException | None]] = []
 # any uncertain cleanup latches it, and only a cleanup that leaves both lists
 # empty clears it, so retained ownership and a clear latch cannot coexist.
 _FAILED_LOAD_CLEANUP_POISONED = False
+# Proc lifetime, never cleared. The note of who owns a failed load's memory was
+# itself cut off, so an owner can be missing from both lists: no unload can then
+# prove that everything is closed, and only another process starts clean.
+_OWNERSHIP_LOST = False
 # Proc lifetime. A clean outer provisional transaction can contain nested
 # owners. If the outer confirms first, clear only when every exact owner is
 # gone; a pre-existing poison never grants this authority.
@@ -60,9 +65,17 @@ def cleanup_poisoned() -> bool:
 def cleanup_pending() -> bool:
     return bool(
         _FAILED_LOAD_CLEANUP_POISONED
+        or _OWNERSHIP_LOST
         or _RETAINED_FAILED_LOAD_SLABS
         or _RETAINED_FAILED_LOAD_RESOURCES
     )
+
+
+def what_clears_it() -> str:
+    """The step that ends a pending cleanup, for the refusal of the next load."""
+    if _OWNERSHIP_LOST:
+        return "reset the Attached mesh before loading or reusing a model; an unload does not clear this"
+    return system_refusal() or "explicitly unload or reset the Attached mesh before loading or reusing a model"
 
 
 def system_refusal() -> str:
@@ -102,10 +115,14 @@ def retain_failed_load_resource(
     error: BaseException | None = None,
 ) -> None:
     """Poison reuse and durably own a resource from partial construction."""
-    global _FAILED_LOAD_CLEANUP_POISONED
+    global _FAILED_LOAD_CLEANUP_POISONED, _OWNERSHIP_LOST
 
     _FAILED_LOAD_CLEANUP_POISONED = True
-    _retain_resource(resource, error)
+    try:
+        _retain_resource(resource, error)
+    except BaseException:
+        _OWNERSHIP_LOST = True
+        raise
 
 
 def _forget_resource(resource: Any) -> None:
@@ -191,7 +208,8 @@ def close_slab_or_retain_after_explicit_unload(slab: Any, context: str) -> None:
     _close_or_retain_after_explicit_unload(slab, context, retain, _forget)
 
 
-def _clear_exception_frames(error: BaseException) -> None:
+def clear_exception_frames(error: BaseException) -> None:
+    """Drop the locals that the ended calls of ``error`` and its chained errors still hold; the traceback stays."""
     pending = [error]
     seen: set[int] = set()
     while pending:
@@ -222,10 +240,10 @@ def release_after_explicit_unload() -> None:
         *_RETAINED_FAILED_LOAD_RESOURCES,
     ):
         if error is not None:
-            _clear_exception_frames(error)
+            clear_exception_frames(error)
     mm.unload_all_models()
+    gc.collect()  # first: what only the collection frees leaves the pool with the rest
     mm.soft_empty_cache()
-    gc.collect()
     failure: BaseException | None = None
     failure_cause: BaseException | None = None
     for registry, forget, label in (
@@ -264,14 +282,17 @@ def cleanup_failed_load(
     context: str,
     *,
     resources: tuple[Any, ...] = (),
+    before_unload: Callable[[], None] | None = None,
 ) -> bool:
     """Clean a failed load without replacing it with an ordinary cleanup error.
 
+    ``before_unload`` runs right before the global unload, which takes every
+    model ComfyUI holds: the store keeps its other slot in place there.
     Returns whether global cleanup and all owned-resource closes were confirmed.
     A false result leaves durable poison for the next explicit unload retry;
     operational cancellation propagates with exact identity.
     """
-    global _FAILED_LOAD_CLEANUP_POISONED, _PROVISIONAL_CLEAR_WHEN_EMPTY
+    global _FAILED_LOAD_CLEANUP_POISONED, _OWNERSHIP_LOST, _PROVISIONAL_CLEAR_WHEN_EMPTY
 
     poisoned_before = _FAILED_LOAD_CLEANUP_POISONED
     # Latch even with no concrete owner: global unload/cache/GC itself can be
@@ -293,6 +314,7 @@ def cleanup_failed_load(
     except BaseException as publish_exc:
         # The process latch is already durable even if registry publication was
         # interrupted. Preserve the load's primary exception and require recycle.
+        _OWNERSHIP_LOST = True
         try:
             log.error(
                 "%s resource ownership publication failed (%s); recycle required",
@@ -309,12 +331,14 @@ def cleanup_failed_load(
     try:
         # Completed callback/loader frames can retain a model via the original
         # traceback. Clearing their locals preserves the traceback itself.
-        _clear_exception_frames(error)
+        clear_exception_frames(error)
         import comfy.model_management as mm
 
+        if before_unload is not None:
+            before_unload()
         mm.unload_all_models()
-        mm.soft_empty_cache()
         gc.collect()
+        mm.soft_empty_cache()
     except BaseException as cleanup_exc:
         _FAILED_LOAD_CLEANUP_POISONED = True
         suffix = "; retaining failed-load ownership" if slab is not None or resources else ""

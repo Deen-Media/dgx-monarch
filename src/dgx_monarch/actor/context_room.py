@@ -7,8 +7,9 @@ request fails although tens of GiB sit in the page cache, and the Worker's
 setup ended in a raw ``CUDA error: out of memory`` from
 ``cuDevicePrimaryCtxRetain``. On a DGX Spark on 2026-11-12 it failed three
 times, with 1.52, 4.61 and 8.85 GiB free (44.7, 47.4 and 50.8 GiB available).
-One start on record made its context with 8.87 GiB free; every other had
-10.6 GiB free or more. Each failure came with a program holding tens of GiB:
+Other starts made their context with 8.87 GiB free and with 10.6 or more, and
+later ones, with this step off, with 5.13 and 4.25: the failure is
+intermittent. Each failure came with a program holding tens of GiB:
 reading 260 GiB of files with nothing held left 26 to 28 GiB free.
 
 Two rules answer it, both in the Worker process, which is where the context
@@ -85,10 +86,11 @@ _GIB = 2 ** 30
 
 DISABLE_ENV = "DGXM_DISABLE_CONTEXT_ROOM"
 
-# Free memory the Worker makes room up to. The record puts the line near 9 GiB:
-# starts failed with 1.52, 4.61 and 8.85 GiB free, one worked with 8.87 and the
-# next lowest with 10.6. The mark keeps about 7 GiB over that line; it costs
-# nothing on a roomy start and a few seconds on a tight one.
+# Free memory the Worker makes room up to. The record gives no line, since the
+# failure is intermittent: starts failed with 1.52, 4.61 and 8.85 GiB free, and
+# others worked with 4.25, 5.13 and 8.87. The mark stands about 7 GiB over the
+# highest failure; it costs nothing on a roomy start and a few seconds on a
+# tight one.
 MARK_BYTES = 16 * _GIB
 # What must stay available while the Worker holds what it wrote: the floor the
 # pack's prices keep.
@@ -268,10 +270,13 @@ def _stepped(read: Callable[[], Reading | None], take: Callable[[int], Any],
     try:
         while touched < MARK_BYTES:
             now = read()
+            if now is None:
+                why = "/proc/meminfo could not be read again before the next step"
+                break
             size = min(STEP_BYTES, MARK_BYTES - touched)
-            if now is None or now[1] - size < FLOOR_BYTES:
-                why = (f"it stopped there because one more step would have left under "
-                       f"{_gib(FLOOR_BYTES)} GiB available")
+            if now[1] - size < FLOOR_BYTES:
+                why = (f"one more step would have left under {_gib(FLOOR_BYTES)} GiB available" if touched
+                       else f"{_gib(now[1])} GiB available left no room for a step")
                 break
             held.append(take(size))
             touched += size
@@ -281,7 +286,7 @@ def _stepped(read: Callable[[], Reading | None], take: Callable[[int], Any],
     after = read()
     return Outcome("made_room" if touched else "skipped", free, available, touched, seconds,
                    None if after is None else after[0],
-                   why if touched else f"{_gib(available)} GiB available left no room for a step")
+                   f"it stopped there because {why}" if touched and why else why)
 
 
 def _decide(read: Callable[[], Reading | None], shares: Callable[[], bool | None],

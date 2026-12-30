@@ -38,7 +38,7 @@ under ulysses because the head scatter leaves every rank holding the whole
 token axis and the weights are head-independent. Ring keeps the typed refusal:
 its ranks see the keys one block at a time and that kernel takes no bias.
 
-Neither stream need divide the shard degree, so `shard_seq` zero-pads the
+The shard degree need divide neither stream, so `shard_seq` zero-pads the
 shortfall and each patched attention is told which gathered rows are synthetic
 and drops them (adapters/usp_pad_exclusion.py). Two of the four are cross
 attentions reading one stream's queries against the other's keys, so they
@@ -109,7 +109,7 @@ _GUIDE_ATTENUATION_RING_REFUSAL = refusal(
     "because its ranks hold the whole key axis; ring and hybrid ranks see the "
     "keys one block at a time, and their kernel takes no bias. Use a "
     "pure-ulysses topology (uly2 on a two-rank fleet), or strength 1.0 on "
-    "every LTXV Add Guide with its attention_mask input unconnected, or "
+    "every LTXVAddGuide with its attention_mask input unconnected, or "
     "topology 'single' (mode=local with gpus_per_host=1).",
     troubleshooting=80,
 )

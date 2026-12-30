@@ -24,8 +24,9 @@ class DGXMonarchQwenImage21Cache:
     CATEGORY = NODE_CATEGORY
     DESCRIPTION = (
         "Sets Qwen Image 2.1's replicated prefix KV cache on every worker; other "
-        "families ignore it. The cache is off by default. `default` storage is lossless; "
-        "`int8` and `int4` use ComfyUI's native compressed K/V cache and are approximate."
+        "families ignore it. The cache is off by default, and a render with it is close to one "
+        "without it, not equal. `default` stores the keys and values as they are; `int8` and "
+        "`int4` use ComfyUI's native compressed K/V cache, which adds an error of its own."
     )
 
     def patch(self, model: ModelSpec, device: str, dtype: str):

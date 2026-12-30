@@ -1,8 +1,11 @@
 """A start and an install wait for the old loop to end and for the new one to listen, and say what they saw.
 
-Every script runs in bash against stand-ins on a private PATH and HOME. The one
-real loop process is a child of this test on a port of its own, found by an
-address nothing else uses; the actor sweep is a stand-in.
+Every script runs in bash against stand-ins on a private PATH and HOME, and the
+actor sweep is a stand-in. The loops are real processes, found by their command
+line as in use: ``deaf_loop`` is a child of this test that listens on a port of
+its own, and the others are started by the scripts and listen nowhere. Where a
+script looks for those by address, this run's own process number is in it, so
+nothing else on the machine matches; ``box`` ends whichever is left.
 """
 from __future__ import annotations
 

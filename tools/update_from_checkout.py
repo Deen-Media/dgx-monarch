@@ -24,6 +24,8 @@ def reviewed_source(controller: Path, requested: str | None) -> str:
              "-c", "core.untrackedCache=false", "-C", str(controller), *arguments],
             capture_output=True, text=True, timeout=30,
             env={"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+                 # A status may rewrite the index it reads; this one only looks.
+                 "GIT_OPTIONAL_LOCKS": "0",
                  "PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
         )
         if result.returncode:
@@ -101,9 +103,15 @@ def main() -> int:
         spec.loader.exec_module(package)
         from dgx_monarch.cli.update_bootstrap import launch_verified_update
         from dgx_monarch.config import load_cluster_config
+        from dgx_monarch.config_schema import home_path
 
+        try:
+            config = load_cluster_config(home_path(args.config, "the path").resolve(strict=True))
+        # ClusterConfigError is a ValueError; before Python 3.13 resolve() answers a link to itself with RuntimeError.
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"--config cannot be used, and nothing was changed: {error}")
         return launch_verified_update(
-            load_cluster_config(args.config.expanduser().resolve(strict=True)), repo=args.repo,
+            config, repo=args.repo,
             target_ref=target, assume_yes=False, driver_host=None, receipt_path=args.receipt,
             controller_repository=controller,
             privileged_process_inspection=args.privileged_process_inspection,
@@ -111,4 +119,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as interrupt:
+        # Only a loaded controller can have said its end, and nothing unreviewed is imported to ask.
+        cancellation = sys.modules.get("dgx_monarch.cli.update_cancellation")
+        if cancellation is None or not cancellation.end_said(interrupt):
+            print("\ninterrupted before it finished; if it was changing something, its last step may be half done, "
+                  "and dgxm status shows which Workers run", file=sys.stderr)
+        sys.excepthook = lambda *_error: None  # no stack; Python still ends by SIGINT
+        raise

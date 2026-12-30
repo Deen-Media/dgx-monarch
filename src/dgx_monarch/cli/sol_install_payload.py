@@ -349,7 +349,7 @@ def requirement_violations(versions: Mapping[str, str], changing: Collection[str
             if any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", name) for name in (owner, dependency)):
                 raise SolInstallError("invalid installed distribution name")
             value = versions.get(dependency)
-            if value is None or (requirement.specifier and value not in requirement.specifier):
+            if value is None or not requirement.specifier.contains(value, prereleases=True):
                 violations.add(owner + ":" + dependency)
     return sorted(violations)
 
@@ -431,7 +431,7 @@ def verify_requirements(names: Collection[str]) -> None:
             if requirement.marker and not requirement.marker.evaluate({"extra": ""}):
                 continue
             version = inventory[canonical(requirement.name)].version
-            if requirement.specifier and version not in requirement.specifier:
+            if not requirement.specifier.contains(version, prereleases=True):
                 raise SolInstallError("installed dependency requirements unsatisfied")
 
 
@@ -484,11 +484,11 @@ def apply_host(token: str, expected: str, allowed: Collection[str]) -> InstallPl
         readback["protected_unchanged"] = protected_state()[0] == plan["protected"]
     except Exception:
         pass
-    result_path = root / "readback.json"
-    if not result_path.exists():
-        with result_path.open("x") as stream:
-            os.chmod(stream.fileno(), 0o600)
-            json.dump(readback, stream, sort_keys=True)
+    # The record is the newest attempt's: a second apply of the plan replaces the first one's, whole or not at all.
+    staged = os.open(root / "readback.json.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with open(staged, "w", encoding="utf-8") as stream:
+        json.dump(readback, stream, sort_keys=True)
+    os.replace(root / "readback.json.new", root / "readback.json")
     if isinstance(failure, (KeyboardInterrupt, SystemExit)):
         raise failure
     if failure is not None:

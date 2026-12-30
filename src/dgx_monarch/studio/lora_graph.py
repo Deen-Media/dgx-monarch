@@ -7,9 +7,56 @@ from typing import Any
 from ..constants import MODEL_TYPE
 from .contracts import StudioError, object_value
 from .drafts import DraftError, validate_value
-from .workflows import node_inputs
+from .workflows import graph_index, node_inputs, primitive_targets
 
 LORA_NODES = {"LoraLoader", "LoraLoaderModelOnly", "DGXMonarchLoraLoader"}
+STACK_INPUTS = {"lora_name", "strength_model", "strength_clip"}
+
+
+class _AnyName(list[Any]):
+    """The choices of an input, where any text counts as one of them; the type and its links stay as they are."""
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str)
+
+
+def _any_name(spec: Any) -> Any:
+    kind, options = spec[0], spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    if isinstance(kind, list):
+        return [_AnyName(kind), options]
+    if kind == "COMBO" and isinstance(options.get("options"), list):
+        return [kind, {**options, "options": _AnyName(options["options"])}]
+    return ["STRING", {}]
+
+
+def before_stack(info: dict[str, Any]) -> dict[str, Any]:
+    """The schema for a graph whose LoRA slots a stack is about to fill: any name may stand in one until then.
+
+    ``apply_loras`` checks the prompt that would run against the real schema, so a name that stays in a
+    slot is still checked, and one that the stack replaces never is.
+    """
+    view = dict(info)
+    for kind in LORA_NODES & info.keys():
+        node = view[kind] = {**info[kind], "input": {**info[kind].get("input", {})}}
+        for group, fields in node["input"].items():
+            if isinstance(fields, dict) and "lora_name" in fields:
+                node["input"][group] = {**fields, "lora_name": _any_name(fields["lora_name"])}
+    return view
+
+
+def stack_inputs(workflow: dict[str, Any], bindings: list[dict[str, Any]]) -> dict[str, str]:
+    """The inputs that a LoRA stack in the draft writes over, by binding: the loader's own, or a primitive that feeds one."""
+    graphs = graph_index(workflow)
+    inputs = {(*row["instance_path"], row["node_id"], row["input_name"]): row for row in bindings if row["graph_id"] is not None}
+    held = {}
+    for (*path, nid, name), row in inputs.items():
+        graph = graphs[row["graph_id"]]
+        ends = primitive_targets(nid, graph) if graph["nodes"][nid].get("type") == "PrimitiveNode" else [(nid, name)]
+        for target, field in ends:
+            kind = graph["nodes"][target].get("type")
+            if kind in LORA_NODES and field in STACK_INPUTS and (*path, target, field) in inputs:
+                held[row["id"]] = f"{field} of node {'/'.join((*path, target))} ({kind})"
+    return held
 
 
 def ordered_slots(prompt: dict[str, Any]) -> list[str]:

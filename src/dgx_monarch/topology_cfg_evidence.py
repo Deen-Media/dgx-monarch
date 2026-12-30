@@ -235,6 +235,25 @@ CFG2_EVIDENCE: dict[int, CfgEvidence] = {
         pairs="unequal",
         pair_quants=("fp8",),
     ),
+    81: CfgEvidence(
+        row=81,
+        family="omnigen2",
+        quants=("fp16",),
+        min_mp=0.0,
+        max_mp=1.2,
+        min_world=2,
+        speedup="1.86x faster than one GPU and 1.29x faster than ring2",
+        fidelity="one-step probe picture identical to one GPU on a prompt pair whose text rows differ",
+        faster=True,
+        exact=True,
+        in_band=True,
+        basis="the September 2026 campaign, dgx-monarch a6df3d4d, ComfyUI 3216c62e, head capped at "
+              "2100 MHz, warm walls of 14.0, 18.0 and 26.0 seconds on the template at 1024 square, 20 "
+              "steps and CFG 5.0, on TORCH_FLASH, SAGE_AUTO and TORCH_CUDNN; no full schedule was "
+              "compared with one GPU, and no BF16 file or other size was measured. One GPU runs two "
+              "prompts of different length as two calls, and so does cfg2, one on each GPU",
+        pairs="unequal",
+    ),
     79: CfgEvidence(
         row=79,
         family="boogu",

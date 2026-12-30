@@ -26,7 +26,7 @@ import torch
 
 import test_h3_sharded_masked_rows_comfy as masked
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
-from comfy_version_helpers import skip_or_fail
+from comfy_version_helpers import H3_ADDITIONS_RELEASE, skip_or_fail
 from dgx_monarch import h3_context_windows as windows
 from dgx_monarch import h3_rows
 from dgx_monarch.actor import context_windows_render
@@ -74,18 +74,21 @@ def comfy():
                 import comfy_extras.nodes_context_windows as nodes_context_windows
             except ModuleNotFoundError as exc:
                 if exc.name in {"comfy_extras", "comfy_extras.nodes_context_windows"}:
-                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
+                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})",
+                                 since=H3_ADDITIONS_RELEASE)
                 raise
             try:
                 import comfy_extras.nodes_minimax_h3 as nodes_minimax_h3
             except ModuleNotFoundError as exc:
                 if exc.name in {"comfy_extras", "comfy_extras.nodes_minimax_h3"}:
-                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})")
+                    skip_or_fail(options, f"MiniMax H3 context windows ({exc.name})",
+                                 since=H3_ADDITIONS_RELEASE)
                 raise
             if not hasattr(nodes_context_windows, "MiniMaxH3ContextWindowsNode") or not hasattr(
                 nodes_minimax_h3, "video_latent_t"
             ):
-                skip_or_fail(options, "MiniMaxH3ContextWindowsNode or nodes_minimax_h3.video_latent_t")
+                skip_or_fail(options, "MiniMaxH3ContextWindowsNode or nodes_minimax_h3.video_latent_t",
+                             since=H3_ADDITIONS_RELEASE)
             MiniMaxH3ContextWindowsNode = nodes_context_windows.MiniMaxH3ContextWindowsNode
             video_latent_t = nodes_minimax_h3.video_latent_t
             import comfy.conds

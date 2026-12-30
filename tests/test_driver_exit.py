@@ -117,8 +117,9 @@ def test_the_notice_is_the_exit_hooks_one_line_and_no_thread_that_stands_down_lo
         for thread in threads:
             thread.join(timeout=10)
     assert calls == []
-    notices = [r for r in caplog.records if r.getMessage() == driver_exit.NOTICE]
-    assert len(notices) == 1 and notices[0].threadName == threading.current_thread().name
+    # Every record, not only the notices: a thread that stands down says nothing at all.
+    assert [(r.getMessage(), r.threadName) for r in caplog.records] == [
+        (driver_exit.NOTICE, threading.current_thread().name)]
 
 
 def test_the_hook_sets_nothing_while_the_main_thread_still_runs(caplog):

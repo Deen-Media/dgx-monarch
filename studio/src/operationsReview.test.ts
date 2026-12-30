@@ -43,6 +43,28 @@ for (const where of ['live', 'restored', 'pending']) {
   });
 }
 
+test('another operation starts without the message of the last one', async () => {
+  for (const go of ['list', 'request']) {
+    const { view, calls } = panel();
+    const next = () =>
+      go === 'list'
+        ? view.choose('driver.restart')
+        : view.open({ id: 'r2', action: 'driver.restart', parameters: {} });
+    view.choose('reap.apply');
+    const reviewing = view.review();
+    calls[0].refuse(new Error('A Worker is busy.'));
+    await reviewing;
+    assert.match(view.state().error, /A Worker is busy/);
+    next();
+    assert.equal(view.state().error, '', go);
+    // What the browser's storage said belongs to no operation and stays.
+    view.choose('reap.apply');
+    view.warn('The saved review could not be removed.');
+    next();
+    assert.match(view.state().error, /saved review/);
+  }
+});
+
 test('one pending consent supplies both displayed fields and restores with the same plan', async () => {
   const options = [
     {
@@ -291,7 +313,7 @@ test('the panel and the library transfer call the tested functions where the pag
     readFile(new URL(`./components/${name}.svelte`, import.meta.url), 'utf8');
   const operations = await source('Operations');
   assert.match(operations, /\n {2}onMount\(restoreReview\);\n/);
-  assert.match(operations, /<pre>\{planText\(\)\}<\/pre>/);
+  assert.match(operations, /<PlanChanges plan=\{preview\} \/>\s*<pre>\{planText\(\)\}<\/pre>/);
   assert.match(
     operations,
     /<button class="primary" disabled=\{applyOff\(\)\} onclick=\{apply\}\s*>\{pending \? 'Reconcile retained operation' : 'Apply reviewed plan'\}<\/button/,

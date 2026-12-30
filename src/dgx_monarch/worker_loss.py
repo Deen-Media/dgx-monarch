@@ -29,7 +29,7 @@ that record (``fault_words``): an idle Worker's fault can reach the hook about
 the driver still holds is worded with its own boxes, one it no longer holds as
 an earlier fleet's, never with the current fleet's boxes, and a mesh the pack
 never recorded keeps Monarch's words. A call's error names no mesh; the caller
-passes the boxes of the fleet it called (``explain_error``).
+passes the boxes of the fleet it called (``read``, then ``words``).
 
 Leaf module: the standard library only.
 """
@@ -39,7 +39,7 @@ import re
 import signal as _signal
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 WORKER_MESH = "dgxm_worker"
@@ -203,26 +203,6 @@ def _box(label: str) -> str:
 
 def _join(items: Sequence[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else "".join(items)
-
-
-def explain_fault(text: str, mesh_name: str | None,
-                  fleets: Mapping[str, Sequence[str]]) -> str | None:
-    """Plain words for a fault the hook received, keyed on the mesh it names.
-
-    ``fleets`` maps the uid of each Worker mesh the driver holds to its rank
-    labels. A fault for any other mesh is an earlier fleet's.
-    """
-    loss = read(text, mesh_name)
-    if loss is None:
-        return None
-    labels = fleets.get(loss.mesh) if loss.mesh is not None else None
-    return words(loss, labels, earlier_fleet=loss.mesh is not None and labels is None)
-
-
-def explain_error(text: str, labels: Sequence[str] | None) -> str | None:
-    """Plain words for a call's error, on the fleet the caller called."""
-    loss = read(text)
-    return None if loss is None else words(loss, labels)
 
 
 def remember(name: object, labels: Sequence[str] | None) -> None:

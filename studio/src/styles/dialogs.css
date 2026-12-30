@@ -107,6 +107,9 @@ dialog::backdrop {
   color: #c8d2de;
   text-align: left;
 }
+.command-row > span:first-child {
+  min-width: 0;
+}
 .command-row > span:last-child {
   color: #6c798c;
 }

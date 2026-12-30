@@ -568,7 +568,7 @@ def test_only_another_running_drivers_named_actors_are_left_out(
     if case == "driver-zombie":  # killed and not collected yet: its pid is still listed, but it runs no fleet
         other_driver.process.kill()
         os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-        assert proc_identity.alive(pid, started) and not proc_identity.alive_and_not_zombie(pid, started)
+        assert proc_identity.read_stat(pid)[1] == started and not proc_identity.alive(pid, started)
     if case == "older-package":
         answer.pop("drivers", None)
     elif case == "short-list":
@@ -841,6 +841,17 @@ def test_a_bring_up_that_left_no_handle_still_names_the_release_in_its_poison_te
     assert text.startswith("worker spawn rollback outcome is unconfirmed")
     assert "proved its worker processes were gone" in text
     assert mesh_teardown.released_predecessor_recently() is False  # the one shot is spent
+
+
+def test_a_failed_bring_up_on_other_hosts_neither_names_nor_spends_the_release(monkeypatch):
+    monkeypatch.setattr(mesh_teardown, "_RELEASED_PREDECESSOR", None)
+    mesh_teardown.note_liveness_release(addresses=[ADDRESS_A])
+
+    other = mesh_teardown.publish_creation_block(None, "spawn rollback unconfirmed", _config(ADDRESS_B))
+    assert "proved its worker processes were gone" not in other
+    own = mesh_teardown.publish_creation_block(None, "spawn rollback unconfirmed", _config(ADDRESS_A))
+    assert "proved its worker processes were gone" in own
+    assert mesh_teardown.released_predecessor_recently() is False
 
 
 @pytest.mark.parametrize(("answer", "gone"), [
@@ -1469,7 +1480,7 @@ def test_probe_fleet_overlaps_hosts_preserves_order_and_bounds_silent_host(monke
 
         with monkeypatch.context() as patched:
             patched.setattr(mesh_liveness.time, "monotonic", budget_clock)
-            ev_silent = mesh_liveness.probe_fleet(handle, runner=silent_runner, budget_s=0.05)
+            ev_silent = mesh_liveness.probe_fleet(handle, now=lambda: 0.0, runner=silent_runner, budget_s=0.05)
             assert not late_done.is_set()  # the probe returned while the silent host was still asked
             release.set()
             _join_probe_threads()

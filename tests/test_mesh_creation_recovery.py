@@ -751,8 +751,7 @@ def test_abandoned_reaper_propagates_exact_ownership_cancellation(
     mesh._TRANSPORT_MODE = "local"
     mesh._TRANSPORT_CLAIM_GENERATION = 1
     mesh._TRANSPORT_CLAIMS.add(transport_claim)
-    mesh_factory.begin_creation_cleanup(
-        cleanup_claim, handoff, reserve_transport=True)
+    mesh_factory.begin_creation_cleanup(cleanup_claim, handoff)
     monkeypatch.setattr(mesh_factory, "owned_spawned_proc", fail_ownership)
 
     with pytest.raises(KeyboardInterrupt) as failure:
@@ -786,8 +785,7 @@ def test_next_get_mesh_terminally_reconciles_an_exited_creator_frame(
     mesh._TRANSPORT_MODE = "local"
     mesh._TRANSPORT_CLAIM_GENERATION = 1
     mesh._TRANSPORT_CLAIMS.add(transport_claim)
-    mesh_factory.begin_creation_cleanup(
-        cleanup_claim, stale_handoff, reserve_transport=True)
+    mesh_factory.begin_creation_cleanup(cleanup_claim, stale_handoff)
     monkeypatch.setattr(mesh, "spawn_worker_fleet", _spawn_returning(fresh_proc))
     monkeypatch.setattr(mesh.mesh_helpers, "start_client_lease", lambda: True)
 

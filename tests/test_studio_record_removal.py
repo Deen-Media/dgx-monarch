@@ -125,6 +125,18 @@ def test_a_project_a_record_still_names_is_kept(library, kind, named):
     assert [row["id"] for row in library.store.all("projects")] == ["other"]
 
 
+def test_an_input_file_an_earlier_build_recorded_does_not_keep_its_project(library):
+    """Gallery does not show that row, so nobody could take it out of the project."""
+    library.save("projects", "project", {"name": "project"}, 0)
+    row = {"project_id": "project", "filename": "driving.mp4", "type": "input"}
+    library.store.create("artifacts", {**row, "id": "old", "job_id": "job"})
+    library.store.create("artifacts", {**row, "id": "upload", "job_id": None})  # an upload is shown, and counts
+    error = refused(library.store.delete_record, "projects", "project", 1)
+    assert "(saved records: 0, outputs: 1)" in str(error)
+    library.membership("upload", {"project_ids": [], "revision": 0})
+    assert library.store.delete_record("projects", "project", 1)["removed"] is True
+
+
 def test_a_project_an_output_still_names_is_kept(library):
     store = library.store
     for project in ("project", "other"):

@@ -8,11 +8,11 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from tests.test_consent_endpoints import _build_client, _checkpoint, _descriptor, _held_flock, _post
 
-from dgx_monarch import consent_memo_file, consent_pending, consent_store, old_model
+from dgx_monarch import consent_memo_file, consent_pending, consent_store, old_model, runtime_provenance
 from dgx_monarch.gate_ledger import LEDGER_NAME
 from dgx_monarch.nodes import consent_routes, consent_standing, old_model_clear, recycle_drain
+from test_consent_endpoints import _build_client, _checkpoint, _descriptor, _held_flock, _post
 
 
 @pytest.fixture(autouse=True)
@@ -21,8 +21,9 @@ def _isolated_consent(tmp_path, monkeypatch):
     monkeypatch.setattr(consent_store, "_REPORTED", {"seen": None, "text": None})
     consent_pending.clear_all()
     consent_store.forget_headless()
-    monkeypatch.setenv("DGXM_ALLOW_RESCUE", "")
-    monkeypatch.setenv("DGXM_ALLOW_CLEAR_RETRY", "")
+    for spec in consent_pending.KIND_SPECS.values():
+        monkeypatch.delenv(spec.env_var, raising=False)
+    monkeypatch.delenv(consent_pending.AUTO_RESCUE_ENV, raising=False)
     monkeypatch.setattr(
         consent_routes, "_rate_limit_ok", lambda now=None: True,
     )
@@ -121,6 +122,8 @@ def test_ordinary_accept_slow_parent_sync_after_commit_preserves_grant(tmp_path,
     path = _checkpoint(tmp_path)
     card = consent_pending.register_pending(_descriptor(path))
     monkeypatch.setattr(consent_routes, "_ACTION_TIMEOUT_S", 0.25)
+    # The first accept of a process hashes the whole package, which would take from the 0.25 s.
+    runtime_provenance.cached_dgx_source_manifest_sha256()
 
     entered = threading.Event()
     release = threading.Event()
@@ -351,7 +354,10 @@ def test_delayed_temp_file_fsync_past_deadline_aborts_before_replace(tmp_path, m
                 time.sleep(0.01)
 
     monkeypatch.setattr(consent_memo_file.os, "fsync", slow_temp_fsync)
-    deadline_box.append(time.monotonic() + 0.15)
+    # The first accept of a process hashes the whole package for its quarantine check. That
+    # is done here, so the deadline measures the accept alone.
+    runtime_provenance.cached_dgx_source_manifest_sha256()
+    deadline_box.append(time.monotonic() + 0.5)
     status, body = consent_routes.handle_action(
         {"action": "accept", "key": card["key"], "id": card["id"]},
         deadline=deadline_box[0],

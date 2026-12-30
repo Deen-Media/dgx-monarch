@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import importlib.util
 import ipaddress
+import json
 import os
 import re
 import signal
@@ -123,12 +124,36 @@ def test_documented_placeholder_home_paths_are_not_findings(path: bytes):
     (
         b"D:/Users/" + b"project-owner" + b"/ComfyUI",
         b"\\\\build-host\\Users\\" + b"project-owner" + b"\\ComfyUI",
+        json.dumps("C:\\Users\\" + "project-owner").encode(),
+        json.dumps("\\\\build-host\\Users\\" + "project-owner").encode(),
+        json.dumps(json.dumps("\\\\build-host\\Users\\" + "project-owner")).encode(),
     ),
 )
 def test_non_placeholder_windows_home_paths_are_findings(path: bytes):
     assert "private-home" in {
         item.rule for item in leak_check.scan_bytes("fixture.txt", path)
     }
+
+
+# What a sentence, a list, a quoted string or a log line puts behind an address.
+_AFTER_AN_ADDRESS = (b"", b".", b". Next", b"...", b",", b";", b":", b")", b"]", b"}", b">", b"'", b'"',
+                     b"-", b" - next", b"_", b"%", b"%0A", b"+", b"/", b"?", b"!", b"\n", b"\\n", b"|")
+
+
+@pytest.mark.parametrize("after", _AFTER_AN_ADDRESS)
+def test_an_address_is_found_whatever_stands_behind_it(after: bytes):
+    address = b"person" + b"@" + b"mail.company.io"
+    findings = leak_check.scan_bytes("fixture.txt", b"Write to " + address + after)
+
+    assert [(item.rule, item.matched) for item in findings] == [("email-address", address)]
+
+
+@pytest.mark.parametrize("domain", [b"example.com.company.io", b"example.com-company.io", b"example.company.io"])
+def test_a_domain_that_only_opens_like_a_reserved_one_is_a_finding(domain: bytes):
+    address = b"person" + b"@" + domain
+    findings = leak_check.scan_bytes("fixture.txt", address + b".")
+
+    assert [(item.rule, item.matched) for item in findings] == [("email-address", address)]
 
 
 def test_plain_default_ssh_key_filename_is_not_a_finding():
@@ -152,6 +177,9 @@ def test_plain_default_ssh_key_filename_is_not_a_finding():
     ),
 )
 def test_reserved_example_email_domains_are_not_findings(address: bytes):
+    for after in (*_AFTER_AN_ADDRESS, b"-style", b"-style.", b"-based address."):
+        assert "email-address" not in {
+            item.rule for item in leak_check.scan_bytes("fixture.txt", b"mail " + address + after)}, after
     assert "email-address" not in {
         item.rule for item in leak_check.scan_bytes("fixture.txt", address)
     }
@@ -255,6 +283,31 @@ def test_generic_private_value_classes_are_caught(
         item.path == "notes with spaces.bin" and item.line == 2 and item.rule == rule
         for item in result.findings
     )
+
+
+# How a log or a traceback quoted in JSON or in a URL puts a line break, a tab, a colour or a space before a value.
+_ESCAPES = (b"\\n", b"\\r\\n", b"\\t", b"\x1b[31m", b"\\u001b[1;31m", b"%20")
+
+
+@pytest.mark.parametrize("before", _ESCAPES)
+def test_a_value_right_after_a_written_escape_is_a_finding(before: bytes):
+    samples = [(rule, sample.partition(b"=")[2] or sample) for rule, sample in _generic_samples()]
+    samples += [
+        ("private-home", b"/Users/" + b"project-owner" + b"/x"),
+        ("private-home", b"C:\\Users\\" + b"project-owner"),
+        ("rig-hostname", b"spark" + b"station-fa1e"),
+        ("key-filename", b"id_ed25519_" + b"deployment"),
+    ]
+    for rule, sample in samples:
+        assert rule in {item.rule for item in leak_check.scan_bytes("x", b"err: x" + before + sample)}, rule
+
+
+@pytest.mark.parametrize("folder", [b"/var/home/", b"/mnt/c/Users/"])
+def test_a_home_below_another_folder_is_a_finding(folder: bytes):
+    assert [item.rule for item in leak_check.scan_bytes("x", b"in " + folder + b"project-owner" + b"/x")] == [
+        "private-home"]
+    for passes in (folder + b"alice/x", b"docs" + folder.removeprefix(b"/var").removeprefix(b"/mnt/c") + b"page"):
+        assert not leak_check.scan_bytes("x", b"in " + passes)
 
 
 def test_new_credential_rules_require_token_boundaries():
@@ -716,23 +769,26 @@ def test_non_utf8_allowlist_uses_controlled_cli_error(tmp_path: Path, capsys):
     assert "Traceback" not in captured.err
 
 
-def test_symlink_target_is_scanned_without_following_external_file(tmp_path: Path):
-    outside = tmp_path.parent / "external-symlink-target.txt"
-    outside.write_bytes(b"external fixture payload\n")
-    link = tmp_path / "linked.txt"
-    os.symlink(outside, link)
-    allowlist = _init_repo(tmp_path, {})
-    subprocess.run(
-        ["git", "add", "linked.txt"],
-        cwd=tmp_path,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+@pytest.mark.parametrize("case", ["clean link, private file", "private link, no file", "both clean"])
+def test_a_links_own_text_is_scanned_and_the_file_it_names_is_not(tmp_path: Path, case: str):
+    """Git stores the text of a link. The file it names lies outside the repository and is not shipped."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    target = "../outside.txt"
+    if case == "private link, no file":
+        target = f"../{RFC1918}/share.txt"
+    else:
+        private = case == "clean link, private file"
+        (tmp_path / "outside.txt").write_bytes(b"token = " + _secret() + b"\n" if private else b"nothing\n")
+        assert bool(leak_check.scan_bytes("outside.txt", (tmp_path / "outside.txt").read_bytes())) is private
+    os.symlink(target, root / "linked.txt")
+    allowlist = _init_repo(root, {})
 
-    result = leak_check.scan_repository(tmp_path, allowlist)
+    result = leak_check.scan_repository(root, allowlist)
 
-    assert result.findings == ()
+    # A followed link finds the token, or cannot read the missing file; a skipped one misses the address.
+    assert [(item.path, item.rule, item.matched) for item in result.findings] == (
+        [("linked.txt", "network-address", RFC1918.encode())] if case == "private link, no file" else [])
 
 
 def test_missing_tracked_file_is_an_error(tmp_path: Path):
@@ -1005,7 +1061,8 @@ def test_a_run_full_of_installation_prefixes_is_scanned_in_time_that_grows_with_
     assert seconds(20_000) < 1
     whole = seconds(800_000)
     assert whole < 8
-    assert whole < 3 * seconds(400_000)
+    # Eight times the data: linear reads 8, or 16 where the two sizes ran on unlike cores; quadratic 64.
+    assert whole < 24 * seconds(100_000) + 0.05
 
 
 def test_a_file_of_many_empty_members_is_read_in_time_that_grows_with_its_size():
@@ -1026,7 +1083,8 @@ def test_a_file_of_many_empty_members_is_read_in_time_that_grows_with_its_size()
 
     whole = seconds(320_000)
     assert whole < 8
-    assert whole < 3 * seconds(160_000)
+    # Eight times the data: linear reads 8, or 16 where the two sizes ran on unlike cores; quadratic 64.
+    assert whole < 24 * seconds(40_000) + 0.05
 
 
 def _secret() -> bytes:

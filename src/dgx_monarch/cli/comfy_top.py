@@ -79,20 +79,43 @@ def _foreground(group: int) -> None:
         signal.signal(signal.SIGTTOU, previous)
 
 
-def _resume_stopped_driver(driver: subprocess.Popen, foreground: int) -> None:
-    stopped = os.waitid(os.P_PID, driver.pid, os.WSTOPPED | os.WNOHANG)
+def _terminal_group() -> int | None:
+    try:
+        return os.tcgetpgrp(sys.stdin.fileno())
+    except OSError:
+        return None  # The controlling terminal may already be gone after SIGHUP.
+
+
+def _lend_terminal(driver: subprocess.Popen) -> None:
+    """Give the driver the terminal, but only while this job has it: after `bg`, or a start with `&`, the shell does."""
+    if _terminal_group() == os.getpgrp():
+        _foreground(driver.pid)
+
+
+def _return_terminal(driver: subprocess.Popen) -> None:
+    """Take the terminal back from the driver; one that the shell holds stays with the shell."""
+    if _terminal_group() == driver.pid:
+        _foreground(os.getpgrp())
+
+
+def _resume_stopped_driver(driver: subprocess.Popen) -> None:
+    try:
+        stopped = os.waitid(os.P_PID, driver.pid, os.WSTOPPED | os.WNOHANG)
+    except ChildProcessError:
+        return  # It ended since the last look; its exit status is still there to read.
     if stopped is None:
         return
     # Preserve shell job control: hand its job group back before stopping this
-    # supervisor. On `fg`, resume the child in the foreground again.
-    _foreground(foreground)
+    # supervisor. On `fg`, resume the child in the foreground again; on `bg`,
+    # in the background.
+    _return_terminal(driver)
     previous = signal.signal(signal.SIGTSTP, signal.SIG_DFL)
     try:
         os.kill(os.getpid(), signal.SIGTSTP)
     finally:
         signal.signal(signal.SIGTSTP, previous)
     if driver.poll() is None:
-        _foreground(driver.pid)
+        _lend_terminal(driver)
         signal_driver(driver, signal.SIGCONT)
 
 
@@ -111,7 +134,6 @@ def supervise(
     received = 0
     settlement_attempted = False
     channel: socket.socket | None = None
-    foreground = os.tcgetpgrp(sys.stdin.fileno())
     handlers = {}
 
     def forward(signum, _frame):
@@ -180,7 +202,7 @@ def supervise(
                 received = received or bridge.observed_signal()
                 if received:
                     return 128 + received
-                _foreground(driver.pid)
+                _lend_terminal(driver)
                 received = received or bridge.observed_signal()
                 if received:
                     return 128 + received
@@ -192,7 +214,8 @@ def supervise(
                         settlement_attempted = True
                         result = settle_driver(driver, grace=shutdown_grace)
                         return 128 - result if result < 0 else result
-                    _resume_stopped_driver(driver, foreground)
+                    _resume_stopped_driver(driver)
+                    _lend_terminal(driver)  # `fg` after `bg` gives it to this job's group without a signal.
                     if terminal.poll() is not None and not warned:
                         diagnostic("Dashboard closed; ComfyUI continues in this terminal.")
                         warned = True
@@ -218,9 +241,10 @@ def supervise(
         except BaseException as exc:
             cleanup_error = cleanup_error or exc
         try:
-            _foreground(foreground)
+            if driver is not None:
+                _return_terminal(driver)
         except OSError:
-            pass  # The controlling terminal may already be gone after SIGHUP.
+            pass
         try:
             if channel is not None:
                 channel.close()
