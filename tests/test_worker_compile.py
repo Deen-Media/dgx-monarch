@@ -12,11 +12,13 @@ from dgx_monarch.actor import worker_compile
 
 @pytest.fixture(autouse=True)
 def _torchs_compile_settings_come_back(monkeypatch):
-    """The compile path sets both for the whole process; monkeypatch puts them back after each test."""
+    """The compile path sets both for the whole process. From pytest 9.2 on, monkeypatch would delete torch's setting."""
     import torch._inductor.config as inductor_config
 
     monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
-    monkeypatch.setattr(inductor_config, "max_autotune_gemm_backends", inductor_config.max_autotune_gemm_backends)
+    backends = inductor_config.max_autotune_gemm_backends
+    yield
+    inductor_config.max_autotune_gemm_backends = backends
 
 
 class _Log:

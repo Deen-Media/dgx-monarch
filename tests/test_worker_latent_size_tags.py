@@ -21,10 +21,11 @@ import types
 
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from checkout_dir_helpers import comfy_dir_configured, has_comfy_options, optional_comfy_dir
 from comfy_version_helpers import stock_module
-from dgx_monarch import accuracy_waiver, render_memory_price
+from dgx_monarch import accuracy_waiver, latent_scale, render_memory_price
 from dgx_monarch.actor import sampling
 from dgx_monarch.nodes import render_preflight, render_result, samplers
 from dgx_monarch.sampling_contract import (
@@ -522,6 +523,40 @@ def test_an_empty_schedule_gives_back_what_comfy_gives_back(
     assert filled or tuple(ours[0]["samples"].shape) == expected
     assert latent.keys() == before.keys() and all(latent[key] is before[key] for key in before)
     assert ours[0]["samples"].data_ptr() != ours[1]["samples"].data_ptr()
+
+
+# What comfy's detection needs to name FLUX.1, whose latent has 16 channels.
+_FLUX1_SHAPES = {"double_blocks.0.img_attn.norm.key_norm.weight": (8,), "img_in.weight": (64, 64),
+                 "vector_in.in_layer.weight": (8, 8)}
+
+
+@pytest.mark.parametrize(("name", "wrapped"), [
+    ("old.ckpt", False), ("wrapped.ckpt", True), ("old.bin", False), ("OLD.PT", False), ("new.safetensors", False)])
+def test_an_empty_schedule_reads_every_kind_of_model_file(real_comfy, monkeypatch, tmp_path, name, wrapped):
+    """The file is on disk and comfy's own detection names the format: nothing stands in for either."""
+    path, tensors = tmp_path / name, {key: torch.zeros(shape) for key, shape in _FLUX1_SHAPES.items()}
+    if name.endswith(".safetensors"):
+        save_file(tensors, str(path))
+    else:
+        torch.save({"state_dict": tensors, "epoch": 3} if wrapped else tensors, path)
+    monkeypatch.setitem(sys.modules, "folder_paths", types.SimpleNamespace(
+        get_full_path=lambda _kind, unet_name: str(tmp_path / unet_name)))
+    latent = {"samples": torch.zeros(1, 4, 64, 64), SPATIAL: 8}
+    ours = samplers.DGXMonarchSamplerCustom().sample(
+        types.SimpleNamespace(seed=7), {"model": types.SimpleNamespace(unet_name=name, mesh=None),
+                                        "spec": {"kind": "basic"}}, object(), torch.empty(0), latent)
+    assert tuple(ours[0]["samples"].shape) == (1, 16, 64, 64)
+    _assert_same_latents(ours, _stock_custom(real_comfy[1].Flux(), latent, torch.empty(0)))
+
+
+def test_an_empty_schedule_fails_on_an_older_file_that_comfy_cannot_read(real_comfy, tmp_path):
+    path = tmp_path / "damaged.ckpt"
+    path.write_bytes(b"not a model file")
+    with pytest.raises(Exception) as stock:
+        stock_module("comfy.utils").load_torch_file(str(path), safe_load=True)
+    with pytest.raises(type(stock.value)) as ours:
+        latent_scale.latent_as_sampled(str(path), {"samples": torch.zeros(1, 4, 8, 8)})
+    assert str(ours.value) == str(stock.value)
 
 
 def test_an_empty_schedule_gives_back_both_streams_of_a_packed_latent(real_comfy, driver_alone):

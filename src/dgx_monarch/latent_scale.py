@@ -95,9 +95,9 @@ def latent_as_sampled(path: str, latent: Any) -> Any:
     from types import SimpleNamespace
 
     from .actor.latent_outputs import fixed_empty_latent
-    from .render_memory_price import detect_comfy_model_config
+    from .render_memory_price import detect_loadable_model_config
 
-    latent_format = getattr(detect_comfy_model_config(path), "latent_format", None)
+    latent_format = getattr(detect_loadable_model_config(path), "latent_format", None)
     if latent_format is None:
         return latent["samples"]
     return fixed_empty_latent(SimpleNamespace(get_model_object=lambda _name: latent_format), latent)

@@ -19,6 +19,7 @@ not take their slab residency away. Three things hold that list true:
 from __future__ import annotations
 
 import ast
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -181,13 +182,13 @@ def test_the_warning_names_only_block_lists():
     assert worker_compile._block_lists(object()) == ""
 
 
-def test_a_blocks_list_compiles_and_a_list_beside_it_stays_eager(compile_on, monkeypatch):
+def test_a_blocks_list_compiles_and_a_list_beside_it_stays_eager(compile_on, monkeypatch, request):
     import torch._inductor.config as inductor_config
 
-    # The compile path sets both process-wide; monkeypatch restores them.
+    # The compile path sets both process-wide. From pytest 9.2 on, monkeypatch would delete torch's setting.
     monkeypatch.setenv("TRITON_PTXAS_PATH", "/usr/local/cuda/bin/ptxas")
-    monkeypatch.setattr(inductor_config, "max_autotune_gemm_backends",
-                        inductor_config.max_autotune_gemm_backends)
+    request.addfinalizer(partial(
+        setattr, inductor_config, "max_autotune_gemm_backends", inductor_config.max_autotune_gemm_backends))
     model = nn.Module()
     model.add_module("blocks", _block_list("blocks"))
     model.add_module("refiner_blocks", _block_list("refiner_blocks"))

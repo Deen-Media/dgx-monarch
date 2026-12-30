@@ -172,11 +172,31 @@ def _detect_uncached(path: str) -> Any:
 def _detect_header(path: str) -> tuple[Any, dict[str, Any]]:
     """Hand stock detection the loader's metadata and only shapes it can use."""
     sd, metadata = _meta_header(path)
+    return _detect_from(_without_input_scales(sd, metadata), metadata)
+
+
+def _without_input_scales(sd: dict[str, Any], metadata: dict[str, str] | None) -> dict[str, Any]:
     if "scaled_fp8" in sd and "_quantization_metadata" not in (metadata or {}):
         # Legacy conversion reads each input scale by value. Neither model
         # detection nor the latent format needs it. Preserve the weight scales.
-        sd = {key: value for key, value in sd.items() if not key.endswith(".scale_input")}
-    return _detect_from(sd, metadata)
+        return {key: value for key, value in sd.items() if not key.endswith(".scale_input")}
+    return sd
+
+
+def detect_loadable_model_config(path: str) -> Any:
+    """``detect_comfy_model_config`` for every file ComfyUI's model loader takes.
+
+    A ``.ckpt``, ``.pt`` or ``.bin`` file has no safetensors header. ComfyUI's
+    own reader names its shapes, on the meta device, so no weight is held.
+    Raises where ComfyUI could not read the file either.
+    """
+    if path.lower().endswith((".safetensors", ".sft")):
+        return detect_comfy_model_config(path)
+    import comfy.utils
+    import torch
+
+    sd = comfy.utils.load_torch_file(path, safe_load=True, device=torch.device("meta"))
+    return _detect_from(_without_input_scales(sd, None), None)[0]
 
 
 def _detect_from(sd: dict[str, Any], metadata: dict[str, str] | None) -> tuple[Any, dict[str, Any]]:
