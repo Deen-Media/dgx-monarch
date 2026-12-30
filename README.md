@@ -109,13 +109,13 @@ Recorded renders on two DGX Sparks connected over ConnectX-7 200G:
 
 | Workflow | One GPU | Two GPUs | Speedup |
 |---|---:|---:|---:|
-| Krea2 RAW BF16, 1536×1536, 8 steps, CFG++ sampler, Ulysses | 74.1 s | 48.1 s | 1.54× |
-| Ideogram4 FP8, dual-model, 1024×1024, 20 steps, Ulysses | 36.0 s | 26.0 s | 1.38× |
-| MiniMax H3 INT8 ConvRot, 1280×720, 241 frames, 20 steps, Ulysses, sampling only | 41m 55s | 23m 07s | 1.81× |
+| Krea2 RAW BF16, 1536×1536, 8 steps, CFG++ sampler, Ulysses | 76.3 s | 47.4 s | 1.61× |
+| Ideogram4 FP8, dual-model, 1024×1024, 20 steps, Ulysses | 35.6 s | 23.9 s | 1.49× |
+| MiniMax H3 INT8 ConvRot, 1280×720, 241 frames, 20 steps, Ulysses, sampling only; one Monarch worker on one GPU | 34m 53s | 18m 55s | 1.84× |
 
-These are records of earlier builds, not of this release. Krea2 and Ideogram4 ran on 2026-10-06 with ComfyUI 0.37.0, and their times are whole warm renders of matching graphs. H3 ran on 2026-08-15 with ComfyUI 0.33.0, and its times are the sampling of a first render: loading the model, encoding the prompt and decoding the video come on top.
+All three ran on 2026-12-30 on a release candidate of 1.5.0, with ComfyUI 0.50.0, xFuser 0.8.0 and NVIDIA driver 580.196.11. The one-GPU side is DGX Monarch with one worker on one Spark, not stock ComfyUI. The times of Krea2 and Ideogram4 are the median of three renders by ComfyUI's own clock, with a warm model and the encoded text already in ComfyUI's cache, so they hold the sampling, the VAE decode and the saving. H3 is one first render a side, and its times are the sampling alone: loading the model, encoding the prompt and decoding the video come on top.
 
-The separate one-step output checks of Krea2 and Ideogram4 matched one GPU; those checks do not prove equality at every step of a full render. Automatic selection now takes cfg2 for the Krea2 graph: on 2026-10-14 cfg2 was bit-identical to one GPU and ran the sampler 1.23× faster than Ulysses (36.3 s against 44.8 s; one GPU 72.9 s). Those are sampler times from [Campaign K](docs/BENCHMARKS.md#campaign-k-cfg2-against-uly2-2026-10-14-head-capped), without text encoding and VAE decode, so compare them with each other, not with the table. On both of these dates the first Spark was capped at 2100 MHz; the H3 runs came before that cap. H3 uses exact attention: the one-GPU timing is stock ComfyUI, while one Monarch worker took 42m 20s, and every byte of its video and audio latents equalled the pair's. Results depend on the settings and hardware; [benchmark details](docs/BENCHMARKS.md#selected-results) describe each comparison.
+In all three rows the latents of these full renders were bit-identical on one GPU and two, for H3 both video and audio. Automatic selection takes cfg2 for the Krea2 graph, not the Ulysses of the table: on 2026-10-14 cfg2 was bit-identical to one GPU and ran the sampler 1.23× faster than Ulysses (36.3 s against 44.8 s; one GPU 72.9 s). Those are sampler times from [Campaign K](docs/BENCHMARKS.md#campaign-k-cfg2-against-uly2-2026-10-14-head-capped), without the VAE decode and the saving, so compare them with each other, not with the table. On both of these dates the first Spark was capped at 2100 MHz (its median was 2086 MHz in the runs of the table) and the second was not. H3 uses exact attention. Results depend on the settings and hardware; [benchmark details](docs/BENCHMARKS.md#selected-results) describe each comparison.
 
 **Qwen Image 2.1:** 12 model formats matched native ComfyUI output in one-step tests. Separate full 25-step generation and editing tests also matched, including ten-reference editing. Those tests ran without the optional prefix cache or compared renders that both used it. The cache is approximate: at 25 steps two renders read NRMS 0.0200 and 0.0461 against the same renders without it. With it, 25 steps sampled in 15.7 s on two Sparks and 24.7 s on one. [Qwen test results](docs/VALIDATION.md#evidence-qwen-image-2-1).
 
@@ -137,8 +137,9 @@ Dashboard shown with sample data. See the [TUI guide](docs/TUI.md) for setup, ke
   and video. On the pair PixelDiT took 10.0 s against 12.0 on one Spark, and the
   PiD 4K upscale 34.0 s against 34.2 ([Benchmarks](docs/BENCHMARKS.md)).
 - **You make quick, small images.** The shorter a render, the more the pack's
-  own work counts: an 8-step Krea2 render at 1536×1536 took 70.2 s through it on
-  one Spark against 64.1 s in plain ComfyUI, and 48.0 s on two. A shorter render
+  own work counts: on 2026-08-21, with version 1.0.0 and the FP8 file at CFG 1.0,
+  an 8-step Krea2 render at 1536×1536 took 70.2 s through it on one Spark against
+  64.1 s in plain ComfyUI, and 48.0 s on two. A shorter render
   may gain nothing from a second Spark; [Fleet](docs/CONCEPTS.md#rendering-across-gpus-topologies) renders two
   prompts at once instead.
 

@@ -1343,7 +1343,7 @@ def test_failed_old_setup_teardown_cannot_leave_a_reusable_stale_key():
     assert worker._setup_cleanup_failed is True
 
 
-def test_post_nccl_setup_failure_rolls_back_all_worker_state(monkeypatch, isolated_environ):
+def test_post_nccl_setup_failure_rolls_back_all_worker_state(monkeypatch, isolated_environ, yunchang_loads):
     from dgx_monarch.actor import comfy_bridge, worker_env
 
     class StopNow(BaseException):
@@ -1459,7 +1459,7 @@ def test_post_nccl_setup_failure_rolls_back_all_worker_state(monkeypatch, isolat
     assert destroyed == ["pg", "pg", "pg"]
 
 
-def test_worker_setup_is_dirty_before_pre_nccl_side_effects(monkeypatch, isolated_environ):
+def test_worker_setup_is_dirty_before_pre_nccl_side_effects(monkeypatch, isolated_environ, yunchang_loads):
     from dgx_monarch.actor import worker_env
 
     class StopNow(BaseException):

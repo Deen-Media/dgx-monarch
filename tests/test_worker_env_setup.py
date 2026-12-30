@@ -35,7 +35,7 @@ def _replacement_env(**overrides) -> dict:
     return env
 
 
-def test_setup_key_change_retires_old_generation_before_bootstrap(monkeypatch):
+def test_setup_key_change_retires_old_generation_before_bootstrap(monkeypatch, yunchang_loads):
     events: list[str] = []
     worker = SimpleNamespace(
         _setup_key=(1, 2, "192.0.2.1", 29777, (("ulysses", 2),)),
@@ -66,7 +66,7 @@ def test_setup_key_change_retires_old_generation_before_bootstrap(monkeypatch):
     assert worker._setup_cleanup_failed is True
 
 
-def test_setup_key_change_settles_old_teardown_before_new_environment(monkeypatch):
+def test_setup_key_change_settles_old_teardown_before_new_environment(monkeypatch, yunchang_loads):
     worker = SimpleNamespace(
         _setup_key=(1, "ready"),
         _setup_generation=1,
@@ -122,7 +122,7 @@ def test_actor_setup_refuses_nccl_proto_before_environment_mutation(monkeypatch)
     assert worker._setup_cleanup_failed is False
 
 
-def test_same_generation_attention_change_retires_the_old_dispatcher(monkeypatch):
+def test_same_generation_attention_change_retires_the_old_dispatcher(monkeypatch, yunchang_loads):
     """Attention and sync state close over the current process groups.
 
     A retry that changes either policy cannot return early because its
@@ -337,7 +337,7 @@ def test_an_unchanged_family_override_keeps_every_resident(monkeypatch):
     assert store.events == ["release"]
 
 
-def test_setup_hands_the_store_the_reserve_the_operator_configured(monkeypatch):
+def test_setup_hands_the_store_the_reserve_the_operator_configured(monkeypatch, yunchang_loads):
     """Setup copies the operator's reserve to the store on every fresh mesh.
 
     The capacity quote charges ``uma_reserve_gb`` from the worker and the slab
@@ -376,7 +376,7 @@ def test_setup_hands_the_store_the_reserve_the_operator_configured(monkeypatch):
 
 
 
-def test_a_new_setup_takes_the_defaults_its_policy_leaves_out(monkeypatch):
+def test_a_new_setup_takes_the_defaults_its_policy_leaves_out(monkeypatch, yunchang_loads):
     """A second mesh on a live Worker process does not inherit the first one's settings."""
     from dgx_monarch.actor import comfy_bridge
     from dgx_monarch.adapters import quant_activation_scale

@@ -293,7 +293,7 @@ def test_worker_setup_refuses_any_other_build_before_it_changes_anything(monkeyp
 
 
 @pytest.mark.parametrize("build", xfuser_build.ALLOWED)
-def test_worker_setup_goes_on_with_either_allowed_build(monkeypatch, build):
+def test_worker_setup_goes_on_with_either_allowed_build(monkeypatch, yunchang_loads, build):
     monkeypatch.setattr(xfuser_build, "installed_version", lambda: build)
 
     class Past(Exception):

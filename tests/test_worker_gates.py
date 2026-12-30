@@ -71,7 +71,7 @@ def test_nccl_launch_order_needed(topo, expected):
     assert GPUWorker._nccl_launch_order_needed(topo) is expected
 
 
-def test_setup_sets_the_launch_order_guard_before_every_communicator(monkeypatch, isolated_environ):
+def test_setup_sets_the_launch_order_guard_before_every_communicator(monkeypatch, isolated_environ, yunchang_loads):
     """NCCL reads NCCL_LAUNCH_ORDER_IMPLICIT once, at a process's first launch, and
     keeps it. If setup cleared it for plain topologies, a worker first set up plain
     (cfg2, uly2) would run a later uly2+fsdp setup unguarded, as it did before

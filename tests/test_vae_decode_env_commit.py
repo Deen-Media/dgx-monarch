@@ -95,6 +95,7 @@ def test_the_drivers_root_package_reads_the_commit_when_comfy_loads_it(loaded, m
     from dgx_monarch import (
         demo_inputs,
         driver_spend_price,
+        driver_text_generation,
         driver_uma_memory,
         fp8_compute,
         mesh,
@@ -106,6 +107,7 @@ def test_the_drivers_root_package_reads_the_commit_when_comfy_loads_it(loaded, m
     for module, name in ((int8_gemm, "install_driver"), (fp8_compute, "install_driver"),
                          (driver_uma_memory, "install_driver"), (vae_encode_item, "install_driver"),
                          (vae_decode_relief, "install_driver"), (driver_spend_price, "install_driver"),
+                         (driver_text_generation, "install_driver"),
                          (demo_inputs, "place_demo_inputs"), (mesh, "install_fault_hook")):
         monkeypatch.setattr(module, name, lambda *_args, **_kwargs: None)  # this test runs none of them
     monkeypatch.setattr(sys, "path", list(sys.path))

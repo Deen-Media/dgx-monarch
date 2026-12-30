@@ -810,8 +810,9 @@ which are fused calls from ComfyUI 0.50.0 on. From comfy-kitchen 0.2.42 on,
 which came with ComfyUI 0.47.0, a GB10 takes one kernel for every row count at a
 width of 512 or more. So on a GB10 the fill matters for the Hunyuan models on
 ComfyUI 0.45.0 and 0.46.0 only, where no render has measured it, and for
-Kandinsky 5 it guards against a later change. Without the fill all three read
-bit-identical to one GPU on comfy-kitchen 0.2.45 on 2026-12-28. A block whose stock forward stops reading
+Kandinsky 5 it guards against a later change. On comfy-kitchen 0.2.45 all three
+read bit-identical to one GPU without the fill, on 2026-12-28, and with it, on
+2026-12-30. A block whose stock forward stops reading
 the norm global runs unfilled, and the Worker log names it. That path read bit-identical at the shipped sizes and
 off one GPU at 512 square, as every render did before the route, so it does
 not refuse as FLUX.3 does, whose unfilled path missed at shipped sizes. Wan's
@@ -822,8 +823,10 @@ rank's call is filled to one GPU's rows (`adapters/wan_norm_parity.py`), for
 every Wan family. Before the fill, on 2026-12-27, Wan 2.2 TI2V 5B at 1280x704
 read one-step NRMS 0.0014 at 41 frames, inside the range, and equal bytes at 121
 frames, above it
-([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)). The fill is not yet
-measured. A `modulate` with other arguments or another limit runs at the
+([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)). With the fill, on
+2026-12-30, the 41 frames gave equal bytes too, and so did Wan 2.1 14B at 832x480
+and 9 frames, which lay NRMS 0.0012 and 0.00092 off one GPU without it. A
+`modulate` with other arguments or another limit runs at the
 rank's own rows, and the Worker log says so. LTX
 applies it, through the same `at_stock_rows`, to every `rms_adaln` call of
 its sharded blocks, the text cross attention's included, each filled to its
@@ -1362,9 +1365,11 @@ fused GPU kernel afterwards, with other rounding. Since 1.5.0 every Worker puts
 the same formula as a plain function in its place, in its own process
 (`adapters/ring_merge.py`), so the first ring render and every later one run the
 same operations; a yunchang that merges by another formula keeps its own, and the
-Worker log says so. Neither the cause, which was read in the code, nor the
-correction has been shown on hardware yet
-([VALIDATION](VALIDATION.md#ring2-later-render)). So the pair stays refused. At
+Worker log says so. On 2026-12-30 two renders of a seed of OmniGen2 on resident
+ring2 gave equal bytes with it, on TORCH_FLASH and on TORCH_CUDNN, where they had
+differed on both two days before
+([VALIDATION](VALIDATION.md#ring2-omnigen2-2026-12-30)). `ring2+fsdp` has not been
+measured with it, so the pair stays refused. At
 world=2,
 FSDP's all-gather (world group) and USP's Ulysses/ring all-to-all
 (sequence-parallel group) are two NCCL communicators over the same two ranks,
@@ -5269,6 +5274,32 @@ when it is off, stepped aside or not installed. `VAE.decode_tiled` is not
 wrapped (it is already the bounded form) and neither is `VAE.encode`
 (TROUBLESHOOTING #12).
 
+**The driver opens a text model's cache where ComfyUI builds no queue for it.** The
+launcher and the unit in STUDIO pass `--disable-async-offload`. From 0.48.0 on
+ComfyUI keeps the key and value cache of a Qwen3.5 text model, and of others
+that write text, in weights that DynamicVRAM can move out of GPU memory and back
+(`KVCacheModel`, `comfy.ops.WritableWeight`). Such a weight may be opened only
+after ComfyUI has made it ready, and ComfyUI does that in the queue that loads
+the next layer ahead of time. With the option, and with `--deterministic`, it
+builds no queue (`make_prefetch_queue`), so Generate Text ended in "Writable
+weights require prefetch" at the first layer. At node import
+`driver_text_generation` wraps the method that opens one layer's cache
+(`comfy.text_encoders.llama.FixedKV.cast`).
+Where a weight of the cache is one that ComfyUI moves and nothing has made it
+ready, ComfyUI's own `pin_modules` runs first and `cleanup_prefetched_modules`
+after the layer, as ComfyUI does it for Qwen-Image 2.1's cache
+(`PrefixCache.layer`). Those are the conditions under which ComfyUI raises, so a
+queue that ComfyUI builds, a cache that stays in GPU memory and a ComfyUI before
+0.48.0 run as they did, and no switch is offered. The queue itself is not built
+in ComfyUI's place: it would also load the text model's own layers ahead and let
+ComfyUI record and replay each layer's GPU work, and neither runs with these
+options today. So each step runs every layer's work anew, without ComfyUI's
+recorded replay; what that costs against a driver without the options is not
+measured. ComfyUI's errors are passed
+on, and the weights are released first. The canary runs ComfyUI's own Qwen3.5
+forward over such a cache, and warns once ComfyUI no longer needs the correction
+([TROUBLESHOOTING #164](TROUBLESHOOTING.md#164-generate-text-fails-with-writable-weights-require-prefetch)).
+
 **A Worker makes room for its CUDA context before it creates one.** The
 rules above are the driver's. This one is the Worker's, because the context
 is made there: a Worker's first CUDA call is ComfyUI's import of
@@ -6927,6 +6958,8 @@ dgx-monarch/
 │   │                          #   in the driver is MemAvailable less a floor (§5.9)
 │   ├── vae_encode_item.py     # on unified memory, the driver encodes a batch
 │   │                          #   of images one image a call (§5.9)
+│   ├── driver_text_generation.py # a text model's cache opens in the driver where
+│   │                          #   ComfyUI builds no queue for it (§5.9)
 │   ├── capacity_classic_bake.py # what a LoRA stack's classic bake adds to the
 │   │                          #   stock price, and the in-place bake's own
 │   │                          #   price (§5.9)

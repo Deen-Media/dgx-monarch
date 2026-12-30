@@ -108,15 +108,22 @@ LTX_REPLICATED_AUDIO_ROW_BYTES = 28_672      # 28 KiB
 #   video rows                      32,640        57,600        32,025, padded
 #   varies inside, 2026-12-27       13.9, 17.5    17.6, 17.4    27.0, 26.2
 #   varies inside, 2026-12-28       18.0, 16.6    14.6, 16.6    21.4, 27.0
+#   varies inside, 2026-12-30       17.1, 16.8    18.7, 17.5    27.6, 26.6
 #   the terms above                 17            17            25
 #   even, 2026-12-27                4.7, 4.2      4.3, 4.3      not read
 #   even, 2026-12-28                4.0, 3.5      1.9, 3.7      not read
+#   even, 2026-12-30                4.5, 3.5      7.5, 4.3      not read
 #   the term above                  5             5             5
 #
-# A tenth on top, for what the pool most likely keeps, covers every one: 18.7, 27.5 and 5.5.
-# The 14 rows that a rank of a padded clip copies would make 26.4 of the 27.5, under the 27.0
-# that each Spark read once, so the charge for them is 16.
-# LTXV does not get it. It holds 7 of those rows, 10 with cross-attention AdaLN, against the
+# A tenth on top, for what the pool most likely keeps, makes 18.7, 27.5 and 5.5. That covers
+# every reading of the other Spark. On the Spark with the driver, where ComfyUI and other
+# programs run, two readings of 2026-12-30 lie above it: 27.6 for the padded clip, 0.03 GiB
+# more, and 7.5 for the even mask at 57,600 rows, 0.88 GiB more. That even mask read 1.9 there
+# two days before, so the charge stays, and the loader's reserve of 5 GiB covers both
+# (docs/VALIDATION.md#ltx-masks-2026-12-30).
+# The 14 rows that a rank of a padded clip copies would make 26.4 of the 27.5, under four of
+# the six readings, so the charge for them is 16.
+# LTXV does not get the tenth. It holds 7 of those rows, 10 with cross-attention AdaLN, against the
 # 15 charged, so the charge is 15 percent or more over the first table in every case but the
 # one named there.
 _LTX_HIDDEN_ROW_BYTES = LTX_VIDEO_DIM * _LTX_BF16_BYTES

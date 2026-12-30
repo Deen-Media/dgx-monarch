@@ -1173,7 +1173,7 @@ def test_parallel_teardown_hostile_diagnostics_cannot_mask_cancellation(
     assert calls == ["model", "world"]
 
 
-def test_fleet_to_collective_setup_reloads_model_and_attention(monkeypatch, isolated_environ):
+def test_fleet_to_collective_setup_reloads_model_and_attention(monkeypatch, isolated_environ, yunchang_loads):
     """A same-kernel topology switch must not retain world-1 group state."""
     import torch
 

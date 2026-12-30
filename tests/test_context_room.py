@@ -712,7 +712,7 @@ def test_setup_hands_the_bootstrap_its_rank_and_the_driver_names_setup_errors():
     assert handler.index("worker_box.name(setup_exc, handle,") < handler.index("setup rollback")
 
 
-@pytest.mark.usefixtures("isolated_environ")
+@pytest.mark.usefixtures("isolated_environ", "yunchang_loads")
 def test_a_rank_whose_first_cuda_call_fails_refuses_before_it_joins_the_group(monkeypatch):
     """The Worker's own setup ends in the typed refusal and never reaches the rendezvous.
 

@@ -174,9 +174,9 @@ that match the tested configurations in its model details. See
 | Ernie-Image | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | cfg2 comparisons used equal-shaped prompts; unequal-prompt cfg2 has no reference comparison. [Details](#model-ernie-image) · [Workflow](../example_workflows/dgx-monarch-ernie-t2i.json) |
 | Z-Image latent | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | cfg2 trims prompts of unequal token counts, but only equal-token prompts were compared; Ulysses degree must divide 30 heads. [Details](#model-z-image-latent) · [Workflow](../example_workflows/dgx-monarch-zimage-t2i.json) |
 | Z-Image DCT PixelSpace | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | L2P is unsupported; DCT and latent checkpoints need different workflows. [Details](#model-z-image-dct-pixelspace) · [Workflow](../example_workflows/dgx-monarch-zimage-dct-t2i.json) |
-| Lens | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Asymmetric cfg2 is measured; padded ring remains guarded. [Details](#model-lens) · [Workflow](../example_workflows/dgx-monarch-lens-t2i.json) |
+| Lens | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Asymmetric cfg2 is measured, an empty negative too; padded ring remains guarded. [Details](#model-lens) · [Workflow](../example_workflows/dgx-monarch-lens-t2i.json) |
 | Omnigen2 | ✓ | ★ | ✗ | ★ | ✓ | **HW** | Ulysses is unsupported; ring+FSDP refuses. Auto cfg2 covers FP16 below 1.2 MP, and only a pair that ring2 would refuse. [Details](#model-omnigen2) · [Workflow](../example_workflows/dgx-monarch-omnigen2-t2i.json) |
-| Anima | ✓ | 🔒 | ★⏳ | ✓ | 🔒 | **HW** | Use the supplied graph for cross-attention and masks. Since 2026-11-10 the Workers prepare the text as stock ComfyUI does, so one GPU folds the prompt and the negative into one call; cfg2 splits that call into two, one per rank, which is not the same math, so `auto` keeps Ulysses at every size. On 2026-11-11, with the first Spark capped at max 2100 MHz, one GPU, DP2, `auto` and Ulysses matched stock ComfyUI exactly and both FSDP presets matched their resident twins; ring2 and a LoRA have no record. The Ulysses mark's grant was withdrawn on 2026-11-10 to await a comparison against stock; that comparison is now recorded, and the mark stays as it is until the grant is restored. [Details](#model-anima) · [Workflow](../example_workflows/dgx-monarch-anima-t2i.json) |
+| Anima | ✓ | 🔒 | ★⏳ | ✓ | 🔒 | **HW** | Use the supplied graph for cross-attention and masks. Since 2026-11-10 the Workers prepare the text as stock ComfyUI does, so one GPU folds the prompt and the negative into one call; cfg2 splits that call into two, one per rank, which is not the same math, so `auto` keeps Ulysses at every size. On 2026-11-11, with the first Spark capped at max 2100 MHz, one GPU, DP2, `auto` and Ulysses matched stock ComfyUI exactly and both FSDP presets matched their resident twins; ring2 and a trained LoRA have no record. The Ulysses mark's grant was withdrawn on 2026-11-10 to await a comparison against stock; that comparison is now recorded, and the mark stays as it is until the grant is restored. [Details](#model-anima) · [Workflow](../example_workflows/dgx-monarch-anima-t2i.json) |
 | Boogu | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers FP8 below 1.2 MP when the prompt and the negative encode to different text rows, as on the shipped graph; such a pair uses per-conditioning cfg2 dispatch. An equal pair is measured, not the same math: one-step NRMS 0.014 to 0.025 against one GPU on cfg2 and full schedules diverging (2026-11-07), so `auto` keeps Ulysses for it, except on an MXFP8, NVFP4 or cast file, which stays on cfg2. [Details](#model-boogu) · [Workflow](../example_workflows/dgx-monarch-boogu-t2i.json) |
 | PixelDiT / PiD | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | Only BF16 was compared; quantized sequence sharding and cfg2 refuse. [Details](#model-pixeldit-pid) · [Workflow](../example_workflows/dgx-monarch-pixeldit-t2i.json) |
 | Kandinsky5-Image | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Use SD3 shift 3; preserve the native 16-channel latent. [Details](#model-kandinsky5-image) · [Workflow](../example_workflows/dgx-monarch-kandinsky5-image.json) |
@@ -188,11 +188,11 @@ that match the tested configurations in its model details. See
 | LTX 2.3 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Native RDMA remains NOT RUN / HOLD. uly2 at the shipped 1280x704x121 read one-step latent NRMS 0.0116 against one GPU on 2026-11-07 (0.012 to 0.014 over three geometries), traced to the per-head gate projection, which 1.5 runs at one GPU's rows. On 2026-11-11, with that change and the first Spark capped at max 2100 MHz, the same one-step latents matched one GPU exactly at the three geometries. [Details](#model-ltx-2-3-t2v) · [Workflow](../example_workflows/dgx-monarch-ltx-t2v.json) |
 | LTX 2.3 (i2v/AV packed) | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | Packed DP refuses; raw-latent acceptance excludes decoded quality. [Details](#model-ltx-2-3-i2v-av-packed) · [Workflow](../example_workflows/dgx-monarch-ltx-i2v-av.json) |
 | LTX 2.5 (t2v/AV packed) | ✓ | ✗ | ★ | ✓ | 🔒 | **HW** | Packed DP/cfg2 refuse; FSDP and extended guide recipes lack passing output comparisons; see failed and incomplete tests below. [Details](#model-ltx-2-5-t2v-av-packed) · [Workflow](../example_workflows/dgx-monarch-ltx25-t2v.json) |
-| Wan 2.1 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 read latent NRMS 0.0012 against one GPU on 2026-12-28, before 1.5.0's correction for clips that short ([record](VALIDATION.md#wan-2-1-two-steps)). [Details](#model-wan-2-1-t2v) · [Workflow](../example_workflows/dgx-monarch-wan-t2v.json) |
+| Wan 2.1 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 was bytes equal to one GPU on 2026-12-30 ([record](VALIDATION.md#wan-2-1-two-steps)). [Details](#model-wan-2-1-t2v) · [Workflow](../example_workflows/dgx-monarch-wan-t2v.json) |
 | Wan 2.2 (t2v, high/low) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | BF16 and FP16 high/low were tested separately; FP8 T2V has not been compared. [Details](#model-wan-2-2-t2v-high-low) · [Workflow](../example_workflows/dgx-monarch-wan22-t2v.json) |
 | Wan 2.2 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | The four-step LoRA test and no-LoRA FP8 test used different recipes. [Details](#model-wan-2-2-i2v) · [Workflow](../example_workflows/dgx-monarch-wan22-i2v.json) |
-| Wan 2.2 TI2V 5B | ✓ | n/a | ★ | ✓ | ✓ | **HW** | One FP16 checkpoint, the only public file. At the shipped 20 steps one GPU is pixel-identical to stock for text to video, and uly2 to one GPU for text and image to video. Before 1.5.0 some clip lengths could differ a little between one Spark and two, by calculation 13, 17 and 21 frames at the template's size and CFG 5, not its 121 frames; the correction is not yet measured. Ring, cfg2 and FSDP have not run on it. A start image keeps the first latent frame at its own timestep. [Details](#model-wan-2-2-ti2v-5b) · [Workflow](../example_workflows/dgx-monarch-wan22-ti2v.json) |
-| Wan 2.1 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 read latent NRMS 0.00092 against one GPU on 2026-12-28, before 1.5.0's correction for clips that short ([record](VALIDATION.md#wan-2-1-two-steps)). The BF16/FSDP capacity alternative has no comparison. [Details](#model-wan-2-1-i2v) · [Workflow](../example_workflows/dgx-monarch-wan21-i2v.json) |
+| Wan 2.2 TI2V 5B | ✓ | n/a | ★ | ✓ | ✓ | **HW** | One FP16 checkpoint, the only public file. At the shipped 20 steps one GPU is pixel-identical to stock for text to video, and uly2 to one GPU for text and image to video. Before 1.5.0 some clip lengths could differ a little between one Spark and two, by calculation 13, 17 and 21 frames at the template's size and CFG 5, not its 121 frames. With the correction 41 frames at CFG 1, such a length too, were bytes equal to one GPU on 2026-12-30. Ring, cfg2 and FSDP have not run on it. A start image keeps the first latent frame at its own timestep. [Details](#model-wan-2-2-ti2v-5b) · [Workflow](../example_workflows/dgx-monarch-wan22-ti2v.json) |
+| Wan 2.1 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 was bytes equal to one GPU on 2026-12-30 ([record](VALIDATION.md#wan-2-1-two-steps)). The BF16/FSDP capacity alternative has no comparison. [Details](#model-wan-2-1-i2v) · [Workflow](../example_workflows/dgx-monarch-wan21-i2v.json) |
 | Wan FlowRVS | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Tested with synthetic clips. Use CFG 1 and no added noise for segmentation. [Details](#model-wan-flowrvs) · [Workflow](../example_workflows/dgx-monarch-wan-flowrvs.json) |
 | Wan Bernini-R | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 high/low T2V only; fresh solver history per stage. [Details](#model-wan-bernini-r) · [Workflow](../example_workflows/dgx-monarch-wan-bernini.json) |
 | Wan SCAIL Preview | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only; default workflow lacks a usable reference; ring and FSDP have not been tested on hardware. [Details](#model-wan-scail-preview) · [Workflow](../example_workflows/dgx-monarch-wan-scail.json) |
@@ -850,8 +850,8 @@ the low-RSS LoRA residency for its pair until an explicit Gate retest of that
 pair passes
 ([TROUBLESHOOTING #35](TROUBLESHOOTING.md#35-identity-gate-reports-errorinconclusive-after-a-prior-pass)).
 On ring2 the first render of a process and a later one differed without a LoRA
-too; the correction in 1.5.0 is not yet shown on hardware
-([VALIDATION](VALIDATION.md#ring2-later-render)). Auto has no cfg2
+too. 1.5.0 corrects that, as OmniGen2 showed on 2026-12-30; this model has not
+run on ring2 since ([VALIDATION](VALIDATION.md#ring2-later-render)). Auto has no cfg2
 row for MOSS-Image. The shipped graphs carry the layer-22 skip, and cfg2
 refuses while it is on ([TROUBLESHOOTING #126](TROUBLESHOOTING.md#126-skip-layer-guidance-dgx-monarch-refuses-on-cfg2-on-a-sequence-parallel-family-that-does-not-apply-block-replacement-or-with-a-two-checkpoint-guider)): inside its window
 ComfyUI runs the conditional and unconditional passes as two separate
@@ -1527,7 +1527,9 @@ does not fit a world of one GPU: that load refuses, 83.7 GiB needed against
 stock BF16 load on one GPU is priced at about 122 GiB, past a Spark, so only
 its `uly2+fsdp` match and its 4096 row calls are recorded. No
 activation calibration of this family's own and no driver memory figure is
-recorded yet, and the templates as shipped under `auto` are NOT RUN rows
+recorded yet. The edit template as shipped rendered on the pair under `auto` on
+2026-12-30, without a comparison with one GPU; the text to image template as shipped
+under `auto` is a NOT RUN row
 ([VALIDATION](VALIDATION.md#minimax-h3-image)). A pair under `auto` drops the
 checkpoint's INT8 attention pins and a world of one GPU keeps them, so the two
 renders are not identical: at one step uly2 read NRMS 0.023 to 0.034 against
@@ -1572,7 +1574,7 @@ Detail status (`HunyuanImage 2.1 (+refiner)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-hunyuan-image.json).
 
-**Tested configurations.** Base Image BF16/FP8 with ordinary residency and FSDP, including a 20-step BF16 FSDP render. Refiner tests with ordinary residency and FSDP used separate comparisons. The FP8 base plus FP8 refiner testing graph ran `uly2+fsdp` identical to its resident legs in 12 records with both checkpoints sharded. Pure-Ulysses one-step renders of the FP8 Image 2.1 base produced identical tensors to one GPU at 2048 with 52, 169 and 172 text rows and at 2080 with 169 and 172, with the prompt as negative and with an empty one; the refiner had no gate. From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it, at 1024 square and two steps on 2026-12-28 ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+**Tested configurations.** Base Image BF16/FP8 with ordinary residency and FSDP, including a 20-step BF16 FSDP render. Refiner tests with ordinary residency and FSDP used separate comparisons. The FP8 base plus FP8 refiner testing graph ran `uly2+fsdp` identical to its resident legs in 12 records with both checkpoints sharded. Pure-Ulysses one-step renders of the FP8 Image 2.1 base produced identical tensors to one GPU at 2048 with 52, 169 and 172 text rows and at 2080 with 169 and 172, with the prompt as negative and with an empty one; the refiner had no gate. From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it on 2026-12-28 and with it on 2026-12-30, at 1024 square and two steps ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)). A LoRA made only for a test gave the same bytes on one Spark and on `uly2+fsdp` with the FP8 base, and lay at NRMS 0.0137 from ComfyUI's own nodes ([VALIDATION](VALIDATION.md#hunyuanimage-lora-2026-12-30)); no trained LoRA has been compared.
 
 **Known limitations.** SR FSDP is unmeasured, and refiner FSDP is measured
 only on the FP8 pair. On that graph's tested resident
@@ -1722,7 +1724,7 @@ Detail status (`Lens`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-lens-t2i.json).
 
-**Tested configurations.** Ulysses with BF16, MXFP8 and Turbo checkpoints; BF16 FSDP against ordinary residency; cfg2 with equal-shaped prompts; and the supplied Turbo BF16 cfg2/auto graph with unequal prompts. The shipped BF16 graph's pure-Ulysses one-step render produced identical tensors to one GPU. The campaign also tested the shipped graph's cfg2 with the MXFP8 artifact: one-step NRMS 0.0 against one GPU on Torch Flash, cuDNN and SAGE_AUTO.
+**Tested configurations.** Ulysses with BF16, MXFP8 and Turbo checkpoints; BF16 FSDP against ordinary residency; cfg2 with equal-shaped prompts; and the supplied Turbo BF16 cfg2/auto graph with unequal prompts. The shipped BF16 graph's pure-Ulysses one-step render produced identical tensors to one GPU. The campaign also tested the shipped graph's cfg2 with the MXFP8 artifact: one-step NRMS 0.0 against one GPU on Torch Flash, cuDNN and SAGE_AUTO. With an empty negative BF16 was bytes equal to one GPU on Ulysses and on cfg2, at 1024 square and two steps on 2026-12-30.
 
 **Known limitations.** The asymmetric comparison passed within its stated tolerance and does not produce identical tensors; it is separate from the shape-equal result. Padded ring and hybrid renders stay waiver-only.
 
@@ -1738,7 +1740,7 @@ Detail status (`Omnigen2`): **HW**.
 
 **Tested configurations.** FP16 ring2 against a DP2 reference; cfg2 with unequal prompts against one GPU; and FP16 cfg2+FSDP against ordinary residency.
 
-**Known limitations.** `auto` renders this model on `ring2`, which needs an even number of text, reference image and picture tokens for each prompt. Where one of two prompts of different length misses that, `auto` takes `cfg2` for an FP16 file below 1.2 MP, which runs each prompt whole on one Spark. In every other such case, a BF16 file included, the render refuses before or at its first step and names `cfg2`, or one GPU at CFG 1.0 ([TROUBLESHOOTING #77](TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length)). On four Sparks `cfg2` needs an even batch, and `auto` keeps `ring4` for a single picture, whose total must be a multiple of 4. On `ring2`, on Torch Flash, the kernel of the shipped workflow, the first render after ComfyUI starts could differ from later ones at the same seed: the largest latent difference read 0.141 in September 2026, 0.103 to 0.108 in November and 0.086 on 2026-12-28, where TORCH_CUDNN read 0.084 and either kernel lay at NRMS 0.0020 from one GPU after 4 steps ([VALIDATION](VALIDATION.md#ring2-later-render)). 1.5.0 corrects the cause as read in the code, and no render has shown that yet. cfg2 has shown no such difference. Ring+FSDP refuses for the same reason. Three FP16 `cfg2+fsdp` records matched their resident legs exactly. Equal-prompt cfg2 performance has not been remeasured after the dispatch change. Ulysses cannot split its 21 query and 7 KV heads. With `comfy_managed` on, the first-use Gate failed on Torch Flash and SAGE_AUTO ring2 in the campaign and the cell refused class P; cuDNN passed. See the linked results for each tested configuration.
+**Known limitations.** `auto` renders this model on `ring2`, which needs an even number of text, reference image and picture tokens for each prompt. Where one of two prompts of different length misses that, `auto` takes `cfg2` for an FP16 file below 1.2 MP, which runs each prompt whole on one Spark. In every other such case, a BF16 file included, the render refuses before or at its first step and names `cfg2`, or one GPU at CFG 1.0 ([TROUBLESHOOTING #77](TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length)). On four Sparks `cfg2` needs an even batch, and `auto` keeps `ring4` for a single picture, whose total must be a multiple of 4. Before 1.5.0, on `ring2` and Torch Flash, the kernel of the shipped workflow, the first render after ComfyUI starts could differ from later ones at the same seed: the largest latent difference read 0.141 in September 2026, 0.103 to 0.108 in November and 0.086 on 2026-12-28, where TORCH_CUDNN read 0.084. 1.5.0 corrects that: on 2026-12-30 two renders of a seed were bytes equal on either kernel. One GPU gives slightly other numbers than `ring2`: NRMS 0.0020 on Torch Flash and 0.0019 on TORCH_CUDNN after 4 steps, and 0.0043 after the template's 20 on Torch Flash ([VALIDATION](VALIDATION.md#ring2-later-render)). cfg2 has shown no such difference between renders. Ring+FSDP still refuses, because it has not been measured with the correction. Three FP16 `cfg2+fsdp` records matched their resident legs exactly. Equal-prompt cfg2 performance has not been remeasured after the dispatch change. Ulysses cannot split its 21 query and 7 KV heads. With `comfy_managed` on, the first-use Gate failed on Torch Flash and SAGE_AUTO ring2 in the campaign and the cell refused class P; cuDNN passed. See the linked results for each tested configuration.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-omnigen2).
 
@@ -1752,7 +1754,7 @@ Detail status (`Anima`): **HW**.
 
 **Tested configurations.** Ulysses against one GPU, DP2, and BF16 FSDP with the auxiliary adapter replicated. Explicit cfg2 on the shipped template's prompt pair read one-step NRMS 0.0 against one GPU in three records, and three `cfg2+fsdp` records matched their resident legs exactly (BF16, 1024 square). Campaign K (2026-10-14) timed cfg2 on that pair at 1024 square, bit-identical to one GPU over the full schedule. On 2026-11-07 that pair read bit-identical again, and two pairs of equal text rows read one-step NRMS 0.015 and 0.042 and full-schedule NRMS 0.0047 and 0.040 against one GPU ([equal pairs](VALIDATION.md#campaign-k-equal-pairs)). Every one of these compared the Workers with a Worker's one GPU. On 2026-11-10 that one GPU read one-step NRMS 0.028 against stock ComfyUI on the shipped pair. A Worker ran the text branch stock keeps for training, and so made two batch-1 calls a step where stock makes one batch-2 call, the cause. The Workers now run stock's branch ([TROUBLESHOOTING #151](TROUBLESHOOTING.md#151-an-anima-render-on-the-workers-differs-from-stock-comfyui)), which changed every Anima render on them. On 2026-11-11, with that fix, the Worker's one GPU, row 0 of a DP2 render, `auto` and explicit Ulysses each matched stock ComfyUI exactly at one step and over the full 30 steps, on the shipped pair and on a pair of equal text rows; `uly2+fsdp` and `cfg2+fsdp` matched their resident twins. At 1024 square on the shipped pair, with the first Spark under its clock cap (max 2100 MHz) and a 1-minute load of 1.6 to 2.1, the 30 steps sampled in 19.1 seconds on one GPU, 12.6 seconds on Ulysses and 9.6 seconds on cfg2 ([VALIDATION](VALIDATION.md#evidence-anima)).
 
-**Known limitations.** Unlisted FSDP artifacts are not covered, and no LoRA has a record: none with `llm_adapter` units was on hand. `auto` selects Ulysses at every size. ComfyUI pads the text to 512 rows before it decides whether the prompt and the negative share a model call, so one GPU folds a pair of at most 512 T5 tokens into one batch-2 call, and cfg2 runs two batch-1 calls, one per rank, which is not the same math. Against stock ComfyUI on 2026-11-11, with the first Spark capped at max 2100 MHz, explicit cfg2 read one-step NRMS 0.028 on the shipped pair and 0.015 on an equal pair, and 0.043 and 0.004 over the full schedule; on a pair whose positive passes 512 T5 tokens, which stock does not fold, cfg2 matched stock exactly. Explicit cfg2 still renders, and it is the fastest of the three.
+**Known limitations.** Unlisted FSDP artifacts are not covered, and no trained LoRA has a record: none with `llm_adapter` units was on hand. One made only for a test, on the blocks of the diffusion model alone, was bytes equal to stock ComfyUI on `uly2+fsdp` on 2026-12-30. `auto` selects Ulysses at every size. ComfyUI pads the text to 512 rows before it decides whether the prompt and the negative share a model call, so one GPU folds a pair of at most 512 T5 tokens into one batch-2 call, and cfg2 runs two batch-1 calls, one per rank, which is not the same math. Against stock ComfyUI on 2026-11-11, with the first Spark capped at max 2100 MHz, explicit cfg2 read one-step NRMS 0.028 on the shipped pair and 0.015 on an equal pair, and 0.043 and 0.004 over the full schedule; on a pair whose positive passes 512 T5 tokens, which stock does not fold, cfg2 matched stock exactly. Explicit cfg2 still renders, and it is the fastest of the three.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-anima).
 
@@ -1792,7 +1794,7 @@ Detail status (`Kandinsky5-Image`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-kandinsky5-image.json).
 
-**Tested configurations.** Ulysses and cfg2 against DP2, BF16 FSDP against ordinary residency, and the 50-step image recipe. Campaign K (2026-10-14) timed explicit cfg2 at 1024 square, bit-identical to one GPU. On ComfyUI 0.50.0 and later, where this model's norms are fused calls, each Spark runs them at one GPU's row count, the video variants too. It guards against a later change of the kernel: `uly2` equalled one GPU to the bit without it on 0.50.0, at 704 square and two steps on 2026-12-28 ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+**Tested configurations.** Ulysses and cfg2 against DP2, BF16 FSDP against ordinary residency, and the 50-step image recipe. Campaign K (2026-10-14) timed explicit cfg2 at 1024 square, bit-identical to one GPU. On ComfyUI 0.50.0 and later, where this model's norms are fused calls, each Spark runs them at one GPU's row count, the video variants too. It guards against a later change of the kernel: on 0.50.0 `uly2` equalled one GPU to the bit without it on 2026-12-28 and with it on 2026-12-30, at 704 square and two steps ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
 
 **Known limitations.** Do not apply the image shift to video variants. LoRA and unlisted variants are not covered. Auto keeps Ulysses: the image and video checkpoints share one family and precision, so a cfg2 row would move video renders too. Choose cfg2 explicitly for images.
 
@@ -1899,7 +1901,7 @@ Detail status (`Wan 2.1 (t2v)`): **HW**.
 
 **Tested configurations.** FP8 resident Ulysses: a short latent smoke, and 81-frame renders that completed.
 
-**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 read latent NRMS 0.0012 on 2026-12-28, on a build without 1.5.0's correction for clips that short ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes, so it proves nothing about the split ([VALIDATION](VALIDATION.md#uni-pc-one-step)). The same sharded forward was compared on [Wan 2.2 TI2V 5B](#model-wan-2-2-ti2v-5b), on Wan 2.2 [text to video](#model-wan-2-2-t2v-high-low) and [image to video](#model-wan-2-2-i2v) with `euler`, and on [SCAIL Preview](#model-wan-scail-preview) in four steps. Other precision, topology, LoRA and FSDP combinations have no comparison either.
+**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 were bytes equal on 2026-12-30 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes, so it proves nothing about the split ([VALIDATION](VALIDATION.md#uni-pc-one-step)). The same sharded forward was compared on [Wan 2.2 TI2V 5B](#model-wan-2-2-ti2v-5b), on Wan 2.2 [text to video](#model-wan-2-2-t2v-high-low) and [image to video](#model-wan-2-2-i2v) with `euler`, and on [SCAIL Preview](#model-wan-scail-preview) in four steps. Other precision, topology, LoRA and FSDP combinations have no comparison either.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-wan-2-1-t2v).
 
@@ -1962,7 +1964,7 @@ was not exactly the one from a single Spark. The difference was small, one-step 
 0.0014 at 41 frames and CFG 1, and most likely rounding: ComfyUI uses another kernel for
 large model calls than for small ones, and at some lengths the whole clip counts as
 large while each Spark's half counts as small. Each Spark now runs those calls at one
-GPU's size, which should remove the difference; no render has measured that yet. Above CFG 1 a call usually holds the
+GPU's size, and on 2026-12-30 the 41 frames were bytes equal to one GPU. Above CFG 1 a call usually holds the
 prompt and the negative, so it is twice as large and the lengths are shorter. By
 calculation from ComfyUI's source:
 
@@ -1972,8 +1974,8 @@ calculation from ComfyUI's source:
 | 14B Wan models, 832x480 | 9 and 13 frames | 5 frames |
 | 14B Wan models, 1280x720 | one picture | none |
 
-The shipped template renders 121 frames at CFG 5, far above the limit. Only the 41
-frames at CFG 1 were measured
+The shipped template renders 121 frames at CFG 5, far above the limit. Of these lengths
+41 frames of TI2V 5B and 9 of Wan 2.1 were measured, all at CFG 1
 ([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)).
 
 The model is one checkpoint, not a high/low pair, so
@@ -2009,7 +2011,7 @@ Detail status (`Wan 2.1 (i2v)`): **HW**.
 
 **Tested configurations.** FP8-scaled auto/Ulysses: cold and warm renders completed.
 
-**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 read latent NRMS 0.00092 on 2026-12-28, on a build without 1.5.0's correction for clips that short ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes ([VALIDATION](VALIDATION.md#uni-pc-one-step)). FSDP, including the template's BF16 `uly2+fsdp` option, other precisions and other workflows have no passing reference comparison.
+**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 were bytes equal on 2026-12-30 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes ([VALIDATION](VALIDATION.md#uni-pc-one-step)). FSDP, including the template's BF16 `uly2+fsdp` option, other precisions and other workflows have no passing reference comparison.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-wan-2-1-i2v).
 
@@ -2185,7 +2187,9 @@ first chunk's decoded frames into the copy's `continue_motion` and its
 `video_frame_offset` output into the copy's input, take the doubled first frame
 off the copy's frames with Get Image from Batch (`batch_index` 1, `length` 4096), and join the
 parts with Batch Images before the one Create Video: one queue then renders 161
-frames.
+frames. On 2026-12-30 the Distilled template rendered two chunks of 41 frames this
+way on two Sparks and gave 81 pictures
+([VALIDATION](VALIDATION.md#evidence-wan-animate-2)).
 
 [Quality Base](../example_workflows/dgx-monarch-wan-animate2-base-quality.json)
 uses no LoRA, Euler/simple, 20 steps, CFG 1 and shift 5. Accelerated Base
@@ -2203,7 +2207,7 @@ Detail status (`HunyuanVideo 1.5 (+SR)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-hunyuan-video.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** Video 1.5 and 720p/1080p SR rank-identity checks, reference comparisons and completed renders; a separate FP16 Video decoded 121-frame probe read NRMS 0.049519 against its local reference, inside the 0.10 limit. A pure-Ulysses one-step render of the FP16 720p Video 1.5 file at 1280x720, 121 frames and 77 text rows produced identical tensors to one GPU; SR was not part of that reading. From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it, at 512x320, 5 frames and two steps on 2026-12-28 ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+**Tested configurations.** Video 1.5 and 720p/1080p SR rank-identity checks, reference comparisons and completed renders; a separate FP16 Video decoded 121-frame probe read NRMS 0.049519 against its local reference, inside the 0.10 limit. A pure-Ulysses one-step render of the FP16 720p Video 1.5 file at 1280x720, 121 frames and 77 text rows produced identical tensors to one GPU; SR was not part of that reading. From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it on 2026-12-28 and with it on 2026-12-30, at 512x320, 5 frames and two steps ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
 
 **Known limitations.** cfg2 with a prompt and a negative of different length was bytes equal to one GPU on 2026-12-27 with FP16 Video at 832x480 and 33 frames; SR was not part of that. Split-custom SR needs explicit topology. FP16 Video and FP8 SR FSDP are admitted but unmeasured. Video tests do not establish SR accuracy.
 
@@ -2789,7 +2793,7 @@ pair the compare passed for Wan 2.1, Wan 2.2 TI2V 5B, HunyuanVideo 1.0,
 HunyuanVideo 1.5, LTX 2.5 and MiniMax H3 with the driver started with
 `--bf16-vae` and `--bf16-text-enc`. These hardware compares ran on development
 builds from 2026-10-31 to 2026-12-08. The split as this release has it passed on
-2026-12-27 for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5: every
+2026-12-27 and 2026-12-30 for Wan 2.2 TI2V 5B, MiniMax H3, LTX 2.5 and HunyuanVideo 1.5: every
 frame was the same as from one Spark. The compares up to 2026-11-04 ran with
 `--use-sage-attention`, under which this release does not split MiniMax H3. On
 2026-12-08 MiniMax H3, Wan 2.2 TI2V 5B and HunyuanVideo 1.5 passed with torch's
@@ -2800,12 +2804,12 @@ LTX 2.5's convolutional VAE among them
 
 | family | VAE files the templates load | splits under | unit | hardware byte compare |
 |---|---|---|---|---|
-| MiniMax H3 video | `minimax_h3_video_vae_fp16.safetensors` | VAE Decode and VAE Decode (Tiled), which run the same decode on this VAE | one temporal chunk, which the VAE tiles inside | passed 2026-12-08 on the development build `30937bf` with torch's attention: 124 of 124 frames at 1344x768, saved as PNG straight from the decoder, and on this release 2026-12-27 with the same count. Passed 2026-11-01 on `4b71822` with `--use-sage-attention` too, under which this release does not split it |
-| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer and Wan-Animate 2; the stills of Qwen Image, Krea 2, Anima and Kroma are too small to split) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames, and 2026-12-27 on a development build with that file, `qwen_image_vae.safetensors` and `wan21_flow_rvs_mask_vae_bf16.safetensors`. `Wan2_1_VAE_bf16.safetensors` is unchecked. |
-| Wan 2.2 TI2V 5B | `wan2.2_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-11-04 and 2026-12-08, and on this release 2026-12-27: 121 of 121 frames at 1280x704 |
+| MiniMax H3 video | `minimax_h3_video_vae_fp16.safetensors` | VAE Decode and VAE Decode (Tiled), which run the same decode on this VAE | one temporal chunk, which the VAE tiles inside | passed 2026-12-08 on the development build `30937bf` with torch's attention: 124 of 124 frames at 1344x768, saved as PNG straight from the decoder, and on this release 2026-12-27 and 2026-12-30 with the same count. Passed 2026-11-01 on `4b71822` with `--use-sage-attention` too, under which this release does not split it |
+| Wan 2.1 (also Wan 2.2 14B, FlowRVS, SCAIL, WanDancer and Wan-Animate 2; the stills of Qwen Image, Krea 2, Anima and Kroma are too small to split) | `wan_2.1_vae.safetensors`, `Wan2_1_VAE_bf16.safetensors`, `wan21_flow_rvs_mask_vae_bf16.safetensors`, `qwen_image_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-10-31 with `wan_2.1_vae.safetensors`, 33 of 33 frames, and 2026-12-27 on a development build with that file, `qwen_image_vae.safetensors` and `wan21_flow_rvs_mask_vae_bf16.safetensors`. On this release `wan_2.1_vae.safetensors` passed on 2026-12-30, 9 of 9 frames at 2048x1344. `Wan2_1_VAE_bf16.safetensors` is unchecked. |
+| Wan 2.2 TI2V 5B | `wan2.2_vae.safetensors` | VAE Decode (Tiled) | one tile of the tiled decode | passed 2026-11-04 and 2026-12-08, and on this release 2026-12-27 and 2026-12-30: 121 of 121 frames at 1280x704 |
 | HunyuanVideo 1.0 (also Kandinsky5 Video) | `hunyuan_video_vae_bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 through Kandinsky5 Video Lite: 33 of 33 frames |
-| HunyuanVideo 1.5 | `hunyuanvideo15_vae_fp16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 and 2026-12-08, and on this release 2026-12-27: 33 of 33 frames |
-| LTX 2.5, diffusion decoder | `ltx-2.5-video-vae-bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-10-31, and on this release 2026-12-27: 121 of 121 frames at 1280x704 |
+| HunyuanVideo 1.5 | `hunyuanvideo15_vae_fp16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-11-03 and 2026-12-08, and on this release 2026-12-27 and 2026-12-30: 33 of 33 frames |
+| LTX 2.5, diffusion decoder | `ltx-2.5-video-vae-bf16.safetensors` | VAE Decode (Tiled) | one tile | passed 2026-10-31, and on this release 2026-12-27 and 2026-12-30: 121 of 121 frames at 1280x704 |
 | LTX 2.3, and LTX 2.5's convolutional VAE | `LTX23_video_vae_bf16.safetensors`, `ltx-2.5-video-vae-conv-bf16.safetensors` | not split, since one Spark is as fast | none | passed 2026-12-27 on a development build that still split them: 49 of 49 frames with LTX 2.3 and 121 of 121 with LTX 2.5's convolutional VAE |
 
 **Which node.** On every family but MiniMax H3, VAE Decode runs the whole
@@ -2954,7 +2958,7 @@ Each decode logs whether it split and gives the reason when it stayed local
 - At 1344x768, with memory to spare on both hosts, the hardware compares of two
   development builds matched, on 2026-11-01 with SageAttention and on
   2026-12-08 with torch's attention, and so did the split of this release on
-  2026-12-27. The check of the tiles in a call has been tested on the CPU only.
+  2026-12-27 and 2026-12-30. The check of the tiles in a call has been tested on the CPU only.
 - With `--use-split-cross-attention` or `--use-quad-cross-attention` no VAE
   decode is split, and the log says so. The attention in the Wan, HunyuanVideo
   and MiniMax H3 VAEs then picks its steps from free memory, which differs
@@ -2963,7 +2967,9 @@ Each decode logs whether it split and gives the reason when it stayed local
 - On 2026-12-27 a 124-frame MiniMax H3 decode at 1344x768 took 33.7 s split
   against 38.4 s on one Spark in the first decode of a session, and 27.1 s
   against 38.2 s in the second ([VALIDATION](VALIDATION.md#split-decode-6f90cb91)).
-  On a development build of the same day a 362-frame one took 71.3 s against 118 s. These
+  On 2026-12-30 it took 35.7 s against 40.5 s, and 32.4 s against 37.9 s
+  ([VALIDATION](VALIDATION.md#split-decode-2026-12-30)).
+  On a development build of 2026-12-27 a 362-frame one took 71.3 s against 118 s. These
   times include the checks of the code, the weights and a test piece. Both sides
   ran with torch's attention and the launcher's memory settings
   ([VALIDATION](VALIDATION.md#least-size-of-a-split-decode-2026-12-27) has the

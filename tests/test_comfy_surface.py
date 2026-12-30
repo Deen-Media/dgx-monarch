@@ -894,6 +894,7 @@ def test_manifest_paths_are_unique_and_non_vacuous():
         "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",
         "comfy.ldm.flux.layers.CHUNK_TOKENS",
         "comfy.ldm.flux.layers.chunk_tokens",
+        "comfy.text_encoders.llama.FixedKV.cast",
     }
     assert set(QUANT_ALGORITHM_FORMATS) == RESTORABLE_QUANT_FORMATS
     modules, patcher, detection, quantized = _fake_surface()

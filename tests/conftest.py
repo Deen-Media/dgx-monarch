@@ -4,7 +4,7 @@ Autouse fixtures isolate placeholder DNS, source-only imports, gate state,
 and family memo files, and reject unexpected SSH calls. Plugins detect and
 restore leaked ComfyUI modules, sys.path entries, environment variables, and
 process-wide logging (the root and dgx_monarch loggers, logging.disable).
-The sp and isolated_environ fixtures are opt-in. Collection excludes canary
+The sp, isolated_environ and yunchang_loads fixtures are opt-in. Collection excludes canary
 scripts and the modules whose optional test dependencies are missing, and
 freezes imported objects; settings also configure Hypothesis and filter SWIG
 warnings.
@@ -1984,6 +1984,21 @@ def isolated_environ():
     saved = _environ_now()
     yield
     _restore_environ(saved)
+
+
+@pytest.fixture
+def yunchang_loads(monkeypatch):
+    """Worker setup reads that yunchang loads here, whatever torch is installed.
+
+    For a test that runs ``setup_impl`` with stand-ins and is about something else. On a torch
+    without ``torch.jit.script`` setup would refuse the installed yunchang before it got there
+    (``yunchang_load``). Only the reading is replaced: the check itself still runs. Never for a
+    test about that refusal, so no test gets this without its name.
+    """
+    from dgx_monarch import yunchang_load
+
+    reading = f"{yunchang_load.LINE_PREFIX}{yunchang_load.OK} torch=stand-in yunchang=stand-in"
+    monkeypatch.setattr(yunchang_load, "setup_reading", lambda: reading)
 
 
 class EnvironmentLeak(pytest.fail.Exception):

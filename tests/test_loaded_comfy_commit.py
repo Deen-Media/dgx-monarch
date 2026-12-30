@@ -52,6 +52,7 @@ def _comfyui_loads_the_pack(monkeypatch) -> None:
     from dgx_monarch import (
         demo_inputs,
         driver_spend_price,
+        driver_text_generation,
         driver_uma_memory,
         fp8_compute,
         mesh,
@@ -60,8 +61,8 @@ def _comfyui_loads_the_pack(monkeypatch) -> None:
     )
     from dgx_monarch.kernels import int8_gemm
 
-    for module in (driver_spend_price, driver_uma_memory, fp8_compute, int8_gemm, vae_decode_relief,
-                   vae_encode_item):
+    for module in (driver_spend_price, driver_text_generation, driver_uma_memory, fp8_compute, int8_gemm,
+                   vae_decode_relief, vae_encode_item):
         monkeypatch.setattr(module, "install_driver", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(demo_inputs, "place_demo_inputs", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mesh, "install_fault_hook", lambda *_args, **_kwargs: None)
