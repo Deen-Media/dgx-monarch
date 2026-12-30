@@ -4145,7 +4145,7 @@ it says less about a capacity rescue than no row at all, which reads clear.
 Its exercised row carries `inconclusive_kind` `no_material`, and the Fleet
 and explicit-on slab rows a rendering ceremony writes beside it carry
 `no_material_revocation`; the consent read takes either as clear
-(`consent_quarantine.compared_nothing`, since 1.5, 2026-11-13). The marker
+(`consent_quarantine.compared_nothing`, since 1.5, 2026-12-31). The marker
 grants no gate skip: `row_grants_skip` reads only the kind, so those contexts
 still run their own gate on first use. A FAIL keeps precedence over both
 exceptions. The newest row of each context decides, as for every verdict: a
@@ -4318,7 +4318,7 @@ compare (`gate_inconclusive.classify`), and that verdict grants nothing: the
 render that follows dispatches on stock residency. Through 1.4 the ceremony
 still unloaded every rank, loaded the file and ran two proof renders at the
 user's own shape to get there; an H3 still guide at 896x1152 and 362 frames on
-a pair spent 585.8 s on them (2026-11-13). Since 1.5 (2026-11-13) the automatic path runs
+a pair spent 585.8 s on them (2026-11-13). Since 1.5 (2026-12-31) the automatic path runs
 the ceremony without its renders where the driver reads nothing to compare
 (`nodes/gate_nothing_to_gate.py`): one model, no LoRA stack, comfy-managed off,
 no FSDP layout, no live capacity-rescue consent, and `slab_weights` off or

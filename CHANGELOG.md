@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.5.0] - 2026-11-13
+## [1.5.0] - 2026-12-31
 
 **Upgrading from 1.4.0.** Follow [INSTALL](docs/INSTALL.md#upgrading-from-140) in its order: the first update runs
 the 1.4.0 updater. Before it, install `nvidia-ml-py` for the driver and every
