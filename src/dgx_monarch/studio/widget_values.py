@@ -1,11 +1,12 @@
 """Schema-driven widget layout and V3 dynamic input finalization.
 
-ComfyUI finalizes V3 dynamic inputs (Autogrow and DynamicCombo) from the live
+ComfyUI finalizes V3 dynamic inputs (Autogrow, DynamicCombo and DynamicGroup) from the live
 prompt before it validates a node, in ``comfy_api/latest/_io.py``
 ``get_finalized_class_inputs``, and it validates only those declared inputs. The
 frontend lays widgets out in ``input_order``, required before optional. It puts
-a DynamicCombo's child widgets, named ``parent.child``, right after it, and it
-appends its own helper widgets (upload buttons, media players) after every
+a DynamicCombo's child widgets, named ``parent.child``, right after it, stores a
+DynamicGroup as its number of rows followed by each row's widgets, named
+``group.row.field``, and it appends its own helper widgets (upload buttons, media players) after every
 declared widget. This module applies both rules from ``/object_info`` alone; it
 never runs frontend code.
 """
@@ -19,13 +20,15 @@ from .. import stock_widget_drift
 from .workflows import SCALAR_TYPES, WorkflowError
 
 DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
+DYNAMIC_GROUP = "COMFY_DYNAMICGROUP_V3"
 AUTOGROW = "COMFY_AUTOGROW_V3"
 MATCH_TYPE = "COMFY_MATCHTYPE_V3"
 ANY_TYPE = "*"
 CONTROL_VALUES = frozenset({"fixed", "increment", "decrement", "randomize"})
 _COMBO_CONTROL_VALUES = CONTROL_VALUES | {"increment-wrap"}
-_UNSUPPORTED_DYNAMIC = frozenset({"COMFY_DYNAMICSLOT_V3", "COMFY_DYNAMICGROUP_V3"})
+_UNSUPPORTED_DYNAMIC = frozenset({"COMFY_DYNAMICSLOT_V3"})
 _MAX_DEPTH = 32
+_MAX_GROUP_ROWS = 20  # comfy_api/latest/_io.py _DynamicGroup._MaxRows
 MISSING: Any = object()
 # Stands in for a linked widget value: a link never selects a dynamic option.
 LINKED = ["link", 0]
@@ -133,6 +136,43 @@ def _autogrow_inputs(name: str, spec: Any) -> list[Field]:
             for index, item in enumerate(names)]
 
 
+def _group_template(name: str, spec: Any) -> tuple[list[Field], int, int]:
+    """One row's fields of a DynamicGroup, with the fewest and the most rows it takes."""
+    options = _options(spec)
+    template = options.get("template")
+    fewest, most = options.get("min", 0), options.get("max", _MAX_GROUP_ROWS)
+    if (not isinstance(template, dict) or type(fewest) is not int or type(most) is not int
+            or not 0 <= fewest <= most <= _MAX_GROUP_ROWS):
+        raise WorkflowError(f"Invalid DynamicGroup schema: {name}")
+    fields = [(field, _checked(field, row), group == "required") for group in ("required", "optional")
+              for field, row in (template.get(group) or {}).items()]
+    if not fields:
+        raise WorkflowError(f"Invalid DynamicGroup schema: {name}")
+    return fields, fewest, most
+
+
+def _group_rows(name: str, spec: Any, rows: Any) -> list[Field]:
+    """The inputs of the given rows, each named ``group.row.field``."""
+    return [(f"{name}.{row}.{field}", field_spec, required) for row in rows
+            for field, field_spec, required in _group_template(name, spec)[0]]
+
+
+def _live_rows(name: str, spec: Any, live: Mapping[str, Any]) -> list[int]:
+    """The rows a prompt holds, refused as ComfyUI refuses them before it validates the node."""
+    fields, fewest, most = _group_template(name, spec)
+    known, rows = {field for field, _, _ in fields}, set()
+    for key in live:
+        if not key.startswith(f"{name}."):
+            continue
+        row, dot, field = key[len(name) + 1:].partition(".")
+        if not dot or not row.isascii() or not row.isdecimal() or str(int(row)) != row or field not in known:
+            raise WorkflowError(f"{key} is no input of the group {name}")
+        rows.add(int(row))
+    if rows and (max(rows) >= most or len(rows) < fewest):
+        raise WorkflowError(f"{name} holds {len(rows)} rows up to number {max(rows)}; it takes {fewest} to {most}")
+    return sorted(rows)
+
+
 def finalize_inputs(info: Mapping[str, Any], live: Mapping[str, Any], *,
                     fill_defaults: bool = False, edit: Callable[[str], Any] | None = None) -> list[Field]:
     """Expand dynamic inputs from live values, as ComfyUI does before validating.
@@ -143,7 +183,9 @@ def finalize_inputs(info: Mapping[str, Any], live: Mapping[str, Any], *,
     one its first key, as the frontend's widget does. The selected option's
     inputs follow it with dotted names. ComfyUI drops a DynamicCombo whose value
     names no option; Studio keeps it declared, so the value check refuses a key
-    the node would ignore.
+    the node would ignore. A DynamicGroup declares the fields of the rows that
+    have a live value, and of its fewest rows when it has none; an edit changes
+    a row's field, and adds no row.
     """
     result: list[Field] = []
 
@@ -155,6 +197,10 @@ def finalize_inputs(info: Mapping[str, Any], live: Mapping[str, Any], *,
             raise WorkflowError(f"{name} uses {kind}, which needs an explicit adapter")
         if kind == AUTOGROW:
             for child in _autogrow_inputs(name, spec):
+                expand(*child, depth + 1)
+            return
+        if kind == DYNAMIC_GROUP:
+            for child in _group_rows(name, spec, _live_rows(name, spec, live) or range(_group_template(name, spec)[1])):
                 expand(*child, depth + 1)
             return
         if kind != DYNAMIC_COMBO:
@@ -203,7 +249,7 @@ def resolve_inputs(info: Mapping[str, Any], live: Mapping[str, Any], lookup: Cal
 
 
 def _is_widget(spec: Any) -> bool:
-    if spec[0] == AUTOGROW:
+    if spec[0] in (AUTOGROW, DYNAMIC_GROUP):
         return False
     schema = field_schema("", spec) if spec[0] != DYNAMIC_COMBO else {"type": "COMBO"}
     return schema["type"] in SCALAR_TYPES and not _options(spec).get("forceInput")
@@ -263,6 +309,14 @@ def layout_values(node: Mapping[str, Any], info: Mapping[str, Any], *, api: bool
         for name, spec, _ in fields:
             if _unsupported(spec[0]):
                 raise WorkflowError(f"{name} uses {spec[0]}, which needs an explicit adapter")
+            if spec[0] == DYNAMIC_GROUP:
+                if position >= len(serialized):
+                    return position
+                rows, most = serialized[position], _group_template(name, spec)[2]
+                if type(rows) is not int or not 0 <= rows <= most:
+                    raise WorkflowError(f"{name} is saved with {rows!r} rows; it takes at most {most}")
+                position = walk(_group_rows(name, spec, range(rows)), position + 1, depth + 1)
+                continue
             if not _is_widget(spec):
                 continue
             if position >= len(serialized):

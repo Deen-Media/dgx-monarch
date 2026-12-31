@@ -223,7 +223,8 @@ def test_the_generators_table_is_closed_and_a_key_it_does_not_list_stops_the_rea
     names = convert.repo_widget_names(ROOT)
     (combo,) = [name for name in names("ResizeImageMaskNode")
                 if isinstance(name, convert.DynamicName)]
-    assert combo.closed and set(combo.children) == {"scale total pixels", "scale to multiple"}
+    assert combo.closed and set(combo.children) == {
+        "scale total pixels", "scale to multiple", "stretch to multiple"}
     with pytest.raises(ValueError, match="DYNAMIC_WIDGETS does not list the key 'scale by multiplier'"):
         convert.convert(_node("ResizeImageMaskNode", ["scale by multiplier", 2.0, "area"]), names)
     with pytest.raises(KeyError, match="DYNAMIC_WIDGETS lists"):
@@ -255,7 +256,8 @@ def test_the_edit_graph_stores_three_values_on_each_resize_node_at_4_mp():
 # ---- No shift on any other graph -------------------------------------------------
 
 def _reveals(node_class: str, inputs: dict, names) -> bool:
-    return any(isinstance(name, convert.DynamicName) and name not in inputs_links(inputs)
+    return any(isinstance(name, convert.GroupName)
+               or isinstance(name, convert.DynamicName) and name not in inputs_links(inputs)
                and name.revealed(inputs.get(name)) for name in names(node_class))
 
 
@@ -265,9 +267,10 @@ def inputs_links(inputs: dict) -> set[str]:
 
 def test_every_committed_node_that_reveals_no_child_reads_as_the_flat_reader_read_it():
     """The reader every graph had: one slot a name. Only a node whose dynamic combo
-    reveals children may read otherwise, and the committed set holds exactly five:
-    the edit graph's two resize nodes, and Generate Text with this project's own
-    decoding numbers in the three MiniMax-H3-Image graphs."""
+    reveals children, or one with a dynamic group, may read otherwise, and the
+    committed set holds exactly eight: three resize nodes in the two edit graphs,
+    Generate Text with this project's own decoding numbers in the three
+    MiniMax-H3-Image graphs, and the text encoder's LoRA in the two of Ideogram 4.6."""
     names = convert.repo_widget_names(ROOT)
     assert len(TEMPLATES) > 100
     revealing = []
@@ -289,6 +292,9 @@ def test_every_committed_node_that_reveals_no_child_reads_as_the_flat_reader_rea
                 continue
             assert flat == read, f"{path.stem}: node {node['id']} ({node['type']}) reads differently"
     assert sorted(revealing) == [
+        ("dgx-monarch-ideogram46-edit", "LoadLoraTextEncoder"),
+        ("dgx-monarch-ideogram46-edit", "ResizeImageMaskNode"),
+        ("dgx-monarch-ideogram46-t2i", "LoadLoraTextEncoder"),
         (EDIT, "ResizeImageMaskNode"), (EDIT, "ResizeImageMaskNode"), (EDIT, "TextGenerateV2"),
         ("dgx-monarch-minimax-h3-image-t2i", "TextGenerateV2"),
         ("dgx-monarch-test-minimax-h3-image-grid", "TextGenerateV2")]

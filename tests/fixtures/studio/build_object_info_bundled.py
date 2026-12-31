@@ -119,8 +119,10 @@ def _file_lists(spec: Any) -> list[tuple[list[Any], bool]]:
             for group in (row.get("inputs") or {}).values():
                 for child in (group or {}).values():
                     found.extend(_file_lists(child))
-    elif spec[0] == "COMFY_AUTOGROW_V3":
-        tpl = (options.get("template") or {}).get("input") or {}
+    elif spec[0] in ("COMFY_AUTOGROW_V3", "COMFY_DYNAMICGROUP_V3"):
+        tpl = options.get("template") or {}
+        if spec[0] == "COMFY_AUTOGROW_V3":
+            tpl = tpl.get("input") or {}
         for group in ("required", "optional"):
             for child in (tpl.get(group) or {}).values():
                 found.extend(_file_lists(child))
@@ -157,8 +159,10 @@ def _validate_defaults(kind: str, spec: Any) -> None:
             for group in (row.get("inputs") or {}).values():
                 for child in (group or {}).values():
                     _validate_defaults(kind, child)
-    elif spec[0] == "COMFY_AUTOGROW_V3":
-        tpl = (options.get("template") or {}).get("input") or {}
+    elif spec[0] in ("COMFY_AUTOGROW_V3", "COMFY_DYNAMICGROUP_V3"):
+        tpl = options.get("template") or {}
+        if spec[0] == "COMFY_AUTOGROW_V3":
+            tpl = tpl.get("input") or {}
         for group in ("required", "optional"):
             for child in (tpl.get(group) or {}).values():
                 _validate_defaults(kind, child)

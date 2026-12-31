@@ -37,6 +37,8 @@ LOADER_WIDGETS: dict[str, dict[str, str]] = {
     "DGXMonarchUNETLoader": {"unet_name": "diffusion_models"},
     "DGXMonarchUncondUNETLoader": {"unet_name": "diffusion_models"},
     "DGXMonarchLoraLoader": {"lora_name": "loras"},
+    # Its first row; tests/test_artifact_manifest.py holds every template to one.
+    "LoadLoraTextEncoder": {"loras.0.lora_name": "loras"},
     "CLIPLoader": {"clip_name": "text_encoders"},
     "DualCLIPLoader": {"clip_name1": "text_encoders", "clip_name2": "text_encoders"},
     "CLIPVisionLoader": {"clip_name": "clip_vision"},
@@ -54,6 +56,7 @@ STOCK_WIDGET_ORDER: dict[str, list[str]] = {
     "CLIPVisionLoader": ["clip_name"],
     "VAELoader": ["vae_name"],
     "LatentUpscaleModelLoader": ["model_name"],
+    "LoadLoraTextEncoder": ["loras", "loras.0.lora_name", "loras.0.strength", "loras.0.enabled"],
 }
 
 # Dropdown entries that are not files. comfy's VAELoader appends pixel_space

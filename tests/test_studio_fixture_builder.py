@@ -170,6 +170,16 @@ def test_nested_upload_defaults_outside_trimmed_choices_are_rejected():
         builder.build(selector_recording, [{"workflow": {"nodes": [{"type": "DynSelectorDefault", "widgets_values": ["file", "keep_asset"]}]}}])
 
 
+def test_a_dynamic_groups_file_list_is_trimmed_like_any_other():
+    recording = {"Rows": {"input": {"required": {"loras": ["COMFY_DYNAMICGROUP_V3", {"min": 1, "max": 20, "template": {
+        "required": {"lora_name": ["COMBO", {"options": ["private_name.safetensors", "public.safetensors"]}],
+                     "enabled": ["BOOLEAN", {"default": True}]}}}]}}, "output": ["CLIP"]}}
+    workflow = {"nodes": [{"type": "Rows", "widgets_values": [1, "public.safetensors", True]}]}
+    built = builder.build(recording, [{"workflow": workflow}])
+    template = built["Rows"]["input"]["required"]["loras"][1]["template"]
+    assert template["required"]["lora_name"][1]["options"] == ["public.safetensors"]
+
+
 def test_the_stock_text_class_list_keeps_stock_classes_with_text_in_and_text_out(tmp_path):
     text = ["STRING", {"multiline": True}]
     recording = {
@@ -229,7 +239,7 @@ def test_the_committed_compiled_template_graphs_are_a_fresh_build(tmp_path):
     compiled = _compiled_builder()
     graphs = compiled.build(json.loads(compiled.WORKFLOWS.read_text())["workflows"],
                             json.loads(compiled.SCHEMA.read_text()))
-    assert len(graphs) == 75
+    assert len(graphs) == 77
     out = tmp_path / "compiled_template_graphs.json"
     compiled.write(graphs, out)
     assert out.read_text() == (ROOT / "tests/fixtures/studio/compiled_template_graphs.json").read_text(), (

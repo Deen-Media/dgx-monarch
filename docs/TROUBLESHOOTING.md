@@ -5019,9 +5019,10 @@ rendering. The advice neither blocks the queue nor edits the graph.
   A graph with no such node gets no toast. Three nodes have no one-for-one
   replacement and are described instead: `CheckpointLoaderSimple` becomes the
   DGX Monarch diffusion-model loader plus the stock CLIP and VAE loaders;
-  `LoraLoader` becomes the DGX Monarch LoRA node, which patches the model only
-  and leaves the CLIP half with no cluster path; `SamplerCustom` becomes a DGX
-  Monarch guider feeding the DGX Monarch custom sampler.
+  `LoraLoader` becomes the DGX Monarch LoRA node, which patches the model only,
+  plus ComfyUI's Load LoRA (Text Encoder) for the text encoder, which stays on
+  the driver; `SamplerCustom` becomes a DGX Monarch guider feeding the DGX
+  Monarch custom sampler.
 * **DGX Monarch nodes with no Init node.** A warning toast naming them. Init
   attaches the cluster and hands out the mesh every other node in the pack
   takes, directly or through a loader, so a graph without it is incomplete.
@@ -10092,7 +10093,7 @@ one of these reasons:
   `schema_changed` (409), `preview_expired` (409, "Preview expired; review a
   fresh submission."), `grid_preview` (409), `lora_binding` (400, "LoRA slot
   `<n>` (`<node>.<input>`): `<reason>`") and `workflow` (400, for example "`<input>`
-  uses COMFY_DYNAMICGROUP_V3, which needs an explicit adapter").
+  uses COMFY_DYNAMICSLOT_V3, which needs an explicit adapter").
 - Job outcomes: an error `prompt_rejected` ("Driver refused the prompt before
   queueing it (HTTP `<status>`)."), with the failing nodes; an error
   `driver_not_running` ("The driver was not running, so this prompt was never

@@ -2083,6 +2083,7 @@
       "hunyuanimage2.1_fp8_e4m3fn.safetensors",
       "hunyuanvideo1.5_720p_t2v_fp16.safetensors",
       "ideogram4_fp8_scaled.safetensors",
+      "ideogram_4.6_bf16.safetensors",
       "kandinsky5lite_t2i.safetensors",
       "kandinsky5lite_t2v_sft_5s.safetensors",
       "kandinsky5pro_t2v_sft_5s.safetensors",
@@ -2961,6 +2962,269 @@
   "name": "HunyuanRefinerLatent",
   "python_module": "comfy_extras.nodes_hunyuan"
  },
+ "Ideogram46MagicPrompt": {
+  "input": {
+   "required": {
+    "clip": [
+     "CLIP",
+     {}
+    ],
+    "prompt": [
+     "STRING",
+     {
+      "default": "",
+      "multiline": true,
+      "dynamicPrompts": true
+     }
+    ],
+    "seed": [
+     "INT",
+     {
+      "default": 0,
+      "min": 0,
+      "max": 18446744073709551615,
+      "control_after_generate": true
+     }
+    ],
+    "max_length": [
+     "INT",
+     {
+      "advanced": true,
+      "default": 2048,
+      "min": 1,
+      "max": 32768
+     }
+    ],
+    "temperature": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 0.7,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.01
+     }
+    ],
+    "top_k": [
+     "INT",
+     {
+      "advanced": true,
+      "default": 20,
+      "min": 0,
+      "max": 1000
+     }
+    ],
+    "top_p": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 0.8,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+     }
+    ]
+   },
+   "optional": {
+    "width": [
+     "INT",
+     {
+      "forceInput": true,
+      "min": 16,
+      "max": 16384,
+      "step": 16
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "forceInput": true,
+      "min": 16,
+      "max": 16384,
+      "step": 16
+     }
+    ],
+    "images": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "image": [
+          "IMAGE",
+          {}
+         ]
+        }
+       },
+       "names": [
+        "image1",
+        "image2",
+        "image3",
+        "image4",
+        "image5",
+        "image6",
+        "image7",
+        "image8",
+        "image9",
+        "image10",
+        "image11",
+        "image12",
+        "image13",
+        "image14",
+        "image15",
+        "image16",
+        "image17",
+        "image18",
+        "image19",
+        "image20",
+        "image21",
+        "image22",
+        "image23",
+        "image24",
+        "image25",
+        "image26",
+        "image27",
+        "image28",
+        "image29",
+        "image30",
+        "image31",
+        "image32",
+        "image33",
+        "image34",
+        "image35",
+        "image36",
+        "image37",
+        "image38",
+        "image39",
+        "image40",
+        "image41",
+        "image42",
+        "image43",
+        "image44",
+        "image45",
+        "image46",
+        "image47",
+        "image48",
+        "image49",
+        "image50"
+       ],
+       "min": 0
+      }
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "clip",
+    "prompt",
+    "seed",
+    "max_length",
+    "temperature",
+    "top_k",
+    "top_p"
+   ],
+   "optional": [
+    "width",
+    "height",
+    "images"
+   ]
+  },
+  "output": [
+   "STRING"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "caption"
+  ],
+  "output_node": false,
+  "name": "Ideogram46MagicPrompt",
+  "python_module": "comfy_extras.nodes_ideogram4"
+ },
+ "Ideogram46Snapback": {
+  "input": {
+   "required": {
+    "image": [
+     "IMAGE",
+     {}
+    ],
+    "reference": [
+     "IMAGE",
+     {}
+    ],
+    "change_threshold": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 15.0,
+      "min": 0.0,
+      "max": 255.0,
+      "step": 0.5
+     }
+    ],
+    "blur": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 8.0,
+      "min": 0.0,
+      "max": 64.0,
+      "step": 0.5
+     }
+    ],
+    "feather": [
+     "FLOAT",
+     {
+      "advanced": true,
+      "default": 60.0,
+      "min": 0.0,
+      "max": 512.0,
+      "step": 1.0
+     }
+    ],
+    "shade_match": [
+     "BOOLEAN",
+     {
+      "advanced": true,
+      "default": true
+     }
+    ]
+   },
+   "optional": {
+    "mask": [
+     "MASK",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "image",
+    "reference",
+    "change_threshold",
+    "blur",
+    "feather",
+    "shade_match"
+   ],
+   "optional": [
+    "mask"
+   ]
+  },
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "IMAGE"
+  ],
+  "output_node": false,
+  "name": "Ideogram46Snapback",
+  "python_module": "comfy_extras.nodes_ideogram4"
+ },
  "Ideogram4Scheduler": {
   "input": {
    "required": {
@@ -3008,6 +3272,17 @@
       "step": 0.05
      }
     ]
+   },
+   "optional": {
+    "alpha": [
+     "FLOAT",
+     {
+      "default": 0.5,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+     }
+    ]
    }
   },
   "input_order": {
@@ -3017,6 +3292,9 @@
     "height",
     "mu",
     "std"
+   ],
+   "optional": [
+    "alpha"
    ]
   },
   "output": [
@@ -4051,6 +4329,70 @@
   "name": "LoadImageMask",
   "python_module": "nodes"
  },
+ "LoadLoraTextEncoder": {
+  "input": {
+   "required": {
+    "clip": [
+     "CLIP",
+     {}
+    ],
+    "loras": [
+     "COMFY_DYNAMICGROUP_V3",
+     {
+      "template": {
+       "required": {
+        "lora_name": [
+         "COMBO",
+         {
+          "multiselect": false,
+          "options": [
+           "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+          ]
+         }
+        ],
+        "strength": [
+         "FLOAT",
+         {
+          "default": 1.0,
+          "min": -100.0,
+          "max": 100.0,
+          "step": 0.01
+         }
+        ],
+        "enabled": [
+         "BOOLEAN",
+         {
+          "default": true
+         }
+        ]
+       }
+      },
+      "min": 1,
+      "max": 20,
+      "group_name": "LoRA"
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "clip",
+    "loras"
+   ]
+  },
+  "output": [
+   "CLIP"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "CLIP"
+  ],
+  "output_node": false,
+  "name": "LoadLoraTextEncoder",
+  "python_module": "comfy_extras.nodes_lora_stack"
+ },
  "LoadVideo": {
   "input": {
    "required": {
@@ -4560,6 +4902,37 @@
   "name": "PreviewAny",
   "python_module": "comfy_extras.nodes_preview_any"
  },
+ "PrimitiveInt": {
+  "input": {
+   "required": {
+    "value": [
+     "INT",
+     {
+      "min": -9223372036854775807,
+      "max": 9223372036854775807,
+      "control_after_generate": "fixed"
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "value"
+   ]
+  },
+  "output": [
+   "INT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "INT"
+  ],
+  "output_node": false,
+  "name": "PrimitiveInt",
+  "python_module": "comfy_extras.nodes_primitive"
+ },
  "PrimitiveStringMultiline": {
   "input": {
    "required": {
@@ -4655,6 +5028,103 @@
   ],
   "output_node": false,
   "name": "ReferenceLatent",
+  "python_module": "comfy_extras.nodes_edit_model"
+ },
+ "ReferenceMultiLatent": {
+  "input": {
+   "required": {
+    "positive": [
+     "CONDITIONING",
+     {}
+    ],
+    "resolution": [
+     "COMFY_DYNAMICCOMBO_V3",
+     {
+      "options": [
+       {
+        "key": "keep resolution",
+        "inputs": {
+         "required": {}
+        }
+       },
+       {
+        "key": "resize",
+        "inputs": {
+         "required": {
+          "megapixels": [
+           "FLOAT",
+           {
+            "default": 1.0,
+            "min": 0.01,
+            "max": 16.0,
+            "step": 0.01
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "optional": {
+    "negative": [
+     "CONDITIONING",
+     {}
+    ],
+    "vae": [
+     "VAE",
+     {}
+    ],
+    "images": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {},
+        "optional": {
+         "image": [
+          "IMAGE",
+          {}
+         ]
+        }
+       },
+       "prefix": "image",
+       "min": 1,
+       "max": 100
+      }
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "positive",
+    "resolution"
+   ],
+   "optional": [
+    "negative",
+    "vae",
+    "images"
+   ]
+  },
+  "output": [
+   "CONDITIONING",
+   "CONDITIONING",
+   "LATENT"
+  ],
+  "output_is_list": [
+   false,
+   false,
+   false
+  ],
+  "output_name": [
+   "positive",
+   "negative",
+   "empty_latent"
+  ],
+  "output_node": false,
+  "name": "ReferenceMultiLatent",
   "python_module": "comfy_extras.nodes_edit_model"
  },
  "RegexExtract": {
@@ -4993,6 +5463,22 @@
        },
        {
         "key": "scale to multiple",
+        "inputs": {
+         "required": {
+          "multiple": [
+           "INT",
+           {
+            "default": 8,
+            "min": 1,
+            "max": 16384,
+            "step": 1
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "stretch to multiple",
         "inputs": {
          "required": {
           "multiple": [

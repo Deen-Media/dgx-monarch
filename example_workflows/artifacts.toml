@@ -187,6 +187,14 @@ size = 9280741293
 sha256 = "9b359007dae162cca7591d00868feea733eb7c56e56e3a214a4d5a9a2a07cd60"
 
 [[artifact]]
+file = "ideogram_4.6_bf16.safetensors"
+dest = "diffusion_models"
+note = "ideogram-ai/Ideogram-4.6-dev-Comfy is a gated repo: accept the Ideogram 4.6 Non-Commercial license on Hugging Face, then download with a Hugging Face token from that account."
+url = "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/d93b2476272e07ca999f8931ed950b7d8691c2ac/diffusion_models/ideogram_4.6_bf16.safetensors"
+size = 18563372656
+sha256 = "33efa1039530cd9e1545fd8d169e11c2d68dcac6988f447b2f4be53cf7b30d29"
+
+[[artifact]]
 file = "kandinsky5lite_t2i.safetensors"
 dest = "diffusion_models"
 url = "https://huggingface.co/kandinskylab/Kandinsky-5.0-T2I-Lite/resolve/d6414890042e02db49d9822b995eb36b475fd127/model/kandinsky5lite_t2i.safetensors"
@@ -563,6 +571,14 @@ dest = "loras"
 url = "https://huggingface.co/Comfy-Org/Wan-Animate-2/resolve/e7181fe1896b7f2ce34120d1a3663413548240d7/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
 size = 738005744
 sha256 = "85c4a61c30e0497aa44b91d93a893b624708461a56fe5485183b28fa07e2dfb3"
+
+[[artifact]]
+file = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+dest = "loras"
+note = "ideogram-ai/Ideogram-4.6-dev-Comfy is a gated repo: accept the Ideogram 4.6 Non-Commercial license on Hugging Face, then download with a Hugging Face token from that account."
+url = "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/d93b2476272e07ca999f8931ed950b7d8691c2ac/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+size = 840052936
+sha256 = "6619532aa6cd3ee869a5efeb7f808b35fbdf48c0e96e52bcba24fdcedf2670c0"
 
 [[artifact]]
 file = "test_lora_placeholder.safetensors"
@@ -1077,6 +1093,18 @@ sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
     "diffusion_models/ideogram4_fp8_scaled.safetensors",
     "diffusion_models/ideogram4_unconditional_fp8_scaled.safetensors",
     "text_encoders/qwen3vl_8b_fp8_scaled.safetensors",
+    "vae/flux2-vae.safetensors",
+]
+"dgx-monarch-ideogram46-edit" = [
+    "diffusion_models/ideogram_4.6_bf16.safetensors",
+    "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+    "text_encoders/qwen3vl_8b_bf16.safetensors",
+    "vae/flux2-vae.safetensors",
+]
+"dgx-monarch-ideogram46-t2i" = [
+    "diffusion_models/ideogram_4.6_bf16.safetensors",
+    "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+    "text_encoders/qwen3vl_8b_bf16.safetensors",
     "vae/flux2-vae.safetensors",
 ]
 "dgx-monarch-kandinsky5-image" = [
