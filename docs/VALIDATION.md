@@ -1729,7 +1729,8 @@ Spark under its clock cap. The files are those of
 **BF16, all 12 steps.** A test graph with a fixed JSON caption, the workflows' sampler
 settings and seed 1031 ran three times: with ComfyUI's own nodes on one GPU, with this
 pack on one GPU, and on `uly2`. In each of the seven cases the three latents were
-bit-identical, and both ranks held the same one. Seconds are the sampling, as
+bit-identical, and both ranks held the same one. The 4096 square case ran without
+ComfyUI's own nodes. Seconds are the sampling, as
 this pack logs it, with the model loaded.
 
 | Case | Against ComfyUI's nodes | One GPU | `uly2` | Speedup |
@@ -1741,8 +1742,10 @@ this pack logs it, with the model loaded.
 | 1024 square, one reference of 1024 square | Identical | 21.1 | 12.9 | 1.64x |
 | 1024 square, three references of three shapes | Identical | 25.6 | 15.8 | 1.62x |
 | 2048 square, one reference of 2048 square | Identical | 108.6 | 62.5 | 1.74x |
+| 4096 square, 16 MP | Not compared | 618.3 | 409.3 | 1.51x |
 
-The first case of each session also holds the first call's setup, so its times
+At 4096 square, in a session of its own, one GPU and `uly2` gave the same latent, and the
+least memory available on any Spark was 58.5 GiB. The first case of each session also holds the first call's setup, so its times
 say less than the others.
 
 **The two workflows as shipped**, with the FP8 text model, Magic Prompt on, the

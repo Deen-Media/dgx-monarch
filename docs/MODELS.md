@@ -527,11 +527,13 @@ and [image edit](../example_workflows/dgx-monarch-ideogram46-edit.json).
 
 **Tested configurations.** The BF16 file with all its 12 steps, on 2026-12-30: ComfyUI's
 own nodes, one GPU and `uly2` gave bit-identical latents at 1024, 1040 and 2048
-square, at 1184x1760, and with one and three reference pictures. The INT8 ConvRot
-file equals ComfyUI's own nodes on one GPU, and one GPU equals `uly2` once the file's
-attention pins are emptied there. Both workflows as shipped gave the same pictures on one GPU and on the pair. A further picture took 83 s on one
-Spark and 51 s on two for text to image at 1664x2496, and 21 and 13 s for an edit at
-1024 square. `uly2+fsdp` equals `uly2` at 1024 square.
+square, at 1184x1760, and with one and three reference pictures; at 4096 square one GPU
+equals `uly2`. The INT8 ConvRot file equals ComfyUI's own nodes on one GPU, and one GPU
+equals `uly2` once the file's attention pins are emptied there. Both workflows as
+shipped gave the same pictures on one GPU and on the pair. A further picture took 83 s
+on one Spark and 51 s on two for text to image at 1664x2496, and 21 and 13 s for an
+edit at 1024 square. At 4096 square the sampling alone took 618 and 409 s.
+`uly2+fsdp` equals `uly2` at 1024 square.
 
 **What differs from Ideogram4.** It is the same architecture, so the adapter is
 Ideogram4's and the header reads as `ideogram4`, but it runs one model without
