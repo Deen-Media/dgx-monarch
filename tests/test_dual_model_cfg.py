@@ -259,7 +259,7 @@ def test_residency_selection_none_off_the_cfg2_shape(monkeypatch):
 def test_residency_selection_refuses_missing_uncond(monkeypatch):
     worker = _dm_worker()
     request = {"model": {"unet_name": "cond.sft"}, "uncond_model": None}
-    with pytest.raises(UnsupportedModelError, match=r"needs the unconditional model.*Ideogram 4\.6 runs one model"):
+    with pytest.raises(UnsupportedModelError, match=r"needs the unconditional model.*Ideogram 4\.6 has one model"):
         _select(monkeypatch, worker, request, {"cond.sft": "ideogram4"})
 
 
