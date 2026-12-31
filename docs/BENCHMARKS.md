@@ -1096,6 +1096,7 @@ rested on it until 1.5.0, when MiniMax H3 at world 4 began to fold into
 `uly4` on it and a later report
 ([below](#a-second-report-minimax-h3-on-uly4-issue-188)), as an exception to the
 [rules for reports from larger clusters](../CONTRIBUTING.md#reports-from-clusters-larger-than-ours).
+A [third report](#a-third-report-release-150-on-four-sparks) covers 1.5.0.
 Their clocks, fabric and software differ
 from the tables above, so compare within this section.
 
@@ -1293,6 +1294,44 @@ the first report, which rendered on `uly4` with one-step checks within the
 ring4 refused, it is the evidence for the one `auto` choice that rests on
 this section: since 1.5.0, MiniMax H3 at world 4 and batch 1 folds into `uly4`
 ([DESIGN.md](DESIGN.md#54-topology--auto-mode)).
+
+### A third report: release 1.5.0 on four Sparks
+
+A community four-Spark user ran most of this project's open four-Spark points on
+release 1.5.0 and [reported them](https://github.com/Deen-Media/dgx-monarch/issues/257) on 2026-12-30. This project has not reproduced them.
+
+| Item | Value, as reported |
+|---|---|
+| Sparks and fabric | Four, one port each into a switch, about 200 Gb/s per Spark, GPU clock capped at 2000 MHz |
+| Software | DGX Monarch 1.5.0 (`8c9891e`), ComfyUI 0.48.0, torch 2.14.0+cu130, NCCL 2.30.7, torchmonarch 0.8.0, xFuser 0.7.0 with a local import patch, comfy-kitchen 0.2.40 |
+
+Full renders at one seed with `euler`. "Same" means one sha256 of the latent on one GPU, on
+the pair's `uly2` and on the four-Spark layouts named.
+
+| Graph | Four Sparks | Against one GPU |
+|---|---|---|
+| MiniMax H3 t2va INT8 ConvRot, 2,451 rows and 8,037 rows, video and audio | `auto` (uly4); `uly4` on the first | Same |
+| Qwen-Image 2.1 BF16, 1024 square, CFG 1 | `auto` (uly2+ring2), `uly4`, `ring4` | Same |
+| The same at CFG 4 | those three and `uly2+cfg2` | Same |
+| The same at 1328 square, CFG 1 | `auto` (uly2+ring2) | Same |
+| Krea2 Turbo INT8, three prompts that need padding | `auto` (uly4) | Same |
+| Krea2 Turbo INT8, a prompt that needs none | `uly4` | Same |
+| The same prompt | `auto` (uly2+ring2) and `ring4` | Not the same: PSNR 33.4 and 32.7 dB |
+| Krea2 Turbo NVFP4, the same four prompts | `auto` | Not the same: 28.1 to 29.2 dB from the pair, which differs from one GPU as well |
+
+So `uly4` gave one GPU's latent on every INT8 and BF16 graph where it ran. On the
+unpadded Krea2 prompt ring did not, and `auto` had taken it there; since 1.5.1
+`auto` takes `uly4` ([DESIGN.md](DESIGN.md#54-topology--auto-mode)). Rank 0 sampled
+that prompt in 11.9 s on one GPU, 8.1 on the pair, 9.1 on `uly4` and 8.0 on
+`ring4`, the last two after a change of layout; a padded one took 11.7, 7.7 and, on
+`auto` (uly4), 4.6 s.
+
+`uly2+fsdp`, `cfg2+fsdp` and `dp2+fsdp` completed on the CFG 4 graph, and their first
+latent was one GPU's. A cancel ended a data-parallel render after 4.0 s, with all
+four GPUs idle in the same second, and a `uly2+cfg2` render after 3.0 s. Two calls
+that cfg2 cannot split refused class P, and after each cancel and refusal the next render
+completed. Not in the report: FSDP beside a program that leaves little memory, the
+fabric override over all four RoCE functions, and `dgxm setup --apply` for four hosts.
 
 ## Updating results
 

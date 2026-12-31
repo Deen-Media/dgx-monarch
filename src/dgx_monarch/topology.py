@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from .log import get_logger
 from .refusal import RefusalClass, refusal
 from .topology_cfg_evidence import cfg_evidence_for, cfg_row_is_eligible
-from .topology_fold import padded_ulysses_fold, refuse_ring_fsdp, refuse_stranded_cfg
+from .topology_fold import exact_ulysses_fold, refuse_ring_fsdp, refuse_stranded_cfg
 from .topology_table import _FALLBACK_RULE, AUTO_TABLE, AutoRule
 
 log = get_logger(__name__)
@@ -280,10 +280,10 @@ def choose_auto_topology(
     ``sequence_refused`` too and has no route to fall to. ``fits_resident=False``
     adds FSDP for capacity. Spare ranks use data parallel only when the batch
     divides evenly; otherwise a pure sequence-parallel row folds them in, and
-    a cfg row raises UnsupportedModelError. At four Sparks a fold whose ring
-    would refuse a padded stream takes pure Ulysses where ``stream_rows`` (the
-    rows each sharded stream holds) pad and ``header_heads`` (the file's head
-    counts) tile four ranks (topology_fold.padded_ulysses_fold). ``views`` says the conditioning
+    a cfg row raises UnsupportedModelError. At four Sparks that fold
+    takes pure Ulysses, not ring, where the driver counted ``stream_rows`` (the
+    rows each sharded stream holds) and ``header_heads`` (the file's head
+    counts) tile four ranks (topology_fold.exact_ulysses_fold). ``views`` says the conditioning
     carries UltraTex view inputs (adapters/flux_views.py): for the Flux
     families that read them auto skips every cfg row, whose split would cut a
     sample's views apart, and refuses where data parallelism or ring would
@@ -457,10 +457,10 @@ def choose_auto_topology(
         elif topo.cfg > 1:
             refuse_stranded_cfg(chosen.row, family, topo, batch_size, world,
                                 sequence_refused)
-        elif (padded := padded_ulysses_fold(  # a views or refused pair keeps today's answer
+        elif (exact := exact_ulysses_fold(  # a views or refused pair keeps today's answer
                 topo, world, () if views or sequence_refused else stream_rows,
                 header_heads)) is not None:
-            topo, clause = padded
+            topo, clause = exact
             note = f"{note}; batch {batch_size} cannot split dp; {clause}"
         else:
             topo = replace(topo, ring=topo.ring * topo.dp, dp=1)

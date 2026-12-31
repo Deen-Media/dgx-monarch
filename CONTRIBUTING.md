@@ -300,11 +300,13 @@ so:
   to a pair's `uly2` and one report of one-step checks within 0.10 of one GPU,
   which is closeness, not an identical latent. The maintainer allowed it as an
   exception for that case.
-- Since 1.5.0, a render whose sharded streams `uly2+ring2` would have to pad
-  folds into `uly4` instead, for the families that
-  [DESIGN 5.4](docs/DESIGN.md#54-topology--auto-mode) lists. The layout is exact
+- A render whose sharded streams the driver can count folds into `uly4`, not
+  `uly2+ring2`, for the families that
+  [DESIGN 5.4](docs/DESIGN.md#54-topology--auto-mode) lists: since 1.5.0 where a
+  stream would pad, since 1.5.1 also where none does. The layout is exact
   by construction, and each row is proved on CPU against stock at four ranks.
-  No report backs it: no render of this fold on four machines is on record.
+  One report backs it, for Krea2 INT8
+  ([BENCHMARKS](docs/BENCHMARKS.md#a-third-report-release-150-on-four-sparks)).
 
 Reports name nobody: the docs say "community four-Spark users" and state what
 was read. A person is named only to credit an enhancement in the code. The

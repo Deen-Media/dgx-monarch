@@ -11,6 +11,15 @@
 - Studio opens and runs workflows with ComfyUI's row nodes, such as Load LoRA
   (Text Encoder). It refused every one before. Dynamic slots are the one
   field type it still refuses ([#124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- On four Sparks `auto` takes `uly4` for every render of one model that it can
+  count and whose heads split four ways, not only where a stream pads. It gives
+  one GPU's picture, where `uly2+ring2` came close. This rests on a community
+  report, not on runs here ([Models](docs/MODELS.md#checking-the-four-spark-uly4-fold)).
+- MiniMax-H3-Image is hardware-tested over all its steps. Its files pin an
+  approximate attention that one GPU keeps and two Sparks drop, so the two give
+  different pictures ([Models](docs/MODELS.md#model-minimax-h3-image)).
+- Choosing `cfg2` with Ideogram 4.6 now names the layouts that run it. It asked
+  for a second model, which 4.6 does not have.
 - The advice for a stock Load LoRA behind a DGX Monarch loader also names Load
   LoRA (Text Encoder), for a LoRA that belongs to the text encoder alone.
 

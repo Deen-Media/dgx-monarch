@@ -112,9 +112,9 @@ Sparks without work. There `auto` refuses each LongCat pair without a
 ControlNet, and on the other families but OmniGen2 each plain pair of different text rows,
 that takes cfg2 on two Sparks; the refusal names the presets to choose from. An
 equal pair on those other families, one counted as equal, every Radiance pair
-and a LongCat pair with the same ControlNet on both sides take `uly2+ring2`, or
-[`uly4`](#checking-the-four-spark-uly4-fold) where their rows pad and that fold
-covers the family, unless Ulysses refuses what they carry. From 1.2 MP they run
+and a LongCat pair with the same ControlNet on both sides take
+[`uly4`](#checking-the-four-spark-uly4-fold) where that fold covers the render, or
+`uly2+ring2`, unless Ulysses refuses what they carry. From 1.2 MP they run
 SAGE there on the FP8, MXFP8, NVFP4 and cast files of Chroma, Radiance and Krea
 2, unless cfg2 might refuse the pair. This project has not run these routes on
 four Sparks.
@@ -126,9 +126,8 @@ the rest. Auto takes a cfg2 row at any CFG other than 1, and at CFG 1 under a
 CFG++ sampler chosen on a DGX Monarch KSampler, KSampler Advanced or KSampler
 Pipeline node, when its evidence covers the checkpoint's precision; otherwise
 the Ulysses row applies. At CFG 1 Sampler Custom keeps the cfg2 skip even when a stock
-sampler forces a negative call. Four-rank MiniMax-H3-Image can select
-uly4 when that entry runs whole at every step and its known row count
-would pad the ring.
+sampler forces a negative call. On four Sparks MiniMax-H3-Image counts that
+entry too, when it runs whole at every step.
 Mage Flow, Qwen Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2,
 Lens, Qwen-Image and Z-Image have no row below 1.2 MP. Chroma, Radiance and
 LongCat have only a cfg2 row there, so a pair or a file that this row does not
@@ -167,7 +166,7 @@ that match the tested configurations in its model details. See
 | MOSS-Image Base | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | CFG 3, 50 steps, euler on the `normal` scheduler, with the same layer-22 skip. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule; its FSDP reading comes from the scoped sweep. Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-moss-image-base) · [Workflow](../example_workflows/dgx-monarch-moss-image-base-t2i.json) |
 | Kromoss | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | MOSS-Image Base fine-tune; no header field tells it from Base or SFT. CFG 3, 50 steps, euler on the `normal` scheduler, with the layer-22 skip, or 8 Euler steps on `simple` at CFG 1 with a DMD LoRA, where cfg2 has nothing to split and refuses. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule. The DMD LoRAs render the same on uly2 and one GPU; with the classic bake of earlier releases they read one-step NRMS 0.0365 to 0.0635 against stock at strengths 0.8 and 1.0, because stock applies them at cast time, and this release bakes the weight that cast computes: on 2026-12-27 all 8 steps with the DMD2 LoRA at 1.0 were bytes equal to stock on uly2 and on one GPU ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)). Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-kromoss) · [Workflow](../example_workflows/dgx-monarch-kromoss-t2i.json) |
 | p-h3-image | 🔒 | ✗ | ★ | 🔒 | 🔒 | **HW** | A MiniMax H3 DiT with one video latent frame, on the H3 adapter: batch one, cfg2 and dp2 refuse, padded ring needs a waiver, and the W4A8 file refuses FSDP. Needs ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0; without any H3 shift the image latent refuses class P ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)). BF16, INT8 ConvRot and W4A8 on one rank are pixel-identical to stock and uly2 to one rank; the LoRA route on the pruned INT8 H3 file is pixel-identical to stock; BF16 on `uly2+fsdp` runs after the first-use gate's clean-reload proof on that preset. On four Sparks `auto` takes uly4: p-h3-image reads as `minimax_h3` and runs H3's DiT attention (56 heads of 128), so H3's fold applies to it, though no one has run p-h3-image there. On one Spark the BF16 DiT beside the BF16 prompt upsampler refuses at the loader, before any load, and the refusal names the INT8 ConvRot and W4A8 files ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)). [Details](#model-p-h3-image) · [Workflow](../example_workflows/dgx-monarch-p-h3-image.json) |
-| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | **HW** | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files. On 2026-12-30 all 6 steps of the BF16 file without its pins were bit-identical on uly2 and one GPU up to 4096 square, and so were both templates' INT8 file without its pins. As published, one GPU keeps the pins and a pair drops them, so the two give different pictures. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
+| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | **HW** | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` chooses `uly4` for one model when the driver can count a stream and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files. On 2026-12-30 all 6 steps of the BF16 file without its pins were bit-identical on uly2 and one GPU up to 4096 square, and so were both templates' INT8 file without its pins. As published, one GPU keeps the pins and a pair drops them, so the two give different pictures. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
 | LongCat-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Padded image streams use Ulysses; ring/hybrid padding is guarded. [Details](#model-longcat-image) · [Workflow](../example_workflows/dgx-monarch-longcat-t2i.json) |
 | HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | cfg2 with a prompt and a negative of different length runs one on each rank and read bytes equal to one GPU on 2026-12-27 (FP8 base); refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
 | Qwen-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP. Edit reference-method limits differ from base; sharded Edit can refuse. [Details](#model-qwen-image) · [Workflow](../example_workflows/dgx-monarch-qwen-image-t2i.json) |
@@ -3314,10 +3313,11 @@ conservative by design: a batch-1 render on a cfg row refuses class K rather
 than build a cfg-plus-sequence layout no record has measured, since every cfg
 row was measured at world 2 ([DESIGN.md](DESIGN.md#54-topology--auto-mode)).
 An odd batch on a Ulysses row, which its two data-parallel ranks cannot
-split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
-them into `uly4` instead when a known whole call would pad a sharded
-stream, every head count in the file splits four ways and the request
-names one model. A dual-model request keeps uly2+ring2 even when
+split, folds the spare ranks into `uly4` when the driver can count a sharded
+stream, every head count in the file splits four ways and the request names one
+model, and into ring (uly2+ring2) otherwise. Since 1.5.1 it does so whether or not a
+stream would pad; 1.5.0 kept uly2+ring2 where none did. Ulysses gives one GPU's
+latent exactly, and ring does not. A dual-model request keeps uly2+ring2 even when
 CFG at 1 skips the negative. The driver does not read the second file's
 heads and the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
 Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
@@ -3325,9 +3325,11 @@ Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
 scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds
 too: the driver reads its class from the header and leaves the input scales
 out, since no head count or grid depends on them. Each of these world 4 rows is proved
-on CPU against stock at four ranks and has not run on four machines; no
-speed or memory figure is claimed for it. A render whose streams all divide
-keeps uly2+ring2, as does any render the driver cannot count (see
+on CPU against stock at four ranks. For Krea2 INT8 a community four-Spark user
+also reported latents identical to one GPU, with and without padding
+([report](BENCHMARKS.md#a-third-report-release-150-on-four-sparks)); this
+project has not run any of them, and claims no speed or memory figure. A render
+the driver cannot count keeps uly2+ring2 (see
 [DESIGN.md](DESIGN.md#54-topology--auto-mode)). The other exception is
 MiniMax H3, which since 1.5.0 folds into `uly4` at any odd batch whatever its length:
 another community four-Spark user reported an H3 graph on `uly4` with a
@@ -3338,7 +3340,9 @@ community evidence alone, an exception to the rules in
 reports from clusters larger than ours.
 The explicit presets that fill world 4, `uly4`, `ring4` and `uly2+cfg2`, are
 the operator's choice there, within each model's constraints. This project
-has verified none of them at world 4.
+has verified none of them at world 4. In that report all three gave one GPU's
+latent on Qwen-Image 2.1, which gathers its whole sequence, while `ring4` and
+uly2+ring2 did not on Krea2 INT8.
 
 #### Checking the four-Spark `uly4` fold
 
@@ -3346,6 +3350,8 @@ An owner of four Sparks can check the fold with the
 [larger-cluster report form](../.github/ISSUE_TEMPLATE/larger-cluster-report.yml)
 and the evidence [CONTRIBUTING](../CONTRIBUTING.md#reports-from-clusters-larger-than-ours)
 asks for:
+
+Krea2 INT8 is reported. A report on any other family above is welcome:
 
 1. On `auto`, batch 1, render one of the families above from one model (not
    a dual-model guider, which keeps `uly2+ring2`) with a prompt or
@@ -3355,8 +3361,9 @@ asks for:
    Record the latent's sha256 from the rank stats and the cross-rank identity
    line, then render the same graph and seed on a two-Spark pair on `auto`
    and on one GPU (`mode=local`, `gpus_per_host=1`), and send all three.
-2. Render the same graph with a prompt and canvas that divide four: the line
-   reads `uly2+ring2`, and the render runs as before.
+2. Render the same graph with a prompt and canvas that divide four. Since 1.5.1 the
+   line reads `uly4` there too, with
+   `not ring: ring attention does not give one GPU's latent exactly and Ulysses does`.
 3. On a family whose heads do not split four ways (Ideogram4, 18 heads),
    render a padded prompt on `auto`: the ring_pad refusal names two Sparks
    with `uly2`, one GPU, and sizes that pad nothing.

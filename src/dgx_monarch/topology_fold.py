@@ -1,13 +1,14 @@
 """What auto does with data-parallel ranks a batch cannot split (topology.choose_auto_topology).
 
 A pure-Ulysses row that leaves spare ranks at a world folds them into
-sequence parallelism. Ring is the head-count-free fold, but ring and hybrid
-attention cannot leave divisibility pad rows out of the softmax, so the
-adapters refuse a padded ring call (class K, the ring_pad waiver;
-adapters/ring_refusals.py). ``padded_ulysses_fold`` takes pure Ulysses
-instead at four Sparks, for a render whose sharded stream pads there and
-whose file's own heads tile four ranks; every other render folds as before,
-a dual-model guider's among them (it runs a second file the driver does not read).
+sequence parallelism. Ring is the head-count-free fold, but its attention does
+not give one GPU's latent exactly, and ring and hybrid attention cannot leave
+divisibility pad rows out of the softmax, so the adapters refuse a padded ring
+call (class K, the ring_pad waiver; adapters/ring_refusals.py).
+``exact_ulysses_fold`` takes pure Ulysses instead at four Sparks, for a render
+whose sharded streams the driver can count and whose file's own heads tile four
+ranks; every other render folds as before, a dual-model guider's among them (it
+runs a second file the driver does not read).
 A cfg row's spare ranks have no fold auto may derive (``refuse_stranded_cfg``).
 """
 from __future__ import annotations
@@ -19,16 +20,17 @@ from .refusal import RefusalClass, refusal
 
 # The one world this fold runs at: four Sparks, where a uly2 row leaves two
 # spare ranks an odd batch cannot split.
-PADDED_FOLD_WORLD = 4
+ULYSSES_FOLD_WORLD = 4
 # What the logged reason says the fold rests on: exact by construction and
-# proved on CPU, with no run on four machines behind it.
-PADDED_FOLD_STANDING = ("proved on CPU against stock at four ranks; no render on four "
-                        "machines is on record")
+# proved on CPU, with one community report of renders on four machines (docs/BENCHMARKS.md).
+ULYSSES_FOLD_STANDING = ("proved on CPU against stock at four ranks; on four Sparks one community "
+                         "user reported Krea2 INT8 latents identical to one GPU, and this "
+                         "project's two Sparks cannot run it")
 
 
-def padded_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
+def exact_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
                         heads: tuple[int, ...]) -> tuple[Any, str] | None:
-    """Pure Ulysses for a fold whose ring would refuse a padded stream, else None.
+    """Pure Ulysses for a fold that would otherwise go to ring, else None.
 
     ``topo`` is the row's layout with its spare data-parallel ranks, which a
     ring fold would turn into ring degree. ``stream_rows`` holds the row count
@@ -38,23 +40,24 @@ def padded_ulysses_fold(topo: Any, world: int, stream_rows: tuple[int, ...],
     nodes/auto_streams.py); either is empty where the driver cannot read it,
     and both are for a dual-model guider's render.
     The fold takes Ulysses only at four Sparks, on a cfg-free layout whose
-    degrees multiply to the world, where the degree does not divide some
-    stream (so ring would refuse it) and divides every head count (so the
-    all-to-all splits whole heads). A render whose streams it all divides keeps
-    its ring fold, which runs it today.
+    degrees multiply to the world, where the driver counted a stream and the
+    degree divides every head count (so the all-to-all splits whole heads).
+    A stream the degree does not divide would make ring refuse the render; one
+    it divides would run on ring, but not to one GPU's exact latent.
     """
     degree = topo.ulysses * topo.ring * topo.dp
-    if world != PADDED_FOLD_WORLD or topo.cfg != 1 or degree != world:
+    if world != ULYSSES_FOLD_WORLD or topo.cfg != 1 or degree != world:
+        return None
+    if not stream_rows or not heads or any(count % degree for count in heads):
         return None
     padded = sorted({rows for rows in stream_rows if rows % degree})
-    if not padded or not heads or any(count % degree for count in heads):
-        return None
+    why = (f"a sharded stream of {padded[0]} rows pads to split {degree} ways, which ring "
+           "would attend and Ulysses leaves out exactly" if padded else
+           "ring attention does not give one GPU's latent exactly and Ulysses does")
     folded = replace(topo, ulysses=degree, ring=1, dp=1)
     return folded, (
-        f"folded into ulysses{degree}, not ring: a sharded stream of {padded[0]} rows "
-        f"pads to split {degree} ways, which ring would attend and Ulysses leaves out "
-        f"exactly, and the file's heads ({', '.join(map(str, sorted(set(heads))))}) tile "
-        f"{degree}; {PADDED_FOLD_STANDING}")
+        f"folded into ulysses{degree}, not ring: {why}, and the file's heads "
+        f"({', '.join(map(str, sorted(set(heads))))}) tile {degree}; {ULYSSES_FOLD_STANDING}")
 
 
 def ulysses_presets() -> dict[int, str]:

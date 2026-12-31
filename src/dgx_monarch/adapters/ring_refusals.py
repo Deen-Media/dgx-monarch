@@ -172,7 +172,7 @@ def counts_remedy(counts: tuple[int, ...], degree: int, words: str | None = None
     Where they all do and a preset runs that many ranks on pure Ulysses, that
     preset leaves the pad rows out exactly at the same world (auto at four
     Sparks takes it where it can count the streams,
-    topology_fold.padded_ulysses_fold). Otherwise no pure-Ulysses route runs
+    topology_fold.exact_ulysses_fold). Otherwise no pure-Ulysses route runs
     at this world, so the words name the smaller Ulysses presets whose degree
     every count splits, one GPU, and the sizes that pad nothing; the class K
     waiver card follows either way. Every preset named is one topology's

@@ -1067,7 +1067,7 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   speaks only of the pair.
   H3 and MiniMax-H3-Image can still use ring on an explicit preset, at odd
   worlds above one and at worlds 6 and 8. MiniMax-H3-Image can also keep
-  uly2+ring2 at world 4. Before the first-use check, sampler setup and the
+  uly2+ring2 at world 4, where the driver cannot count a call. Before the first-use check, sampler setup and the
   automatic load, the driver checks known whole calls on the primary model
   that run at every step (`nodes/h3_ring_pad.py`). An explicit preset can
   load earlier. Padding on MiniMax H3, including p-h3-image, raises a class K
@@ -1092,9 +1092,14 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   Workers check again, and a latent or conditioning that the driver cannot
   read meets the refusal there;
 - at four Sparks a uly2 row whose spare ranks would fold into ring folds into
-  uly4 instead when a known whole call would pad a sharded stream and
+  uly4 instead when the driver can count a sharded stream of a known whole call and
   every head count in the model built from the header splits four ways
-  (`topology_fold.padded_ulysses_fold`). Ulysses excludes pad rows exactly.
+  (`topology_fold.exact_ulysses_fold`). Ulysses gives one GPU's latent exactly
+  and leaves pad rows out; ring attention does neither. 1.5.0 folded only a
+  render whose stream would pad. A community report of 2026-12-30 showed uly2+ring2,
+  which `auto` then took for an unpadded Krea2 INT8 prompt, 33 dB from one GPU, and
+  uly4 identical ([BENCHMARKS](BENCHMARKS.md#a-third-report-release-150-on-four-sparks)), so 1.5.1 folds the unpadded render too. The maintainer
+  allowed it on that one report, because the layout is exact by construction.
   This fold covers only one model. The driver reads no streams for a
   dual-model request (`nodes/auto_streams.call_tags`) because it does not
   check the second file's heads and the proof covers one model's forward.
@@ -1113,15 +1118,14 @@ measurements in [VALIDATION.md](VALIDATION.md) and keyed on
   mask most text encoders ship counts as no row where the family's base never
   reads it, its forward never does, or it keeps every row. A render the driver
   cannot count (no tag, an extra it does not model, a family with no reader)
-  keeps the ring fold, and so does every render whose streams divide, which
-  ring runs today; so does a render with UltraTex views or a pair the
+  keeps the ring fold; so does a render with UltraTex views or a pair the
   sequence forward refuses, whatever auto answers for it today. The readers cover Flux, Flux 2, LongCat,
   Chroma (not Radiance, whose NeRF head they do not model), Qwen-Image, Lens,
   Mage Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image,
   CogVideoX, Wan text and image to video, Kandinsky 5 and Anima; each is held on CPU against the lengths its real forward shards at
   four ranks, with four-rank Ulysses against stock at every residue
-  (tests/test_stream_rows.py). No render of this fold on four machines is on
-  record. Qwen-Image 2.1 and PixelDiT gather their whole sequence for their
+  (tests/test_stream_rows.py). On four machines only Krea2 INT8 is on record, from
+  that report. Qwen-Image 2.1 and PixelDiT gather their whole sequence for their
   own attention, so their ring runs a padded stream and they keep it. Where a
   stream pads and the heads do not split, no new refusal comes from auto:
   each ring_pad refusal that can read the model's heads (the attention's, and

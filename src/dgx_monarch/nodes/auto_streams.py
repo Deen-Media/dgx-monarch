@@ -17,8 +17,8 @@
 - ``stream_rows`` and ``header_heads``: at four Sparks, the rows each
   sharded stream holds on the calls the render makes whole
   (adapters/stream_rows.py), and the head counts of the model the file's
-  header builds, for topology_fold.padded_ulysses_fold. The heads are read
-  only where a stream pads at four ranks, the one case the fold reads them.
+  header builds, for topology_fold.exact_ulysses_fold. The heads are read
+  only where a stream was counted, the one case the fold reads them.
   A dual-model guider's render gets neither, so it keeps its route: it runs
   a second file on every rank, whose heads nothing here reads, and the fold's
   proof is one model's forward.
@@ -39,7 +39,7 @@ from ..adapters.ring_refusals import head_counts, refuse_indivisible_ulysses_hea
 from ..log import get_logger
 from ..topology import PRESETS, REFUSED_LIST
 from ..topology_cfg_evidence import nvfp4_scales_each_call
-from ..topology_fold import PADDED_FOLD_WORLD
+from ..topology_fold import ULYSSES_FOLD_WORLD
 from .called_rows import CUSTOM_NEGATIVE, MASK, SIDES_ALIKE, UNCOND_MODEL, Entry, extras_of, list_plan_of, runs_whole
 
 log = get_logger(__name__)
@@ -94,7 +94,7 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
     whole = runs_whole(entries)
     if undivided_rows(family, path, shape, whole, 2) is not None:
         tags["undivided"] = True
-    if world != PADDED_FOLD_WORLD:
+    if world != ULYSSES_FOLD_WORLD:
         return tags
     if family != "minimax_h3_image":
         # Only the H3 image fold uses a Custom negative forced at CFG one.
@@ -103,10 +103,9 @@ def call_tags(path: str, family: str, shape: tuple[int, ...], world: int, pair_d
     if not rows:
         return tags
     tags["stream_rows"] = rows
-    if any(count % world for count in rows):
-        heads = header_heads(path)
-        if heads:
-            tags["header_heads"] = heads
+    heads = header_heads(path)
+    if heads:
+        tags["header_heads"] = heads
     return tags
 
 
