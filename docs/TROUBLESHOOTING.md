@@ -1586,6 +1586,18 @@ in the middle, over 69 matching pairs of warm image renders of 20 s or more
 ([ADAPTERS.md](ADAPTERS.md)). Still deadlocking? Confirm NCCL >= 2.26 on every
 host and that no fabric profile sets NCCL_PROTO.
 
+**Four or more Sparks.** There the guard is not enough for `uly2+fsdp`. It fixes the
+order in which the two kinds of traffic start, and from CUDA 12.3 on lets them overlap.
+A community four-Spark user saw 7 of 22 `uly2+fsdp` renders of Qwen-Image 2.1 hang on
+1.5.0, with all four GPUs at 96% and about 10 W, and none of `cfg2+fsdp` or
+`dp2+fsdp`. Since 1.5.1 every exchange inside the sequence group waits for the
+traffic before it, under FSDP on more than two Sparks alone; the Worker log says so
+once per setup. In that user's test, 27 of 27 renders with such a wait around Qwen-Image
+2.1's gathers finished with the same latents, in slightly less time. The wait around the attention of
+the other models has not run on four Sparks. Two Sparks need no wait: the same render
+finished 25 times out of 25 there ([VALIDATION](VALIDATION.md#fsdp-repeats-2026-12-31)). If a render still hangs there, use
+`cfg2+fsdp` or `dp2+fsdp` and please report it.
+
 ## 14. First render pauses ~9 s with `compile_dit` on
 
 **Symptom:** with the Init `compile_dit` widget enabled, the first render
@@ -1926,21 +1938,20 @@ family's text stream can need padding on its own; cfg_pp samplers evaluate the
 negative prompt even at cfg 1.0 (an empty negative is 5 tokens).
 `auto` picks from the rule table, whose rows carry different evidence
 levels; [MODELS.md](MODELS.md) states which are hardware-tested.
-At world 4 with an odd batch, `auto` folds a uly2 row's spare ranks into ring
-(uly2+ring2). Since 1.5.0 it folds them into uly4 instead where it can count
-the streams from the sampler's prompts and one pads, on the families whose
-heads split four ways, for a render of one model (proved on CPU, not yet run
-on four machines;
-[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)), so from that fold
-this refusal then comes only on a render the driver could not count, whose
-heads do not split four ways, or that uses a dual-model guider. Dual requests
+At world 4 with an odd batch, `auto` folds a uly2 row's spare ranks into uly4 where
+it can count the streams from the sampler's prompts, on the families whose
+heads split four ways, for a render of one model, and into ring (uly2+ring2)
+otherwise (proved on CPU, and reported on four Sparks for Krea2;
+[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). So from that fold
+this refusal comes only on a render the driver could not count, whose heads do
+not split four ways, or that uses a dual-model guider. Dual requests
 keep uly2+ring2 even when CFG at 1 skips the negative. The driver does not
 read the second file's heads and the proof covers one model's forward.
 The Identity Gate reads a verdict only in the
 context it was proved in, and that context holds the resolved topology, so a
 PASS a model earned on uly2+ring2 does not cover a render `auto` now folds
 into uly4: the first such render runs the first-use check once, as in any new
-context, and a render whose streams divide keeps that PASS. The refusal still comes on any padded render on an
+context. The refusal still comes on any padded render on an
 explicit `ring2` or `ring4`, and on `auto`'s `ring3` at world 3. MiniMax H3
 takes uly4 at world 4 whatever its length, on community runs this project has
 not reproduced
@@ -3971,12 +3982,12 @@ also covers only the exact kernels it was granted for, with their parameters. A
 different degree asks again, and so does another tau. An explicit pad waiver
 also covers `auto` if it resolves to that same topology: world 3 can resolve
 `ring3`, and at world 4 a `uly2` row with an odd batch resolves `uly2+ring2`
-where its streams divide, where the driver cannot count them, where the model's
+where the driver cannot count its streams, where the model's
 heads do not split four ways, or where a dual-model guider is selected. Dual
 requests stay outside the one-model fold even when CFG at 1 skips the negative.
-The driver does not read the second file's heads. Since 1.5.0, where a known
-whole stream pads and the heads split four ways in a render of one model, that
-row resolves `uly4` instead (MiniMax H3's does whatever its length). `auto`
+The driver does not read the second file's heads. Everywhere else that row
+resolves `uly4`: since 1.5.0 where a known whole stream pads, since 1.5.1 also
+where none does. `auto`
 reads no waiver when it chooses: `uly4` leaves the pad rows out exactly, so
 such a render needs no waiver, spends none, writes no use row and shows no
 card, and its output changes from the pad-attended result to the exact one for
@@ -5019,9 +5030,10 @@ rendering. The advice neither blocks the queue nor edits the graph.
   A graph with no such node gets no toast. Three nodes have no one-for-one
   replacement and are described instead: `CheckpointLoaderSimple` becomes the
   DGX Monarch diffusion-model loader plus the stock CLIP and VAE loaders;
-  `LoraLoader` becomes the DGX Monarch LoRA node, which patches the model only
-  and leaves the CLIP half with no cluster path; `SamplerCustom` becomes a DGX
-  Monarch guider feeding the DGX Monarch custom sampler.
+  `LoraLoader` becomes the DGX Monarch LoRA node, which patches the model only,
+  plus ComfyUI's Load LoRA (Text Encoder) for the text encoder, which stays on
+  the driver; `SamplerCustom` becomes a DGX Monarch guider feeding the DGX
+  Monarch custom sampler.
 * **DGX Monarch nodes with no Init node.** A warning toast naming them. Init
   attaches the cluster and hands out the mesh every other node in the pack
   takes, directly or through a loader, so a graph without it is incomplete.
@@ -10092,7 +10104,7 @@ one of these reasons:
   `schema_changed` (409), `preview_expired` (409, "Preview expired; review a
   fresh submission."), `grid_preview` (409), `lora_binding` (400, "LoRA slot
   `<n>` (`<node>.<input>`): `<reason>`") and `workflow` (400, for example "`<input>`
-  uses COMFY_DYNAMICGROUP_V3, which needs an explicit adapter").
+  uses COMFY_DYNAMICSLOT_V3, which needs an explicit adapter").
 - Job outcomes: an error `prompt_rejected` ("Driver refused the prompt before
   queueing it (HTTP `<status>`)."), with the failing nodes; an error
   `driver_not_running` ("The driver was not running, so this prompt was never

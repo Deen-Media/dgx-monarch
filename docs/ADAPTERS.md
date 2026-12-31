@@ -1960,6 +1960,12 @@ The worker applies two capacity and performance transforms in
   all-gather and the ulysses-group all-to-all from co-scheduling into a
   deadlock on world=2
   ([docs/TROUBLESHOOTING.md #13](TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)).
+  On more than two ranks the guard is not enough: the two groups differ there, and
+  their traffic may overlap. `adapters/traffic_order.py` makes every exchange inside the
+  sequence group wait, before and after, under FSDP on such a fleet alone. The
+  dispatcher and `sp_gather` do it for a family; one that calls
+  `get_sp_group()` itself calls `traffic_order.settle()` on both sides
+  (`tests/test_traffic_order.py` checks it).
   At the default `fsdp_prefetch_depth` of 1 it pins FSDP2's explicit
   forward-prefetch list empty, where torch already starts it: a defensive pin,
   not the guard. A worker_args depth above 1 names that many blocks ahead

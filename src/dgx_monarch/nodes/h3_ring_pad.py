@@ -18,8 +18,8 @@ enters, and at a pipelined render's submit (``pipeline.RenderPipeline``).
 It only refuses. The auto decision reads the conditioning only through the
 tag the sampler nodes write on the latent (nodes/called_rows.py), because
 several sites resolve a render's topology and must agree (nodes/common.py
-``resolve_topology``); at four Sparks that tag sends a padded
-MiniMax-H3-Image render to uly4 (topology_fold.padded_ulysses_fold), and this
+``resolve_topology``); at four Sparks that tag sends a counted
+MiniMax-H3-Image render to uly4 (topology_fold.exact_ulysses_fold), and this
 check then meets no ring. Whatever it cannot read goes on to the Worker's guard:
 MiniMax H3 Context Windows, whose windows each pack their own length with the
 guides stock crops to them; an unreadable conditioning entry; an entry ComfyUI

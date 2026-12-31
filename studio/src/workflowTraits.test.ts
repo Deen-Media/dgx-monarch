@@ -61,6 +61,8 @@ const EXPECTED: Record<string, [string, string]> = {
   'hunyuan-video': [CLIP, FRAMES],
   'identity-gate': [STILL, PNG],
   'ideogram4-t2i': [STILL, PNG],
+  'ideogram46-edit': [STILL_EDIT, PNG],
+  'ideogram46-t2i': [STILL, PNG],
   'kandinsky5-image': [STILL, PNG],
   'kandinsky5-video-lite': [CLIP, FRAMES],
   'kandinsky5-video-pro': [CLIP, FRAMES],

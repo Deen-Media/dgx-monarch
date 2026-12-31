@@ -960,10 +960,93 @@ compared as numbers, and nobody looked at the pictures.
 | The three full renders of the README's speed table on xFuser 0.8.0, `uly2` against one Worker on the first Spark: Krea2 RAW BF16 at 1536 square with 8 steps and Ideogram4 FP8 at 1024 square with 20 steps, three seeds each, and MiniMax H3 INT8 ConvRot at 1280x720 with 241 frames and 20 steps, one seed | The latents of every render were bytes equal on one GPU and two, for MiniMax H3 the video and the audio. The times stand in [BENCHMARKS](BENCHMARKS.md#selected-results) |
 | The release test: every shipped template once on both Sparks, each sampler cut to one step, seed 1031, with the layout that the test sets, and with `euler` in the four templates that ship with `uni_pc` (Wan 2.1 text to video and image to video, Wan 2.2 TI2V 5B and SCAIL Preview), on xFuser 0.8.0 and the test build that also ran p-h3-image above | All 75 templates ended with success: 73 in the main pass and the two LoRA templates in a second leg, with LoRA files made up for the test, which say nothing about a real LoRA. Nothing was compared with one GPU, and nobody looked at the pictures ([record](#release-test-2026-12-30)) |
 
-These runs do not cover Wan 2.1 with its shipped sampler `uni_pc`, a Wan render
-above CFG 1 at a length that meets the switch, a reference latent that was
+These runs do not cover Wan 2.1 with its shipped sampler `uni_pc` (compared the day after,
+[below](#video-templates-2026-12-31)), a Wan render above CFG 1 at a length that meets the switch, a reference latent that was
 upscaled, the Hunyuan models on ComfyUI 0.45.0 or 0.46.0, or a trained LoRA on
 Anima or HunyuanImage 2.1.
+
+<a id="fsdp-repeats-2026-12-31"></a>
+### Repeated `uly2+fsdp` renders on two Sparks, 2026-12-31
+
+A community report on four Sparks saw `uly2+fsdp` hang in 7 of 22 renders of Qwen-Image
+2.1 ([TROUBLESHOOTING #13](TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)).
+The same render ran 25 times on two Sparks: release 1.5.0, ComfyUI 0.50.0, NCCL 2.30.7,
+the BF16 file at 1024 square, 8 steps of `euler`, CFG 4, two seeds in turn. The Workers'
+render processes started anew before every fifth render.
+
+All 25 finished, and each latent was bit-identical to `uly2` with its seed, on both
+Sparks. Sampling took 18.8 to 19.6 s warm and about 21 s after a fresh start, against 10.7 s
+warm on `uly2`. The pair therefore keeps running without the wait that 1.5.1 adds for
+larger fleets. These runs say nothing about four Sparks or about other models.
+
+<a id="video-templates-2026-12-31"></a>
+
+### Video templates with all their steps, 2026-12-30 and 31
+
+**Two DGX Sparks with GB10 GPUs, release 1.5.0 (`8c9891ee`), ComfyUI 0.50.0
+(`908b255d8`), torch 2.15.0, torchmonarch 0.8.0, xFuser 0.8.0 and comfy-kitchen 0.2.45
+on both, the first Spark under a 2100 MHz clock cap and the second uncapped.** The tests
+of release 1.5.0 had not rendered these 14 video templates with all their steps. Here each
+ran once as shipped, in a new ComfyUI, with its own size, length, sampler and steps, and
+seed 1031. `auto` chose `uly2` for all of them.
+
+All 14 finished, with one digest of the latent on both Sparks. A program compared
+neighbouring places within the frames, in all of the picture and in each half, and
+found no noise. Seconds are the longer of the two Sparks' sampling, and the whole prompt
+with the text model, the load, the decode and the saved file.
+
+| Template | File | Size, frames | Steps, sampler, CFG | Sampling, s | Whole prompt, s |
+|---|---|---|---|---:|---:|
+| Wan-Animate 2 (`wan-animate2`) | INT8 ConvRot | 480x832, 81 | 6, `lcm`, 1 | 193.0 | 250 |
+| Wan-Animate 2 Distilled (`wan-animate2-distilled`) | BF16 | 480x832, 81 | 10, `lcm`, 1 | 357.4 | 439 |
+| Wan-Animate 2, warm (`wan-animate2-bfloat16-warm`) | BF16 | 480x832, 81 | 6, `lcm`, 1 | 230.6 | 306 |
+| Wan-Animate 2, memory saver (`wan-animate2-memory-saver`) | BF16 | 480x832, 81 | 6, `lcm`, 1 | 274.8 | 353 |
+| Wan-Animate 2, base quality (`wan-animate2-base-quality`) | BF16 | 480x832, 81 | 20, `euler`, 1 | 723.5 | 793 |
+| Wan 2.1 text to video (`wan-t2v`) | FP8-scaled | 832x480, 81 | 20, `uni_pc`, 5 | 525.2 | 567 |
+| Wan 2.1 image to video (`wan21-i2v`) | FP8-scaled | 832x480, 81 | 20, `uni_pc`, 6 | 533.7 | 585 |
+| Wan 2.2 text to video (`wan22-t2v`) | FP16, cast to BF16 | 832x480, 81 | 10 and 10, `euler`, 3.5 | 262.8 and 265.6 | 595 |
+| Wan 2.2 image to video (`wan22-i2v`) | FP8-scaled | 640x640, 81 | 10 and 10, `euler`, 3.5 | 223.9 and 223.4 | 505 |
+| Wan Bernini-R (`wan-bernini`) | FP8-scaled | 832x480, 81 | 20 and 20, `res_multistep`, 5 | 436.7 and 435.7 | 923 |
+| Wan SCAIL Preview (`wan-scail`) | BF16 | 512x896, 81 | 40, `uni_pc`, 5 | 1394.8 | 1452 |
+| Kandinsky5-Video Lite (`kandinsky5-video-lite`) | as published | 768x512, 121 | 50, `euler_ancestral`, 5 | 501.4 | 557 |
+| Kandinsky5-Video Pro (`kandinsky5-video-pro`) | as published | 768x512, 121 | 50, `euler_ancestral`, 5 | 2749.1 | 2826 |
+| HunyuanVideo 1.5 (`hunyuan-video`) | FP16 | 1280x720, 121 | 20, `euler`, 6 | 1842.8 | 1971 |
+
+"File" is how the weights are stored. By default ComfyUI computed the Wan and
+HunyuanVideo templates in FP16, those with a BF16 file too, and both Kandinsky
+templates in BF16. `wan22-t2v` asks for BF16 and got it.
+
+The figures of `wan-animate2` are from its second run, on 2026-12-31. The first, the
+evening before, ran beside other work on the first Spark: it gave the same latent and
+sampled for 325.3 s. The warm template and the memory saver sample the same file with the
+same settings and gave the same latent. The least memory available on the first Spark was
+20.7 GiB, in the warm template.
+
+**Against one Spark.** On 2026-12-31 each template also ran for its first two steps, at the
+same size and length, with this pack on one GPU and then, in a new ComfyUI, on both Sparks
+with `uly2`. The three templates with two models gave one step to each. All 14 latents
+were bit-identical, for those three both after the first model and at the end. Two steps
+do not measure the rest of a render, and nobody looked at the videos.
+
+| Template | One GPU, s | `uly2`, s |
+|---|---:|---:|
+| `wan-animate2` | 89.8 | 67.2 |
+| `wan-animate2-distilled` | 100.8 | 73.4 |
+| `wan-animate2-bfloat16-warm` | 108.9 | 76.8 |
+| `wan-animate2-memory-saver` | 110.3 | 86.4 |
+| `wan-animate2-base-quality` | 101.9 | 73.3 |
+| `wan-t2v` | 93.6 | 53.1 |
+| `wan21-i2v` | 94.5 | 54.8 |
+| `wan22-t2v` | 47.1 and 46.2 | 26.7 and 25.9 |
+| `wan22-i2v` | 39.2 and 39.0 | 22.9 and 22.5 |
+| `wan-bernini` | 38.5 and 38.0 | 22.6 and 22.0 |
+| `wan-scail` | 122.6 | 85.3 |
+| `kandinsky5-video-lite` | 35.0 | 20.7 |
+| `kandinsky5-video-pro` | 193.4 | 109.9 |
+| `hunyuan-video` | 339.8 | 187.4 |
+
+These seconds are the sampling, with the first step's setup in it, so they say less about
+the speed than a whole render would.
 
 <a id="release-1-4-0-checks"></a>
 
@@ -1714,7 +1797,85 @@ unconditional model stayed loaded across it
 shipped was bytes equal to one GPU on uly2, with 25.2 s of sampling against 35.5.
 Its first-use check read INCONCLUSIVE, because the graph has nothing to compare.
 The same seed gives another picture on ComfyUI 0.50.0 than on 0.45.0, most likely
-because ComfyUI changed the model's code between them. Ideogram 4.6 has not run.
+because ComfyUI changed the model's code between them. Ideogram 4.6 had not run then;
+its own record is [below](#evidence-ideogram46).
+
+<a id="evidence-ideogram46"></a>
+
+### Ideogram 4.6
+
+On 2026-12-30 release 1.5.0 (`8c9891ee`) ran Ideogram 4.6 dev on the pair, on
+ComfyUI 0.50.0, torch 2.15.0, xFuser 0.8.0 and comfy-kitchen 0.2.45, with the first
+Spark under its clock cap. The files are those of
+`ideogram-ai/Ideogram-4.6-dev-Comfy` at revision `d93b2476`.
+
+**BF16, all 12 steps.** A test graph with a fixed JSON caption, the workflows' sampler
+settings and seed 1031 ran three times: with ComfyUI's own nodes on one GPU, with this
+pack on one GPU, and on `uly2`. In the first seven cases the three latents were
+bit-identical, and both ranks held the same one. The 4096 square case ran without
+ComfyUI's own nodes. Seconds are the sampling, as this pack logs it, with the model
+loaded.
+
+| Case | Against ComfyUI's nodes | One GPU | `uly2` | Speedup |
+|---|---|---:|---:|---:|
+| 1024 square | Identical | 18.9 | 12.6 | 1.49x |
+| 1040 square, an odd grid | Identical | 18.1 | 10.3 | 1.76x |
+| 1184x1760, 2 MP | Identical | 34.4 | 22.7 | 1.52x |
+| 2048 square, 4 MP | Identical | 80.3 | 49.5 | 1.62x |
+| 1024 square, one reference of 1024 square | Identical | 21.1 | 12.9 | 1.64x |
+| 1024 square, three references of three shapes | Identical | 25.6 | 15.8 | 1.62x |
+| 2048 square, one reference of 2048 square | Identical | 108.6 | 62.5 | 1.74x |
+| 4096 square, 16 MP | Not compared | 618.3 | 409.3 | 1.51x |
+
+At 4096 square, in a session of its own, one GPU and `uly2` gave the same latent, and the
+least memory available on any Spark was 58.5 GiB. The first case of each session also
+holds the first call's setup, so its times say less than the others.
+
+**The two workflows as shipped**, with the FP8 text model, Magic Prompt on, the
+first-use check on and layout `auto`, once where `auto` sees one GPU and once on the
+pair, where it took `uly2`. The latent of every picture was bit-identical on both.
+
+| Workflow | Sampling, one GPU | Sampling, pair | Each further picture, one GPU | Each further picture, pair |
+|---|---:|---:|---:|---:|
+| Text to image, 1664x2496 | 80.3 | 48.3 | 82.9 | 51.2 |
+| Edit of one picture of 1024 square | 20.3 | 12.2 | 21.1 | 13.2 |
+
+A further picture is a new seed on the same request, so its time holds the sampling, the
+VAE decode and the saving. The first picture took 147 s on the pair for text to image and
+65 s for the edit, with the models loaded from disk and the caption written. The latents
+were also equal with the If/Else Switch set to false, at 1184x1760, and with the BF16
+text model in the text to image workflow. In the edit, which turns a clay vase blue,
+Ideogram 4.6 Snapback left 68 to 69 percent of the pixels exactly as they were in the
+source, and 21 percent moved by more than 15 of 255 levels.
+
+**Magic Prompt.** Alone, on the first Spark: 71 s for the text to image request, with the
+file loaded from disk, and then 19 s for the edit with the FP8 text model; 106 and 26 s
+with the BF16 one. The answers held 263 to 623 tokens, at 13.6 to 15.5 tokens a second with FP8 and 10.8 to 11.5 with BF16.
+
+**INT8 ConvRot, all 12 steps**, in the same test graph. The published file pins an approximate
+attention kernel, which one GPU keeps and two Sparks drop. One GPU gave the latents of
+ComfyUI's own nodes in all seven cases, with the pins on both. `uly2` gave the
+latents of one GPU on a copy whose pins were emptied, in all seven. That copy was a
+test file, not a published one.
+
+| Case | One GPU as published | `uly2` | Speedup | `uly2` against one GPU as published, NRMS |
+|---|---:|---:|---:|---:|
+| 1024 square | 12.4 | 10.3 | 1.20x | 0.161 |
+| 1040 square, an odd grid | 11.9 | 7.7 | 1.54x | 0.105 |
+| 1184x1760, 2 MP | 24.0 | 16.4 | 1.47x | 0.146 |
+| 2048 square, 4 MP | 55.6 | 38.5 | 1.45x | 0.232 |
+| 1024 square, one reference of 1024 square | 14.6 | 9.3 | 1.58x | 0.024 |
+| 1024 square, three references of three shapes | 18.4 | 12.0 | 1.53x | 0.045 |
+| 2048 square, one reference of 2048 square | 76.7 | 51.5 | 1.49x | 0.030 |
+
+On `uly2` the INT8 file's latents were NRMS 0.13 to 0.31 from the BF16 file's without a
+reference and 0.02 to 0.04 with one, and at 4 MP it sampled in 38.5 s where BF16 took 49.5.
+
+**Other layouts.** At 1024 square, without and with one reference, `uly2+fsdp` gave the
+exact latent of `uly2`, in 21.7 and 22.8 s of sampling against 12.7 and 13.6.
+`ring2` refused class K, because that length needs padding, and cfg2 refused
+class P, because no unconditional model is there. NOT RUN: a batch above one, a LoRA on
+the picture model, the slab and low-RSS levers and more than two GPUs.
 
 <a id="evidence-flux-1-dev"></a>
 
@@ -5389,13 +5550,53 @@ and every other tensor kept byte for byte, and deleted when the pass closed.
 | behaviour | what a run must show | status |
 |---|---|---|
 | The row-keyed calls at a rank's rows | `tools/h3_image_row_check.py` on each DiT file at 1024, 2048 and 4096 square, every call equal on every rank | Equal on GB10 at all three sizes for INT8 ConvRot and W4A8, and for BF16 at 4096, with the tool's negative control firing in every run. The BF16 runs at 1024 and 2048 ran on the CPU and say nothing of GB10: NOT RUN there |
-| Identity on uly2 | uly2 against stock on one GPU on the pin-stripped copy, text to image at 1024, 2048 and 4096 square for the BF16, INT8 ConvRot and W4A8 DiTs, latents compared | Identical at all three sizes for INT8 ConvRot and for W4A8 (98,304, 393,216 and 1,572,864 elements). BF16: NOT RUN, since a BF16 stock load on one GPU is priced at about 122 GiB on the first Spark and stock has no guard |
+| Identity on uly2 | uly2 against stock on one GPU on the pin-stripped copy, text to image at 1024, 2048 and 4096 square for the BF16, INT8 ConvRot and W4A8 DiTs, latents compared | Identical at all three sizes for INT8 ConvRot and for W4A8 (98,304, 393,216 and 1,572,864 elements). BF16 against stock: NOT RUN, since a BF16 stock load on one GPU is priced at about 122 GiB on the first Spark and stock has no guard. BF16 against this pack's one GPU on 2026-12-30: identical at all three sizes over all 6 steps (below) |
 | Edits on uly2 | one and three reference pictures at 2048, against stock on one GPU on the pin-stripped copy | Identical for both, INT8 ConvRot (385,440 elements) |
 | A world of one GPU with the pins | each DiT file against stock with the pins, latents identical | Identical for INT8 ConvRot at 1024, 2048 and 4096, for W4A8 at 1024 and 2048, and for the INT8 ConvRot edits with one and three pictures; the record reads `render pinned: comfy_kitchen_int8 x 50 modules, kept`. BF16: the one-GPU load refused class C as priced (83.7 GiB needed on the box, 68.0 available), so NOT RUN |
 | The first-use gate | in a world of one GPU and on uly2 | Levers as shipped, on an empty ledger: INCONCLUSIVE, nothing to gate, in 15.2 s on one GPU and 17.8 s on uly2; the render follows and a second queue skips the gate. The graph has no LoRA and no engaged slab, so there is nothing for the gate to compare |
 | `uly2+fsdp` | BF16 and INT8 ConvRot against uly2 | Identical for both at 2048 |
 | Speed and memory | 2048 and 4096 square; activation calibration; the driver's memory with each text encoder and with the prompt expander loaded | INT8 ConvRot on uly2 at 2048, the full 6 steps: 7.49 s and 7.46 s of sampling a rank, 10.0 s wall, at a 1-minute load of 1.8 on the first Spark, with 51.5 GiB left available on the first Spark and 82.0 GiB on the second; a repeat at another seed read 7.48 s. On dev `dcdbc26` (2026-11-12, the first Spark capped at max 2100 MHz and reading at most 2093 MHz, its 1-minute load 1.6 to 2.3): 2048 at 7.44 s and 7.41 s a rank, and 7.42 s and 7.40 s on a warm repeat; 4096, the full 6 steps, at 39.18 s and 39.13 s a rank, 42.0 s wall, and 39.16 s and 39.20 s on a warm repeat, 40.0 s wall. On dev `4180679` four 4096 renders read 39.6 to 46.7 s at a load of 1.3 to 3.9, and one repeat read 173 s at a load of 5.4, which is not timing evidence; its cause is not established and it has not come back. The activation calibration and the driver's memory with each text encoder: NOT RUN as a record yet |
 | A public LoRA with a head-bank key | loads and renders on uly2 against one GPU | NOT RUN: no LoRA on either box holds head keys for this family |
+
+**All six steps, two Sparks against one (2026-12-30).** Release 1.5.0 (`8c9891ee`) ran
+on ComfyUI 0.50.0, torch 2.15.0, xFuser 0.8.0 and comfy-kitchen 0.2.45, with the first
+Spark under its clock cap. Each published file pins an attention kernel on 50 modules.
+A world of one GPU keeps those pins and two Sparks drop them, so the exact comparison
+takes a copy of the file whose pins are emptied on the one GPU. The copies were test
+files, not published ones. Every render used 6 steps, CFG 1, `euler` and `simple`.
+
+BF16 without the pins, one GPU against `uly2`, at seed 1031. Every latent was
+bit-identical. Seconds are the sampling.
+
+| Case | One GPU | `uly2` | Speedup |
+|---|---:|---:|---:|
+| 1024 square | 4.3 | 4.9 | 0.87x |
+| 2048 square | 15.5 | 9.8 | 1.58x |
+| 2048 square, one reference of 2048 square | 39.7 | 24.7 | 1.61x |
+| 4096 square | 82.2 | 50.7 | 1.62x |
+
+The 1024 case came first in each session, so its time holds the first call's setup. The
+text encoder was unloaded before the BF16 file loaded; the lowest memory available
+was 39.1 GiB on one GPU and 31.5 GiB on the pair. The published BF16 file, with
+its pins, was not run on one GPU.
+
+The two templates as shipped, INT8 ConvRot, the switch false, under `auto`, at seeds
+1031 and 1032. On the pair `auto` took `uly2`. A further picture is the second
+seed on the same request, so its time holds the sampling, the VAE decode and the saving.
+
+| Template | `uly2` against one GPU without the pins | `uly2` against one GPU as published, NRMS | A further picture, one GPU | A further picture, pair |
+|---|---|---:|---:|---:|
+| Text to image, 2048 square | Bit-identical, both seeds | 0.378 and 0.151 | 12.1 | 9.1 |
+| Edit of one picture | Bit-identical, both seeds | 0.052 and 0.047 | 27.1 | 20.1 |
+
+So the pinned kernel's own difference, 0.02 to 0.04 at one step, grows over the six
+steps, and in text to image one seed ended as a clearly different picture. Without the
+pins a further picture on one GPU took 12.0 s for text to image and 30.6 s for the edit.
+
+With the expander switched on, both templates gave one latent on the pair and on one GPU
+without the pins, at both seeds, and another one than with it off, so its caption reached
+the model. The first picture, with the DiT loaded and the caption written, took 57 s on
+the pair for text to image and 86 s for the edit, a further one 9.5 and 20.6 s.
 
 On the published, pinned files uly2 differs from stock by the pinned kernel's
 own difference, as for every pinned INT8 family here: the measured figures
@@ -5568,10 +5769,10 @@ tree.
 
 | template behaviour | what a run must show | status |
 |---|---|---|
-| The text to image template | `dgx-monarch-minimax-h3-image-t2i.json` as shipped, the switch false, 6 steps at 2048 square, on the pair under `auto` and in a world of one GPU | NOT RUN |
-| The edit template | `dgx-monarch-minimax-h3-image-edit.json` as shipped, the switch false, one picture, on the pair under `auto` and in a world of one GPU | On the pair, on dev `3aea2a9b` on 2026-12-30: rendered with its 6 steps, `auto` took `uly2`, and both Sparks had one digest of the latent; not compared with one GPU ([record](#candidate-runs-2026-12-30)). In a world of one GPU: NOT RUN |
+| The text to image template | `dgx-monarch-minimax-h3-image-t2i.json` as shipped, the switch false, 6 steps at 2048 square, on the pair under `auto` and in a world of one GPU | Ran on both on 2026-12-30 at two seeds: the pair equals one GPU without the attention pins; against one GPU as published NRMS 0.378 and 0.151 ([above](#minimax-h3-image)) |
+| The edit template | `dgx-monarch-minimax-h3-image-edit.json` as shipped, the switch false, one picture, on the pair under `auto` and in a world of one GPU | On the pair, on dev `3aea2a9b` on 2026-12-30: rendered with its 6 steps, `auto` took `uly2`, and both Sparks had one digest of the latent; not compared with one GPU ([record](#candidate-runs-2026-12-30)). On release 1.5.0 the same day, on both, at two seeds: the pair equals one GPU without the attention pins; against one GPU as published NRMS 0.052 and 0.047 ([above](#minimax-h3-image)) |
 | The expander on, text stage | each shipped template with the switch true, the shipped texts and the shipped Generate Text settings, a set of requests at five values of Generate Text's own seed: both outputs of Generate Text and the extracted caption recorded; every counted run returns a caption; quoted words are kept letter for letter; an edit names its picture `<Picture 1>`; the shipped request queued four times at one seed to see whether the caption repeats; the expander's median and longest time and the driver's memory with it loaded | On dev `dcdbc26`, on the text chain of each deployed template: 220 of 220 counted runs gave a caption, quoted words letter for letter in 70 of 70, `<Picture 1>` in 67 of 68 edit captions, one caption over four queues at one seed, medians 7.07 s and 12.89 s ([above](#expander-shipped-graphs)). The driver's memory with the expander loaded: NOT RUN yet |
-| The expander on, picture stage | text to image and edit pairs with the expander on and off at the same KSampler seed, judged on the subject and, for an edit, on what lies outside the change | NOT RUN |
+| The expander on, picture stage | text to image and edit pairs with the expander on and off at the same KSampler seed, judged on the subject and, for an edit, on what lies outside the change | Rendered on 2026-12-30 with the expander on and off, on both layouts, the latents compared ([above](#minimax-h3-image)); the pictures were not judged |
 | The caption read and its fallback | each shipped template with the switch true: a request that holds a JSON object or quoted words gives the image stage a caption, at five expander seeds; an answer that holds no caption, from a task prompt replaced with one that asks for plain prose, renders the request, and Preview as Text shows the request | The first half in the third probe, on its pattern: 22 requests with a JSON object, quoted words or marks, each at five seeds, gave a caption in 110 of 110 runs. On the shipped pattern, on dev `dcdbc26`: every counted run gave a caption by the pattern read, 220 of 220, the JSON-object request at 5 of 5 seeds ([above](#expander-shipped-graphs)). The fallback half: NOT RUN yet (no run fell back) |
 | An empty request | each shipped template with the switch true and an empty request box: no Generate Text run starts, and the model gets the empty request as with the switch false | In the second and third probes, on the text chain: ComfyUI's node list for each empty request holds no Generate Text and no read, the text stage took under 0.01 s, and the text handed on is the empty request. The same on dev `dcdbc26` at five seeds, on both deployed templates (0.004 to 0.008 s). With the image stage attached: NOT RUN yet |
 | The empty expander refuses | the testing graph with the switch true, its boxes empty as shipped, and a shipped template with its task prompt box emptied: the class P refusal of [#153](TROUBLESHOOTING.md#153-a-render-refuses-because-the-prompt-expander-is-on-with-an-empty-task-prompt) at the loader before the DiT loads, and at the sampler on a re-queue of a graph that first rendered with the switch false, after the expander has run and before the render | NOT RUN |

@@ -114,14 +114,16 @@ def _prompt(rows: int = 512, **extras) -> list:
     return [[torch.zeros(1, rows, 8), extras]]
 
 
-# At four Sparks auto picks by the rows of every call: 1448 square is 91 x 91 =
-# 8281 image rows, which four ranks pad, so that render takes uly4; 1024 square
-# divides and keeps the ring.
+# At four Sparks auto takes uly4 for a render whose rows it can count, and 1448
+# square (91 x 91 = 8281 image rows, which four ranks pad) is no different from
+# 1024 square. Heads that do not split four ways keep the ring.
 _FOUR_SPARKS = {"world": 4, "family": "flux", "quant": "bf16", "cfg": 1.0,
                 "sampler": "euler", "pair": (_prompt(), _prompt())}
 _LAYOUTS = {
-    f"{route}-{side}": {**_FOUR_SPARKS, "sampling_path": route, "side": side, "layout": layout}
-    for route in ("ksampler", "flux2") for side, layout in ((1448, "uly4"), (1024, "uly2+ring2"))}
+    f"{route}-{side}-{heads}-heads": {**_FOUR_SPARKS, "sampling_path": route, "side": side,
+                                      "heads": heads, "layout": layout}
+    for route in ("ksampler", "flux2")
+    for side, heads, layout in ((1448, 24, "uly4"), (1024, 24, "uly4"), (1024, 18, "uly2+ring2"))}
 # At two Sparks each of the other tags decides alone between cfg2 and uly2.
 _TWO_SPARKS = {**_FOUR_SPARKS, "world": 2, "sampling_path": "ksampler"}
 _LAYOUTS.update({
@@ -161,7 +163,7 @@ def test_a_row_names_the_topology_the_sampler_node_submits(monkeypatch, tmp_path
                             latent_channels=16, spacial_downscale_ratio=8, latent_dimensions=2,
                             temporal_downscale_ratio=1)))
     monkeypatch.setattr(stream_rows, "unet_config", lambda _path: {"patch_size": 2})
-    monkeypatch.setattr(auto_streams, "header_heads", lambda _path: (24,))
+    monkeypatch.setattr(auto_streams, "header_heads", lambda _path: (scene.get("heads", 24),))
     handle = types.SimpleNamespace(world=scene["world"],
                                    active_worker_args={"attention": "TORCH_FLASH"})
     mesh = common.MeshSpec(handle=handle, topology_preset="auto", attention="TORCH_FLASH",

@@ -240,10 +240,17 @@ def dynamic_widget_errors(node_class: str, generated: list, declared_names: list
     a committed graph may hold and the child widgets each reveals. Every
     listed key must be one ComfyUI offers, and must reveal the same widgets
     in the same order: the converter reads a graph's ``widgets_values`` by
-    them, so a child ComfyUI adds, drops or moves shifts every later value.
+    them, so a child ComfyUI adds, drops or moves shifts every later value. So do
+    the fields of one row of a dynamic group (DYNAMIC_GROUPS there).
     """
     errors = []
     for name in generated:
+        fields = getattr(name, "fields", None)
+        if fields is not None:
+            held = getattr(next((other for other in declared_names if other == name), None), "fields", None)
+            if fields != held:
+                errors.append(f"widget map: {node_class}.{name} generated rows of {fields} but comfy master "
+                              f"declares {held}")
         listed = getattr(name, "children", None)
         if listed is None:
             continue

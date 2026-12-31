@@ -1,9 +1,10 @@
 """The rows each family's sharded forward splits, counted on the driver.
 
-Auto at four Sparks reads these (nodes/auto_streams.py, topology_fold.py):
-where the sequence-parallel degree does not divide a stream's rows, the forward
-pads it, ring or hybrid attention refuses the pad rows, and pure Ulysses leaves
-them out exactly. OmniGen2's forward refuses instead (``undivided_rows``), so auto
+Auto at four Sparks reads these (nodes/auto_streams.py, topology_fold.py) and
+takes pure Ulysses, not ring, for a render it can count. Where the
+sequence-parallel degree does not divide a stream's rows, the forward pads it,
+ring or hybrid attention refuses the pad rows, and pure Ulysses leaves them out
+exactly. OmniGen2's forward refuses instead (``undivided_rows``), so auto
 takes cfg2 where ring2 would refuse (topology_table row 81), and any other layout
 is refused before the first step (nodes/h3_ring_pad.py). One reader per family, from what the sampler tagged for one
 call (nodes/called_rows.py: the text rows of one conditioning entry and the
@@ -321,7 +322,7 @@ def sharded_stream_rows(family: str, path: str, shape: tuple[int, ...],
 
     ``entries`` are the tagged calls ComfyUI makes whole (called_rows.runs_whole).
     A call the reader cannot model adds nothing: the fold moves a render only
-    on a stream it knows pads.
+    on a stream it counted.
     """
     reader = READERS.get(family)
     if reader is None or not entries:

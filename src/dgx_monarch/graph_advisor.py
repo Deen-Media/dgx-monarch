@@ -91,8 +91,8 @@ REBUILDS: dict[str, str] = {
         "stock CLIP and VAE loaders for the other two parts"
     ),
     "LoraLoader": (
-        "Load LoRA (DGX Monarch), which patches the model only; there is no "
-        "cluster path for the CLIP half"
+        "Load LoRA (DGX Monarch), which patches the model only, and ComfyUI's "
+        "Load LoRA (Text Encoder) for the text encoder, which stays on the driver"
     ),
     "SamplerCustom": (
         "CFG Guider (DGX Monarch) into Sampler Custom (DGX Monarch), which "

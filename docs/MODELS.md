@@ -29,6 +29,7 @@ Templates > dgx-monarch** in ComfyUI, or use the links below.
 | [Kromoss](#model-kromoss) | Text-to-image at 50 steps, and at 8 steps with a DMD LoRA | A MOSS-Image Base fine-tune on the same files and adapter. Pin the manifest's revision: the vendor replaces the files under the same names. Use the DMD LoRAs with the BF16 file: a LoRA on the INT8 file refuses, and so would one on a grouped INT8 or ConvRot W4A4 file. BF16 Ulysses at 1024 and 1536 square matched one GPU exactly; see the [tested configurations](VALIDATION.md#evidence-kromoss). |
 | [p-h3-image](#model-p-h3-image) | Text to image at 8 MP in 8 steps, and edits with reference images | Needs ComfyUI 0.45.0 or newer, as this whole release does. A MiniMax H3 DiT on the H3 adapter. Keep the template's ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0 and its prompt upsampler. On stock residency the BF16 DiT does not fit one Spark beside the BF16 upsampler: the loader refuses before anything loads, names the files that fit and offers the slab card, which renders it on one Spark. BF16, INT8 ConvRot and W4A8 matched stock on one rank, and uly2 matched one rank, on hardware on 2026-11-05. |
 | [Ideogram4](#model-ideogram4) | Dual-model text-to-image | Explicit cfg2 puts the conditional and unconditional checkpoints on separate ranks. Use the supplied guider and sampler wiring. |
+| [Ideogram 4.6](#model-ideogram46) | Text to image at 4 MP, and edits with reference pictures | One model and no CFG, unlike Ideogram4. Magic Prompt writes the caption. Needs ComfyUI 0.48.0 or newer. The weights are gated and under a non-commercial licence: accept it on Hugging Face first. |
 | [Qwen Image 2.1](#model-qwen-image-2-1) | Text-to-image, RGBA and masked-reference editing, up to ten references in the shipped graph | Use Torch Flash. Reference masks condition generation; they do not lock output pixels. |
 | [Mage Flow](#model-mage-flow-t2i-edit-quality-turbo) | Quality, Turbo, Edit and Edit Turbo | Each variant needs its own checkpoint and graph. |
 | [MiniMax H3](#model-minimax-h3-t2va-fl2va-ref2va-av) | Video with audio, still and clip guides | Use batch one and the matching guide settings. Clip encoding needs additional memory. |
@@ -111,9 +112,9 @@ Sparks without work. There `auto` refuses each LongCat pair without a
 ControlNet, and on the other families but OmniGen2 each plain pair of different text rows,
 that takes cfg2 on two Sparks; the refusal names the presets to choose from. An
 equal pair on those other families, one counted as equal, every Radiance pair
-and a LongCat pair with the same ControlNet on both sides take `uly2+ring2`, or
-[`uly4`](#checking-the-four-spark-uly4-fold) where their rows pad and that fold
-covers the family, unless Ulysses refuses what they carry. From 1.2 MP they run
+and a LongCat pair with the same ControlNet on both sides take
+[`uly4`](#checking-the-four-spark-uly4-fold) where that fold covers the render, or
+`uly2+ring2`, unless Ulysses refuses what they carry. From 1.2 MP they run
 SAGE there on the FP8, MXFP8, NVFP4 and cast files of Chroma, Radiance and Krea
 2, unless cfg2 might refuse the pair. This project has not run these routes on
 four Sparks.
@@ -125,9 +126,8 @@ the rest. Auto takes a cfg2 row at any CFG other than 1, and at CFG 1 under a
 CFG++ sampler chosen on a DGX Monarch KSampler, KSampler Advanced or KSampler
 Pipeline node, when its evidence covers the checkpoint's precision; otherwise
 the Ulysses row applies. At CFG 1 Sampler Custom keeps the cfg2 skip even when a stock
-sampler forces a negative call. Four-rank MiniMax-H3-Image can select
-uly4 when that entry runs whole at every step and its known row count
-would pad the ring.
+sampler forces a negative call. On four Sparks MiniMax-H3-Image counts that
+entry too, when it runs whole at every step.
 Mage Flow, Qwen Image 2.1, FLUX.3 Klein and MOSS-Image have no row, and Flux, Flux 2, Krea 2,
 Lens, Qwen-Image and Z-Image have no row below 1.2 MP. Chroma, Radiance and
 LongCat have only a cfg2 row there, so a pair or a file that this row does not
@@ -156,6 +156,7 @@ that match the tested configurations in its model details. See
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
 | Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses. A pair of two entries, or with a timestep range, an area or the same ControlNet on both sides, in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
+| Ideogram 4.6 | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | One model without CFG on Ideogram4's adapter, with reference pictures; ComfyUI 0.48.0 or newer. BF16 with all 12 steps is bit-identical on uly2, on one GPU and with ComfyUI's own nodes from 1024 to 2048 square and with up to three references, and `uly2+fsdp` equals uly2. cfg2 has nothing to split and refuses; padded ring needs a waiver. The INT8 file pins an approximate attention kernel on 27 layers, which one GPU keeps and uly2 drops. Gated, non-commercial weights. [Details](#model-ideogram46) · [Workflow](../example_workflows/dgx-monarch-ideogram46-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux2 | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | FP8-mixed Ulysses and BF16 `uly2+fsdp` were compared with references. LoRA/FSDP rendered, but its reference ran out of memory. [Details](#model-flux2) · [Workflow](../example_workflows/dgx-monarch-flux2-t2i.json) |
@@ -165,7 +166,7 @@ that match the tested configurations in its model details. See
 | MOSS-Image Base | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | CFG 3, 50 steps, euler on the `normal` scheduler, with the same layer-22 skip. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule; its FSDP reading comes from the scoped sweep. Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-moss-image-base) · [Workflow](../example_workflows/dgx-monarch-moss-image-base-t2i.json) |
 | Kromoss | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | MOSS-Image Base fine-tune; no header field tells it from Base or SFT. CFG 3, 50 steps, euler on the `normal` scheduler, with the layer-22 skip, or 8 Euler steps on `simple` at CFG 1 with a DMD LoRA, where cfg2 has nothing to split and refuses. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule. The DMD LoRAs render the same on uly2 and one GPU; with the classic bake of earlier releases they read one-step NRMS 0.0365 to 0.0635 against stock at strengths 0.8 and 1.0, because stock applies them at cast time, and this release bakes the weight that cast computes: on 2026-12-27 all 8 steps with the DMD2 LoRA at 1.0 were bytes equal to stock on uly2 and on one GPU ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)). Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-kromoss) · [Workflow](../example_workflows/dgx-monarch-kromoss-t2i.json) |
 | p-h3-image | 🔒 | ✗ | ★ | 🔒 | 🔒 | **HW** | A MiniMax H3 DiT with one video latent frame, on the H3 adapter: batch one, cfg2 and dp2 refuse, padded ring needs a waiver, and the W4A8 file refuses FSDP. Needs ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0; without any H3 shift the image latent refuses class P ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)). BF16, INT8 ConvRot and W4A8 on one rank are pixel-identical to stock and uly2 to one rank; the LoRA route on the pruned INT8 H3 file is pixel-identical to stock; BF16 on `uly2+fsdp` runs after the first-use gate's clean-reload proof on that preset. On four Sparks `auto` takes uly4: p-h3-image reads as `minimax_h3` and runs H3's DiT attention (56 heads of 128), so H3's fold applies to it, though no one has run p-h3-image there. On one Spark the BF16 DiT beside the BF16 prompt upsampler refuses at the loader, before any load, and the refusal names the INT8 ConvRot and W4A8 files ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)). [Details](#model-p-h3-image) · [Workflow](../example_workflows/dgx-monarch-p-h3-image.json) |
-| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | impl | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files; the BF16 file has no record against stock. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
+| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | **HW** | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` chooses `uly4` for one model when the driver can count a stream and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files. On 2026-12-30 all 6 steps of the BF16 file without its pins were bit-identical on uly2 and one GPU up to 4096 square, and so were both templates' INT8 file without its pins. As published, one GPU keeps the pins and a pair drops them, so the two give different pictures. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
 | LongCat-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Padded image streams use Ulysses; ring/hybrid padding is guarded. [Details](#model-longcat-image) · [Workflow](../example_workflows/dgx-monarch-longcat-t2i.json) |
 | HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | cfg2 with a prompt and a negative of different length runs one on each rank and read bytes equal to one GPU on 2026-12-27 (FP8 base); refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
 | Qwen-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP. Edit reference-method limits differ from base; sharded Edit can refuse. [Details](#model-qwen-image) · [Workflow](../example_workflows/dgx-monarch-qwen-image-t2i.json) |
@@ -188,14 +189,14 @@ that match the tested configurations in its model details. See
 | LTX 2.3 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Native RDMA remains NOT RUN / HOLD. uly2 at the shipped 1280x704x121 read one-step latent NRMS 0.0116 against one GPU on 2026-11-07 (0.012 to 0.014 over three geometries), traced to the per-head gate projection, which 1.5 runs at one GPU's rows. On 2026-11-11, with that change and the first Spark capped at max 2100 MHz, the same one-step latents matched one GPU exactly at the three geometries. [Details](#model-ltx-2-3-t2v) · [Workflow](../example_workflows/dgx-monarch-ltx-t2v.json) |
 | LTX 2.3 (i2v/AV packed) | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | Packed DP refuses; raw-latent acceptance excludes decoded quality. [Details](#model-ltx-2-3-i2v-av-packed) · [Workflow](../example_workflows/dgx-monarch-ltx-i2v-av.json) |
 | LTX 2.5 (t2v/AV packed) | ✓ | ✗ | ★ | ✓ | 🔒 | **HW** | Packed DP/cfg2 refuse; FSDP and extended guide recipes lack passing output comparisons; see failed and incomplete tests below. [Details](#model-ltx-2-5-t2v-av-packed) · [Workflow](../example_workflows/dgx-monarch-ltx25-t2v.json) |
-| Wan 2.1 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 was bytes equal to one GPU on 2026-12-30 ([record](VALIDATION.md#wan-2-1-two-steps)). [Details](#model-wan-2-1-t2v) · [Workflow](../example_workflows/dgx-monarch-wan-t2v.json) |
+| Wan 2.1 (t2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | The template rendered with all its steps, and after two of them at its full size uly2 was bytes equal to one GPU on 2026-12-31 ([record](VALIDATION.md#video-templates-2026-12-31)). [Details](#model-wan-2-1-t2v) · [Workflow](../example_workflows/dgx-monarch-wan-t2v.json) |
 | Wan 2.2 (t2v, high/low) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | BF16 and FP16 high/low were tested separately; FP8 T2V has not been compared. [Details](#model-wan-2-2-t2v-high-low) · [Workflow](../example_workflows/dgx-monarch-wan22-t2v.json) |
 | Wan 2.2 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | The four-step LoRA test and no-LoRA FP8 test used different recipes. [Details](#model-wan-2-2-i2v) · [Workflow](../example_workflows/dgx-monarch-wan22-i2v.json) |
 | Wan 2.2 TI2V 5B | ✓ | n/a | ★ | ✓ | ✓ | **HW** | One FP16 checkpoint, the only public file. At the shipped 20 steps one GPU is pixel-identical to stock for text to video, and uly2 to one GPU for text and image to video. Before 1.5.0 some clip lengths could differ a little between one Spark and two, by calculation 13, 17 and 21 frames at the template's size and CFG 5, not its 121 frames. With the correction 41 frames at CFG 1, such a length too, were bytes equal to one GPU on 2026-12-30. Ring, cfg2 and FSDP have not run on it. A start image keeps the first latent frame at its own timestep. [Details](#model-wan-2-2-ti2v-5b) · [Workflow](../example_workflows/dgx-monarch-wan22-ti2v.json) |
-| Wan 2.1 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 Ulysses renders completed. After two steps at 832x480 and 9 frames, uly2 was bytes equal to one GPU on 2026-12-30 ([record](VALIDATION.md#wan-2-1-two-steps)). The BF16/FSDP capacity alternative has no comparison. [Details](#model-wan-2-1-i2v) · [Workflow](../example_workflows/dgx-monarch-wan21-i2v.json) |
+| Wan 2.1 (i2v) | ✓ | n/a | ★ | ✓ | ✓ | **HW** | The template rendered with all its steps, and after two of them at its full size uly2 was bytes equal to one GPU on 2026-12-31 ([record](VALIDATION.md#video-templates-2026-12-31)). The BF16/FSDP capacity alternative has no comparison. [Details](#model-wan-2-1-i2v) · [Workflow](../example_workflows/dgx-monarch-wan21-i2v.json) |
 | Wan FlowRVS | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Tested with synthetic clips. Use CFG 1 and no added noise for segmentation. [Details](#model-wan-flowrvs) · [Workflow](../example_workflows/dgx-monarch-wan-flowrvs.json) |
 | Wan Bernini-R | ✓ | n/a | ★ | ✓ | ✓ | **HW** | FP8 high/low T2V only; fresh solver history per stage. [Details](#model-wan-bernini-r) · [Workflow](../example_workflows/dgx-monarch-wan-bernini.json) |
-| Wan SCAIL Preview | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only; default workflow lacks a usable reference; ring and FSDP have not been tested on hardware. [Details](#model-wan-scail-preview) · [Workflow](../example_workflows/dgx-monarch-wan-scail.json) |
+| Wan SCAIL Preview | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | World-2 Ulysses only. The template rendered with all 40 steps, and after two of them at its full size uly2 was bytes equal to one GPU on 2026-12-31 ([record](VALIDATION.md#video-templates-2026-12-31)); ring and FSDP have not been tested on hardware. [Details](#model-wan-scail-preview) · [Workflow](../example_workflows/dgx-monarch-wan-scail.json) |
 | Wan SCAIL2 | ✓ | ✗ | ★ | ✓ | ✓ | **HW** | Tested with synthetic conditioning. Supply both masks; the workflow produces one chunk. [Details](#model-wan-scail2) · [Workflow](../example_workflows/dgx-monarch-wan-scail2.json) |
 | WanDancer | ✓ | n/a | ★ | ✓ | ✓ | **HW** | Two-pass FP8 tested; reference_latent is unsupported. [Details](#model-wandancer) · [Workflow](../example_workflows/dgx-monarch-wandancer.json) |
 | Wan-Animate 2 | ✓ | n/a | ★ | 🔒 | 🔒 | **HW** | Warm INT8/BF16 workflows tested; FSDP, ring and cache have not been tested on hardware. [Details](#model-wan-animate-2) · [Workflow](../example_workflows/dgx-monarch-wan-animate2.json) |
@@ -461,22 +462,15 @@ such as `uly4`, refuses after the load and before any forward binds
 #137](TROUBLESHOOTING.md#137-an-ideogram4-render-on-a-ulysses-degree-that-does-not-divide-18-heads-refuses-after-the-load-and-before-any-forward-binds)).
 No claim extends to other artifacts or kernels.
 
-**ComfyUI 0.48.0 and Ideogram 4.6.** ComfyUI 0.48.0 rebuilt how Ideogram
+**ComfyUI 0.48.0.** ComfyUI 0.48.0 rebuilt how Ideogram
 4's forward packs its rows (ComfyUI commit `7f20a415`): it projects the
-prompt, Ideogram 4.6's reference images and the image apart and joins them,
+prompt, [Ideogram 4.6](#model-ideogram46)'s reference images and the image apart and joins them,
 and runs the final layer on the image rows alone. Older releases projected
 one packed stream. The sharded forward reads which of the two the installed
 ComfyUI has and builds it the same way; on a ComfyUI with neither, it refuses
 at the first forward, before any collective
-(class P, [DESIGN 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do)). Ideogram 4.6, the
-same model with reference images, runs sharded: the sharded forward follows
-stock's construction and is bit-identical to it on CPU at two ranks, with and
-without references (`tests/test_ideogram4_stock_equivalence.py`, on ComfyUI
-v0.49.1 and master). No hardware row exists for 4.6 yet, so no render of it on
-two Sparks has been compared with ComfyUI. The Identity Gate is no such
-comparison: it shows that a render repeats after a swap or a reload. A one-GPU
-topology
-runs stock's own forward.
+(class P, [DESIGN 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do)). A one-GPU
+topology runs stock's own forward.
 
 The same commit changed one of the 13 text encoder layers Ideogram 4 reads:
 the last one now comes before the encoder's final norm. So an Ideogram 4
@@ -521,6 +515,83 @@ residency. Its JSON caption reaches CLIP Text Encode through a link from Text
 prompt pass would strip its braces. On a Ulysses or ring topology the worker
 runs TORCH_FLASH in place of a cuDNN or sage kernel named on the Init node,
 because neither carries head dimension 256.
+
+<a id="model-ideogram46"></a>
+
+### Ideogram 4.6
+
+Detail status (`Ideogram 4.6`): **HW**.
+
+**Recommended workflows.** [Text to image](../example_workflows/dgx-monarch-ideogram46-t2i.json)
+and [image edit](../example_workflows/dgx-monarch-ideogram46-edit.json).
+
+**Tested configurations.** The BF16 file with all its 12 steps, on 2026-12-30: ComfyUI's
+own nodes, one GPU and `uly2` gave bit-identical latents at 1024, 1040 and 2048
+square, at 1184x1760, and with one and three reference pictures; at 4096 square one GPU
+equals `uly2`. The INT8 ConvRot file equals ComfyUI's own nodes on one GPU, and one GPU
+equals `uly2` once the file's attention pins are emptied there. Both workflows as
+shipped gave the same pictures on one GPU and on the pair. A further picture took 83 s
+on one Spark and 51 s on two for text to image at 1664x2496, and 21 and 13 s for an
+edit at 1024 square. At 4096 square the sampling alone took 618 and 409 s.
+`uly2+fsdp` equals `uly2` at 1024 square.
+
+**What differs from Ideogram4.** It is the same architecture, so the adapter is
+Ideogram4's and the header reads as `ideogram4`, but it runs one model without
+CFG: Basic Guider (DGX Monarch) in the place of the Dual Model Guider, and no
+second, unconditional file. It also takes reference pictures. It needs ComfyUI
+0.48.0 or newer on the driver and every Worker, which is newer than the 0.45.0
+that this pack asks for.
+
+**Settings.** The vendor publishes one preset, and both workflows carry it: 12
+steps, `euler`, and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25.
+The defaults of that node are for Ideogram 4. Sides are multiples of 16, or of
+32 for a reference picture, from 256 up, with at most 4096x4096 pixels in all
+and a ratio of at most 6 to 1. References may hold 20,480 tokens in all, one for
+each 32x32 pixels. The text to image workflow renders 1664x2496, about 4 MP,
+from two number nodes that set the latent, the scheduler and Magic Prompt.
+
+**Magic Prompt.** The model was trained on JSON captions. ComfyUI's Ideogram 4.6
+Magic Prompt writes one from a plain request, with the vendor's LoRA on the
+Qwen3-VL 8B text model, and the text model without the LoRA then encodes it. All
+of that runs on the driver. The LoRA goes in through ComfyUI's Load LoRA (Text
+Encoder), because Load LoRA (Model and CLIP) also needs a stock model. Its seed is
+fixed, so a new picture seed keeps the caption and ComfyUI's cache answers it.
+A new request costs time: it writes two answers for text to image, a brief and then
+the caption, and one for an edit. On 2026-12-30 that took 71 and 19 s on a DGX
+Spark with the FP8 text model that the workflows load, and 106 and 26 s with the
+BF16 one, at about 15 and 11 tokens a second. The size goes into the
+request, so a new size writes a new caption.
+The If/Else Switch set to false sends the request as it is written, for a JSON
+caption of your own.
+
+**Edits.** Set Reference Multi Latent hands the pictures to the model. Keep its VAE
+input wired: without it ComfyUI leaves the pictures out and says nothing. Ideogram
+4.6 Snapback then puts back the pixels that the edit did not change; it needs the
+edited picture as its reference. For more pictures, wire each to the next image
+input of both Magic Prompt and Set Reference Multi Latent.
+
+**The INT8 file.** `ideogram_4.6_int8_convrot.safetensors` pins ComfyUI's approximate
+INT8 attention on 27 of its 34 layers. One GPU keeps the pins, as ComfyUI does,
+and two Sparks drop them, so the two give different pictures: NRMS 0.11 to 0.23
+apart without a reference picture and 0.02 to 0.05 with one. Without the pins they are
+bit-identical. The INT8 file is the faster one, 38.5 s of sampling at 2048 square on two
+Sparks against 49.5 for BF16. The workflows load the BF16 file, which pins nothing, so
+one Spark and two give the same picture.
+
+**Known limitations.** cfg2 refuses (class P): without CFG there is nothing to split. A
+row count that two Sparks cannot share evenly, which depends on the caption and the
+size, refuses on `ring2` (class K) unless waived; use `uly2`, which `auto` takes.
+`uly2+fsdp` renders the same picture and left about 6 GiB more free on each Spark, but
+took 21.7 s of sampling at 1024 square where `uly2` took 12.7.
+As on Ideogram4, a Ulysses degree that does not divide the 18 heads refuses, and sharded
+attention runs Torch Flash. A LoRA on the picture model, a batch above one and the
+other files of the model have not been tested.
+
+**Licence.** The weights are gated and under the Ideogram 4.6 Non-Commercial
+licence, which allows commercial use only below US$1M of total annual revenue.
+Accept it on the page of `ideogram-ai/Ideogram-4.6-dev-Comfy` before you download.
+
+**Test results.** [Comparisons and limits](VALIDATION.md#evidence-ideogram46).
 
 <a id="model-flux-1-dev"></a>
 
@@ -1256,7 +1327,7 @@ H3's audio stream and carries six output heads on a sigma grid in the file's
 
 ### MiniMax-H3-Image
 
-Detail status (`MiniMax-H3-Image`): impl.
+Detail status (`MiniMax-H3-Image`): **HW**.
 
 MiniMax-H3-Image needs text conditioning for an active negative pass.
 On Dual Model Guider, connect the encoded negative prompt even if it is empty.
@@ -1265,9 +1336,17 @@ The CPU proof runs against ComfyUI 0.45.0. The first hardware record, of
 2026-11-11 with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), holds identity for the INT8 ConvRot and W4A8 files on a pair and
 in a world of one GPU, and dev `dcdbc26` timed 4096 on 2026-11-12. On 2026-12-27
 the first render of the INT8 file at 2048 square took 38.2 GiB on the second Spark,
-charged 47.0 ([VALIDATION](VALIDATION.md#candidate-runs-2026-12-27)). The BF16 file's
-identity and the driver's memory are not recorded yet
+charged 47.0 ([VALIDATION](VALIDATION.md#candidate-runs-2026-12-27)). On 2026-12-30
+two Sparks gave one GPU's latents over all 6 steps, on the BF16 file and in both
+templates, once the files' attention pins were emptied on the one GPU. The
+driver's memory is not recorded yet
 ([VALIDATION](VALIDATION.md#minimax-h3-image)).
+
+**One Spark and two give different pictures from the published files.** Each file pins
+an approximate attention kernel. One Spark keeps the pins, as ComfyUI does, and two
+Sparks drop them and compute the attention in full. In text to image as shipped, the
+latents were NRMS 0.378 and 0.151 apart at two seeds, and in the edit 0.052 and 0.047.
+Pick one of the two layouts for a series that must match.
 
 MiniMax-H3-Image is MiniMax's image model on the H3 DiT: text to image, and
 edits with reference pictures. ComfyUI 0.45.0 builds it as `MiniMaxH3Image`
@@ -1518,22 +1597,26 @@ sampled its 6 steps in 7.5 seconds a rank, 10.0 seconds wall, and left 51.5
 GiB available on the first Spark and 82.0 GiB on the second. On dev
 `dcdbc26` a day later, under the same cap, the same file sampled 4096 square in
 39.2 seconds a rank, 42 seconds wall, and the same again on a warm repeat.
-The BF16 file
-does not fit a world of one GPU: that load refuses, 83.7 GiB needed against
-68.0 GiB available on the day
+That day the BF16 file's load refused in a world of one GPU, 83.7 GiB needed against
+68.0 GiB available. On 2026-12-30, with the text encoder unloaded first, it
+loaded there and rendered up to 4096 square
 ([VALIDATION](VALIDATION.md#minimax-h3-image)).
 
+**Measured on 2026-12-30, all 6 steps.** Text to image at 2048 square as shipped: a further
+picture took 12 s on one Spark and 9 s on two. The edit as shipped: 27 and 20 s. The
+BF16 file at 4096 square sampled in 82 s on one and 51 s on two.
+
 **Known limitations.** The BF16 file has no identity record against stock: a
-stock BF16 load on one GPU is priced at about 122 GiB, past a Spark, so only
-its `uly2+fsdp` match and its 4096 row calls are recorded. No
+stock BF16 load on one GPU is priced at about 122 GiB, past a Spark. Its records are the
+match of `uly2` with this pack's one GPU without the pins, the `uly2+fsdp` match and the
+4096 row calls. No
 activation calibration of this family's own and no driver memory figure is
-recorded yet. The edit template as shipped rendered on the pair under `auto` on
-2026-12-30, without a comparison with one GPU; the text to image template as shipped
-under `auto` is a NOT RUN row
+recorded yet
 ([VALIDATION](VALIDATION.md#minimax-h3-image)). A pair under `auto` drops the
 checkpoint's INT8 attention pins and a world of one GPU keeps them, so the two
 renders are not identical: at one step uly2 read NRMS 0.023 to 0.034 against
-stock with the pins on the INT8 ConvRot file and 0.015 to 0.038 on W4A8.
+stock with the pins on the INT8 ConvRot file and 0.015 to 0.038 on W4A8, and the
+difference grows over the 6 steps.
 The prompt expander ships off, with this project's own texts in its two
 prompt boxes. Its text stage has a record on the shipped graphs at five
 expander seeds a request
@@ -1899,9 +1982,9 @@ Detail status (`Wan 2.1 (t2v)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-t2v.json).
 
-**Tested configurations.** FP8 resident Ulysses: a short latent smoke, and 81-frame renders that completed.
+**Tested configurations.** FP8 resident Ulysses: the template with all its 20 steps, and its first two steps at 832x480 and 81 frames, bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
-**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 were bytes equal on 2026-12-30 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes, so it proves nothing about the split ([VALIDATION](VALIDATION.md#uni-pc-one-step)). The same sharded forward was compared on [Wan 2.2 TI2V 5B](#model-wan-2-2-ti2v-5b), on Wan 2.2 [text to video](#model-wan-2-2-t2v-high-low) and [image to video](#model-wan-2-2-i2v) with `euler`, and on [SCAIL Preview](#model-wan-scail-preview) in four steps. Other precision, topology, LoRA and FSDP combinations have no comparison either.
+**Known limitations.** The comparisons of two Sparks with one GPU cover two steps: `uni_pc` at the template's size and CFG 5, and `euler` at 9 frames and CFG 1 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). An earlier decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes, so it proves nothing about the split ([VALIDATION](VALIDATION.md#uni-pc-one-step)). The same sharded forward was compared on [Wan 2.2 TI2V 5B](#model-wan-2-2-ti2v-5b), on Wan 2.2 [text to video](#model-wan-2-2-t2v-high-low) and [image to video](#model-wan-2-2-i2v) with `euler`, and on [SCAIL Preview](#model-wan-scail-preview) in four steps. Other precision, topology, LoRA and FSDP combinations have no comparison either.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-wan-2-1-t2v).
 
@@ -1913,7 +1996,7 @@ Detail status (`Wan 2.2 (t2v, high/low)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan22-t2v.json).
 
-**Tested configurations.** BF16 Ulysses high-to-low handoff with rank identity; a separate FP16 high/low graph passed its decoded 81-frame local-reference probe.
+**Tested configurations.** BF16 Ulysses high-to-low handoff with rank identity; a separate FP16 high/low graph passed its decoded 81-frame local-reference probe. The template rendered with all its steps on two Sparks, and with one step of each model it was bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** FP8 T2V high/low has no reference comparison. Each stage has its own sampler history and swaps the resident checkpoint; a new artifact or schedule needs its own comparison.
 
@@ -1927,7 +2010,7 @@ Detail status (`Wan 2.2 (i2v)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan22-i2v.json).
 
-**Tested configurations.** The named four-step FP8 high/low LightX2V workflow, LoRA hot-swap and 17-frame comparison; a separate no-LoRA FP8-scaled graph passed its decoded 81-frame local-reference probe.
+**Tested configurations.** The named four-step FP8 high/low LightX2V workflow, LoRA hot-swap and 17-frame comparison; a separate no-LoRA FP8-scaled graph passed its decoded 81-frame local-reference probe. The template rendered with all its steps on two Sparks, and with one step of each model it was bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** The two recipes were tested separately. FSDP, general temporal consistency and subjective quality have not been established; a longer recipe does not inherit the four-step LoRA result.
 
@@ -2009,9 +2092,9 @@ Detail status (`Wan 2.1 (i2v)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan21-i2v.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** FP8-scaled auto/Ulysses: cold and warm renders completed.
+**Tested configurations.** FP8-scaled auto/Ulysses: the template with all its 20 steps, and its first two steps at 832x480 and 81 frames, bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
-**Known limitations.** The one valid comparison of two Sparks with one GPU is short: two steps of `euler` at 832x480, 9 frames and CFG 1 were bytes equal on 2026-12-30 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). The decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes ([VALIDATION](VALIDATION.md#uni-pc-one-step)). FSDP, including the template's BF16 `uly2+fsdp` option, other precisions and other workflows have no passing reference comparison.
+**Known limitations.** The comparisons of two Sparks with one GPU cover two steps: `uni_pc` at the template's size and CFG 6, and `euler` at 9 frames and CFG 1 ([VALIDATION](VALIDATION.md#wan-2-1-two-steps)). An earlier decoded 81-frame probe that matched one GPU ran one step of `uni_pc`, which returns the scaled starting noise whatever the model computes ([VALIDATION](VALIDATION.md#uni-pc-one-step)). FSDP, including the template's BF16 `uly2+fsdp` option, other precisions and other workflows have no passing reference comparison.
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-wan-2-1-i2v).
 
@@ -2039,7 +2122,7 @@ Detail status (`Wan Bernini-R`): **HW**.
 
 **Prompt.** Keep the sentence "You are a helpful assistant specialized in text-to-video generation." at the start, with no space after it, as in ComfyUI's own Bernini graphs. The template had no such sentence when its readings and times were taken.
 
-**Tested configurations.** FP8-scaled high/low text-to-video under Ulysses, with cold/warm completion and an exact decoded 81-frame one-step local-reference probe.
+**Tested configurations.** FP8-scaled high/low text-to-video under Ulysses, with cold/warm completion and an exact decoded 81-frame one-step local-reference probe. The template rendered with all its steps, and with one step of each model it was bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** Start fresh solver history for each stage. In-context conditioning, other precisions, LoRA, FSDP and continuous solver history have no passing reference comparison.
 
@@ -2051,11 +2134,11 @@ Detail status (`Wan Bernini-R`): **HW**.
 
 Detail status (`Wan SCAIL Preview`): **HW**.
 
-**Workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-scail.json). Its 81-frame recipe has completed renders but lacks a matched reference comparison. The smaller test below does not qualify the default workflow.
+**Workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-scail.json). Its 81-frame recipe of 40 steps has completed renders. Its first two steps are compared with one GPU, the rest is not.
 
-**Tested configurations.** On two Sparks, explicit `uly2` with Torch Flash matched native ComfyUI on one-step and four-step synthetic reference-image tests at 256x256, five frames. The BF16 checkpoint ran in FP16 on both paths. In both tests, raw latents, all five decoded RGB frames and cross-rank latents were equal. Only the four steps say something about the split, since one step of `uni_pc` returns the scaled starting noise ([VALIDATION](VALIDATION.md#uni-pc-one-step)); their equality sets no general threshold for video quality. The recipe used UniPC/simple, CFG 5 and shift 3, without pose input or LoRA.
+**Tested configurations.** The template rendered with all its steps on two Sparks, and its first two steps, at 512x896 and 81 frames, were bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)). Earlier, explicit `uly2` with Torch Flash matched native ComfyUI on one-step and four-step synthetic reference-image tests at 256x256, five frames. The BF16 checkpoint ran in FP16 on both paths. In both tests, raw latents, all five decoded RGB frames and cross-rank latents were equal. Only the four steps say something about the split, since one step of `uni_pc` returns the scaled starting noise ([VALIDATION](VALIDATION.md#uni-pc-one-step)); their equality sets no general threshold for video quality. The recipe used UniPC/simple, CFG 5 and shift 3, without pose input or LoRA.
 
-**Known limitations.** The original 81-frame local reference refused for capacity and saved no frames, so that comparison remains CHECK. The passing tests do not cover BF16 execution, other precisions, pose-driven animation, LoRA, ring, FSDP, warm reuse or the default 40-step recipe. The activation-footprint preflight can refuse a job ([docs/TROUBLESHOOTING.md #47](TROUBLESHOOTING.md#47-wan-scailscail-2-render-refused-activation-footprint-preflight)). cfg2 and every cfg composite refuse class P for the family, since SCAIL-2 measured over the fidelity floor on cfg2 and SCAIL Preview shares the forward with no cfg2 record of its own; ring refuses beyond world 2 ([docs/TROUBLESHOOTING.md #136](TROUBLESHOOTING.md#136-a-scail-or-scail-2-render-refuses-cfg2-and-ring-beyond-world-2)).
+**Known limitations.** The original 81-frame local reference refused for capacity and saved no frames, so that comparison remains CHECK. The passing tests do not cover BF16 execution, other precisions, pose-driven animation, LoRA, ring, FSDP, warm reuse or the rest of the 40-step recipe after its second step. The activation-footprint preflight can refuse a job ([docs/TROUBLESHOOTING.md #47](TROUBLESHOOTING.md#47-wan-scailscail-2-render-refused-activation-footprint-preflight)). cfg2 and every cfg composite refuse class P for the family, since SCAIL-2 measured over the fidelity floor on cfg2 and SCAIL Preview shares the forward with no cfg2 record of its own; ring refuses beyond world 2 ([docs/TROUBLESHOOTING.md #136](TROUBLESHOOTING.md#136-a-scail-or-scail-2-render-refuses-cfg2-and-ring-beyond-world-2)).
 
 **Test results.** [Comparisons and limits](VALIDATION.md#evidence-wan-scail-preview).
 
@@ -2130,7 +2213,7 @@ Detail status (`Wan-Animate 2`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-wan-animate2.json), the warm INT8 accelerated default. The BF16 warm, memory-saver, Quality Base and Distilled recipes are described below.
 
-**Tested configurations.** Base twelve-format Ulysses probes, named Base/Distilled portrait recipes, official INT8 ConvRot acceleration and INT8/BF16 warm full-decode sequences. Only each cold leg matched its preserved baseline; changed-seed/prompt outputs were distinct.
+**Tested configurations.** Base twelve-format Ulysses probes, named Base/Distilled portrait recipes, official INT8 ConvRot acceleration and INT8/BF16 warm full-decode sequences. Only each cold leg matched its preserved baseline; changed-seed/prompt outputs were distinct. All five templates rendered with all their steps on two Sparks, and the first two steps of each were bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** Two Sparks need a picture whose width / 16 times height / 16 is even, so 720x720 refuses before the first step and the refusal names the nearest sizes that work; one GPU renders every size ([TROUBLESHOOTING #77](TROUBLESHOOTING.md#77-a-chroma-omnigen2-or-z-image-usp-render-refuses-a-mask-or-sequence-length)). Sharded renders need TORCH_FLASH; any other kernel refuses. On sharded renders, a checkpoint that pins a kernel on its attention modules, such as comfy-kitchen Sol, renders its self-attention with the TORCH_FLASH path, ComfyUI's default exact backend (torch scaled dot product attention when the worker cannot import xformers), and the adapter logs the pin once at debug level and ignores it. The stock cross-attention ignores the pin too and runs that default backend ([ADAPTERS.md](ADAPTERS.md)). Without sequence parallelism the pin runs as in stock ComfyUI, the render record names it, and in a world of one GPU the checkpoint's own pin runs as stock runs it and asks nothing; elsewhere a pinned approximate kernel asks for the Sol-Attn waiver first, and under FSDP a bf16 or fp16 checkpoint's pins drop in the shard build, recorded, with no card ([TROUBLESHOOTING #117](TROUBLESHOOTING.md#117-a-render-refuses-because-the-checkpoint-or-a-lora-pins-an-attention-kernel)). The warm tests do not cover slab/low-RSS, first-use LoRA, FSDP, ring, cache, background replacement or other shapes. Every Wan-Animate 2 template ships `slab_weights=off` and `lora_low_rss=off`. Keep ordinary residency for the warm recipes; other shapes or background applications may need larger memory reserves, and how the model behaves close to the memory limit has not been measured. Explicit `lora_low_rss=off` refuses FSDP with a LoRA on these templates (class P, `validate_fsdp_launch_loras`), and the INT8 checkpoint refuses it whatever `lora_low_rss` is, because its shards are quantized (`refuse_fsdp_lora_checkpoint_property`). Run a LoRA recipe on a resident topology. On the BF16 warm and memory-saver templates the resident LoRA backup is about one BF16 model per rank: on 2026-11-05 each actor kept about 34 GiB after loading the BF16 base with its LoRA. Where the load left the sampler short, the Worker gives that backup up before the first step (below, under Workflow guidance), and the next LoRA change reloads the model. Where it is kept, a new strength, order or removal reuses that backup, and the price credits it, so such a change is admitted where it fits; a new LoRA on that held base is priced without the backup and can still refuse on the pair's head with Old model in the way, which Clear and retry, or Always clear and retry, then renders. On 2026-11-05, before that credit, a strength change from 1.0 to 0.8 refused 13.3 GiB short there and rendered after Clear and retry; the credited change has no hardware record yet. A change whose patched weights the backup does not hold drops the copy and loads base and LoRA fresh: on the memory-saver template that sampled in 41.4 s, where the in-place swap it replaces took 269.4 s ([VALIDATION](VALIDATION.md#evidence-wan-animate-2)).
 
@@ -2207,7 +2290,7 @@ Detail status (`HunyuanVideo 1.5 (+SR)`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-hunyuan-video.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** Video 1.5 and 720p/1080p SR rank-identity checks, reference comparisons and completed renders; a separate FP16 Video decoded 121-frame probe read NRMS 0.049519 against its local reference, inside the 0.10 limit. A pure-Ulysses one-step render of the FP16 720p Video 1.5 file at 1280x720, 121 frames and 77 text rows produced identical tensors to one GPU; SR was not part of that reading. From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it on 2026-12-28 and with it on 2026-12-30, at 512x320, 5 frames and two steps ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
+**Tested configurations.** Video 1.5 and 720p/1080p SR rank-identity checks, reference comparisons and completed renders; a separate FP16 Video decoded 121-frame probe read NRMS 0.049519 against its local reference, inside the 0.10 limit. A pure-Ulysses one-step render of the FP16 720p Video 1.5 file at 1280x720, 121 frames and 77 text rows produced identical tensors to one GPU; SR was not part of that reading. The Video 1.5 template rendered with all its 20 steps on two Sparks, and its first two steps were bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)). From 1.5.0 on, each Spark runs the fused norm calls of the sharded blocks at one GPU's row count. That matters at small sizes on ComfyUI 0.45.0 and 0.46.0, where no render has measured it; on 0.50.0 `uly2` equalled one GPU to the bit without it on 2026-12-28 and with it on 2026-12-30, at 512x320, 5 frames and two steps ([VALIDATION](VALIDATION.md#fused-adaln-switch-other-families)).
 
 **Known limitations.** cfg2 with a prompt and a negative of different length was bytes equal to one GPU on 2026-12-27 with FP16 Video at 832x480 and 33 frames; SR was not part of that. Split-custom SR needs explicit topology. FP16 Video and FP8 SR FSDP are admitted but unmeasured. Video tests do not establish SR accuracy.
 
@@ -2277,7 +2360,7 @@ Detail status (`Kandinsky5-Video Lite`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-kandinsky5-video-lite.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** The named Ulysses/ring/CFG controls, finite renders and public Lite LoRA hot-swap; the BF16 Ulysses decoded local-reference probe also passed.
+**Tested configurations.** The named Ulysses/ring/CFG controls, finite renders and public Lite LoRA hot-swap; the BF16 Ulysses decoded local-reference probe also passed. The template rendered with all its 50 steps on two Sparks, and its first two steps were bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** Use Model Sampling SD3 (DGX Monarch) at shift 5. FSDP was not exercised because the validated resident configurations fit; other LoRA or topology combinations have no passing comparison.
 
@@ -2291,7 +2374,7 @@ Detail status (`Kandinsky5-Video Pro`): **HW**.
 
 **Recommended workflow.** [Open workflow](../example_workflows/dgx-monarch-kandinsky5-video-pro.json). Use the template settings and validated artifacts.
 
-**Tested configurations.** FSDP validated for the 4096-dimension model, including its named finite render and reference comparison.
+**Tested configurations.** FSDP validated for the 4096-dimension model, including its named finite render and reference comparison. The template, without FSDP, rendered with all its 50 steps on two Sparks, and its first two steps were bytes equal to one GPU on 2026-12-31 ([VALIDATION](VALIDATION.md#video-templates-2026-12-31)).
 
 **Known limitations.** Use SD3 shift 5. LoRA on FSDP is unmeasured. The later resident sample has a missing-reference CHECK and provides no output-accuracy result.
 
@@ -3236,10 +3319,11 @@ conservative by design: a batch-1 render on a cfg row refuses class K rather
 than build a cfg-plus-sequence layout no record has measured, since every cfg
 row was measured at world 2 ([DESIGN.md](DESIGN.md#54-topology--auto-mode)).
 An odd batch on a Ulysses row, which its two data-parallel ranks cannot
-split, folds the spare ranks into ring (uly2+ring2). Since 1.5.0 it folds
-them into `uly4` instead when a known whole call would pad a sharded
-stream, every head count in the file splits four ways and the request
-names one model. A dual-model request keeps uly2+ring2 even when
+split, folds the spare ranks into `uly4` when the driver can count a sharded
+stream, every head count in the file splits four ways and the request names one
+model, and into ring (uly2+ring2) otherwise. Since 1.5.1 it does so whether or not a
+stream would pad; 1.5.0 kept uly2+ring2 where none did. Ulysses gives one GPU's
+latent exactly, and ring does not. A dual-model request keeps uly2+ring2 even when
 CFG at 1 skips the negative. The driver does not read the second file's
 heads and the proof covers one model's forward. The fold covers Flux, Flux 2, LongCat, Chroma (not Radiance), Qwen-Image, Lens, Mage
 Flow, Krea2, Ernie-Image, FLUX.3, MOSS-Image, MiniMax-H3-Image, CogVideoX,
@@ -3247,9 +3331,11 @@ Wan text and image to video, Kandinsky 5 and Anima. A file in ComfyUI's older
 scaled-fp8 layout (a `scaled_fp8` marker with each layer's input scale) folds
 too: the driver reads its class from the header and leaves the input scales
 out, since no head count or grid depends on them. Each of these world 4 rows is proved
-on CPU against stock at four ranks and has not run on four machines; no
-speed or memory figure is claimed for it. A render whose streams all divide
-keeps uly2+ring2, as does any render the driver cannot count (see
+on CPU against stock at four ranks. For Krea2 INT8 a community four-Spark user
+also reported latents identical to one GPU, with and without padding
+([report](BENCHMARKS.md#a-third-report-release-150-on-four-sparks)); this
+project has not run any of them, and claims no speed or memory figure. A render
+the driver cannot count keeps uly2+ring2 (see
 [DESIGN.md](DESIGN.md#54-topology--auto-mode)). The other exception is
 MiniMax H3, which since 1.5.0 folds into `uly4` at any odd batch whatever its length:
 another community four-Spark user reported an H3 graph on `uly4` with a
@@ -3260,7 +3346,9 @@ community evidence alone, an exception to the rules in
 reports from clusters larger than ours.
 The explicit presets that fill world 4, `uly4`, `ring4` and `uly2+cfg2`, are
 the operator's choice there, within each model's constraints. This project
-has verified none of them at world 4.
+has verified none of them at world 4. In that report all three gave one GPU's
+latent on Qwen-Image 2.1, which gathers its whole sequence, while `ring4` and
+uly2+ring2 did not on Krea2 INT8.
 
 #### Checking the four-Spark `uly4` fold
 
@@ -3268,6 +3356,8 @@ An owner of four Sparks can check the fold with the
 [larger-cluster report form](../.github/ISSUE_TEMPLATE/larger-cluster-report.yml)
 and the evidence [CONTRIBUTING](../CONTRIBUTING.md#reports-from-clusters-larger-than-ours)
 asks for:
+
+Krea2 INT8 is reported. A report on any other family above is welcome:
 
 1. On `auto`, batch 1, render one of the families above from one model (not
    a dual-model guider, which keeps `uly2+ring2`) with a prompt or
@@ -3277,8 +3367,9 @@ asks for:
    Record the latent's sha256 from the rank stats and the cross-rank identity
    line, then render the same graph and seed on a two-Spark pair on `auto`
    and on one GPU (`mode=local`, `gpus_per_host=1`), and send all three.
-2. Render the same graph with a prompt and canvas that divide four: the line
-   reads `uly2+ring2`, and the render runs as before.
+2. Render the same graph with a prompt and canvas that divide four. Since 1.5.1 the
+   line reads `uly4` there too, with
+   `not ring: ring attention does not give one GPU's latent exactly and Ulysses does`.
 3. On a family whose heads do not split four ways (Ideogram4, 18 heads),
    render a padded prompt on `auto`: the ring_pad refusal names two Sparks
    with `uly2`, one GPU, and sizes that pad nothing.

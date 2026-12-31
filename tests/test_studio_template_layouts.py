@@ -183,6 +183,10 @@ DISCARDED_NOISE = ("FlowRVS samples from the encoded frames: its model sampling 
 EMPTY_LATENT = ("The edit samples from an empty latent and takes the reference through its "
                 "conditioning, so a denoise below 1 damages the render instead of weakening "
                 "the edit.")
+KEPT_CAPTION = ("Magic Prompt's seed is fixed, so a new picture seed keeps the caption it wrote; its "
+                "own seed stays under All inputs, as the prompt upsamplers' do.")
+OWN_SIZE = ("The picture stays at its own size here; another choice resizes the reference and the "
+            "result with it, which Snapback cannot put back on the picture.")
 EMPTY_CANVAS = ("PiD samples from an empty canvas, so its denoise has nothing to keep; the "
                 "layout lists degrade_sigma instead.")
 OMITTED = {
@@ -200,6 +204,9 @@ OMITTED = {
     # the conditioning (comfy_extras/nodes_minimax_h3.py at 0.45.0).
     ("dgx-monarch-minimax-h3-image-edit", 28, "denoise"): EMPTY_LATENT,
     ("dgx-monarch-pid-4k", 13, "denoise"): EMPTY_CANVAS,
+    ("dgx-monarch-ideogram46-t2i", 10, "seed"): KEPT_CAPTION,
+    ("dgx-monarch-ideogram46-edit", 11, "seed"): KEPT_CAPTION,
+    ("dgx-monarch-ideogram46-edit", 15, "resolution"): OWN_SIZE,
 }
 # The layouts list these inputs although the rule does not ask for them.
 ADDED = {
@@ -272,6 +279,12 @@ def role(workflow: dict, node: dict, name: str, inputs: set[str]) -> str | None:
     """
     if node["type"] in LEFT_OUT_NODES:
         return None
+    if node["type"] == "PrimitiveInt":
+        # One number for several nodes takes the role of the inputs it feeds.
+        fed = {next(target for target in workflow["nodes"] if target["id"] == end)["inputs"][slot]["name"]
+               for _link, origin, _slot, end, slot, _kind in workflow["links"] if origin == node["id"]}
+        roles = {BY_NAME.get(target) for target in fed}
+        return roles.pop() if len(roles) == 1 else None
     # A text node's content inputs (its TEXT_THROUGH row) whose names say no
     # role, such as Concatenate Text's two strings, take their side from the
     # wires as an encoder's text does. The switches' branches stay out.
@@ -473,6 +486,11 @@ def test_every_exception_names_a_template_and_its_reason_holds_in_the_graph():
             assert node["dgxm_widgets"]["sampler_name"] in {"euler", "res_multistep"}, (stem, node_id)
         if reason == DISCARDED_NOISE:
             assert node["dgxm_widgets"]["sampler_name"] == "euler", (stem, node_id)
+        if reason == KEPT_CAPTION:
+            assert node["type"] == "Ideogram46MagicPrompt" and "fixed" in node["widgets_values"], (stem, node_id)
+        if reason == OWN_SIZE:
+            assert node["widgets_values"] == ["keep resolution"], (stem, node_id)
+            assert any(item["type"] == "Ideogram46Snapback" for item in workflow["nodes"]), stem
         if reason in (EMPTY_LATENT, EMPTY_CANVAS):
             # The sampler's latent comes from no VAE Encode, so it holds no image.
             slot = next(index for index, socket in enumerate(node["inputs"])

@@ -1,14 +1,15 @@
-"""Auto at four Sparks folds a padded render into uly4, not into a ring that refuses it.
+"""Auto at four Sparks folds a render it can count into uly4, not into a ring.
 
 A uly2 row at world 4 leaves two data-parallel ranks an odd batch cannot
 split, and auto folds them into sequence parallelism. Ring needs no
-head count but attends divisibility pad rows, so every family's sharded
-forward refuses a padded ring call (class K, the ring_pad waiver); pure
-Ulysses leaves them out exactly. ``topology_fold.padded_ulysses_fold`` takes
-uly4 for a render whose sharded stream pads (adapters/stream_rows.py, read
-from the calls the sampler tagged, nodes/called_rows.py) and whose file's
-heads tile four (nodes/auto_streams.header_heads); every other render keeps
-the route it has today. The fold reads no ring_pad waiver, so a render that
+head count, but its attention does not give one GPU's latent exactly, and it
+attends divisibility pad rows, so every family's sharded forward refuses a
+padded ring call (class K, the ring_pad waiver); pure Ulysses is exact and
+leaves the pad rows out. ``topology_fold.exact_ulysses_fold`` takes
+uly4 for a render whose sharded streams the driver counts
+(adapters/stream_rows.py, read from the calls the sampler tagged,
+nodes/called_rows.py) and whose file's heads tile four
+(nodes/auto_streams.header_heads); every other render keeps its ring fold. The fold reads no ring_pad waiver, so a render that
 ran on the ring under one takes uly4 and spends none. tests/test_stream_rows.py
 holds the readers and the four-rank proofs against stock; this file holds the
 decision and its inputs.
@@ -30,15 +31,17 @@ from dgx_monarch.topology import Topology, choose_auto_topology
 
 
 def _fold(world=4, ulysses=2, dp=2, cfg=1, rows=(4097,), heads=(24,)):
-    return topology_fold.padded_ulysses_fold(
+    return topology_fold.exact_ulysses_fold(
         Topology(world=world, ulysses=ulysses, cfg=cfg, dp=dp), world, rows, heads)
 
 
-def test_the_fold_takes_ulysses_only_for_a_padded_stream_whose_heads_tile():
+def test_the_fold_takes_ulysses_for_a_counted_stream_whose_heads_tile():
     topo, clause = _fold()
     assert (topo.ulysses, topo.ring, topo.dp) == (4, 1, 1)
     assert "4097 rows" in clause and "(24)" in clause and "proved on CPU" in clause
-    assert _fold(rows=(4096, 512)) is None           # nothing pads: ring runs it today
+    topo, clause = _fold(rows=(4096, 512))           # nothing pads: ring would run it, not exactly
+    assert (topo.ulysses, topo.ring, topo.dp) == (4, 1, 1)
+    assert "ring attention does not give one GPU's latent exactly" in clause and "pads" not in clause
     assert _fold(heads=(18,)) is None                # Ideogram4's 18 do not tile four
     assert _fold(heads=(24, 7)) is None              # every count must tile
     assert _fold(heads=()) is None and _fold(rows=()) is None  # unread: no move
@@ -47,14 +50,18 @@ def test_the_fold_takes_ulysses_only_for_a_padded_stream_whose_heads_tile():
 
 
 @pytest.mark.parametrize("batch", [1, 3, 5, 7])  # every batch two dp ranks cannot split
-def test_auto_at_world_4_takes_uly4_for_a_padded_odd_batch(batch):
+def test_auto_at_world_4_takes_uly4_for_a_counted_odd_batch(batch):
     padded = choose_auto_topology("flux", "bf16", 1.0, 4, cfg_value=1.0, batch_size=batch,
                                   stream_rows=(4096, 7, 4103), header_heads=(24,))
     assert padded.topology.describe() == "uly4"
     assert "folded into ulysses4, not ring" in padded.reason
     plain = choose_auto_topology("flux", "bf16", 1.0, 4, cfg_value=1.0, batch_size=batch,
                                  stream_rows=(4096, 512, 4608), header_heads=(24,))
-    assert plain.topology.describe() == "uly2+ring2" and "folded into ring2" in plain.reason
+    assert plain.topology.describe() == "uly4"
+    assert "not ring: ring attention does not give one GPU's latent exactly" in plain.reason
+    untiled = choose_auto_topology("flux", "bf16", 1.0, 4, cfg_value=1.0, batch_size=batch,
+                                   stream_rows=(4096, 512, 4608), header_heads=(18,))
+    assert untiled.topology.describe() == "uly2+ring2" and "folded into ring2" in untiled.reason
     unread = choose_auto_topology("flux", "bf16", 1.0, 4, cfg_value=1.0, batch_size=batch)
     assert unread.topology.describe() == "uly2+ring2"
 
@@ -361,12 +368,13 @@ def _tagged(samples, *rows, cfg=1.0, **extras):
                "negative": [_entry(r) for r in rows[1:]]}, cfg_value=cfg)
 
 
-def test_the_driver_folds_a_flux_render_whose_text_pads_into_uly4(monkeypatch, tmp_path):
+def test_the_driver_folds_a_flux_render_it_can_count_into_uly4(monkeypatch, tmp_path):
     latent = torch.randn(1, 16, 128, 128)  # 4096 image tokens: divides
     topo, _sage, reason = _resolve(monkeypatch, tmp_path, _tagged(latent, 77), "flux")
     assert topo.describe() == "uly4" and "a sharded stream of 77 rows" in reason
-    # 512 text rows and 4096 image tokens divide: the ring fold runs it today, so it stays.
-    assert _resolve(monkeypatch, tmp_path, _tagged(latent, 512), "flux")[0].describe() == "uly2+ring2"
+    # 512 text rows and 4096 image tokens divide: ring would run it, but not to one GPU's exact latent.
+    topo, _sage, reason = _resolve(monkeypatch, tmp_path, _tagged(latent, 512), "flux")
+    assert topo.describe() == "uly4" and "pads" not in reason
     # Heads that do not tile four leave the ring fold and its refusal.
     assert _resolve(monkeypatch, tmp_path, _tagged(latent, 77), "flux",
                     heads=(18,))[0].describe() == "uly2+ring2"
@@ -398,11 +406,11 @@ def test_combined_prompts_and_their_copy_fold_as_other_lists_do(monkeypatch, tmp
         assert topo.describe() == "uly4" and "a sharded stream of 77 rows" in reason, negative
 
 
-def test_a_negative_that_never_runs_cannot_move_a_render(monkeypatch, tmp_path):
+def test_a_negative_that_never_runs_is_not_counted(monkeypatch, tmp_path):
     latent = torch.randn(1, 16, 128, 128)
     # CFG 1.0: only the positive runs, and its 512 rows divide.
-    assert _resolve(monkeypatch, tmp_path, _tagged(latent, 512, 77), "flux")[0].describe() \
-        == "uly2+ring2"
+    topo, _sage, reason = _resolve(monkeypatch, tmp_path, _tagged(latent, 512, 77), "flux")
+    assert topo.describe() == "uly4" and "pads" not in reason
     # CFG 4: the negative's 77 rows pad on its own call.
     tagged = _tagged(latent, 512, 77, cfg=4.0)
     called = tagged[called_rows.CALLED_ROWS_METADATA_KEY]
@@ -439,8 +447,8 @@ def test_a_dual_model_render_keeps_its_route_at_four_sparks(monkeypatch, tmp_pat
 def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, tmp_path):
     """The Identity Gate keeps one verdict per capability context, and the context
     holds the topology the render resolved (nodes/gate_identity.py). A PASS a Flux
-    file earned at four Sparks on uly2+ring2, by a canvas whose streams divide,
-    still covers that canvas; the padded render auto now folds into uly4 reads a
+    file earned at four Sparks on uly2+ring2, by a render the driver cannot count,
+    still covers such a render; one that auto folds into uly4 reads a
     context with no row, so the first-use check runs once for it (the ledger reads
     stale, nodes/auto_gate.py). Its check resolves uly4 from the same tagged
     latent, so the PASS it writes covers the renders after it."""
@@ -450,7 +458,7 @@ def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, 
     from dgx_monarch.nodes import gate, gate_identity
 
     samples = torch.randn(1, 16, 128, 128)  # 4096 image tokens divide four ways
-    padded, divides = _tagged(samples, 77), _tagged(samples, 512)
+    padded, uncounted = _tagged(samples, 77), _tagged(samples, 77, control=torch.ones(1))
     # Installs the driver's stand-ins: a Flux file whose 24 heads split four ways.
     assert _resolve(monkeypatch, tmp_path, padded, "flux")[0].describe() == "uly4"
     handle = SimpleNamespace(world=4, n_hosts=4, gpus_per_host=1,
@@ -471,13 +479,13 @@ def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, 
         state, token = common._auto_gate_context(model, "ksampler", latent, 1.0)
         return state, json.loads(token[3])
 
-    state, ring = lookup(divides)
+    state, ring = lookup(uncounted)
     assert state == "unknown"
     assert ring["topology_preset"] == "auto" and ring["resolved_topology"] == {
         "ulysses": 2, "ring": 2, "cfg": 1, "dp": 1, "fsdp": False}
     assert gate_ledger.GateLedger(str(tmp_path)).record(
         "combo", artifacts, "commit", "PASS", {"model": model.unet_name}, ring) is True
-    assert lookup(divides)[0] == "pass"
+    assert lookup(uncounted)[0] == "pass"
 
     state, folded = lookup(padded)
     assert state == "stale", state  # a row of the combination stands, none in this context
@@ -491,7 +499,7 @@ def test_a_pass_on_the_ring_route_does_not_cover_the_folded_render(monkeypatch, 
 def test_the_identity_gate_node_proves_the_folded_route(monkeypatch, tmp_path):
     """The Identity Gate node tags its proof's latent with the prompt's calls, as
     the samplers do (nodes/gate_node.py), so at four Sparks its check resolves
-    uly4 for a padded prompt, the context the folded render reads. Untagged, it
+    uly4 for a counted prompt, the context the folded render reads. Untagged, it
     would prove uly2+ring2, whose PASS that render never reads."""
     from dgx_monarch.nodes import gate as gate_mod
     from dgx_monarch.nodes.gate_node import DGXMonarchIdentityGate
@@ -519,8 +527,9 @@ def test_the_identity_gate_node_proves_the_folded_route(monkeypatch, tmp_path):
         DGXMonarchIdentityGate().gate(model, [_entry(rows)], [_entry(rows)],
                                       {"samples": samples}, 0, 8, 4.0, "euler", "simple")
         topo, _sage, reason = proved.pop()
-        routes.append((topo.describe(), "folded into ulysses4, not ring" in reason))
-    assert routes == [("uly4", True), ("uly2+ring2", False)], routes
+        assert "folded into ulysses4, not ring" in reason
+        routes.append((topo.describe(), "pads to split 4 ways" in reason))
+    assert routes == [("uly4", True), ("uly4", False)], routes
 
 
 def test_a_cross_attention_pair_of_different_rows_is_not_counted(monkeypatch):
@@ -1196,7 +1205,7 @@ def test_a_ring_pad_waiver_neither_keeps_the_ring_nor_is_spent(
     # do not split four ways, and the same render with the fold off. Each spends it,
     # and the spend is seen where it happens. No preset names uly2+ring2.
     kept = _render(monkeypatch, tmp_path, batch, "r-kept", heads=(18,))
-    monkeypatch.setattr(topology, "padded_ulysses_fold", lambda *_args: None)
+    monkeypatch.setattr(topology, "exact_ulysses_fold", lambda *_args: None)
     fold_off = _render(monkeypatch, tmp_path, batch, "r-ring")
     for topo, _reason, request, out in (kept, fold_off):
         assert topo.describe() == "uly2+ring2" and accuracy_waiver.REQUEST_KEY in request

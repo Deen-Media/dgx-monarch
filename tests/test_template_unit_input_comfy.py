@@ -38,7 +38,7 @@ CONFIGS = {
     "anima": "Anima", "boogu": "Boogu", "chroma-radiance": "ChromaRadiance", "chroma1": "Chroma",
     "cogvideox_1_5_5b_i2v": "CogVideoX_I2V", "cogvideox_1_5_5b_t2v": "CogVideoX_T2V", "ernie": "ErnieImage",
     "flux1": "Flux", "flux2": "Flux2", "flux3": "Flux3", "hunyuanimage2.1": "HunyuanImage21",
-    "hunyuanvideo1.5": "HunyuanVideo15", "ideogram4": "Ideogram4", "kandinsky5lite_t2i": "Kandinsky5Image",
+    "hunyuanvideo1.5": "HunyuanVideo15", "ideogram4": "Ideogram4", "ideogram_4.6": "Ideogram4", "kandinsky5lite_t2i": "Kandinsky5Image",
     "kandinsky5": "Kandinsky5", "krea2": "Krea2", "kroma": "Krea2", "kromoss": "MOSSImage", "lens": "Lens",
     "longcat": "LongCatImage", "ltx-2": "LTXAV", "mage_flow": "MageFlow", "minimax_h3_image": "MiniMaxH3Image",
     "minimax_h3": "MiniMaxH3", "moss_image": "MOSSImage", "omnigen2": "Omnigen2", "p-h3-image": "MiniMaxH3",
@@ -93,7 +93,9 @@ def _renders(path: Path) -> list[tuple[str, dict | None, str, object, int]]:
         inputs = node["inputs"]
         if node["class_type"] == "DGXMonarchSamplerCustom":
             sigmas = _source(graph, node, "sigmas")
-            schedule: object = dict(sigmas["inputs"])
+            # A width or height read off a wire comes from an Int node, or from the size of a loaded picture.
+            schedule: object = {k: graph[v[0]]["inputs"].get("value", 1024) if isinstance(v, list) else v
+                                for k, v in sigmas["inputs"].items()}
             if sigmas["class_type"] == "ManualSigmas":
                 schedule = [float(value) for value in re.findall(r"[-+]?\d*\.?\d+", sigmas["inputs"]["sigmas"])]
             found.append((*_model(graph, _source(graph, node, "guider")),

@@ -61,6 +61,7 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("image", "Chroma"): ("chroma", "HW"),
     ("image", "Radiance"): ("chroma", "HW"),
     ("image", "Ideogram4"): ("ideogram4", "HW"),
+    ("image", "Ideogram 4.6"): ("ideogram4", "HW"),
     ("image", "Flux 1 Dev"): ("flux", "HW"),
     ("image", "Flux 1 Schnell"): ("flux", "HW"),
     ("image", "Flux2"): ("flux2", "HW"),
@@ -70,7 +71,7 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("image", "MOSS-Image Base"): ("moss_image", "HW"),
     ("image", "Kromoss"): ("moss_image", "HW"),
     ("image", "p-h3-image"): ("minimax_h3", "HW"),
-    ("image", "MiniMax-H3-Image"): ("minimax_h3_image", "impl"),
+    ("image", "MiniMax-H3-Image"): ("minimax_h3_image", "HW"),
     ("image", "LongCat-Image"): ("longcat", "HW"),
     ("image", "HunyuanImage 2.1 (+refiner)"): ("hunyuan", "HW"),
     ("image", "Qwen-Image"): ("qwen_image", "HW"),
@@ -122,6 +123,12 @@ _REQUIRED_DETAIL_EVIDENCE: dict[
          "uly2+fsdp", "dp2+fsdp", "7.335538%", "8.570618%",
          "fsdp_clean_reload", "**BLOCKED**, no end-to-end comparison",
          "341d8e1bdd34d3c5119b5b768badf87ed2a1d663e79d331b85b4c1fc4f7bf498"),
+    ),
+    "Ideogram 4.6": (
+        "VALIDATION.md",
+        '<a id="evidence-ideogram46"></a>',
+        ("ComfyUI's own nodes on one GPU", "seven cases", "bit-identical",
+         "1184x1760", "three references"),
     ),
     "FLUX.3 Klein": (
         "VALIDATION.md",
@@ -224,6 +231,12 @@ _REQUIRED_DETAIL_EVIDENCE: dict[
         '<a id="evidence-p-h3-image"></a>',
         ("PASS for all three files", "pixel-identical to stock",
          "minimax_h3 USP injected: 50 blocks, sp=2", "NRMS 0.0)"),
+    ),
+    "MiniMax-H3-Image": (
+        "VALIDATION.md",
+        '<a id="minimax-h3-image"></a>',
+        ("BF16 without the pins, one GPU against `uly2`", "4096 square", "Bit-identical, both seeds",
+         "`uly2` against one GPU as published"),
     ),
     "Wan 2.2 TI2V 5B": (
         "VALIDATION.md",
@@ -799,6 +812,9 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("Chroma", "uly"): ("granted", "2026-08-21 requalification: fp8 NRMS 0.023 / bf16 0.010 at 1536"),
     ("Ideogram4", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 fp8 dual-model pair, DP2 NRMS 0.000"),
+    ("Ideogram 4.6", "uly"): (
+        "granted", "2026-12-30 full 12-step schedule bit-identical to one GPU and to stock at "
+        "1024, 1040 and 2048 square and 1184x1760, and with one and three references (BF16)"),
     ("Flux 1 Dev", "uly"): ("granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 DP2 NRMS 0.008"),
     ("Flux2", "uly"): ("scoped", "BF16 `uly2+fsdp`"),
     ("FLUX.3 Klein", "uly"): (
@@ -868,7 +884,7 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
         "granted", "2026-12-30 two steps of euler at 832x480, 9 frames, bit-identical to one GPU"),
     ("Wan FlowRVS", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan Bernini-R", "uly"): ("granted", "2026-09-27 archived video comparison"),
-    ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only"),
+    ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses only"),
     ("Wan SCAIL2", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("WanDancer", "uly"): ("granted", "2026-08-06 two-pass FP8 acceptance, cross-rank identity"),
     ("Wan-Animate 2", "uly"): ("granted", "bounded true-native Base twelve-format"),
@@ -884,6 +900,9 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("p-h3-image", "uly"): (
         "granted", "2026-11-05 BF16, INT8 ConvRot and W4A8 uly2 pixel-identical to one "
         "rank, and one rank to stock, at one step and 2912 square"),
+    ("MiniMax-H3-Image", "uly"): (
+        "granted", "2026-12-30 all 6 steps bit-identical to one GPU without the attention pins: BF16 "
+        "at 1024, 2048 and 4096 square and with a reference, and the INT8 ConvRot file in both templates"),
     ("Wan 2.2 TI2V 5B", "uly"): (
         "granted", "2026-11-04 uly2 pixel-identical to one GPU for text and image to "
         "video, and one GPU to stock for text to video, 121 of 121 frames at 20 steps"),

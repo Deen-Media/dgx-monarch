@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bundled, recorded } from './workflowFixtures.js';
+import { bundled, OTHER_EDITS, recorded, without } from './workflowFixtures.js';
 import {
   editDraft,
   editImageNeed,
@@ -67,11 +67,6 @@ function loaded(stem: string, change: Partial<Draft> = {}): Draft {
   const workflow = entry(stem).workflow;
   const values = Object.fromEntries(inspected(workflow).map((b) => [b.id, b.value ?? 'x']));
   return { ...emptyDraft(), workflow, workflowName: `dgx-monarch-${stem}`, values, ...change };
-}
-
-/** A driver schema without the classes some editing workflows need. */
-function without(...classes: string[]) {
-  return Object.fromEntries(Object.entries(recorded).filter(([name]) => !classes.includes(name)));
 }
 
 interface Setup {
@@ -144,10 +139,11 @@ function harness(setup: Setup) {
 test('the editing workflows are the packaged ones that load an image, make no video and run on the driver', () => {
   const editing = (info: Record<string, any>) =>
     entries.filter((row) => editingWorkflow(row.workflow, info)).map((row) => row.name);
-  // Of the 24 packaged graphs with an image input, image to video, motion transfer and PiD stay out.
+  // Of the 25 packaged graphs with an image input, image to video, motion transfer and PiD stay out.
   assert.deepEqual(editing(recorded), [
     'dgx-monarch-flux3-klein-base-edit',
     'dgx-monarch-flux3-klein-edit',
+    'dgx-monarch-ideogram46-edit',
     'dgx-monarch-mage-flow-edit-turbo',
     'dgx-monarch-mage-flow-edit',
     'dgx-monarch-minimax-h3-image-edit',
@@ -155,10 +151,7 @@ test('the editing workflows are the packaged ones that load an image, make no vi
     'dgx-monarch-qwen-image21-edit-rgba',
   ]);
   // A driver without a workflow's nodes cannot run it, so Studio does not offer it.
-  assert.deepEqual(
-    editing(without('ConditioningZeroOut', 'TextEncodeMageFlowEdit', 'TextEncodeQwenImage21')),
-    ['dgx-monarch-flux3-klein-base-edit'],
-  );
+  assert.deepEqual(editing(without(...OTHER_EDITS)), ['dgx-monarch-flux3-klein-base-edit']);
   assert.deepEqual(editing({ StudioCPUFixture: {} }), []);
 });
 
@@ -206,7 +199,7 @@ test('an image input that App Mode leaves under All inputs opens that tab after 
 
 test('with one editing workflow on the driver, Send to edit loads it and binds the output', async () => {
   const draft = loaded('flux3-klein-base-t2i', { parent_artifact_ids: ['older'] });
-  const info = without('ConditioningZeroOut', 'TextEncodeMageFlowEdit', 'TextEncodeQwenImage21');
+  const info = without(...OTHER_EDITS);
   const run = harness({ draft, info });
   await run.send(output);
   const chosen = entry('flux3-klein-base-edit');
@@ -256,7 +249,7 @@ test('a loaded editing workflow names none of the old graph, and a kept one keep
       clip_targets: [],
     },
   });
-  const info = without('ConditioningZeroOut', 'TextEncodeMageFlowEdit', 'TextEncodeQwenImage21');
+  const info = without(...OTHER_EDITS);
   const run = harness({ draft, info });
   await run.send(output);
   assert.deepEqual(run.errors, []);
@@ -313,6 +306,7 @@ test('with several editing workflows, Send to edit offers the choice and changes
   assert.deepEqual(offer.kind === 'choose' && offer.choices.map((row) => row.title), [
     'FLUX.3 Klein Base image editing',
     'FLUX.3 Klein image editing',
+    'Ideogram 4.6 image editing',
     'Mage-Flow image editing quality',
     'Mage-Flow image editing Turbo',
     'MiniMax-H3-Image image editing',

@@ -152,7 +152,8 @@ def dual_model_cfg2_slot(worker, request: dict) -> str | None:
             RefusalClass.PHYSICS,
             f"{cond_family} under cfg2 runs dual-model guidance and needs the unconditional "
             "model resident on the second rank. Connect DGXMonarchUncondUNETLoader to "
-            "DGXMonarchDualModelGuider's model_negative input, or use topology uly2 instead."))
+            "DGXMonarchDualModelGuider's model_negative input, or use topology uly2 instead. "
+            "Ideogram 4.6 has one model and no CFG to split: use topology auto or uly2."))
     uncond_family = _sniff_request_family(worker, uncond)
     if uncond_family != cond_family:
         raise UnsupportedModelError(refusal(

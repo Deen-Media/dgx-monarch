@@ -27,6 +27,7 @@ SCHEMA = json.loads((ROOT / "tests/fixtures/studio/object_info_bundled.json").re
 WORKFLOWS = {row["name"]: row["workflow"] for row in
              json.loads((ROOT / "src/dgx_monarch/studio/data/workflows.json").read_text())["workflows"]}
 EDITING = ("dgx-monarch-flux3-klein-base-edit", "dgx-monarch-flux3-klein-edit",
+           "dgx-monarch-ideogram46-edit",
            "dgx-monarch-mage-flow-edit-turbo", "dgx-monarch-mage-flow-edit",
            "dgx-monarch-minimax-h3-image-edit", "dgx-monarch-qwen-image21-edit-mask-rgba",
            "dgx-monarch-qwen-image21-edit-rgba")

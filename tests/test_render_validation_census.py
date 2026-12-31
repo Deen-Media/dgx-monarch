@@ -64,6 +64,7 @@ ANSWERED_AT_THE_SAMPLER = frozenset({
     "LatentMultiply",
     "MiniMaxH3ImageConditioning",
     "PH3ImageConditioning",
+    "ReferenceMultiLatent",
     "VAEEncode",
     "WanDancerVideo",
 })

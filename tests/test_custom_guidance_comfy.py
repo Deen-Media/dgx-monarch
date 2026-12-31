@@ -118,9 +118,10 @@ def test_custom_calls(comfy, monkeypatch, h3_checkpoint, name, kind, delayed, cf
     monkeypatch.setattr(auto_streams, "header_heads", lambda path: (56,))
     tags = auto_streams.call_tags("fixture", "minimax_h3_image", tuple(latent["samples"].shape), 4,
                                  True, latent[CALLED_ROWS_METADATA_KEY])
-    topo = choose_auto_topology("minimax_h3_image", "bf16", 1., 4, cfg_value=value,
-                                batch_size=1, **tags).topology
-    assert topo.describe() == ("uly4" if whole else "uly2+ring2")
+    decision = choose_auto_topology("minimax_h3_image", "bf16", 1., 4, cfg_value=value,
+                                    batch_size=1, **tags)
+    assert decision.topology.describe() == ("uly2+ring2" if kind == "dual" else "uly4")
+    assert ("pads to split 4 ways" in decision.reason) == whole  # only the negative's rows pad
     h3_checkpoint.family["name"] = "minimax_h3_image"
     ring = topology_from_preset("ring2", 2)
     if whole:

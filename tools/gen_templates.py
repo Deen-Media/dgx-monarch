@@ -149,6 +149,18 @@ STOCK = {
                        "use_default_template", "mtp"],
     "ComfySwitchNode": ["switch"],
     "PreviewAny": [],
+    # The Ideogram 4.6 graphs' nodes (ComfyUI 0.48.0). Int is one number that
+    # feeds several nodes. Load LoRA (Text Encoder), since ComfyUI 0.40.0, puts
+    # its LoRAs on the text model alone, on the driver; the older Load LoRA also
+    # asks for a stock MODEL, which this pack's loader does not give. Its rows
+    # are a dynamic group (DYNAMIC_GROUPS below). Magic Prompt takes width and
+    # height as sockets only.
+    "PrimitiveInt": ["value"],
+    "LoadLoraTextEncoder": ["loras"],
+    "Ideogram46MagicPrompt": ["prompt", "seed", "max_length", "temperature", "top_k", "top_p"],
+    "Ideogram46Snapback": ["change_threshold", "blur", "feather", "shade_match"],
+    # Set Reference Multi Latent: resolution is a dynamic combo.
+    "ReferenceMultiLatent": ["resolution"],
     "TextEncodeMageFlowEdit": ["prompt", "negative_prompt", "width", "height", "batch_size"],
     # The native Qwen Image 2.1 node has two text widgets followed by the
     # reference-image target resolution. `vae` and its autogrowing images are
@@ -286,6 +298,12 @@ STOCK_OUTPUTS = {
     # A match-type output takes its input's type; this graph switches strings.
     "ComfySwitchNode": [("output", "STRING")],
     "PreviewAny": [("STRING", "STRING")],
+    "PrimitiveInt": [("INT", "INT")],
+    "LoadLoraTextEncoder": [("CLIP", "CLIP")],
+    "Ideogram46MagicPrompt": [("caption", "STRING")],
+    "Ideogram46Snapback": [("IMAGE", "IMAGE")],
+    "ReferenceMultiLatent": [("positive", "CONDITIONING"), ("negative", "CONDITIONING"),
+                             ("empty_latent", "LATENT")],
     "TextEncodeMageFlowEdit": [("positive", "CONDITIONING"),
                                ("negative", "CONDITIONING"), ("latent", "LATENT")],
     "TextEncodeQwenImage21": [("positive", "CONDITIONING"),
@@ -405,10 +423,16 @@ def _widget_options(node_type: str, wname: str) -> dict:
     return {}
 
 
+# Stock numbers that are no seed by name and declare a control widget all the same.
+STOCK_CONTROL = {"PrimitiveInt": {"value"}}
+
+
 def _takes_control_widget(node_type: str, wname: str) -> bool:
     """Does the frontend attach a control widget to this seed? Mirrors
     useIntWidget: a declared control_after_generate decides on its own
     truthiness, and an input that declares nothing falls back to its name."""
+    if wname in STOCK_CONTROL.get(node_type, ()):
+        return True
     options = _widget_options(node_type, wname)
     if CONTROL_WIDGET in options:
         return bool(options[CONTROL_WIDGET])
@@ -452,17 +476,33 @@ DYNAMIC_WIDGETS = {
         "off": []}},
     "ResizeImageMaskNode": {"resize_type": {
         "scale total pixels": ["megapixels"],
-        "scale to multiple": ["multiple"]}},
+        "scale to multiple": ["multiple"],
+        "stretch to multiple": ["multiple"]}},
+    "ReferenceMultiLatent": {"resolution": {
+        "keep resolution": [],
+        "resize": ["megapixels"]}},
+}
+
+
+# A dynamic group (COMFY_DYNAMICGROUP_V3) repeats a row of widgets. The frontend
+# stores the number of rows first and then each row's values, and names each
+# "<group>.<row>.<field>". Each row here lists the fields of one such row.
+DYNAMIC_GROUPS = {
+    "LoadLoraTextEncoder": {"loras": ["lora_name", "strength", "enabled"]},
 }
 
 
 def _node_widget_names(node_type: str, widgets: dict) -> list[str]:
     """One spec node's widget slots: _widget_names, plus each dynamic combo's
-    revealed children after it, for the key this node's ``widgets`` hold."""
+    revealed children after it, for the key this node's ``widgets`` hold, and
+    each dynamic group's rows after their number."""
     dynamic = DYNAMIC_WIDGETS.get(node_type, {})
+    groups = DYNAMIC_GROUPS.get(node_type, {})
     names = []
     for name in _widget_names(node_type):
         names.append(name)
+        if name in groups:
+            names.extend(f"{name}.{row}.{field}" for row in range(widgets[name]) for field in groups[name])
         if name in dynamic:
             key = widgets.get(name)
             if key not in dynamic[name]:
@@ -484,6 +524,14 @@ def _connection_inputs(node_type: str) -> list[tuple[str, str]]:
                 "TextGenerateV2": [("clip", "CLIP"), ("system_prompt", "STRING")],
                 "ComfySwitchNode": [("on_false", "STRING"), ("on_true", "STRING")],
                 "PreviewAny": [("source", "*")],
+                "LoadLoraTextEncoder": [("clip", "CLIP")],
+                # width and height are forced inputs, so they are sockets.
+                "Ideogram46MagicPrompt": [("clip", "CLIP"), ("width", "INT"),
+                                          ("height", "INT")],
+                "Ideogram46Snapback": [("image", "IMAGE"), ("reference", "IMAGE"),
+                                       ("mask", "MASK")],
+                "ReferenceMultiLatent": [("positive", "CONDITIONING"),
+                                         ("negative", "CONDITIONING"), ("vae", "VAE")],
                 "TextEncodeMageFlowEdit": [("clip", "CLIP"),
                                             ("images.image_1", "IMAGE"),
                                             ("images.image_2", "IMAGE"),
@@ -661,6 +709,8 @@ def _outputs(node_type: str) -> list[tuple[str, str]]:
 AUTOGROW_SOCKETS = {
     "MiniMaxH3ImageConditioning": {"images": ("IMAGE", None)},
     "TextGenerateV2": {"images": ("IMAGE", None)},
+    "Ideogram46MagicPrompt": {"images": ("IMAGE", None)},
+    "ReferenceMultiLatent": {"images": ("IMAGE", None)},
 }
 
 
@@ -758,6 +808,7 @@ COLUMN_GAP, ROW_GAP = 25, 20
 STOCK_MULTILINE = {
     "CLIPTextEncode": {"text"},
     "CLIPTextEncodeKandinsky5": {"clip_l", "qwen25_7b"},
+    "Ideogram46MagicPrompt": {"prompt"},
     "MiniMaxH3ImageConditioning": {"prompt"},
     "MiniMaxH3ImageToVideo": {"prompt"},
     "PH3ImageConditioning": {"prompt"},
@@ -915,7 +966,8 @@ def build(spec: dict) -> dict:
                     wv.append("fixed" if n.get("idle_seed") else CONTROL_VALUE)
                 elif wname in widgets:
                     wv.append(widgets[wname])
-                elif wname.partition(".")[0] in DYNAMIC_WIDGETS.get(ntype, {}):
+                elif wname.partition(".")[0] in {**DYNAMIC_WIDGETS.get(ntype, {}),
+                                                 **DYNAMIC_GROUPS.get(ntype, {})}:
                     # A revealed child has no stock default here: a silent ""
                     # would shift nothing and still ship a wrong value.
                     raise KeyError(f"{ntype} reveals {wname!r}; the spec must set it")
@@ -6631,17 +6683,15 @@ H3I_CANVAS = ("4 MP is this project's choice: ComfyUI's template takes 4 MP in 0
 
 def _minimax_h3_image_record(*, edit: bool) -> str:
     """What docs/VALIDATION.md, under MiniMax-H3-Image, records of this graph."""
-    shapes = ("edits with one and three pictures at 2048" if edit else
-              "text to image at 1024, 2048 and 4096 square")
+    shapes = ("edits with one and three pictures" if edit else "text to image up to 4096 square")
     return (
-        "On 2026-11-11 on hardware, this graph's " + shapes + " on the INT8 ConvRot "
-        "DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock "
-        "on a copy of the file without its attention pins, and in a world of one "
-        "GPU against stock with them; on 2026-11-14 the release test rendered this "
-        "graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, "
-        "lists what is still NOT RUN, among it this graph's full 6-step render as "
-        "shipped under auto and in a world of one GPU, and the picture stage with "
-        "the expander on.")
+        "On 2026-11-11 on hardware, " + shapes + " on the INT8 ConvRot DiT matched "
+        "stock ComfyUI at one step: uly2 on a copy of the file without its attention "
+        "pins, one GPU with them. On 2026-12-30 this graph ran all 6 steps, with the "
+        "expander off and on, and the pair gave the latent of one GPU on that copy. "
+        "The pins are an approximate attention: one GPU keeps the pins and the pair "
+        "drops them, so the two give different pictures. "
+        "docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN.")
 
 
 def _minimax_h3_image_note(*, edit: bool) -> str:
@@ -6932,6 +6982,198 @@ def _minimax_h3_image_template(*, edit: bool = False, grid: bool = False) -> dic
 
 TEMPLATES["dgx-monarch-minimax-h3-image-t2i"] = _minimax_h3_image_template()
 TEMPLATES["dgx-monarch-minimax-h3-image-edit"] = _minimax_h3_image_template(edit=True)
+
+
+# Ideogram 4.6 dev (ComfyUI 0.48.0, family ideogram4 with reference pictures).
+# One model and one pass a step: no unconditional file and no CFG, unlike
+# Ideogram 4. The settings are the vendor's only preset, V4_6_TURBO_12, which
+# ComfyUI's two templates also carry: 12 steps, euler, mu 1.25, std 2.25 and
+# alpha 0.25 (Ideogram 4 Scheduler's own defaults are Ideogram 4's). Magic
+# Prompt has the vendor's sampling values and ComfyUI's max_length, and its
+# LoRA sits only on the text model that writes: the caption is encoded without
+# it. Three things differ from ComfyUI's templates, each on purpose. The files
+# are BF16, because the published INT8 file pins ComfyUI's approximate INT8
+# attention on 27 of its 34 layers and two Sparks cannot repeat that. The size
+# is two numbers, which Studio and App Mode can show, in place of a Resolution
+# Selector. And Preview as Text sits beside the text path, not on it, as in the
+# p-h3-image graph. The prompts are this project's own.
+IG46_DIT = "ideogram_4.6_bf16.safetensors"
+IG46_ENCODER = "qwen3vl_8b_fp8_scaled.safetensors"
+IG46_LORA = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+IG46_VAE = "flux2-vae.safetensors"
+IG46_SIZE = (1664, 2496)
+IG46_SCHEDULE = {"steps": 12, "mu": 1.25, "std": 2.25, "alpha": 0.25}
+IG46_MAGIC = {"prompt": "", "seed": 42, "max_length": 8192, "temperature": 0.7, "top_k": 20,
+              "top_p": 0.8}
+IG46_SNAPBACK = {"change_threshold": 15.0, "blur": 8.0, "feather": 60.0, "shade_match": True}
+IG46_SWITCH_TITLE = "If/Else Switch (magic prompt on or off)"
+# Written as the vendor and ComfyUI advise: the printed words in quotes with
+# their places, two huge words over one short line, and colours as hex codes.
+IG46_REQUEST = (
+    "Travel poster for a mountain railway. A pine green electric locomotive with two cream "
+    "carriages crosses a tall stone viaduct from left to right, seen from slightly below, with "
+    "dark forest in the valley and snow-covered peaks behind it in low evening sun. The sky "
+    "fills the upper third and holds nothing but the headline. Across the top, two huge words "
+    'in bold condensed cream capitals: "SLOW TRAIN". Directly beneath them, one small line in '
+    'the same cream: "Over the pass in nine hours, and worth every one". Along the bottom edge '
+    'runs a thin cream band with small pine green capitals: "DAILY FROM PLATFORM 4". Flat '
+    "screen-print shapes with crisp edges and a fine paper grain. Pine green #1F3D36, cream "
+    "#F3EAD7, warm orange #E07A3F, dusk blue #5B7C99.")
+# One change, what must stay, and the picture named by its place, as the
+# vendor's guide asks. The demo picture is the clay vase of reference.png.
+IG46_EDIT_REQUEST = (
+    "Change the clay vase in image 1 to glossy cobalt blue ceramic with a thin gold band around "
+    "its widest part. Keep its shape, the plain studio backdrop, the light and the framing the "
+    "same.")
+
+
+def _ideogram46_note(*, edit: bool) -> str:
+    if edit:
+        head = (
+            "Ideogram 4.6 dev edit of one picture at the picture's own size, 12 steps without "
+            "CFG. Load your picture in Load Image and describe the change in the request box, not "
+            "the whole picture: one change a run, what must stay, colours and materials by name, "
+            "and printed words in quotes. Use the result as the next picture to go on. Resize "
+            "Image/Mask stretches the sides to multiples of 32, Set Reference Multi Latent hands "
+            "the picture to the model, and Ideogram 4.6 Snapback puts back every pixel the edit "
+            "did not change. An edit that changes the whole picture only a little can be partly "
+            "undone by Snapback; then wire VAE Decode to Save Image. For more pictures, add a "
+            "Load Image and a Resize Image/Mask for each and wire them to the next image input of "
+            "Magic Prompt and of Set Reference Multi Latent, in the same order; Snapback takes "
+            "only the picture you edit. Call them image 1, image 2 and so on in the request. Keep "
+            "the VAE wired to Set Reference Multi Latent: without it the pictures are ignored and "
+            "nothing says so. The model takes at most 4096x4096 pixels and 20480 reference tokens, "
+            "which is 20 pictures of 1024x1024, so scale a large photo down first. ")
+    else:
+        head = (
+            f"Ideogram 4.6 dev text to image at {IG46_SIZE[0]}x{IG46_SIZE[1]} (4 MP), 12 steps "
+            "without CFG. The two Int nodes titled Width and Height set the size for the latent, "
+            "the scheduler and Magic Prompt in one place, so a new size also writes a new caption. "
+            "Keep to multiples of 16, each side at least 256, at most 4096x4096 pixels in all and "
+            "no longer than 6 to 1. Write the words you want printed in quotes and say where they "
+            "sit, and give colours as hex codes; two to four huge words over one short line is "
+            "what this model does best. ")
+    return (
+        head +
+        "Ideogram 4.6 Magic Prompt rewrites the request on the driver into the JSON caption the "
+        "model was trained on, with a LoRA on the text model; Preview as Text shows it. The "
+        "switch titled " + IG46_SWITCH_TITLE + " set to false sends the request box as it is: "
+        "do that for a JSON caption of your own or for wording that must not change. The caption "
+        "is encoded by the text model without the LoRA. On a DGX Spark a new text to image request "
+        "takes Magic Prompt about a minute and an edit about 20 seconds. Its seed is fixed, so a "
+        "new picture seed keeps the caption and skips that. The sampler settings are the vendor's "
+        "only preset: euler and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25. Its own "
+        "defaults are for Ideogram 4, and so is a second, unconditional file: 4.6 runs one model "
+        "through Basic Guider (DGX Monarch). auto takes uly2 on a configured pair and one GPU on "
+        "one box; cfg2 has nothing to split here. " + GATE + " The BF16 file is the default: the "
+        "published INT8 file, ideogram_4.6_int8_convrot.safetensors, pins ComfyUI's approximate "
+        "INT8 attention on 27 of 34 layers. One GPU keeps those pins and two drop them, so with "
+        "that file the pair gives a slightly different picture. The weights are gated and under "
+        "the Ideogram 4.6 Non-Commercial licence, which allows commercial use only below "
+        "US$1M of total annual revenue: accept it at ideogram-ai/Ideogram-4.6-dev-Comfy first. "
+        "Needs ComfyUI 0.48.0 or newer on the driver and every Worker. Expects " + IG46_DIT +
+        " in models/diffusion_models, " + IG46_LORA + " in models/loras, " + IG46_ENCODER +
+        " from Comfy-Org/Qwen3-VL in models/text_encoders and " + IG46_VAE +
+        " from Comfy-Org/flux2-dev in models/vae. " + DERIVED)
+
+
+def _ideogram46_template(*, edit: bool = False) -> dict:
+    """One Ideogram 4.6 graph: text to image, or the edit of a picture."""
+    nodes = [
+        {"key": "init", "type": "DGXMonarchInit", "pos": (0, 0),
+         "widgets": {"topology": "auto", "mode": "auto", "auto_gate": "first_use"}},
+        {"key": "note", "type": "Note", "pos": (0, 1), "note": _ideogram46_note(edit=edit)},
+        {"key": "unet", "type": "DGXMonarchUNETLoader", "pos": (1, 0),
+         "widgets": {"unet_name": IG46_DIT, "weight_dtype": "default"},
+         "wire": {"mesh": ("init", 0)}},
+        {"key": "clip", "type": "CLIPLoader", "pos": (0, 2),
+         "widgets": {"clip_name": IG46_ENCODER, "type": "ideogram4", "device": "default"}},
+        {"key": "vae", "type": "VAELoader", "pos": (0, 4), "widgets": {"vae_name": IG46_VAE}},
+        {"key": "writer", "type": "LoadLoraTextEncoder", "pos": (0, 3),
+         "widgets": {"loras": 1, "loras.0.lora_name": IG46_LORA, "loras.0.strength": 1.0,
+                     "loras.0.enabled": True},
+         "wire": {"clip": ("clip", 0)}},
+        {"key": "request", "type": "PrimitiveStringMultiline", "pos": (1, 2),
+         "widgets": {"value": IG46_EDIT_REQUEST if edit else IG46_REQUEST}},
+    ]
+    magic = {"clip": ("writer", 0), "prompt": ("request", 0)}
+    if edit:
+        # ComfyUI's edit template: the picture on the 32 pixel grid is the
+        # reference and sets the size; Magic Prompt and Snapback take it as loaded.
+        nodes.extend([
+            {"key": "image", "type": "LoadImage", "pos": (0, 5),
+             "widgets": {"image": "reference.png", "upload": "image"}},
+            {"key": "grid", "type": "ResizeImageMaskNode", "pos": (1, 5),
+             "widgets": {"resize_type": "stretch to multiple", "resize_type.multiple": 32,
+                         "scale_method": "lanczos"},
+             "wire": {"input": ("image", 0)}},
+            {"key": "size", "type": "GetImageSize", "pos": (2, 5), "wire": {"image": ("grid", 0)}},
+        ])
+        width, height = ("size", 0), ("size", 1)
+    else:
+        nodes.extend([
+            {"key": "width", "type": "PrimitiveInt", "pos": (0, 5), "title": "Width",
+             "idle_seed": True, "widgets": {"value": IG46_SIZE[0]}},
+            {"key": "height", "type": "PrimitiveInt", "pos": (1, 5), "title": "Height",
+             "idle_seed": True, "widgets": {"value": IG46_SIZE[1]}},
+        ])
+        width, height = ("width", 0), ("height", 0)
+    magic.update(width=width, height=height)
+    if edit:
+        magic["images.image1"] = ("image", 0)
+    nodes.extend([
+        {"key": "magic", "type": "Ideogram46MagicPrompt", "pos": (1, 3), "idle_seed": True,
+         "widgets": IG46_MAGIC, "wire": magic},
+        {"key": "switch", "type": "ComfySwitchNode", "pos": (2, 2), "title": IG46_SWITCH_TITLE,
+         "widgets": {"switch": True}, "wire": {"on_false": ("request", 0), "on_true": ("magic", 0)}},
+        # Beside the text path, not on it: an any-typed socket would hide the
+        # text from Studio's prompt role.
+        {"key": "preview", "type": "PreviewAny", "pos": (2, 3), "wire": {"source": ("switch", 0)}},
+        {"key": "pos", "type": "CLIPTextEncode", "pos": (3, 2), "widgets": {"text": ""},
+         "wire": {"clip": ("clip", 0), "text": ("switch", 0)}},
+    ])
+    if edit:
+        nodes.append(
+            {"key": "refs", "type": "ReferenceMultiLatent", "pos": (3, 3),
+             "widgets": {"resolution": "keep resolution"},
+             "wire": {"positive": ("pos", 0), "vae": ("vae", 0), "images.image0": ("grid", 0)}})
+        cond, latent = ("refs", 0), ("refs", 2)
+    else:
+        nodes.append(
+            {"key": "latent", "type": "EmptyFlux2LatentImage", "pos": (3, 3),
+             "widgets": {"width": IG46_SIZE[0], "height": IG46_SIZE[1], "batch_size": 1},
+             "wire": {"width": width, "height": height}})
+        cond, latent = ("pos", 0), ("latent", 0)
+    nodes.extend([
+        {"key": "guider", "type": "DGXMonarchBasicGuider", "pos": (4, 0),
+         "wire": {"model": ("unet", 0), "conditioning": cond}},
+        {"key": "sampler", "type": "KSamplerSelect", "pos": (4, 2),
+         "widgets": {"sampler_name": "euler"}},
+        {"key": "noise", "type": "RandomNoise", "pos": (4, 3), "widgets": {"noise_seed": 42}},
+        {"key": "sched", "type": "Ideogram4Scheduler", "pos": (4, 4),
+         "widgets": {**IG46_SCHEDULE, "width": IG46_SIZE[0], "height": IG46_SIZE[1]},
+         "wire": {"width": width, "height": height}},
+        {"key": "sc", "type": "DGXMonarchSamplerCustom", "pos": (5, 1),
+         "wire": {"noise": ("noise", 0), "guider": ("guider", 0), "sampler": ("sampler", 0),
+                  "sigmas": ("sched", 0), "latent_image": latent}},
+        {"key": "dec", "type": "VAEDecode", "pos": (6, 1),
+         "wire": {"samples": ("sc", 0), "vae": ("vae", 0)}},
+    ])
+    picture = ("dec", 0)
+    if edit:
+        nodes.append(
+            {"key": "snapback", "type": "Ideogram46Snapback", "pos": (6, 2),
+             "widgets": IG46_SNAPBACK, "wire": {"image": ("dec", 0), "reference": ("image", 0)}})
+        picture = ("snapback", 0)
+    nodes.append(
+        {"key": "save", "type": "SaveImage", "pos": (7, 1),
+         "widgets": {"filename_prefix": "dgx_monarch_ideogram46" + ("_edit" if edit else "")},
+         "wire": {"images": picture}})
+    return {"title": "Ideogram 4.6 " + ("image editing" if edit else "text to image"), "nodes": nodes}
+
+
+TEMPLATES["dgx-monarch-ideogram46-t2i"] = _ideogram46_template()
+TEMPLATES["dgx-monarch-ideogram46-edit"] = _ideogram46_template(edit=True)
 
 
 # dual-spark-split shares FLUX_STACK, whose latent is 1024. Override it here to
@@ -7280,6 +7522,9 @@ _FLUX_GUIDANCE = {"cfg": ("guid.guidance",)}
 # no step count, so the LTX graphs list no steps.
 _CUSTOM = {"seed": ("noise.noise_seed",), "cfg": ("guider.cfg",),
            "sampler": ("sampler.sampler_name",)}
+# Basic Guider has no cfg, and Ideogram 4 Scheduler holds the step count.
+_IG46 = {"seed": ("noise.noise_seed",), "steps": ("sched.steps",),
+         "sampler": ("sampler.sampler_name",)}
 # The Wan 2.2 and Bernini-R experts split one schedule over two stages, and
 # only the high-noise stage adds noise. Both stages list their steps, cfg,
 # sampler and scheduler, side by side, because the two must change together.
@@ -7459,6 +7704,12 @@ APP_MODE = {
     # An edit takes its size from the picture, so it lists none.
     "dgx-monarch-minimax-h3-image-edit": _layout(
         {"prompt": ("request.value",)}, _KS, _IMAGE, _UNET),
+    # The request box is the prompt, whether Magic Prompt rewrites it or not,
+    # and the two Int nodes hold the size. An edit takes its size from the picture.
+    "dgx-monarch-ideogram46-t2i": _layout(
+        {"prompt": ("request.value",), "size": ("width.value", "height.value")}, _IG46, _UNET),
+    "dgx-monarch-ideogram46-edit": _layout(
+        {"prompt": ("request.value",)}, _IG46, _IMAGE, _UNET),
     "dgx-monarch-kromoss-t2i-turbo": _layout(*_T2I_ZERO, _LORA),
 }
 if set(APP_MODE) != set(TEMPLATES):

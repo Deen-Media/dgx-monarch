@@ -3,7 +3,7 @@
 Auto at four Sparks folds a uly2 row's spare ranks into ring, which refuses a
 padded stream (class K, ring_pad waiver), or, where a sharded stream pads and
 the file's heads tile four, into pure Ulysses, which leaves the pad rows out
-exactly (topology_fold.padded_ulysses_fold). The driver counts the streams
+exactly (topology_fold.exact_ulysses_fold). The driver counts the streams
 with ``adapters/stream_rows.READERS``. Each case here builds the family's real
 ComfyUI model at toy size, hands it a conditioning entry through the model's
 own ``extra_conds`` where the case has a model base, and runs the family's

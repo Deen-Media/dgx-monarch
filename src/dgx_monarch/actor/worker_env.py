@@ -290,6 +290,8 @@ def setup_impl(worker, env: dict) -> dict:
     import torch.distributed as dist
     from xfuser.core.distributed import init_distributed_environment, initialize_model_parallel
 
+    from ..adapters import traffic_order
+
     # Using all 20 Spark cores starves host I/O and dispatch. The measured
     # baseline reserves four cores unless the operator overrides it.
     torch.set_num_threads(int(os.environ.get("DGXM_NUM_THREADS", "16")))
@@ -318,6 +320,7 @@ def setup_impl(worker, env: dict) -> dict:
             ulysses_degree=int(topo.get("ulysses", 1)),
             ring_degree=int(topo.get("ring", 1)),
         )
+        traffic_order.bind(topo, world)
         # Publish setup identity only after attention, transfer, metadata, and
         # CUDA introspection all succeed.
         worker._attn.configure(

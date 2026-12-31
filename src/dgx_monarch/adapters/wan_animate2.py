@@ -7,7 +7,7 @@ from typing import Any
 import torch
 
 from ..refusal import RefusalClass, refusal
-from . import wan_norm_parity
+from . import traffic_order, wan_norm_parity
 from .attention_inputs import note_preferred_attention
 from .attention_patches import (
     assert_no_foreign_attention_override,
@@ -95,7 +95,9 @@ class WanAnimate2Adapter(Adapter):
 
         world = sp_world()
         local_pixels = pixels // world
+        traffic_order.settle()
         gathered = get_sp_group().all_gather(t.contiguous(), dim=1)
+        traffic_order.settle()
         return (gathered.reshape(t.shape[0], world, frames, local_pixels, *t.shape[2:])
                 .transpose(1, 2).reshape(t.shape[0], frames * pixels, *t.shape[2:]))
 

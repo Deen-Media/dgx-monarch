@@ -94,6 +94,7 @@ FINITE_ROW_TEMPLATES = {
 # with full-range rows only.
 FULL_RANGE_CHECKPOINTS = {
     "anima": "anima", "ernie": "ernie", "flux3": "flux3", "ideogram4": "ideogram4",
+    "ideogram_4.6": "ideogram4",
     "kandinsky5": "kandinsky5", "kromoss": "moss_image", "moss_image": "moss_image",
     "pid_": "pixeldit_comfy", "pixeldit": "pixeldit_comfy",
 }

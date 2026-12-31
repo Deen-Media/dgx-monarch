@@ -38,7 +38,11 @@ WIDGET_KINDS |= {"COLOR", "CURVE", "RANGE"}
 # after the combo, and the API prompt names each "<combo>.<child>"
 # (DynamicName below carries them).
 DYNAMIC_COMBO = "COMFY_DYNAMICCOMBO_V3"
-WIDGET_IO_TYPES = frozenset({"COMBO", DYNAMIC_COMBO})
+# A dynamic group (COMFY_DYNAMICGROUP_V3) repeats a row of widgets. The frontend
+# stores the number of rows and then each row's values, and the API prompt names
+# each "<group>.<row>.<field>" and leaves the number out (GroupName below).
+DYNAMIC_GROUP = "COMFY_DYNAMICGROUP_V3"
+WIDGET_IO_TYPES = frozenset({"COMBO", DYNAMIC_COMBO, DYNAMIC_GROUP})
 
 
 class DynamicName(str):
@@ -76,6 +80,27 @@ class DynamicName(str):
                     f"{self} is a dynamic combo and tools/gen_templates.py DYNAMIC_WIDGETS "
                     f"does not list the key {value!r}; declare its child widgets there") from None
             return []
+
+
+class GroupName(str):
+    """A dynamic group's name, with the fields one row of it holds.
+
+    Its own slot stores the number of rows, which the API prompt leaves out.
+    """
+
+    fields: tuple
+
+    def __new__(cls, name: str, fields) -> GroupName:
+        self = super().__new__(cls, name)
+        self.fields = tuple(fields)
+        return self
+
+    def revealed(self, value) -> list[str]:
+        """The widgets of the first ``value`` rows, in slot order."""
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{self} is a dynamic group, and its slot holds {value!r} instead of its number of rows")
+        return [f"{self}.{row}.{field}" for row in range(value) for field in self.fields]
+
 
 # The widget each node type keeps its step count in. A KSampler-style node
 # names it `steps`. A scheduler of a family's own carries the count instead of
@@ -149,7 +174,8 @@ def _is_widget_kind(kind) -> bool:
 
 
 def _schema_name(name: str, spec, taken: frozenset[str]) -> str:
-    """``name``, or a DynamicName when ``spec`` is a dynamic combo that reveals widgets.
+    """``name``, or a DynamicName when ``spec`` is a dynamic combo that reveals widgets,
+    or a GroupName when it is a dynamic group.
 
     ``taken`` holds the node's own top-level input names. An option's child
     that shares a name with one of them is left to it: SaveVideo declares
@@ -161,6 +187,9 @@ def _schema_name(name: str, spec, taken: frozenset[str]) -> str:
     """
     kind = spec[0] if isinstance(spec, (list, tuple)) else spec
     options = spec[1] if isinstance(spec, (list, tuple)) and len(spec) > 1 else None
+    if kind == DYNAMIC_GROUP and isinstance(options, dict):
+        template = options.get("template") or {}
+        return GroupName(name, [field for section in ("required", "optional") for field in template.get(section) or {}])
     if kind != DYNAMIC_COMBO or not isinstance(options, dict):
         return name
     children: dict = {}
@@ -226,7 +255,9 @@ def repo_widget_names(repo: Path = REPO) -> WidgetNames:
     def names(node_class: str) -> list[str]:
         declared = gen_templates._widget_names(node_class)
         dynamic = gen_templates.DYNAMIC_WIDGETS.get(node_class, {})
-        return [DynamicName(name, {key: [f"{name}.{child}" for child in children]
+        groups = gen_templates.DYNAMIC_GROUPS.get(node_class, {})
+        return [GroupName(name, groups[name]) if name in groups else
+                DynamicName(name, {key: [f"{name}.{child}" for child in children]
                                    for key, children in dynamic[name].items()}, closed=True)
                 if name in dynamic else name
                 for name in declared if name != gen_templates.CONTROL_WIDGET]
@@ -416,6 +447,7 @@ def _read_widgets(order: list[str], values: list, inputs: dict) -> int:
     that is where the frontend stores them. A linked combo selects no option,
     as in ComfyUI, so none of its children is set; the frontend still stores
     the children its own widget value reveals, so their slots are passed over.
+    A dynamic group's slot holds its number of rows, and the rows come next.
     """
     index = 0
     pending = list(order)
@@ -438,6 +470,10 @@ def _read_widgets(order: list[str], values: list, inputs: dict) -> int:
             continue
         if index >= len(values):
             break
+        if isinstance(name, GroupName):
+            pending[:0] = name.revealed(values[index])
+            index += 1
+            continue
         value = inputs[str(name)] = values[index]
         index += 1
         follower = values[index] if index < len(values) else None

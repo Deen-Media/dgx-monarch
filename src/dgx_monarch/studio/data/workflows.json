@@ -12300,6 +12300,2491 @@
       }
     },
     {
+      "digest": "0bb5bfaef77ec79d399f8fe801ee21d84ba40741410406d24977c5fc7fd32b1f",
+      "id": "workflow.dgx-monarch-ideogram46-edit",
+      "name": "dgx-monarch-ideogram46-edit",
+      "source": "example_workflows/dgx-monarch-ideogram46-edit.json",
+      "title": "Ideogram 4.6 image editing",
+      "workflow": {
+        "config": {},
+        "extra": {
+          "linearData": {
+            "inputs": [
+              [
+                7,
+                "value"
+              ],
+              [
+                18,
+                "noise_seed"
+              ],
+              [
+                19,
+                "steps"
+              ],
+              [
+                17,
+                "sampler_name"
+              ],
+              [
+                8,
+                "image"
+              ],
+              [
+                3,
+                "unet_name"
+              ]
+            ],
+            "outputs": [
+              23
+            ]
+          }
+        },
+        "groups": [],
+        "id": "ideogram-4.6-image-editing",
+        "last_link_id": 31,
+        "last_node_id": 23,
+        "links": [
+          [
+            1,
+            1,
+            0,
+            3,
+            0,
+            "DGXM_MESH"
+          ],
+          [
+            2,
+            4,
+            0,
+            6,
+            0,
+            "CLIP"
+          ],
+          [
+            3,
+            8,
+            0,
+            9,
+            0,
+            "IMAGE"
+          ],
+          [
+            4,
+            9,
+            0,
+            10,
+            0,
+            "IMAGE"
+          ],
+          [
+            5,
+            6,
+            0,
+            11,
+            0,
+            "CLIP"
+          ],
+          [
+            6,
+            7,
+            0,
+            11,
+            4,
+            "STRING"
+          ],
+          [
+            7,
+            10,
+            0,
+            11,
+            1,
+            "INT"
+          ],
+          [
+            8,
+            10,
+            1,
+            11,
+            2,
+            "INT"
+          ],
+          [
+            9,
+            8,
+            0,
+            11,
+            3,
+            "IMAGE"
+          ],
+          [
+            10,
+            7,
+            0,
+            12,
+            0,
+            "STRING"
+          ],
+          [
+            11,
+            11,
+            0,
+            12,
+            1,
+            "STRING"
+          ],
+          [
+            12,
+            12,
+            0,
+            13,
+            0,
+            "*"
+          ],
+          [
+            13,
+            4,
+            0,
+            14,
+            0,
+            "CLIP"
+          ],
+          [
+            14,
+            12,
+            0,
+            14,
+            1,
+            "STRING"
+          ],
+          [
+            15,
+            14,
+            0,
+            15,
+            0,
+            "CONDITIONING"
+          ],
+          [
+            16,
+            5,
+            0,
+            15,
+            2,
+            "VAE"
+          ],
+          [
+            17,
+            9,
+            0,
+            15,
+            3,
+            "IMAGE"
+          ],
+          [
+            18,
+            3,
+            0,
+            16,
+            0,
+            "DGXM_MODEL"
+          ],
+          [
+            19,
+            15,
+            0,
+            16,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            20,
+            10,
+            0,
+            19,
+            0,
+            "INT"
+          ],
+          [
+            21,
+            10,
+            1,
+            19,
+            1,
+            "INT"
+          ],
+          [
+            22,
+            18,
+            0,
+            20,
+            0,
+            "NOISE"
+          ],
+          [
+            23,
+            16,
+            0,
+            20,
+            1,
+            "DGXM_GUIDER"
+          ],
+          [
+            24,
+            17,
+            0,
+            20,
+            2,
+            "SAMPLER"
+          ],
+          [
+            25,
+            19,
+            0,
+            20,
+            3,
+            "SIGMAS"
+          ],
+          [
+            26,
+            15,
+            2,
+            20,
+            4,
+            "LATENT"
+          ],
+          [
+            27,
+            20,
+            0,
+            21,
+            0,
+            "LATENT"
+          ],
+          [
+            28,
+            5,
+            0,
+            21,
+            1,
+            "VAE"
+          ],
+          [
+            29,
+            21,
+            0,
+            22,
+            0,
+            "IMAGE"
+          ],
+          [
+            30,
+            8,
+            0,
+            22,
+            1,
+            "IMAGE"
+          ],
+          [
+            31,
+            22,
+            0,
+            23,
+            0,
+            "IMAGE"
+          ]
+        ],
+        "nodes": [
+          {
+            "dgxm_widgets": {
+              "attention": "TORCH_FLASH",
+              "auto_gate": "first_use",
+              "comfy_managed": "off",
+              "compile_dit": false,
+              "config_path": "",
+              "family_adapter": "auto",
+              "gpus_per_host": 0,
+              "load_profile": false,
+              "lora_low_rss": "auto",
+              "mmap_fallback": false,
+              "mode": "auto",
+              "pipeline_depth": 1,
+              "reserve_vram_gb": 0.0,
+              "slab_weights": "auto",
+              "swap_verify": 2,
+              "sync_ulysses": true,
+              "topology": "auto",
+              "uma_reserve_gb": 0.0
+            },
+            "flags": {},
+            "id": 1,
+            "inputs": [],
+            "mode": 0,
+            "order": 0,
+            "outputs": [
+              {
+                "links": [
+                  1
+                ],
+                "name": "mesh",
+                "slot_index": 0,
+                "type": "DGXM_MESH"
+              }
+            ],
+            "pos": [
+              680,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchInit"
+            },
+            "size": [
+              315,
+              466
+            ],
+            "type": "DGXMonarchInit",
+            "widgets_values": [
+              "auto",
+              "auto",
+              "TORCH_FLASH",
+              "",
+              0,
+              0.0,
+              true,
+              false,
+              1,
+              false,
+              "auto",
+              "auto",
+              "first_use",
+              false,
+              2,
+              0.0,
+              "off",
+              "auto"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 2,
+            "inputs": [],
+            "mode": 0,
+            "order": 1,
+            "outputs": [],
+            "pos": [
+              80,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "Note"
+            },
+            "size": [
+              560,
+              737
+            ],
+            "title": "DGX Monarch | Ideogram 4.6 image editing",
+            "type": "Note",
+            "widgets_values": [
+              "Ideogram 4.6 dev edit of one picture at the picture's own size, 12 steps without CFG. Load your picture in Load Image and describe the change in the request box, not the whole picture: one change a run, what must stay, colours and materials by name, and printed words in quotes. Use the result as the next picture to go on. Resize Image/Mask stretches the sides to multiples of 32, Set Reference Multi Latent hands the picture to the model, and Ideogram 4.6 Snapback puts back every pixel the edit did not change. An edit that changes the whole picture only a little can be partly undone by Snapback; then wire VAE Decode to Save Image. For more pictures, add a Load Image and a Resize Image/Mask for each and wire them to the next image input of Magic Prompt and of Set Reference Multi Latent, in the same order; Snapback takes only the picture you edit. Call them image 1, image 2 and so on in the request. Keep the VAE wired to Set Reference Multi Latent: without it the pictures are ignored and nothing says so. The model takes at most 4096x4096 pixels and 20480 reference tokens, which is 20 pictures of 1024x1024, so scale a large photo down first. Ideogram 4.6 Magic Prompt rewrites the request on the driver into the JSON caption the model was trained on, with a LoRA on the text model; Preview as Text shows it. The switch titled If/Else Switch (magic prompt on or off) set to false sends the request box as it is: do that for a JSON caption of your own or for wording that must not change. The caption is encoded by the text model without the LoRA. On a DGX Spark a new text to image request takes Magic Prompt about a minute and an edit about 20 seconds. Its seed is fixed, so a new picture seed keeps the caption and skips that. The sampler settings are the vendor's only preset: euler and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25. Its own defaults are for Ideogram 4, and so is a second, unconditional file: 4.6 runs one model through Basic Guider (DGX Monarch). auto takes uly2 on a configured pair and one GPU on one box; cfg2 has nothing to split here. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. The BF16 file is the default: the published INT8 file, ideogram_4.6_int8_convrot.safetensors, pins ComfyUI's approximate INT8 attention on 27 of 34 layers. One GPU keeps those pins and two drop them, so with that file the pair gives a slightly different picture. The weights are gated and under the Ideogram 4.6 Non-Commercial licence, which allows commercial use only below US$1M of total annual revenue: accept it at ideogram-ai/Ideogram-4.6-dev-Comfy first. Needs ComfyUI 0.48.0 or newer on the driver and every Worker. Expects ideogram_4.6_bf16.safetensors in models/diffusion_models, qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors in models/loras, qwen3vl_8b_fp8_scaled.safetensors from Comfy-Org/Qwen3-VL in models/text_encoders and flux2-vae.safetensors from Comfy-Org/flux2-dev in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
+            ]
+          },
+          {
+            "dgxm_widgets": {
+              "unet_name": "ideogram_4.6_bf16.safetensors",
+              "weight_dtype": "default"
+            },
+            "flags": {},
+            "id": 3,
+            "inputs": [
+              {
+                "link": 1,
+                "name": "mesh",
+                "type": "DGXM_MESH"
+              }
+            ],
+            "mode": 0,
+            "order": 2,
+            "outputs": [
+              {
+                "links": [
+                  18
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1020,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchUNETLoader"
+            },
+            "size": [
+              326,
+              118
+            ],
+            "type": "DGXMonarchUNETLoader",
+            "widgets_values": [
+              "ideogram_4.6_bf16.safetensors",
+              "default"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 4,
+            "inputs": [],
+            "mode": 0,
+            "order": 3,
+            "outputs": [
+              {
+                "links": [
+                  2,
+                  13
+                ],
+                "name": "CLIP",
+                "slot_index": 0,
+                "type": "CLIP"
+              }
+            ],
+            "pos": [
+              680,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "CLIPLoader"
+            },
+            "size": [
+              315,
+              118
+            ],
+            "type": "CLIPLoader",
+            "widgets_values": [
+              "qwen3vl_8b_fp8_scaled.safetensors",
+              "ideogram4",
+              "default"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  16,
+                  28
+                ],
+                "name": "VAE",
+                "slot_index": 0,
+                "type": "VAE"
+              }
+            ],
+            "pos": [
+              680,
+              1550
+            ],
+            "properties": {
+              "Node name for S&R": "VAELoader"
+            },
+            "size": [
+              315,
+              80
+            ],
+            "type": "VAELoader",
+            "widgets_values": [
+              "flux2-vae.safetensors"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 6,
+            "inputs": [
+              {
+                "link": 2,
+                "name": "clip",
+                "type": "CLIP"
+              }
+            ],
+            "mode": 0,
+            "order": 5,
+            "outputs": [
+              {
+                "links": [
+                  5
+                ],
+                "name": "CLIP",
+                "slot_index": 0,
+                "type": "CLIP"
+              }
+            ],
+            "pos": [
+              680,
+              1184
+            ],
+            "properties": {
+              "Node name for S&R": "LoadLoraTextEncoder"
+            },
+            "size": [
+              315,
+              162
+            ],
+            "type": "LoadLoraTextEncoder",
+            "widgets_values": [
+              1,
+              "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+              1.0,
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 7,
+            "inputs": [],
+            "mode": 0,
+            "order": 6,
+            "outputs": [
+              {
+                "links": [
+                  6,
+                  10
+                ],
+                "name": "STRING",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1020,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "PrimitiveStringMultiline"
+            },
+            "size": [
+              315,
+              110
+            ],
+            "type": "PrimitiveStringMultiline",
+            "widgets_values": [
+              "Change the clay vase in image 1 to glossy cobalt blue ceramic with a thin gold band around its widest part. Keep its shape, the plain studio backdrop, the light and the framing the same."
+            ]
+          },
+          {
+            "flags": {},
+            "id": 8,
+            "inputs": [],
+            "mode": 0,
+            "order": 7,
+            "outputs": [
+              {
+                "links": [
+                  3,
+                  9,
+                  30
+                ],
+                "name": "IMAGE",
+                "slot_index": 0,
+                "type": "IMAGE"
+              },
+              {
+                "links": [],
+                "name": "MASK",
+                "slot_index": 1,
+                "type": "MASK"
+              }
+            ],
+            "pos": [
+              680,
+              1828
+            ],
+            "properties": {
+              "Node name for S&R": "LoadImage"
+            },
+            "size": [
+              315,
+              326
+            ],
+            "type": "LoadImage",
+            "widgets_values": [
+              "reference.png",
+              "image"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 9,
+            "inputs": [
+              {
+                "link": 3,
+                "name": "input",
+                "type": "IMAGE"
+              }
+            ],
+            "mode": 0,
+            "order": 8,
+            "outputs": [
+              {
+                "links": [
+                  4,
+                  17
+                ],
+                "name": "resized",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              1020,
+              1828
+            ],
+            "properties": {
+              "Node name for S&R": "ResizeImageMaskNode"
+            },
+            "size": [
+              315,
+              140
+            ],
+            "type": "ResizeImageMaskNode",
+            "widgets_values": [
+              "stretch to multiple",
+              32,
+              "lanczos"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 10,
+            "inputs": [
+              {
+                "link": 4,
+                "name": "image",
+                "type": "IMAGE"
+              }
+            ],
+            "mode": 0,
+            "order": 9,
+            "outputs": [
+              {
+                "links": [
+                  7,
+                  20
+                ],
+                "name": "width",
+                "slot_index": 0,
+                "type": "INT"
+              },
+              {
+                "links": [
+                  8,
+                  21
+                ],
+                "name": "height",
+                "slot_index": 1,
+                "type": "INT"
+              },
+              {
+                "links": [],
+                "name": "batch_size",
+                "slot_index": 2,
+                "type": "INT"
+              }
+            ],
+            "pos": [
+              1371,
+              1828
+            ],
+            "properties": {
+              "Node name for S&R": "GetImageSize"
+            },
+            "size": [
+              315,
+              118
+            ],
+            "type": "GetImageSize",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 11,
+            "inputs": [
+              {
+                "link": 5,
+                "name": "clip",
+                "type": "CLIP"
+              },
+              {
+                "link": 7,
+                "name": "width",
+                "type": "INT"
+              },
+              {
+                "link": 8,
+                "name": "height",
+                "type": "INT"
+              },
+              {
+                "link": 9,
+                "name": "images.image1",
+                "type": "IMAGE"
+              },
+              {
+                "link": 6,
+                "name": "prompt",
+                "type": "STRING",
+                "widget": {
+                  "name": "prompt"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 10,
+            "outputs": [
+              {
+                "links": [
+                  11
+                ],
+                "name": "caption",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1020,
+              1184
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram46MagicPrompt"
+            },
+            "size": [
+              315,
+              316
+            ],
+            "type": "Ideogram46MagicPrompt",
+            "widgets_values": [
+              "",
+              42,
+              "fixed",
+              8192,
+              0.7,
+              20,
+              0.8
+            ]
+          },
+          {
+            "flags": {},
+            "id": 12,
+            "inputs": [
+              {
+                "link": 10,
+                "name": "on_false",
+                "type": "STRING"
+              },
+              {
+                "link": 11,
+                "name": "on_true",
+                "type": "STRING"
+              }
+            ],
+            "mode": 0,
+            "order": 11,
+            "outputs": [
+              {
+                "links": [
+                  12,
+                  14
+                ],
+                "name": "output",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1371,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "size": [
+              368,
+              118
+            ],
+            "title": "If/Else Switch (magic prompt on or off)",
+            "type": "ComfySwitchNode",
+            "widgets_values": [
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 13,
+            "inputs": [
+              {
+                "link": 12,
+                "name": "source",
+                "type": "*"
+              }
+            ],
+            "mode": 0,
+            "order": 12,
+            "outputs": [
+              {
+                "links": [],
+                "name": "STRING",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1371,
+              1184
+            ],
+            "properties": {
+              "Node name for S&R": "PreviewAny"
+            },
+            "size": [
+              315,
+              250
+            ],
+            "type": "PreviewAny",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 14,
+            "inputs": [
+              {
+                "link": 13,
+                "name": "clip",
+                "type": "CLIP"
+              },
+              {
+                "link": 14,
+                "name": "text",
+                "type": "STRING",
+                "widget": {
+                  "name": "text"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 13,
+            "outputs": [
+              {
+                "links": [
+                  15
+                ],
+                "name": "CONDITIONING",
+                "slot_index": 0,
+                "type": "CONDITIONING"
+              }
+            ],
+            "pos": [
+              1764,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "CLIPTextEncode"
+            },
+            "size": [
+              315,
+              118
+            ],
+            "type": "CLIPTextEncode",
+            "widgets_values": [
+              ""
+            ]
+          },
+          {
+            "flags": {},
+            "id": 15,
+            "inputs": [
+              {
+                "link": 15,
+                "name": "positive",
+                "type": "CONDITIONING"
+              },
+              {
+                "link": null,
+                "name": "negative",
+                "type": "CONDITIONING"
+              },
+              {
+                "link": 16,
+                "name": "vae",
+                "type": "VAE"
+              },
+              {
+                "link": 17,
+                "name": "images.image0",
+                "type": "IMAGE"
+              }
+            ],
+            "mode": 0,
+            "order": 14,
+            "outputs": [
+              {
+                "links": [
+                  19
+                ],
+                "name": "positive",
+                "slot_index": 0,
+                "type": "CONDITIONING"
+              },
+              {
+                "links": [],
+                "name": "negative",
+                "slot_index": 1,
+                "type": "CONDITIONING"
+              },
+              {
+                "links": [
+                  26
+                ],
+                "name": "empty_latent",
+                "slot_index": 2,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              1764,
+              1184
+            ],
+            "properties": {
+              "Node name for S&R": "ReferenceMultiLatent"
+            },
+            "size": [
+              315,
+              206
+            ],
+            "type": "ReferenceMultiLatent",
+            "widgets_values": [
+              "keep resolution"
+            ]
+          },
+          {
+            "dgxm_widgets": {},
+            "flags": {},
+            "id": 16,
+            "inputs": [
+              {
+                "link": 18,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              },
+              {
+                "link": 19,
+                "name": "conditioning",
+                "type": "CONDITIONING"
+              }
+            ],
+            "mode": 0,
+            "order": 15,
+            "outputs": [
+              {
+                "links": [
+                  23
+                ],
+                "name": "guider",
+                "slot_index": 0,
+                "type": "DGXM_GUIDER"
+              }
+            ],
+            "pos": [
+              2104,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchBasicGuider"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "DGXMonarchBasicGuider",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 17,
+            "inputs": [],
+            "mode": 0,
+            "order": 16,
+            "outputs": [
+              {
+                "links": [
+                  24
+                ],
+                "name": "SAMPLER",
+                "slot_index": 0,
+                "type": "SAMPLER"
+              }
+            ],
+            "pos": [
+              2104,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "KSamplerSelect"
+            },
+            "size": [
+              315,
+              80
+            ],
+            "type": "KSamplerSelect",
+            "widgets_values": [
+              "euler"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 18,
+            "inputs": [],
+            "mode": 0,
+            "order": 17,
+            "outputs": [
+              {
+                "links": [
+                  22
+                ],
+                "name": "NOISE",
+                "slot_index": 0,
+                "type": "NOISE"
+              }
+            ],
+            "pos": [
+              2104,
+              1184
+            ],
+            "properties": {
+              "Node name for S&R": "RandomNoise"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "RandomNoise",
+            "widgets_values": [
+              42,
+              "randomize"
+            ]
+          },
+          {
+            "dgxm_widgets": {
+              "alpha": 0.25,
+              "height": 2496,
+              "mu": 1.25,
+              "std": 2.25,
+              "steps": 12,
+              "width": 1664
+            },
+            "flags": {},
+            "id": 19,
+            "inputs": [
+              {
+                "link": 20,
+                "name": "width",
+                "type": "INT",
+                "widget": {
+                  "name": "width"
+                }
+              },
+              {
+                "link": 21,
+                "name": "height",
+                "type": "INT",
+                "widget": {
+                  "name": "height"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 18,
+            "outputs": [
+              {
+                "links": [
+                  25
+                ],
+                "name": "SIGMAS",
+                "slot_index": 0,
+                "type": "SIGMAS"
+              }
+            ],
+            "pos": [
+              2104,
+              1550
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram4Scheduler"
+            },
+            "size": [
+              315,
+              228
+            ],
+            "type": "Ideogram4Scheduler",
+            "widgets_values": [
+              12,
+              1664,
+              2496,
+              1.25,
+              2.25,
+              0.25
+            ]
+          },
+          {
+            "dgxm_widgets": {},
+            "flags": {},
+            "id": 20,
+            "inputs": [
+              {
+                "link": 22,
+                "name": "noise",
+                "type": "NOISE"
+              },
+              {
+                "link": 23,
+                "name": "guider",
+                "type": "DGXM_GUIDER"
+              },
+              {
+                "link": 24,
+                "name": "sampler",
+                "type": "SAMPLER"
+              },
+              {
+                "link": 25,
+                "name": "sigmas",
+                "type": "SIGMAS"
+              },
+              {
+                "link": 26,
+                "name": "latent_image",
+                "type": "LATENT"
+              }
+            ],
+            "mode": 0,
+            "order": 19,
+            "outputs": [
+              {
+                "links": [
+                  27
+                ],
+                "name": "output",
+                "slot_index": 0,
+                "type": "LATENT"
+              },
+              {
+                "links": [],
+                "name": "denoised_output",
+                "slot_index": 1,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              2444,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchSamplerCustom"
+            },
+            "size": [
+              315,
+              184
+            ],
+            "type": "DGXMonarchSamplerCustom",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 21,
+            "inputs": [
+              {
+                "link": 27,
+                "name": "samples",
+                "type": "LATENT"
+              },
+              {
+                "link": 28,
+                "name": "vae",
+                "type": "VAE"
+              }
+            ],
+            "mode": 0,
+            "order": 20,
+            "outputs": [
+              {
+                "links": [
+                  29
+                ],
+                "name": "IMAGE",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              2784,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "VAEDecode"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "VAEDecode",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 22,
+            "inputs": [
+              {
+                "link": 29,
+                "name": "image",
+                "type": "IMAGE"
+              },
+              {
+                "link": 30,
+                "name": "reference",
+                "type": "IMAGE"
+              },
+              {
+                "link": null,
+                "name": "mask",
+                "type": "MASK"
+              }
+            ],
+            "mode": 0,
+            "order": 21,
+            "outputs": [
+              {
+                "links": [
+                  31
+                ],
+                "name": "IMAGE",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              2784,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram46Snapback"
+            },
+            "size": [
+              315,
+              206
+            ],
+            "type": "Ideogram46Snapback",
+            "widgets_values": [
+              15.0,
+              8.0,
+              60.0,
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 23,
+            "inputs": [
+              {
+                "link": 31,
+                "name": "images",
+                "type": "IMAGE"
+              }
+            ],
+            "mode": 0,
+            "order": 22,
+            "outputs": [
+              {
+                "links": [],
+                "name": "images",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              3124,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "SaveImage"
+            },
+            "size": [
+              315,
+              282
+            ],
+            "type": "SaveImage",
+            "widgets_values": [
+              "dgx_monarch_ideogram46_edit"
+            ]
+          }
+        ],
+        "revision": 0,
+        "version": 0.4
+      }
+    },
+    {
+      "digest": "b1aafada867ddda88d53c84ff8ce3e4658e3c90cdbed67446260f7accc4a8eac",
+      "id": "workflow.dgx-monarch-ideogram46-t2i",
+      "name": "dgx-monarch-ideogram46-t2i",
+      "source": "example_workflows/dgx-monarch-ideogram46-t2i.json",
+      "title": "Ideogram 4.6 text to image",
+      "workflow": {
+        "config": {},
+        "extra": {
+          "linearData": {
+            "inputs": [
+              [
+                7,
+                "value"
+              ],
+              [
+                17,
+                "noise_seed"
+              ],
+              [
+                8,
+                "value"
+              ],
+              [
+                9,
+                "value"
+              ],
+              [
+                18,
+                "steps"
+              ],
+              [
+                16,
+                "sampler_name"
+              ],
+              [
+                3,
+                "unet_name"
+              ]
+            ],
+            "outputs": [
+              21
+            ]
+          }
+        },
+        "groups": [],
+        "id": "ideogram-4.6-text-to-image",
+        "last_link_id": 25,
+        "last_node_id": 21,
+        "links": [
+          [
+            1,
+            1,
+            0,
+            3,
+            0,
+            "DGXM_MESH"
+          ],
+          [
+            2,
+            4,
+            0,
+            6,
+            0,
+            "CLIP"
+          ],
+          [
+            3,
+            6,
+            0,
+            10,
+            0,
+            "CLIP"
+          ],
+          [
+            4,
+            7,
+            0,
+            10,
+            3,
+            "STRING"
+          ],
+          [
+            5,
+            8,
+            0,
+            10,
+            1,
+            "INT"
+          ],
+          [
+            6,
+            9,
+            0,
+            10,
+            2,
+            "INT"
+          ],
+          [
+            7,
+            7,
+            0,
+            11,
+            0,
+            "STRING"
+          ],
+          [
+            8,
+            10,
+            0,
+            11,
+            1,
+            "STRING"
+          ],
+          [
+            9,
+            11,
+            0,
+            12,
+            0,
+            "*"
+          ],
+          [
+            10,
+            4,
+            0,
+            13,
+            0,
+            "CLIP"
+          ],
+          [
+            11,
+            11,
+            0,
+            13,
+            1,
+            "STRING"
+          ],
+          [
+            12,
+            8,
+            0,
+            14,
+            0,
+            "INT"
+          ],
+          [
+            13,
+            9,
+            0,
+            14,
+            1,
+            "INT"
+          ],
+          [
+            14,
+            3,
+            0,
+            15,
+            0,
+            "DGXM_MODEL"
+          ],
+          [
+            15,
+            13,
+            0,
+            15,
+            1,
+            "CONDITIONING"
+          ],
+          [
+            16,
+            8,
+            0,
+            18,
+            0,
+            "INT"
+          ],
+          [
+            17,
+            9,
+            0,
+            18,
+            1,
+            "INT"
+          ],
+          [
+            18,
+            17,
+            0,
+            19,
+            0,
+            "NOISE"
+          ],
+          [
+            19,
+            15,
+            0,
+            19,
+            1,
+            "DGXM_GUIDER"
+          ],
+          [
+            20,
+            16,
+            0,
+            19,
+            2,
+            "SAMPLER"
+          ],
+          [
+            21,
+            18,
+            0,
+            19,
+            3,
+            "SIGMAS"
+          ],
+          [
+            22,
+            14,
+            0,
+            19,
+            4,
+            "LATENT"
+          ],
+          [
+            23,
+            19,
+            0,
+            20,
+            0,
+            "LATENT"
+          ],
+          [
+            24,
+            5,
+            0,
+            20,
+            1,
+            "VAE"
+          ],
+          [
+            25,
+            20,
+            0,
+            21,
+            0,
+            "IMAGE"
+          ]
+        ],
+        "nodes": [
+          {
+            "dgxm_widgets": {
+              "attention": "TORCH_FLASH",
+              "auto_gate": "first_use",
+              "comfy_managed": "off",
+              "compile_dit": false,
+              "config_path": "",
+              "family_adapter": "auto",
+              "gpus_per_host": 0,
+              "load_profile": false,
+              "lora_low_rss": "auto",
+              "mmap_fallback": false,
+              "mode": "auto",
+              "pipeline_depth": 1,
+              "reserve_vram_gb": 0.0,
+              "slab_weights": "auto",
+              "swap_verify": 2,
+              "sync_ulysses": true,
+              "topology": "auto",
+              "uma_reserve_gb": 0.0
+            },
+            "flags": {},
+            "id": 1,
+            "inputs": [],
+            "mode": 0,
+            "order": 0,
+            "outputs": [
+              {
+                "links": [
+                  1
+                ],
+                "name": "mesh",
+                "slot_index": 0,
+                "type": "DGXM_MESH"
+              }
+            ],
+            "pos": [
+              680,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchInit"
+            },
+            "size": [
+              315,
+              466
+            ],
+            "type": "DGXMonarchInit",
+            "widgets_values": [
+              "auto",
+              "auto",
+              "TORCH_FLASH",
+              "",
+              0,
+              0.0,
+              true,
+              false,
+              1,
+              false,
+              "auto",
+              "auto",
+              "first_use",
+              false,
+              2,
+              0.0,
+              "off",
+              "auto"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 2,
+            "inputs": [],
+            "mode": 0,
+            "order": 1,
+            "outputs": [],
+            "pos": [
+              80,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "Note"
+            },
+            "size": [
+              560,
+              587
+            ],
+            "title": "DGX Monarch | Ideogram 4.6 text to image",
+            "type": "Note",
+            "widgets_values": [
+              "Ideogram 4.6 dev text to image at 1664x2496 (4 MP), 12 steps without CFG. The two Int nodes titled Width and Height set the size for the latent, the scheduler and Magic Prompt in one place, so a new size also writes a new caption. Keep to multiples of 16, each side at least 256, at most 4096x4096 pixels in all and no longer than 6 to 1. Write the words you want printed in quotes and say where they sit, and give colours as hex codes; two to four huge words over one short line is what this model does best. Ideogram 4.6 Magic Prompt rewrites the request on the driver into the JSON caption the model was trained on, with a LoRA on the text model; Preview as Text shows it. The switch titled If/Else Switch (magic prompt on or off) set to false sends the request box as it is: do that for a JSON caption of your own or for wording that must not change. The caption is encoded by the text model without the LoRA. On a DGX Spark a new text to image request takes Magic Prompt about a minute and an edit about 20 seconds. Its seed is fixed, so a new picture seed keeps the caption and skips that. The sampler settings are the vendor's only preset: euler and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25. Its own defaults are for Ideogram 4, and so is a second, unconditional file: 4.6 runs one model through Basic Guider (DGX Monarch). auto takes uly2 on a configured pair and one GPU on one box; cfg2 has nothing to split here. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. The BF16 file is the default: the published INT8 file, ideogram_4.6_int8_convrot.safetensors, pins ComfyUI's approximate INT8 attention on 27 of 34 layers. One GPU keeps those pins and two drop them, so with that file the pair gives a slightly different picture. The weights are gated and under the Ideogram 4.6 Non-Commercial licence, which allows commercial use only below US$1M of total annual revenue: accept it at ideogram-ai/Ideogram-4.6-dev-Comfy first. Needs ComfyUI 0.48.0 or newer on the driver and every Worker. Expects ideogram_4.6_bf16.safetensors in models/diffusion_models, qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors in models/loras, qwen3vl_8b_fp8_scaled.safetensors from Comfy-Org/Qwen3-VL in models/text_encoders and flux2-vae.safetensors from Comfy-Org/flux2-dev in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+            ]
+          },
+          {
+            "dgxm_widgets": {
+              "unet_name": "ideogram_4.6_bf16.safetensors",
+              "weight_dtype": "default"
+            },
+            "flags": {},
+            "id": 3,
+            "inputs": [
+              {
+                "link": 1,
+                "name": "mesh",
+                "type": "DGXM_MESH"
+              }
+            ],
+            "mode": 0,
+            "order": 2,
+            "outputs": [
+              {
+                "links": [
+                  14
+                ],
+                "name": "model",
+                "slot_index": 0,
+                "type": "DGXM_MODEL"
+              }
+            ],
+            "pos": [
+              1020,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchUNETLoader"
+            },
+            "size": [
+              326,
+              118
+            ],
+            "type": "DGXMonarchUNETLoader",
+            "widgets_values": [
+              "ideogram_4.6_bf16.safetensors",
+              "default"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 4,
+            "inputs": [],
+            "mode": 0,
+            "order": 3,
+            "outputs": [
+              {
+                "links": [
+                  2,
+                  10
+                ],
+                "name": "CLIP",
+                "slot_index": 0,
+                "type": "CLIP"
+              }
+            ],
+            "pos": [
+              680,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "CLIPLoader"
+            },
+            "size": [
+              315,
+              118
+            ],
+            "type": "CLIPLoader",
+            "widgets_values": [
+              "qwen3vl_8b_fp8_scaled.safetensors",
+              "ideogram4",
+              "default"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 5,
+            "inputs": [],
+            "mode": 0,
+            "order": 4,
+            "outputs": [
+              {
+                "links": [
+                  24
+                ],
+                "name": "VAE",
+                "slot_index": 0,
+                "type": "VAE"
+              }
+            ],
+            "pos": [
+              680,
+              1462
+            ],
+            "properties": {
+              "Node name for S&R": "VAELoader"
+            },
+            "size": [
+              315,
+              80
+            ],
+            "type": "VAELoader",
+            "widgets_values": [
+              "flux2-vae.safetensors"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 6,
+            "inputs": [
+              {
+                "link": 2,
+                "name": "clip",
+                "type": "CLIP"
+              }
+            ],
+            "mode": 0,
+            "order": 5,
+            "outputs": [
+              {
+                "links": [
+                  3
+                ],
+                "name": "CLIP",
+                "slot_index": 0,
+                "type": "CLIP"
+              }
+            ],
+            "pos": [
+              680,
+              1118
+            ],
+            "properties": {
+              "Node name for S&R": "LoadLoraTextEncoder"
+            },
+            "size": [
+              315,
+              162
+            ],
+            "type": "LoadLoraTextEncoder",
+            "widgets_values": [
+              1,
+              "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+              1.0,
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 7,
+            "inputs": [],
+            "mode": 0,
+            "order": 6,
+            "outputs": [
+              {
+                "links": [
+                  4,
+                  7
+                ],
+                "name": "STRING",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1020,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "PrimitiveStringMultiline"
+            },
+            "size": [
+              315,
+              110
+            ],
+            "type": "PrimitiveStringMultiline",
+            "widgets_values": [
+              "Travel poster for a mountain railway. A pine green electric locomotive with two cream carriages crosses a tall stone viaduct from left to right, seen from slightly below, with dark forest in the valley and snow-covered peaks behind it in low evening sun. The sky fills the upper third and holds nothing but the headline. Across the top, two huge words in bold condensed cream capitals: \"SLOW TRAIN\". Directly beneath them, one small line in the same cream: \"Over the pass in nine hours, and worth every one\". Along the bottom edge runs a thin cream band with small pine green capitals: \"DAILY FROM PLATFORM 4\". Flat screen-print shapes with crisp edges and a fine paper grain. Pine green #1F3D36, cream #F3EAD7, warm orange #E07A3F, dusk blue #5B7C99."
+            ]
+          },
+          {
+            "flags": {},
+            "id": 8,
+            "inputs": [],
+            "mode": 0,
+            "order": 7,
+            "outputs": [
+              {
+                "links": [
+                  5,
+                  12,
+                  16
+                ],
+                "name": "INT",
+                "slot_index": 0,
+                "type": "INT"
+              }
+            ],
+            "pos": [
+              680,
+              1740
+            ],
+            "properties": {
+              "Node name for S&R": "PrimitiveInt"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "title": "Width",
+            "type": "PrimitiveInt",
+            "widgets_values": [
+              1664,
+              "fixed"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 9,
+            "inputs": [],
+            "mode": 0,
+            "order": 8,
+            "outputs": [
+              {
+                "links": [
+                  6,
+                  13,
+                  17
+                ],
+                "name": "INT",
+                "slot_index": 0,
+                "type": "INT"
+              }
+            ],
+            "pos": [
+              1020,
+              1740
+            ],
+            "properties": {
+              "Node name for S&R": "PrimitiveInt"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "title": "Height",
+            "type": "PrimitiveInt",
+            "widgets_values": [
+              2496,
+              "fixed"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 10,
+            "inputs": [
+              {
+                "link": 3,
+                "name": "clip",
+                "type": "CLIP"
+              },
+              {
+                "link": 5,
+                "name": "width",
+                "type": "INT"
+              },
+              {
+                "link": 6,
+                "name": "height",
+                "type": "INT"
+              },
+              {
+                "link": 4,
+                "name": "prompt",
+                "type": "STRING",
+                "widget": {
+                  "name": "prompt"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 9,
+            "outputs": [
+              {
+                "links": [
+                  8
+                ],
+                "name": "caption",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1020,
+              1118
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram46MagicPrompt"
+            },
+            "size": [
+              315,
+              294
+            ],
+            "type": "Ideogram46MagicPrompt",
+            "widgets_values": [
+              "",
+              42,
+              "fixed",
+              8192,
+              0.7,
+              20,
+              0.8
+            ]
+          },
+          {
+            "flags": {},
+            "id": 11,
+            "inputs": [
+              {
+                "link": 7,
+                "name": "on_false",
+                "type": "STRING"
+              },
+              {
+                "link": 8,
+                "name": "on_true",
+                "type": "STRING"
+              }
+            ],
+            "mode": 0,
+            "order": 10,
+            "outputs": [
+              {
+                "links": [
+                  9,
+                  11
+                ],
+                "name": "output",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1371,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "ComfySwitchNode"
+            },
+            "size": [
+              368,
+              118
+            ],
+            "title": "If/Else Switch (magic prompt on or off)",
+            "type": "ComfySwitchNode",
+            "widgets_values": [
+              true
+            ]
+          },
+          {
+            "flags": {},
+            "id": 12,
+            "inputs": [
+              {
+                "link": 9,
+                "name": "source",
+                "type": "*"
+              }
+            ],
+            "mode": 0,
+            "order": 11,
+            "outputs": [
+              {
+                "links": [],
+                "name": "STRING",
+                "slot_index": 0,
+                "type": "STRING"
+              }
+            ],
+            "pos": [
+              1371,
+              1118
+            ],
+            "properties": {
+              "Node name for S&R": "PreviewAny"
+            },
+            "size": [
+              315,
+              250
+            ],
+            "type": "PreviewAny",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 13,
+            "inputs": [
+              {
+                "link": 10,
+                "name": "clip",
+                "type": "CLIP"
+              },
+              {
+                "link": 11,
+                "name": "text",
+                "type": "STRING",
+                "widget": {
+                  "name": "text"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 12,
+            "outputs": [
+              {
+                "links": [
+                  15
+                ],
+                "name": "CONDITIONING",
+                "slot_index": 0,
+                "type": "CONDITIONING"
+              }
+            ],
+            "pos": [
+              1764,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "CLIPTextEncode"
+            },
+            "size": [
+              315,
+              118
+            ],
+            "type": "CLIPTextEncode",
+            "widgets_values": [
+              ""
+            ]
+          },
+          {
+            "flags": {},
+            "id": 14,
+            "inputs": [
+              {
+                "link": 12,
+                "name": "width",
+                "type": "INT",
+                "widget": {
+                  "name": "width"
+                }
+              },
+              {
+                "link": 13,
+                "name": "height",
+                "type": "INT",
+                "widget": {
+                  "name": "height"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 13,
+            "outputs": [
+              {
+                "links": [
+                  22
+                ],
+                "name": "LATENT",
+                "slot_index": 0,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              1764,
+              1118
+            ],
+            "properties": {
+              "Node name for S&R": "EmptyFlux2LatentImage"
+            },
+            "size": [
+              315,
+              162
+            ],
+            "type": "EmptyFlux2LatentImage",
+            "widgets_values": [
+              1664,
+              2496,
+              1
+            ]
+          },
+          {
+            "dgxm_widgets": {},
+            "flags": {},
+            "id": 15,
+            "inputs": [
+              {
+                "link": 14,
+                "name": "model",
+                "type": "DGXM_MODEL"
+              },
+              {
+                "link": 15,
+                "name": "conditioning",
+                "type": "CONDITIONING"
+              }
+            ],
+            "mode": 0,
+            "order": 14,
+            "outputs": [
+              {
+                "links": [
+                  19
+                ],
+                "name": "guider",
+                "slot_index": 0,
+                "type": "DGXM_GUIDER"
+              }
+            ],
+            "pos": [
+              2104,
+              80
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchBasicGuider"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "DGXMonarchBasicGuider",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 16,
+            "inputs": [],
+            "mode": 0,
+            "order": 15,
+            "outputs": [
+              {
+                "links": [
+                  20
+                ],
+                "name": "SAMPLER",
+                "slot_index": 0,
+                "type": "SAMPLER"
+              }
+            ],
+            "pos": [
+              2104,
+              928
+            ],
+            "properties": {
+              "Node name for S&R": "KSamplerSelect"
+            },
+            "size": [
+              315,
+              80
+            ],
+            "type": "KSamplerSelect",
+            "widgets_values": [
+              "euler"
+            ]
+          },
+          {
+            "flags": {},
+            "id": 17,
+            "inputs": [],
+            "mode": 0,
+            "order": 16,
+            "outputs": [
+              {
+                "links": [
+                  18
+                ],
+                "name": "NOISE",
+                "slot_index": 0,
+                "type": "NOISE"
+              }
+            ],
+            "pos": [
+              2104,
+              1118
+            ],
+            "properties": {
+              "Node name for S&R": "RandomNoise"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "RandomNoise",
+            "widgets_values": [
+              42,
+              "randomize"
+            ]
+          },
+          {
+            "dgxm_widgets": {
+              "alpha": 0.25,
+              "height": 2496,
+              "mu": 1.25,
+              "std": 2.25,
+              "steps": 12,
+              "width": 1664
+            },
+            "flags": {},
+            "id": 18,
+            "inputs": [
+              {
+                "link": 16,
+                "name": "width",
+                "type": "INT",
+                "widget": {
+                  "name": "width"
+                }
+              },
+              {
+                "link": 17,
+                "name": "height",
+                "type": "INT",
+                "widget": {
+                  "name": "height"
+                }
+              }
+            ],
+            "mode": 0,
+            "order": 17,
+            "outputs": [
+              {
+                "links": [
+                  21
+                ],
+                "name": "SIGMAS",
+                "slot_index": 0,
+                "type": "SIGMAS"
+              }
+            ],
+            "pos": [
+              2104,
+              1462
+            ],
+            "properties": {
+              "Node name for S&R": "Ideogram4Scheduler"
+            },
+            "size": [
+              315,
+              228
+            ],
+            "type": "Ideogram4Scheduler",
+            "widgets_values": [
+              12,
+              1664,
+              2496,
+              1.25,
+              2.25,
+              0.25
+            ]
+          },
+          {
+            "dgxm_widgets": {},
+            "flags": {},
+            "id": 19,
+            "inputs": [
+              {
+                "link": 18,
+                "name": "noise",
+                "type": "NOISE"
+              },
+              {
+                "link": 19,
+                "name": "guider",
+                "type": "DGXM_GUIDER"
+              },
+              {
+                "link": 20,
+                "name": "sampler",
+                "type": "SAMPLER"
+              },
+              {
+                "link": 21,
+                "name": "sigmas",
+                "type": "SIGMAS"
+              },
+              {
+                "link": 22,
+                "name": "latent_image",
+                "type": "LATENT"
+              }
+            ],
+            "mode": 0,
+            "order": 18,
+            "outputs": [
+              {
+                "links": [
+                  23
+                ],
+                "name": "output",
+                "slot_index": 0,
+                "type": "LATENT"
+              },
+              {
+                "links": [],
+                "name": "denoised_output",
+                "slot_index": 1,
+                "type": "LATENT"
+              }
+            ],
+            "pos": [
+              2444,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "DGXMonarchSamplerCustom"
+            },
+            "size": [
+              315,
+              184
+            ],
+            "type": "DGXMonarchSamplerCustom",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 20,
+            "inputs": [
+              {
+                "link": 23,
+                "name": "samples",
+                "type": "LATENT"
+              },
+              {
+                "link": 24,
+                "name": "vae",
+                "type": "VAE"
+              }
+            ],
+            "mode": 0,
+            "order": 19,
+            "outputs": [
+              {
+                "links": [
+                  25
+                ],
+                "name": "IMAGE",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              2784,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "VAEDecode"
+            },
+            "size": [
+              315,
+              96
+            ],
+            "type": "VAEDecode",
+            "widgets_values": []
+          },
+          {
+            "flags": {},
+            "id": 21,
+            "inputs": [
+              {
+                "link": 25,
+                "name": "images",
+                "type": "IMAGE"
+              }
+            ],
+            "mode": 0,
+            "order": 20,
+            "outputs": [
+              {
+                "links": [],
+                "name": "images",
+                "slot_index": 0,
+                "type": "IMAGE"
+              }
+            ],
+            "pos": [
+              3124,
+              596
+            ],
+            "properties": {
+              "Node name for S&R": "SaveImage"
+            },
+            "size": [
+              315,
+              282
+            ],
+            "type": "SaveImage",
+            "widgets_values": [
+              "dgx_monarch_ideogram46"
+            ]
+          }
+        ],
+        "revision": 0,
+        "version": 0.4
+      }
+    },
+    {
       "digest": "9426efb06869d70626a15f1e5243cad0dd383d0bb9fb6cb01707c1379026281d",
       "id": "workflow.dgx-monarch-kandinsky5-image",
       "name": "dgx-monarch-kandinsky5-image",
@@ -30853,7 +33338,7 @@
       }
     },
     {
-      "digest": "e48b0ae2507d3f99a1e58d3490bdd893659c0f34600e5612327c87d18af1d58e",
+      "digest": "aa110c3df1df68b75c8d650389d5021c8b07f19f3f0322f437e3e4fcdd7ff802",
       "id": "workflow.dgx-monarch-minimax-h3-image-edit",
       "name": "dgx-monarch-minimax-h3-image-edit",
       "source": "example_workflows/dgx-monarch-minimax-h3-image-edit.json",
@@ -31310,7 +33795,7 @@
             "title": "DGX Monarch | MiniMax-H3-Image image editing",
             "type": "Note",
             "widgets_values": [
-              "MiniMax-H3-Image edit of one picture, at about 4 MP in 6 steps, on the INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's own template loads. Load your picture in Load Image. Two Resize Image/Mask nodes bring it to 4 MP, then to a multiple of 32, and Get Image Size hands that size to MiniMax H3 Image Conditioning, so the render keeps its shape. 4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 and 16 MP in 0.50.0, so its times do not compare. The conditioning node shows the picture to the text encoder and, through the VAE, hands it to the DiT as a reference; call it <Picture 1> in the request. For more pictures, add a Load Image and the two resize nodes for each and wire them to image_2, image_3 and so on, and to the next image input of Generate Text if you turn the expander on; image_1 stays the picture to edit. ComfyUI's template notes say the model works from about 4 MP to 20 MP and best near 16 MP: 4096x4096, 4736x3552, 5024x3360, 5472x3072 or 6272x2688, sides swapped for portrait. A reference of this size adds about as many rows as the target, so an edit needs more Worker memory than text to image at the same size. The request box goes to the model as written. A prompt expander is wired and off: Replace Text puts the request into the task prompt where it says {input text}, Generate Text runs the expander model on the driver, with reasoning off, Extract Text reads the caption out of its answer, and the switch titled If/Else Switch (expander on or off) picks that caption or the request. As shipped that switch is false. ComfyUI's edit template ships its switch true, through a Boolean box, with MiniMax's texts in the two boxes. Set the switch to true to have the expander write the prompt: then the driver loads the 7.3 GB expander beside the text encoder, and Generate Text may write up to 1024 tokens before the render starts, a wait of about 13 seconds on a DGX Spark in a first probe. The task prompt and system prompt boxes hold this project's own texts, written from public research on the model. They are not MiniMax's prompts, which MiniMax publishes in its Hugging Face repository MiniMaxAI/MiniMax-H3-Image-PE under its own licence; nothing of those is in this graph. You may replace either text with your own: keep {input text} in the task prompt where the request belongs, and have the answer hold the caption under the key expanded_caption. Extract Text reads the caption by pattern, not as strict JSON, so a double quote or a JSON object inside the caption does not lose it or cut it short; the texts ask the expander to copy drawn words exactly, and they expect this read. If the read holds no caption, the switch titled If/Else Switch (empty caption: send the request) sends the request as written instead. An empty request skips the expander: no language model runs for it. Preview as Text shows the text that is rendered either way. A DGX Monarch loader or sampler refuses a graph whose expander is on with an empty task prompt, or with one that lacks the marker (docs/TROUBLESHOOTING.md #153). With the switch true the prompt is text a language model sampled, at Generate Text's own seed and not the sampler's, so compare renders and check identity with the switch false. Sampling is KSampler at CFG 1 with euler and the simple scheduler, as in ComfyUI's template. At 6 steps that schedule lands within a thousandth of the sigma grid the checkpoint carries, and the output head picks its blocks by the nearest grid point, so keep 6 steps, euler and simple. Add no shift node: ModelSamplingMiniMaxH3 (DGX Monarch) refuses this family. auto asks for sequence-parallel (uly2) on a configured pair, and a world of one GPU runs stock ComfyUI's forward. Every published DiT of this family pins comfy-kitchen's INT8 attention on all 50 blocks: a world of one GPU keeps the pins, as stock does, uly2 drops them and runs exact attention, and the render record says which. The two kernels differ, so a render on the pair is not bit for bit the render on one GPU. cfg2 and dp2 refuse, because the DiT takes one sample a call, and a padded ring refuses. The driver holds the 27.1 GB text encoder and the 1.2 GB VAE, and the 7.3 GB expander from the first render with the switch true (as shipped, this graph never loads it); each Worker holds the 21.0 GB DiT. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph samples with KSampler (DGX Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 on this schedule; they span head blocks the 6-step render takes one at a time, and every proof leg spans them alike. On 2026-11-11 on hardware, this graph's edits with one and three pictures at 2048 on the INT8 ConvRot DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock on a copy of the file without its attention pins, and in a world of one GPU against stock with them; on 2026-11-14 the release test rendered this graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN, among it this graph's full 6-step render as shipped under auto and in a world of one GPU, and the picture stage with the expander on. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. Expects minimax_h3_image_pruned_int8_convrot.safetensors in models/diffusion_models, qwen3vl_32b_minimax_h3_int8_convrot.safetensors and qwen3.5_9b_w4a8_gptq.safetensors in models/text_encoders (CLIP type minimax), and minimax_h3_image_vae_fp16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
+              "MiniMax-H3-Image edit of one picture, at about 4 MP in 6 steps, on the INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's own template loads. Load your picture in Load Image. Two Resize Image/Mask nodes bring it to 4 MP, then to a multiple of 32, and Get Image Size hands that size to MiniMax H3 Image Conditioning, so the render keeps its shape. 4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 and 16 MP in 0.50.0, so its times do not compare. The conditioning node shows the picture to the text encoder and, through the VAE, hands it to the DiT as a reference; call it <Picture 1> in the request. For more pictures, add a Load Image and the two resize nodes for each and wire them to image_2, image_3 and so on, and to the next image input of Generate Text if you turn the expander on; image_1 stays the picture to edit. ComfyUI's template notes say the model works from about 4 MP to 20 MP and best near 16 MP: 4096x4096, 4736x3552, 5024x3360, 5472x3072 or 6272x2688, sides swapped for portrait. A reference of this size adds about as many rows as the target, so an edit needs more Worker memory than text to image at the same size. The request box goes to the model as written. A prompt expander is wired and off: Replace Text puts the request into the task prompt where it says {input text}, Generate Text runs the expander model on the driver, with reasoning off, Extract Text reads the caption out of its answer, and the switch titled If/Else Switch (expander on or off) picks that caption or the request. As shipped that switch is false. ComfyUI's edit template ships its switch true, through a Boolean box, with MiniMax's texts in the two boxes. Set the switch to true to have the expander write the prompt: then the driver loads the 7.3 GB expander beside the text encoder, and Generate Text may write up to 1024 tokens before the render starts, a wait of about 13 seconds on a DGX Spark in a first probe. The task prompt and system prompt boxes hold this project's own texts, written from public research on the model. They are not MiniMax's prompts, which MiniMax publishes in its Hugging Face repository MiniMaxAI/MiniMax-H3-Image-PE under its own licence; nothing of those is in this graph. You may replace either text with your own: keep {input text} in the task prompt where the request belongs, and have the answer hold the caption under the key expanded_caption. Extract Text reads the caption by pattern, not as strict JSON, so a double quote or a JSON object inside the caption does not lose it or cut it short; the texts ask the expander to copy drawn words exactly, and they expect this read. If the read holds no caption, the switch titled If/Else Switch (empty caption: send the request) sends the request as written instead. An empty request skips the expander: no language model runs for it. Preview as Text shows the text that is rendered either way. A DGX Monarch loader or sampler refuses a graph whose expander is on with an empty task prompt, or with one that lacks the marker (docs/TROUBLESHOOTING.md #153). With the switch true the prompt is text a language model sampled, at Generate Text's own seed and not the sampler's, so compare renders and check identity with the switch false. Sampling is KSampler at CFG 1 with euler and the simple scheduler, as in ComfyUI's template. At 6 steps that schedule lands within a thousandth of the sigma grid the checkpoint carries, and the output head picks its blocks by the nearest grid point, so keep 6 steps, euler and simple. Add no shift node: ModelSamplingMiniMaxH3 (DGX Monarch) refuses this family. auto asks for sequence-parallel (uly2) on a configured pair, and a world of one GPU runs stock ComfyUI's forward. Every published DiT of this family pins comfy-kitchen's INT8 attention on all 50 blocks: a world of one GPU keeps the pins, as stock does, uly2 drops them and runs exact attention, and the render record says which. The two kernels differ, so a render on the pair is not bit for bit the render on one GPU. cfg2 and dp2 refuse, because the DiT takes one sample a call, and a padded ring refuses. The driver holds the 27.1 GB text encoder and the 1.2 GB VAE, and the 7.3 GB expander from the first render with the switch true (as shipped, this graph never loads it); each Worker holds the 21.0 GB DiT. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph samples with KSampler (DGX Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 on this schedule; they span head blocks the 6-step render takes one at a time, and every proof leg spans them alike. On 2026-11-11 on hardware, edits with one and three pictures on the INT8 ConvRot DiT matched stock ComfyUI at one step: uly2 on a copy of the file without its attention pins, one GPU with them. On 2026-12-30 this graph ran all 6 steps, with the expander off and on, and the pair gave the latent of one GPU on that copy. The pins are an approximate attention: one GPU keeps the pins and the pair drops them, so the two give different pictures. docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. Expects minimax_h3_image_pruned_int8_convrot.safetensors in models/diffusion_models, qwen3vl_32b_minimax_h3_int8_convrot.safetensors and qwen3.5_9b_w4a8_gptq.safetensors in models/text_encoders (CLIP type minimax), and minimax_h3_image_vae_fp16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it. The pack places a demo file drawn from code under each name this graph loads that ComfyUI's input folder lacks; one you delete comes back at the next start unless DGXM_DEMO_INPUTS=off is set. Load your own for real work."
             ]
           },
           {
@@ -32576,7 +35061,7 @@
       }
     },
     {
-      "digest": "6598d3dd3966e8a234d2a3b60fa985844db7c1f63dd87537721a24a967643650",
+      "digest": "be19063020e0ad54e89bcb29aea00e667142b3624558c28b2c071756aac077fc",
       "id": "workflow.dgx-monarch-minimax-h3-image-t2i",
       "name": "dgx-monarch-minimax-h3-image-t2i",
       "source": "example_workflows/dgx-monarch-minimax-h3-image-t2i.json",
@@ -32981,7 +35466,7 @@
             "title": "DGX Monarch | MiniMax-H3-Image text to image",
             "type": "Note",
             "widgets_values": [
-              "MiniMax-H3-Image text to image at 2048x2048 (4 MP) in 6 steps, on the INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's own template loads. 4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 and 16 MP in 0.50.0, so its times do not compare. Set width and height on MiniMax H3 Image Conditioning in multiples of 32. ComfyUI's template notes say the model works from about 4 MP to 20 MP and best near 16 MP: 4096x4096, 4736x3552, 5024x3360, 5472x3072 or 6272x2688, sides swapped for portrait. The request box goes to the model as written. A prompt expander is wired and off: Replace Text puts the request into the task prompt where it says {input text}, Generate Text runs the expander model on the driver, with reasoning off, Extract Text reads the caption out of its answer, and the switch titled If/Else Switch (expander on or off) picks that caption or the request. As shipped that switch is false. ComfyUI's text to image template ships its switch true, through its subgraph's enable_PE input, with MiniMax's texts in the two boxes. Set the switch to true to have the expander write the prompt: then the driver loads the 7.3 GB expander beside the text encoder, and Generate Text may write up to 1024 tokens before the render starts, a wait of about 7 seconds on a DGX Spark in a first probe. The task prompt and system prompt boxes hold this project's own texts, written from public research on the model. They are not MiniMax's prompts, which MiniMax publishes in its Hugging Face repository MiniMaxAI/MiniMax-H3-Image-PE under its own licence; nothing of those is in this graph. You may replace either text with your own: keep {input text} in the task prompt where the request belongs, and have the answer hold the caption under the key expanded_caption. Extract Text reads the caption by pattern, not as strict JSON, so a double quote or a JSON object inside the caption does not lose it or cut it short; the texts ask the expander to copy drawn words exactly, and they expect this read. If the read holds no caption, the switch titled If/Else Switch (empty caption: send the request) sends the request as written instead. An empty request skips the expander: no language model runs for it. Preview as Text shows the text that is rendered either way. A DGX Monarch loader or sampler refuses a graph whose expander is on with an empty task prompt, or with one that lacks the marker (docs/TROUBLESHOOTING.md #153). With the switch true the prompt is text a language model sampled, at Generate Text's own seed and not the sampler's, so compare renders and check identity with the switch false. Sampling is KSampler at CFG 1 with euler and the simple scheduler, as in ComfyUI's template. At 6 steps that schedule lands within a thousandth of the sigma grid the checkpoint carries, and the output head picks its blocks by the nearest grid point, so keep 6 steps, euler and simple. Add no shift node: ModelSamplingMiniMaxH3 (DGX Monarch) refuses this family. auto asks for sequence-parallel (uly2) on a configured pair, and a world of one GPU runs stock ComfyUI's forward. Every published DiT of this family pins comfy-kitchen's INT8 attention on all 50 blocks: a world of one GPU keeps the pins, as stock does, uly2 drops them and runs exact attention, and the render record says which. The two kernels differ, so a render on the pair is not bit for bit the render on one GPU. cfg2 and dp2 refuse, because the DiT takes one sample a call, and a padded ring refuses. The driver holds the 27.1 GB text encoder and the 1.2 GB VAE, and the 7.3 GB expander from the first render with the switch true (as shipped, this graph never loads it); each Worker holds the 21.0 GB DiT. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph samples with KSampler (DGX Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 on this schedule; they span head blocks the 6-step render takes one at a time, and every proof leg spans them alike. On 2026-11-11 on hardware, this graph's text to image at 1024, 2048 and 4096 square on the INT8 ConvRot DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock on a copy of the file without its attention pins, and in a world of one GPU against stock with them; on 2026-11-14 the release test rendered this graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN, among it this graph's full 6-step render as shipped under auto and in a world of one GPU, and the picture stage with the expander on. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. Expects minimax_h3_image_pruned_int8_convrot.safetensors in models/diffusion_models, qwen3vl_32b_minimax_h3_int8_convrot.safetensors and qwen3.5_9b_w4a8_gptq.safetensors in models/text_encoders (CLIP type minimax), and minimax_h3_image_vae_fp16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
+              "MiniMax-H3-Image text to image at 2048x2048 (4 MP) in 6 steps, on the INT8 ConvRot DiT and text encoder and the FP16 VAE, the files ComfyUI's own template loads. 4 MP is this project's choice: ComfyUI's template takes 4 MP in 0.45.0 and 16 MP in 0.50.0, so its times do not compare. Set width and height on MiniMax H3 Image Conditioning in multiples of 32. ComfyUI's template notes say the model works from about 4 MP to 20 MP and best near 16 MP: 4096x4096, 4736x3552, 5024x3360, 5472x3072 or 6272x2688, sides swapped for portrait. The request box goes to the model as written. A prompt expander is wired and off: Replace Text puts the request into the task prompt where it says {input text}, Generate Text runs the expander model on the driver, with reasoning off, Extract Text reads the caption out of its answer, and the switch titled If/Else Switch (expander on or off) picks that caption or the request. As shipped that switch is false. ComfyUI's text to image template ships its switch true, through its subgraph's enable_PE input, with MiniMax's texts in the two boxes. Set the switch to true to have the expander write the prompt: then the driver loads the 7.3 GB expander beside the text encoder, and Generate Text may write up to 1024 tokens before the render starts, a wait of about 7 seconds on a DGX Spark in a first probe. The task prompt and system prompt boxes hold this project's own texts, written from public research on the model. They are not MiniMax's prompts, which MiniMax publishes in its Hugging Face repository MiniMaxAI/MiniMax-H3-Image-PE under its own licence; nothing of those is in this graph. You may replace either text with your own: keep {input text} in the task prompt where the request belongs, and have the answer hold the caption under the key expanded_caption. Extract Text reads the caption by pattern, not as strict JSON, so a double quote or a JSON object inside the caption does not lose it or cut it short; the texts ask the expander to copy drawn words exactly, and they expect this read. If the read holds no caption, the switch titled If/Else Switch (empty caption: send the request) sends the request as written instead. An empty request skips the expander: no language model runs for it. Preview as Text shows the text that is rendered either way. A DGX Monarch loader or sampler refuses a graph whose expander is on with an empty task prompt, or with one that lacks the marker (docs/TROUBLESHOOTING.md #153). With the switch true the prompt is text a language model sampled, at Generate Text's own seed and not the sampler's, so compare renders and check identity with the switch false. Sampling is KSampler at CFG 1 with euler and the simple scheduler, as in ComfyUI's template. At 6 steps that schedule lands within a thousandth of the sigma grid the checkpoint carries, and the output head picks its blocks by the nearest grid point, so keep 6 steps, euler and simple. Add no shift node: ModelSamplingMiniMaxH3 (DGX Monarch) refuses this family. auto asks for sequence-parallel (uly2) on a configured pair, and a world of one GPU runs stock ComfyUI's forward. Every published DiT of this family pins comfy-kitchen's INT8 attention on all 50 blocks: a world of one GPU keeps the pins, as stock does, uly2 drops them and runs exact attention, and the render record says which. The two kernels differ, so a render on the pair is not bit for bit the render on one GPU. cfg2 and dp2 refuse, because the DiT takes one sample a call, and a padded ring refuses. The driver holds the 27.1 GB text encoder and the 1.2 GB VAE, and the 7.3 GB expander from the first render with the switch true (as shipped, this graph never loads it); each Worker holds the 21.0 GB DiT. This graph has no LoRA stack and its model takes no slab residency under slab_weights=auto, so the identity gate has nothing to compare on it: the first render runs no proof render. The gate loads the model, records that there was nothing to gate, and the render starts. Add a LoRA or set slab_weights on, and the first render of each new combination runs the gate's proof renders of at most two steps first. This graph samples with KSampler (DGX Monarch), so where the gate renders, each proof render is two KSampler steps, 1.0 to 0.75 to 0.0 on this schedule; they span head blocks the 6-step render takes one at a time, and every proof leg spans them alike. On 2026-11-11 on hardware, text to image up to 4096 square on the INT8 ConvRot DiT matched stock ComfyUI at one step: uly2 on a copy of the file without its attention pins, one GPU with them. On 2026-12-30 this graph ran all 6 steps, with the expander off and on, and the pair gave the latent of one GPU on that copy. The pins are an approximate attention: one GPU keeps the pins and the pair drops them, so the two give different pictures. docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN. Needs ComfyUI 0.45.0 or newer on the driver and every Worker. Expects minimax_h3_image_pruned_int8_convrot.safetensors in models/diffusion_models, qwen3vl_32b_minimax_h3_int8_convrot.safetensors and qwen3.5_9b_w4a8_gptq.safetensors in models/text_encoders (CLIP type minimax), and minimax_h3_image_vae_fp16.safetensors in models/vae. This graph is derived from the family adapter and stock node definitions, without a committed reference render. Check filenames and shapes against your artifacts before running it."
             ]
           },
           {

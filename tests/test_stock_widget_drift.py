@@ -151,19 +151,20 @@ def test_studio_lays_out_master_shaped_values_against_the_recorded_older_schema(
         layout_values({**node, "widgets_values": [24.0, 8, "sRGB", "auto", "none", "x"]}, OLDER_INFO)
 
 
-# Ideogram 4 Scheduler as the recorded driver schema (ComfyUI 0.45.0) declares it,
-# before ComfyUI 0.48.0 appended alpha.
-IDEOGRAM_INFO = json.loads(
+# Ideogram 4 Scheduler as the recorded driver schema (ComfyUI 0.50.0) declares it, and
+# as ComfyUI 0.45.0 did, before 0.48.0 appended alpha.
+IDEOGRAM_MASTER = json.loads(
     (REPO / "tests/fixtures/studio/object_info_bundled.json").read_text())["Ideogram4Scheduler"]
+IDEOGRAM_INFO = copy.deepcopy(IDEOGRAM_MASTER)
+del IDEOGRAM_INFO["input"]["optional"], IDEOGRAM_INFO["input_order"]["optional"]
 IDEOGRAM_TEMPLATE = REPO / "example_workflows/dgx-monarch-ideogram4-t2i.json"
 IDEOGRAM_OLDER = ["steps", "width", "height", "mu", "std"]
 
 
 def _ideogram_master_info() -> dict:
-    info = copy.deepcopy(IDEOGRAM_INFO)
-    info["input"]["optional"] = {"alpha": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 2.0, "step": 0.05}]}
-    info["input_order"]["optional"] = ["alpha"]
-    return info
+    assert list(IDEOGRAM_MASTER["input"]["optional"]) == ["alpha"]
+    assert IDEOGRAM_MASTER["input"]["optional"]["alpha"][1]["default"] == 0.5
+    return copy.deepcopy(IDEOGRAM_MASTER)
 
 
 def test_the_ideogram4_scheduler_alpha_holds_its_default_and_older_readers_skip_it():

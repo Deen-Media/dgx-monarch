@@ -15,7 +15,7 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
-from . import ring_merge
+from . import ring_merge, traffic_order
 from .ring_refusals import (  # noqa: F401  (the adapters reach them here)
     RING_PAD_GUARD,
     assert_ulysses_only_padding,
@@ -132,7 +132,9 @@ def sp_gather(t: torch.Tensor, orig_len: int, dim: int = 1) -> torch.Tensor:
     """All-gather sequence chunks and restore the declared original length."""
     from xfuser.core.distributed import get_sp_group
 
+    traffic_order.settle()
     out = get_sp_group().all_gather(t.contiguous(), dim=dim)
+    traffic_order.settle()
     return out.narrow(dim, 0, orig_len)
 
 

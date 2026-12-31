@@ -9,6 +9,7 @@ checks which model subfolder each real stock loader resolves.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tomllib
 from pathlib import Path
@@ -94,7 +95,13 @@ def test_stock_widget_order_matches_the_generator():
     finally:
         sys.path[:] = original_path
     for node_class, order in check_artifacts.STOCK_WIDGET_ORDER.items():
-        assert order == gen_templates.STOCK[node_class], node_class
+        # A dynamic group is read at one row, so no template may hold another number of rows.
+        rows = dict.fromkeys(gen_templates.DYNAMIC_GROUPS.get(node_class, {}), 1)
+        assert order == gen_templates._node_widget_names(node_class, rows), node_class
+        for path in [*check_artifacts.TEMPLATE_DIR.glob("*.json"), *check_artifacts.TESTING_DIR.glob("*.json")]:
+            for node in json.loads(path.read_text())["nodes"] if rows else ():
+                if node["type"] == node_class:
+                    assert dict(zip(order, node["widgets_values"], strict=True)).items() >= rows.items(), path.name
 
 
 def test_every_loader_a_template_may_place_is_classified():

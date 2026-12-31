@@ -50,6 +50,13 @@ from the recording and `InstructPixToPixConditioning` went out, when the
 CogVideoX image to video template changed nodes.
 On 2026-12-28 the p-h3-image template took the W4A8 prompt upsampler, and its
 file name took the place of the BF16 one in the CLIPLoader choices, by hand.
+On 2026-12-30 the Ideogram 4.6 templates brought five classes,
+`Ideogram46MagicPrompt`, `Ideogram46Snapback`, `LoadLoraTextEncoder`,
+`PrimitiveInt` and `ReferenceMultiLatent`. They come from a recording of that day
+on ComfyUI 0.50.0 (commit 908b255d8) with dgx-monarch 1.5.0, cut down by the same
+script. `Ideogram4Scheduler` and `ResizeImageMaskNode` were renewed from it, for the
+`alpha` input and the `stretch to multiple` choice that ComfyUI added, and the BF16
+file joined the DGX Monarch loader's choices.
 `tests/test_studio_bundled_workflows.py`
 inspects and compiles every bundled workflow against it, so it covers the
 frontend's upload helper slots, V3 dynamic combos, union widgets and Autogrow

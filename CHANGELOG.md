@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-31
+
+**Upgrading from 1.5.0.** Stop ComfyUI, run `dgxm update --verify` and start ComfyUI
+again ([INSTALL](docs/INSTALL.md#upgrading-from-150)). No dependency changes. Every
+combination runs its first-use Gate again, and memory consents are asked for once more.
+On four Sparks many renders move to `uly4` and so give another picture for the same seed.
+
+### Everyday use
+
+- Two new templates make 77: Ideogram 4.6 text to image at 4 MP and image
+  editing, both with Magic Prompt, on ComfyUI 0.48.0 or newer. On both Sparks
+  the BF16 file gives the picture of ComfyUI's own nodes on one GPU
+  ([Models](docs/MODELS.md#model-ideogram46)).
+- Studio opens and runs workflows with ComfyUI's row nodes, such as Load LoRA
+  (Text Encoder). It refused every one before. Dynamic slots are the one
+  field type it still refuses ([#124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- On four Sparks `auto` takes `uly4` for every render of one model that it can
+  count and whose heads split four ways, not only where a stream pads. It gives
+  one GPU's picture, where `uly2+ring2` came close. This rests on a community
+  report, not on runs here ([Models](docs/MODELS.md#checking-the-four-spark-uly4-fold)).
+- `uly2+fsdp` on four or more Sparks no longer lets two kinds of GPU traffic
+  overlap. A community user saw 7 of 22 such renders hang on 1.5.0, and none of
+  27 with a wait like the one added here. Only Qwen-Image 2.1 was tried, and this
+  release itself has not run on four Sparks
+  ([#13](docs/TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)).
+- 14 video templates of Wan, HunyuanVideo 1.5 and Kandinsky 5 now have a full
+  render on two Sparks with their shipped settings. After its first two steps
+  each gave exactly one GPU's result
+  ([Validation](docs/VALIDATION.md#video-templates-2026-12-31)).
+- MiniMax-H3-Image is hardware-tested over all its steps. Its files pin an
+  approximate attention that one GPU keeps and two Sparks drop, so the two give
+  different pictures ([Models](docs/MODELS.md#model-minimax-h3-image)).
+- Choosing `cfg2` with Ideogram 4.6 now names the layouts that run it. It asked
+  for a second model, which 4.6 does not have.
+- The advice for a stock Load LoRA behind a DGX Monarch loader also names Load
+  LoRA (Text Encoder), for a LoRA that belongs to the text encoder alone.
+
 ## [1.5.0] - 2026-12-31
 
 **Upgrading from 1.4.0.** Follow [INSTALL](docs/INSTALL.md#upgrading-from-140) in its order: the first update runs
