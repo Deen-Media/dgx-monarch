@@ -26,6 +26,7 @@ import torch
 
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
+from . import traffic_order
 from .attention_patches import assert_usp_scope
 from .base import (
     USP_ATTENTION_OVERRIDE_ATTR,
@@ -83,7 +84,10 @@ def _gather_rank_major(t: torch.Tensor) -> torch.Tensor:
     """Gather equal local token rows in process-rank order."""
     from xfuser.core.distributed import get_sp_group
 
-    return get_sp_group().all_gather(t.contiguous(), dim=2)
+    traffic_order.settle()
+    gathered = get_sp_group().all_gather(t.contiguous(), dim=2)
+    traffic_order.settle()
+    return gathered
 
 
 def _global_segments(

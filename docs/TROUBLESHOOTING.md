@@ -1586,6 +1586,18 @@ in the middle, over 69 matching pairs of warm image renders of 20 s or more
 ([ADAPTERS.md](ADAPTERS.md)). Still deadlocking? Confirm NCCL >= 2.26 on every
 host and that no fabric profile sets NCCL_PROTO.
 
+**Four or more Sparks.** There the guard is not enough for `uly2+fsdp`. It fixes the
+order in which the two kinds of traffic start, and from CUDA 12.3 on lets them overlap.
+A community four-Spark user saw 7 of 22 `uly2+fsdp` renders of Qwen-Image 2.1 hang on
+1.5.0, with all four GPUs at 96% and about 10 W, and none of `cfg2+fsdp` or
+`dp2+fsdp`. Since 1.5.1 every exchange inside the sequence group waits for the
+traffic before it, under FSDP on more than two Sparks alone; the Worker log says so
+once per setup. In that user's test, 27 of 27 renders with such a wait around Qwen-Image
+2.1's gathers finished with the same latents, in slightly less time. The wait around the attention of
+the other models has not run on four Sparks. Two Sparks need no wait: the same render
+finished 25 times out of 25 there ([VALIDATION](VALIDATION.md#fsdp-repeats-2026-12-31)). If a render still hangs there, use
+`cfg2+fsdp` or `dp2+fsdp` and please report it.
+
 ## 14. First render pauses ~9 s with `compile_dit` on
 
 **Symptom:** with the Init `compile_dit` widget enabled, the first render

@@ -1328,11 +1328,21 @@ that prompt in 11.9 s on one GPU, 8.1 on the pair, 9.1 on `uly4` and 8.0 on
 `auto` (uly4), 4.6 s.
 
 `uly2+fsdp`, `cfg2+fsdp` and `dp2+fsdp` completed on the CFG 4 graph, and their first
-latent was one GPU's. A cancel ended a data-parallel render after 4.0 s, with all
+latent was one GPU's. A correction of 2026-12-31 says that `uly2+fsdp` hangs there now and
+then: 7 of 22 renders, against none of 9 on `cfg2+fsdp` and 8 on `dp2+fsdp`. With a wait
+on both sides of the model's gathers 27 of 27 finished, with the same latents and in
+about 21.5 s of sampling instead of 24. Release 1.5.1 has such a wait
+([TROUBLESHOOTING #13](TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)),
+which that user has not run yet. A cancel ended a data-parallel render after 4.0 s, with all
 four GPUs idle in the same second, and a `uly2+cfg2` render after 3.0 s. Two calls
 that cfg2 cannot split refused class P, and after each cancel and refusal the next render
-completed. Not in the report: FSDP beside a program that leaves little memory, the
-fabric override over all four RoCE functions, and `dgxm setup --apply` for four hosts.
+completed.
+
+The same follow-up ran FSDP beside a program that holds memory. With 20 GB free on each
+Spark, 7 of 8 attempts refused before sampling and one finished; with 24 and 28 GB free
+all 6 refused; with 36 GB free all three layouts finished with the reference latents.
+Nothing was killed. Not in the report: the fabric override over all four RoCE
+functions, and `dgxm setup --apply` for four hosts.
 
 ## Updating results
 

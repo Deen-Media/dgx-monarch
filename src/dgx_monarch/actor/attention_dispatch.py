@@ -422,4 +422,9 @@ class _AttentionDispatch:
         if self._impl is None:
             raise RuntimeError("USP attention used before setup() configured a kernel")
         self._assert_cudnn_ring_prepared()
-        return self._impl(*args, **kwargs)
+        from ..adapters import traffic_order
+
+        traffic_order.settle()  # its token exchange, apart from FSDP's gathers
+        out = self._impl(*args, **kwargs)
+        traffic_order.settle()
+        return out

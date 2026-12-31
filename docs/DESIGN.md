@@ -1381,7 +1381,11 @@ and they co-schedule into a deadlock. This differs from the NCCL_PROTO=LL rule
 (Appendix A), which still holds. The fix is `NCCL_LAUNCH_ORDER_IMPLICIT=1`
 (NCCL >= 2.26, relying on the single max_workers=1 GPU thread's deterministic
 submission order), which every worker setup sets whatever the topology,
-because NCCL reads it once per process at the first launch. At the
+because NCCL reads it once per process at the first launch. Beyond a pair the
+sequence group is smaller than the world, and the guard, which orders only the
+starts, did not hold in a community run on four Sparks. There every exchange
+inside the sequence group waits for the GPU on both sides under FSDP
+(`adapters/traffic_order.py`); a pair and every layout without FSDP never wait. At the
 default `fsdp_prefetch_depth` of 1 the FSDP adapter also pins FSDP2's explicit
 forward-prefetch list empty (`set_modules_to_forward_prefetch([])`). That is a
 defensive pin on a torch default, not a second half of the fix: the list

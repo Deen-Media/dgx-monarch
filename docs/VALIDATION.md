@@ -965,6 +965,20 @@ These runs do not cover Wan 2.1 with its shipped sampler `uni_pc` (compared the 
 upscaled, the Hunyuan models on ComfyUI 0.45.0 or 0.46.0, or a trained LoRA on
 Anima or HunyuanImage 2.1.
 
+<a id="fsdp-repeats-2026-12-31"></a>
+### Repeated `uly2+fsdp` renders on two Sparks, 2026-12-31
+
+A community report on four Sparks saw `uly2+fsdp` hang in 7 of 22 renders of Qwen-Image
+2.1 ([TROUBLESHOOTING #13](TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)).
+The same render ran 25 times on two Sparks: release 1.5.0, ComfyUI 0.50.0, NCCL 2.30.7,
+the BF16 file at 1024 square, 8 steps of `euler`, CFG 4, two seeds in turn. The Workers'
+render processes started anew before every fifth render.
+
+All 25 finished, and each latent was bit-identical to `uly2` with its seed, on both
+Sparks. Sampling took 18.8 to 19.6 s warm and about 21 s after a fresh start, against 10.7 s
+warm on `uly2`. The pair therefore keeps running without the wait that 1.5.1 adds for
+larger fleets. These runs say nothing about four Sparks or about other models.
+
 <a id="video-templates-2026-12-31"></a>
 
 ### Video templates with all their steps, 2026-12-30 and 31

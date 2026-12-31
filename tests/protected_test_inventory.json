@@ -1212,7 +1212,7 @@
     "tests/test_custom_guidance_comfy.py": {
       "test_cfg_pp_option_preflight": "9800ad0af02651b8",
       "test_cfg_pp_unknown_option_stays_with_stock": "56997c0d6bc15d91",
-      "test_custom_calls": "2b64be1a6e0943cf",
+      "test_custom_calls": "95a99a4667b360f9",
       "test_custom_deadline_and_auto_scope": "28c23332090fb695",
       "test_dual_guards": "1618385b72f09c39",
       "test_dual_guider_negative_help_distinguishes_skipped_calls": "178a323daa5965ab",
@@ -1505,7 +1505,7 @@
       "test_residency_selection_none_for_batched_cfg_family": "7342a51d4801c8ed",
       "test_residency_selection_none_off_the_cfg2_shape": "074c6fe852d36b37",
       "test_residency_selection_refuses_family_mismatch": "c10cfc20ba7c3703",
-      "test_residency_selection_refuses_missing_uncond": "adbfa6de74c2fc6c",
+      "test_residency_selection_refuses_missing_uncond": "b4cb7544e0425c76",
       "test_residency_selection_refuses_non_dm_family_with_uncond": "98acdb78e06686e2",
       "test_residency_selection_returns_owned_slot_per_rank": "e15a8b6cf2647d76",
       "test_run_sample_cancellation_crosses_its_own_value_and_takes_no_ready_flag": "5c9ebe51c14e9f0b",

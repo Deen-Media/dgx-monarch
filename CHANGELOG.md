@@ -22,6 +22,11 @@ On four Sparks many renders move to `uly4` and so give another picture for the s
   count and whose heads split four ways, not only where a stream pads. It gives
   one GPU's picture, where `uly2+ring2` came close. This rests on a community
   report, not on runs here ([Models](docs/MODELS.md#checking-the-four-spark-uly4-fold)).
+- `uly2+fsdp` on four or more Sparks no longer lets two kinds of GPU traffic
+  overlap. A community user saw 7 of 22 such renders hang on 1.5.0, and none of
+  27 with a wait like the one added here. Only Qwen-Image 2.1 was tried, and this
+  release itself has not run on four Sparks
+  ([#13](docs/TROUBLESHOOTING.md#13-uly2fsdp--ring2fsdp-render-deadlocks-hangs-no-error)).
 - 14 video templates of Wan, HunyuanVideo 1.5 and Kandinsky 5 now have a full
   render on two Sparks with their shipped settings. After its first two steps
   each gave exactly one GPU's result

@@ -27,7 +27,7 @@ import torch
 from .. import accuracy_waiver
 from ..log import get_logger
 from ..refusal import RefusalClass, refusal
-from . import cfg_dispatch
+from . import cfg_dispatch, traffic_order
 from .base import UnsupportedModelError
 from .quant_scale_plan import SharedScalePlanIdentity as SharedScalePlanIdentity
 from .quant_scale_plan import wrapped_plan as wrapped_plan
@@ -113,7 +113,10 @@ class SharedScalePlan:
 def _sp_reduce(tensor: torch.Tensor) -> torch.Tensor:
     from xfuser.core.distributed import get_sp_group
 
-    return get_sp_group().all_reduce(tensor, op=torch.distributed.ReduceOp.MAX)
+    traffic_order.settle()
+    reduced = get_sp_group().all_reduce(tensor, op=torch.distributed.ReduceOp.MAX)
+    traffic_order.settle()
+    return reduced
 
 
 def _cfg_reduce(tensor: torch.Tensor) -> torch.Tensor:
