@@ -7,8 +7,10 @@ The bundle this checkout ships, which `RESOURCE_SHA256` names, is
 nineteen checks of 2026-12-16, the eleven tester round 4 rows and the new checks
 all ran on it in one round and passed.
 [Browser evidence, 2026-12-29](#browser-evidence-2026-12-29) has the readings and
-the faults that were found on the bundles before it. Each note and round below
-names the bundle it ran on.
+the faults that were found on the bundles before it. It has not run with a live
+ComfyUI; an earlier bundle, `index-DUvN6q0B.js`, did, in the narrow checks of
+[2026-12-27](#checks-on-hardware-2026-12-27). Each note and round below names the
+bundle it ran on.
 
 Added 2026-12-01: the bundle of that day, `index-CtkGiVr7.js`, has no browser
 run. In it a Queue row offers no Retry for a job another ComfyUI client queued,
@@ -108,7 +110,8 @@ narrower checks of [2026-12-16](#operations-and-views-checks-2026-12-16) and
 [2026-12-28 round](#browser-evidence-2026-12-28) of all 26 rows, with its
 [new checks](#new-checks-2026-12-28). The last of all 26 rows is the
 [2026-12-29 round](#browser-evidence-2026-12-29), with its own
-[new checks](#new-checks-2026-12-29).
+[new checks](#new-checks-2026-12-29). The narrow checks of
+[2026-12-27](#checks-on-hardware-2026-12-27) ran with a live ComfyUI.
 
 On 2026-10-22 all twelve rows below ran again on the bundle rebuilt after two
 review fixes: Review generation takes empty text in a required input, and a
@@ -1234,13 +1237,40 @@ are new, on the same bundle:
 technology and GPU rendering; applying `init`; applying `setup` to real hosts; the
 one-hour limit of the metric charts; and Grant and retry.
 
+## Checks on hardware, 2026-12-27
+
+On 2026-12-27 the bundle `index-DUvN6q0B.js`
+(`4a778858df14a7c2abc7793c4b3fa61c068b7e091a906b8fe1f0d32d6cd4923e`) ran on dev
+`6f90cb91` against a live ComfyUI with two Sparks, in headless Firefox 162.0.1 at
+1600x1000. The browser was refused every picture, clip, preview and output file, so
+these checks read words, values and states only. The bundle this checkout ships came
+later. It changed Operations, the saved records, the saving of a draft and the
+gallery, so every row below ran before a change to what it shows.
+
+| Check | Result |
+|---|---|
+| Gate inspection in Operations | PASS. Reviewed and applied in the page, its receipt held the same 1075 rows as `dgxm gate --list`. |
+| Saved preset, and the draft after a reload | PASS. Load into draft set the steps to the saved 6. Changed to 7, the field still read 7 after a reload. |
+| Gallery | PASS. One card, with the name of the job's file and the state succeeded. |
+| Driver start, restart, stop and start | PASS. Each was reviewed, confirmed and applied once in Operations, and systemd agreed with each receipt. |
+| Update, verified, to the installed commit | PASS. Its receipt read succeeded after 93 s, and ComfyUI answered 11 s later. |
+
+The jobs, the grid, the library and the lease ran that day through the HTTP
+interface and not in the page ([record](VALIDATION.md#studio-2026-12-27)).
+**NOT RUN** on this bundle: the 26 rows, the eleven tester round 4 rows and the five
+apex review rows; any check of what a picture, clip or preview looks like; a driver
+button that is refused or fails; and other window sizes. The shipped bundle,
+`index-CESGslym.js`, ran the 26 rows and the eleven on
+[2026-12-29](#browser-evidence-2026-12-29), on the CPU fixture.
+
 ## Remaining acceptance
 
 Physical iOS and Android devices, Safari, Chromium, assistive technology,
 comprehensive keyboard and contrast coverage, every control/state combination,
-full long-session performance and real hardware/service workflows remain
-**NOT RUN**. Browser viewport sizing is not physical-device qualification.
-Representative inference, Worker acknowledgements, native return and fidelity
+full long-session performance and, but for the checks of
+[2026-12-27](#checks-on-hardware-2026-12-27), real hardware and service workflows
+in the page remain **NOT RUN**. Browser viewport sizing is not physical-device
+qualification. Representative inference, Worker acknowledgements, native return and fidelity
 acceptance retain their separate gates in
 [Studio acceptance](STUDIO_ACCEPTANCE.md) and the
 [performance record](STUDIO_PERFORMANCE.md).

@@ -59,7 +59,7 @@ def test_the_thread_count_a_setup_sets_is_given_back():
     assert torch.get_num_threads() == before
 
 
-def test_setup_hands_init_process_group_the_generation_store(monkeypatch, isolated_environ):
+def test_setup_hands_init_process_group_the_generation_store(monkeypatch, isolated_environ, yunchang_loads):
     import sys
     import types
     from types import SimpleNamespace

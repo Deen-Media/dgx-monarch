@@ -244,6 +244,16 @@ def test_asking_for_a_port_leaves_the_store_that_serves_it_alone():
     assert store(port, serves=False).get("after") == b"2"
 
 
+def _port_no_address_uses():
+    """Port 0 on 127.0.0.1 alone can give a number that a socket bound to another address of this box holds."""
+    try:
+        probe = socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True)
+    except (OSError, ValueError):  # no IPv6 on this machine
+        probe = socket.create_server(("", 0))
+    with probe:
+        return probe.getsockname()[1]
+
+
 @pytest.mark.parametrize("ipv6", [True, False])
 def test_asking_for_a_port_opens_no_connection(monkeypatch, ipv6):
     """A listener on IPv6 alone is found by the IPv6 bind, one on a box without IPv6 by the IPv4 bind."""
@@ -256,16 +266,16 @@ def test_asking_for_a_port_opens_no_connection(monkeypatch, ipv6):
             raise OSError(97, "Address family not supported by protocol")
         return real(family, *args, **kwargs)
 
+    port = _port_no_address_uses()
     try:
-        listener = (socket.create_server(("::1", 0), family=socket.AF_INET6) if ipv6
-                    else socket.create_server(("127.0.0.1", 0)))
+        listener = (socket.create_server(("::1", port), family=socket.AF_INET6) if ipv6
+                    else socket.create_server(("127.0.0.1", port)))
     except OSError:
         pytest.skip("no IPv6 on this machine")
     with listener:
         listener.setblocking(False)
         if not ipv6:
             monkeypatch.setattr(socket, "socket", without_ipv6)
-        port = listener.getsockname()[1]
         assert rendezvous_port._in_use_here(port)
         with pytest.raises(BlockingIOError):
             listener.accept()
@@ -276,8 +286,8 @@ def test_a_port_whose_server_has_just_left_is_free():
     """Its closed connections stay in the kernel for a minute, and a new store can listen all the same."""
     from dgx_monarch import rendezvous_port
 
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
+    port = _port_no_address_uses()
+    with socket.create_server(("127.0.0.1", port)) as listener:
         with socket.create_connection(("127.0.0.1", port)) as client:
             served, _address = listener.accept()
             served.close()  # the serving side first, as in a teardown

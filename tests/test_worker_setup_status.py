@@ -37,7 +37,7 @@ def test_worker_status_publishes_only_the_dirty_setup_verdict(monkeypatch):
     assert "setup_error" not in dirty
 
 
-def test_a_setup_in_hand_reads_as_in_progress_and_a_failed_one_as_dirty(monkeypatch):
+def test_a_setup_in_hand_reads_as_in_progress_and_a_failed_one_as_dirty(monkeypatch, yunchang_loads):
     """Setup arms the dirty latch on entry; a poll inside a healthy setup must not read it as a failure."""
     import os
     import sys

@@ -51,6 +51,9 @@ RENDER_TOUCHPOINTS: tuple[Touchpoint, ...] = (
     _call("comfy.sd", "VAE.decode_tiled", positional=("self", "samples")),
     _call("comfy.utils", "tiled_scale_multidim", positional=("samples", "function")),
     _call("comfy.model_management", "raise_non_oom", positional=("e",)),
+    # What makes a text model's cache ready where ComfyUI builds no queue for it (driver_text_generation.py).
+    _call("comfy.model_prefetch", "pin_modules", positional=("comfy_modules", "device")),
+    _call("comfy.model_prefetch", "cleanup_prefetched_modules", positional=("module", "comfy_modules")),
     # The prompt ComfyUI runs: its id, its node classes and the files it names.
     _call("comfy_execution.utils", "get_executing_context"),
     _call("comfy_api.latest._io", "get_finalized_class_inputs", positional=("d", "live_inputs")),
@@ -85,4 +88,5 @@ OPTIONAL_TOUCHPOINTS: tuple[str, ...] = (
     "comfy.model_management.cleanup_ephemeral_models",  # absent (0.47), a sample registers nothing to release
     "comfy.ldm.minimax.model.MLP_CHUNK_TOKENS",  # absent (before 0.48.0), a block runs its MLP in one call
     "comfy.ldm.flux.layers.CHUNK_TOKENS", "comfy.ldm.flux.layers.chunk_tokens",  # absent (before 0.47.0), no cut
+    "comfy.text_encoders.llama.FixedKV.cast",  # absent (before 0.48.0), a text model's cache stays in GPU memory
 )

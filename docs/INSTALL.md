@@ -94,11 +94,10 @@ torch 2.15.0+cu132: on 2026-11-05 and 06 its ladder passed on the pair
 ([VALIDATION](VALIDATION.md#torch-2-15)) with cuDNN 9.26, Triton 3.9.0,
 torchvision 0.29.2 and torchaudio 2.11.1, and with NCCL 2.32.3 loaded through
 a symlink from the wheel's `libnccl.so.2` to a 2.32.3 build, in place of the
-2.30.7 torch 2.15 pins, and release test v5 ran whole on it on 2026-11-15 on
-dev `07cc636`, an earlier build than the one this release ships: of 75
-templates, 73 rendered in the main pass and the 2 LoRA templates in its second
-leg, with no error
-([VALIDATION](VALIDATION.md#release-test-v5-07cc636)). Most of its other
+2.30.7 torch 2.15 pins, and the release test ran whole on it on 2026-12-30 on the
+release candidate: of 75 templates, 73 rendered in the main pass and the 2 LoRA
+templates in its second leg, with LoRA files made up for the test, with no error
+([VALIDATION](VALIDATION.md#release-test-2026-12-30)). Most of its other
 hardware checks ran on torch 2.12.0+cu132, and the steps below complete with
 either build.
 
@@ -1881,7 +1880,8 @@ Read this before the first update from 1.4.0, in this order. An install on
       - a later ring render of a seed in one ComfyUI
         ([TROUBLESHOOTING #161](TROUBLESHOOTING.md#161-a-later-ring2-render-of-a-seed-differs-slightly-from-the-first-one));
       - a tiled decode that two Sparks share, and upscaled reference latents,
-        which lost their memory order on the way to a Worker;
+        which lost their memory order on the way to a Worker, both by the source
+        and not by a render;
       - the second stage of a split schedule in Sampler Custom, which began
         without noise;
       - two models on `cfg2`, as in Ideogram 4, where an area is set on the
@@ -2046,7 +2046,11 @@ Read this before the first update from 1.4.0, in this order. An install on
     `"$COMFY_PYTHON" -m pip install --upgrade-strategy only-if-needed xfuser==0.8.0`,
     and the same line on each Worker host with cluster.toml's `python` in
     place of `COMFY_PYTHON`; then restart the Workers (in local mode, reset
-    the attached mesh or restart ComfyUI). Move every box: a pair on two
+    the attached mesh or restart ComfyUI). On a Worker host whose Python still
+    holds the package record of 1.4.0, pip prints the same conflict as an
+    error, installs 0.8.0 all the same and ends with code 0. Nothing has to be
+    done there: the Worker takes its code from the copy that `dgxm update` puts
+    on the host, not from that record. Move every box: a pair on two
     builds refuses a risky render until they match (item 13), and the move
     runs each gated combination's first-use Gate again, once. Worker setup
     refuses any other build, such as stock 0.7.0, with that line

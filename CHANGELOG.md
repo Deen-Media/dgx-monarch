@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.5.0] - 2026-11-13
+## [1.5.0] - 2026-12-31
 
 **Upgrading from 1.4.0.** Follow [INSTALL](docs/INSTALL.md#upgrading-from-140) in its order: the first update runs
 the 1.4.0 updater. Before it, install `nvidia-ml-py` for the driver and every
@@ -38,6 +38,10 @@ only when every checkout runs this release. Numbers such as #90 link to
   off, [#153](docs/TROUBLESHOOTING.md#153-a-render-refuses-because-the-prompt-expander-is-on-with-an-empty-task-prompt)), p-h3-image and Wan 2.2 TI2V 5B. The pack copies missing demo
   inputs into ComfyUI's input folder unless `DGXM_DEMO_INPUTS=off`, and the
   Z-Image DCT model downloads again.
+- Generate Text with a Qwen3.5 model, which the p-h3-image template runs as
+  shipped, no longer stops with "Writable weights require prefetch" on ComfyUI
+  0.48.0 and newer started with `--disable-async-offload`, as `comfy-driver.sh`
+  starts it ([#164](docs/TROUBLESHOOTING.md#164-generate-text-fails-with-writable-weights-require-prefetch)).
 - Nodes keep the name of a model or option that this ComfyUI lacks, and ComfyUI
   refuses the prompt until you choose another. The new Old model in the way card
   has Clear and retry, with an Always box and `DGXM_ALLOW_CLEAR_RETRY=1`
@@ -144,11 +148,12 @@ only when every checkout runs this release. Numbers such as #90 link to
   render of the same seed ([#161](docs/TROUBLESHOOTING.md#161-a-later-ring2-render-of-a-seed-differs-slightly-from-the-first-one)); the norms of the Wan models at some sizes,
   and, by the source and not by a render, those of HunyuanImage 2.1 and
   HunyuanVideo 1.5 at small sizes on ComfyUI 0.45.0 and 0.46.0; a split tiled
-  decode and upscaled reference latents, which lost their memory order; Anima
-  with several frames on Ulysses; two models on cfg2 with an area on the
-  negative alone or a hook LoRA on the negative; an empty latent beside an
-  encoded one under data parallelism; and the second stage of a split schedule
-  in Sampler Custom, which began without noise.
+  decode and upscaled reference latents, which lost their memory order, both by
+  the source and not by a render; Anima with several frames on Ulysses; two
+  models on cfg2 with an area on the negative alone or a hook LoRA on the
+  negative; an empty latent beside an encoded one under data parallelism; and
+  the second stage of a split schedule in Sampler Custom, which began without
+  noise.
 - Fixed, renders that failed: Lens with an empty prompt or negative; Qwen Image
   2.1 with more than 10 references, or on cfg2 with its cache on `auto`
   ([#134](docs/TROUBLESHOOTING.md#134-a-qwen-image-21-ulysses-render-with-the-cache-device-auto-refuses-on-comfyui-503d785f0-or-later)); LoRA keys that ComfyUI renames, or that lie under `net.` or
@@ -205,19 +210,26 @@ only when every checkout runs this release. Numbers such as #90 link to
 ### Limits
 
 - Two Sparks ran the update from 1.4.0 on 2026-12-25, and renders on ComfyUI
-  0.50.0 from 2026-12-26 to 2026-12-28, stock xFuser 0.8.0 and the corrected
-  CogVideoX 1.5 and Chroma templates among them. CPU tests alone hold the fixes
-  made after these runs, such as those of ring renders, the norms of the Hunyuan
-  and Wan models, memory order and LoRA keys under `net.`, and one of Worker
-  recovery. All templates last ran on the build of 2026-11-15. Not tested: a
+  0.50.0 from 2026-12-26 to 2026-12-30, stock xFuser 0.8.0 and the corrected
+  CogVideoX 1.5 and Chroma templates among them. On an earlier build of this
+  release Studio ran jobs and its driver buttons there. Its page as shipped was
+  tested on a CPU fixture only, and what Studio costs is not measured
+  ([acceptance record](docs/STUDIO_ACCEPTANCE.md)). CPU tests alone hold some fixes,
+  such as the memory order of a reference latent, the norms of the Hunyuan models
+  on ComfyUI 0.45.0 and 0.46.0, and one of Worker recovery. All templates ran on two
+  Sparks on 2026-12-30, at one step and compared with nothing, the two LoRA templates
+  with LoRA files made up for the test
+  ([record](docs/VALIDATION.md#release-test-2026-12-30)). Not tested: a
   card with its own memory, a fresh ARM64 pair and four machines. Native latent
-  RDMA stays off by default. [VALIDATION](docs/VALIDATION.md#candidate-runs-2026-12-27) has the details.
+  RDMA stays off by default. VALIDATION has the details of the runs of
+  [2026-12-27](docs/VALIDATION.md#candidate-runs-2026-12-27) and
+  [2026-12-30](docs/VALIDATION.md#candidate-runs-2026-12-30).
 - These runs compared a part of the model families with one GPU, most of them at
   one to four steps. Not compared on this build: among others LTX, the Wan 2.2
-  14B models, Qwen-Image 2512, Lens, Ideogram 4.6 and most NVFP4 files.
+  14B models, Qwen-Image 2512, Ideogram 4.6 and most NVFP4 files.
 - Some renders on two Sparks still differ from one GPU, most likely by rounding:
   cfg2 with a prompt and a negative of the same length, Krea2 NVFP4, Radiance
-  with a list of negatives, some [Wan 2.2 TI2V 5B](docs/MODELS.md#model-wan-2-2-ti2v-5b) clips at 1280x704, and data
+  with a list of negatives, OmniGen2 on `ring2`, and data
   parallelism with noise at each step, `dpm_adaptive`, samplers with their own
   noise code or NVFP4 files with no static input scale, where the picture can
   change ([#159](docs/TROUBLESHOOTING.md#159-a-data-parallel-render-of-an-earlier-seed-gives-another-picture-after-the-update)).

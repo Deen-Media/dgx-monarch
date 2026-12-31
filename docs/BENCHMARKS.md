@@ -13,9 +13,9 @@ comparison fields. Times below are seconds unless marked otherwise.
 
 | Workflow | One GPU | Two GPUs | Settings and comparison |
 |---|--:|--:|---|
-| Krea2 RAW | 74.1 s | 48.1 s | BF16, 1536x1536, 8 steps, CFG 1, CFG++ sampler, Ulysses |
-| Ideogram4 | 36.0 s | 26.0 s | FP8-scaled dual-model, 1024x1024, 20 steps, CFG 7, Ulysses |
-| MiniMax H3 video/audio | 41:55 | 23:07 | INT8 ConvRot, 1280x720, 241 frames, 20 steps, CFG 1, exact-attention Ulysses, 2026-08-15; sampling alone, of a first render; times are minutes:seconds; neither Spark capped |
+| Krea2 RAW | 76.3 s | 47.4 s | BF16, 1536x1536, 8 steps, CFG 1, CFG++ sampler, Ulysses, 2026-12-30; sampling, VAE decode and saving by ComfyUI's own clock, median of three warm renders, latents bytes equal on one GPU and two; first Spark capped at 2100 MHz |
+| Ideogram4 | 35.6 s | 23.9 s | FP8-scaled dual-model, 1024x1024, 20 steps, CFG 7, Ulysses, 2026-12-30; sampling, VAE decode and saving by ComfyUI's own clock, median of three warm renders, latents bytes equal on one GPU and two; first Spark capped at 2100 MHz |
+| MiniMax H3 video/audio | 34:53 | 18:55 | INT8 ConvRot, 1280x720, 241 frames, 20 steps, CFG 1, exact-attention Ulysses, 2026-12-30; one GPU is one Monarch worker, not stock ComfyUI; sampling alone, of a first render, video and audio latents bytes equal on one GPU and two; times are minutes:seconds; first Spark capped at 2100 MHz |
 | MiniMax H3 image to video, 15 s | 83:31 | 50:30 | INT8 ConvRot with the Triton GEMM, 1344x768, 362 frames, 20 steps, CFG 1, exact attention; one GPU is one rank on the sibling with the driver on the head, a first render with the sample timeout raised; two GPUs is uly2, a second render that loaded the model again; times are minutes:seconds; head capped at 2100 MHz, sibling uncapped; [details](#minimax-h3-speed-and-memory-by-clip-length-2026-10-29-to-2026-10-30-head-capped) |
 | Qwen Image 2.1 | 24.7 s | 15.7 s | BF16, resolution 1024, 25 steps, CFG 1, Euler/simple, Qwen Image 2.1 Cache in the graph, Ulysses, 2026-12-27; sampling of the second render of a session, latents bytes equal on one GPU and two; first Spark capped at 2100 MHz. Not timed without the cache on two GPUs |
 | FLUX.3 Klein | 10.2 s | 6.7 s | Step-distilled BF16, 1024x1024, 16 steps, CFG 1, Euler, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
@@ -23,28 +23,52 @@ comparison fields. Times below are seconds unless marked otherwise.
 | MOSS-Image | 90.0 s | 60.5 s | SFT BF16, 1024x1024, 50 steps, CFG 3, Euler/simple, layer-22 skip, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 | Kromoss | 88.7 s | 59.9 s | BF16, 1024x1024, 50 steps, CFG 3, Euler/simple, layer-22 skip, Ulysses; warm sampler walls, bit-identical to one GPU; head capped at 2100 MHz |
 
-Every row is a record of the build and date it names, not of this release.
-Krea2 and Ideogram4 use the [Ulysses comparison tests](VALIDATION.md#ulysses-comparisons).
-Their times are warm full renders of the same graph on one GPU and two GPUs, on
-2026-10-06 with ComfyUI 0.37.0. The first Spark had a 2100 MHz GPU clock cap; the second was uncapped. Separate one-step probes produced identical decoded pixels;
-that does not establish equality at every step of the full render.
+The first three rows ran on 2026-12-30 on a release candidate of 1.5.0, dev
+`3aea2a9b`, with ComfyUI 0.50.0, xFuser 0.8.0, torch 2.15.0 and NVIDIA driver
+580.196.11. Every other row is a record of the build and date it names. In the first
+three, one GPU is DGX Monarch with one worker on the first Spark, not stock ComfyUI.
+The median clock of a render under load was 2086 MHz on the first Spark, by its 2100 MHz
+cap, and 2258 to 2470 MHz on the uncapped second one. Krea2 and Ideogram4 rendered three
+seeds a side, each after a one-step render of the same graph. That render had put the
+encoded text into ComfyUI's cache, so these times leave the text encoding out, and a new
+prompt takes longer. Krea2 took 76.2 to 76.4 s on one GPU and 47.3 to 47.4 s on two,
+Ideogram4 35.6 to 35.7 s and 23.5 to 23.9 s. MiniMax H3 rendered one seed once a side,
+and its time is the whole sampler call of the test tool.
+
+**Earlier records of these three rows.** On 2026-10-06, with ComfyUI 0.37.0, torch 2.12.0
+and the same cap, one warm render a side of Krea2 took 74.1 and 48.1 s, and of Ideogram4
+36.0 and 26.0 s, read every 2 s. In the same runs ComfyUI's own clock gave 73.88 and
+47.02 s (1.57 times), and 35.80 and 24.05 s (1.49 times). Separate one-step probes of that
+day produced identical decoded pixels
+([Ulysses comparisons](VALIDATION.md#ulysses-comparisons)).
+
+By ComfyUI's own clock Krea2 on one GPU took about 2.4 s longer on 2026-12-30 than on
+2026-10-06. For seed 1, whose latent is the same on both dates, the sampler took 75.08 s
+against 72.49 s on one GPU, and 46.16 s against 45.68 s on two. So the higher ratio, 1.61
+against 1.57, comes from the slower one-GPU side and not from a faster pair.
+
+The cause of the slower one-GPU side is not isolated. ComfyUI, torch, the NVIDIA driver and
+DGX Monarch itself differ between the two dates, and the weights of the one-GPU render lay
+in stock residency then and in slab residency now.
+
+MiniMax H3 ran on 2026-08-15 with ComfyUI 0.33.0 and no cap: 42:20 with one Monarch
+worker, 23:07 on two GPUs, and 41:55 in stock ComfyUI, by its progress bar. Those too are
+the sampling of the first render of a fresh process, and every byte of the one worker's
+video and audio latents equalled the pair's
+([record](VALIDATION.md#evidence-minimax-h3-t2va-fl2va-ref2va-av)). Stock ComfyUI was not
+measured again on 2026-12-30, so its 41:55 has no counterpart in the table. This H3 recipe
+differs from the shorter September H3 runs below, whose audio comparison was missing.
+
+Ideogram4 and MiniMax H3 gave other latents on 2026-12-30 than on the earlier dates, so
+their times on two dates are not times of the same render.
 
 The Krea2 row times the shipped template's graph, whose DGX Monarch KSampler
 runs `euler_cfg_pp`, with RAW BF16 loaded. On a pair, `auto` takes cfg2 (row
 15) for that graph, not the Ulysses it was timed on.
 [Campaign K](#campaign-k-cfg2-against-uly2-2026-10-14-head-capped) cell a01
 timed both at 1536: sampler walls of 44.8 s on uly2 and 36.3 s on
-cfg2, with cfg2 bit-identical to one GPU. Sampler walls leave out text
-encoding and VAE decode, so they do not compare with the times of the Krea2
-row.
-
-The [H3 comparison](VALIDATION.md#evidence-minimax-h3-t2va-fl2va-ref2va-av)
-ran on 2026-08-15 with ComfyUI 0.33.0, and used stock ComfyUI for the one-GPU
-timing. Its times are the sampling of the first render of a fresh process,
-without model load, text encoding and VAE decode. One Monarch worker took 42:20,
-and every byte of its video and audio latents equalled those of the
-exact-attention pair. This is a different recipe
-from the shorter September H3 runs below, whose audio comparison was missing.
+cfg2, with cfg2 bit-identical to one GPU. Sampler walls leave out the VAE decode
+and the saving, which the times of the Krea2 row hold, so the two do not compare.
 
 The
 [FLUX.3 Klein times](#flux3-klein-one-gpu-uly2-and-cfg2-2026-10-15-to-2026-10-16-head-capped)
@@ -734,9 +758,9 @@ was an approximate control rather than an isolated clock experiment.
 | Boogu fp8_scaled, 1024x1024, 25 steps | 50.1 | 48.1 | +4% |
 
 Each gap is one polling interval. The observed difference was at most about
-4 percent, and a later capped Krea2 repeat took 74.1 s, equal to the uncapped
-result. Software and artifact changes also affect timing, so these observations
-do not provide a universal clock adjustment for other tables.
+4 percent, and a capped Krea2 repeat of 2026-10-06, read every 2 s, took 74.1 s, equal
+to the uncapped result. Software and artifact changes also affect timing, so these
+observations do not provide a universal clock adjustment for other tables.
 
 ## INT8 GEMM: CUTLASS against the Triton kernel
 

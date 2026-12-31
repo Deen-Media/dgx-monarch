@@ -860,12 +860,12 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
         "granted", "2026-07-26 packed i2v/AV campaign, three one-step comparisons"),
     ("LTX 2.5 (t2v/AV packed)", "uly"): ("granted", "2026-08-12 world-2 t2v/AV packed scope"),
     ("Wan 2.1 (t2v)", "uly"): (
-        "granted", "2026-12-28 two steps of euler at 832x480, 9 frames, NRMS 0.0012 against one GPU"),
+        "granted", "2026-12-30 two steps of euler at 832x480, 9 frames, bit-identical to one GPU"),
     ("Wan 2.2 (t2v, high/low)", "uly"): (
         "granted", "2026-08-11 BF16 high-to-low handoff, exact cross-rank"),
     ("Wan 2.2 (i2v)", "uly"): ("granted", "2026-07-28 four-step lightx2v, DP2 NRMS 0.000"),
     ("Wan 2.1 (i2v)", "uly"): (
-        "granted", "2026-12-28 two steps of euler at 832x480, 9 frames, NRMS 0.00092 against one GPU"),
+        "granted", "2026-12-30 two steps of euler at 832x480, 9 frames, bit-identical to one GPU"),
     ("Wan FlowRVS", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan Bernini-R", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only"),

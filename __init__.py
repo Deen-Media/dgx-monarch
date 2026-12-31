@@ -13,6 +13,7 @@ if _SRC not in sys.path:
 from dgx_monarch import (  # noqa: E402
     demo_inputs,
     driver_spend_price,
+    driver_text_generation,
     driver_uma_memory,
     fp8_compute,
     gate_ledger,
@@ -77,6 +78,13 @@ vae_decode_relief.install_driver()
 # now; a Worker installs nothing. DGXM_DISABLE_DRIVER_SPEND_PRICE=1 turns it
 # off, for diagnosis.
 driver_spend_price.install_driver()
+
+# With --disable-async-offload, which this project's launcher passes, ComfyUI
+# 0.48.0 and later cannot open the cache of a text model that writes, and
+# Generate Text fails. This process then makes that cache ready with ComfyUI's
+# own calls (src/dgx_monarch/driver_text_generation.py). It acts only where
+# ComfyUI would raise, and installing it never raises.
+driver_text_generation.install_driver()
 
 # Copy the templates' demo images, clips and music into ComfyUI's input folder
 # where it lacks them, never replacing a file (src/dgx_monarch/demo_inputs.py).

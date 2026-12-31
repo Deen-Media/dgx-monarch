@@ -1677,7 +1677,9 @@ function replaces rather than stacks on a repeat call.
    puts them back in stock's order at its full-axis point
    (`adapters/usp_sequence_order.py`, `RankMajorFrameOrder`), because the flash
    kernel can round differently when the keys come in another order. One frame gathers in
-   stock's order already. Ring and hybrid keep the gathered order.
+   stock's order already. On two Sparks, on 2026-12-28, 9 frames at 1040 square read bytes
+   equal to one GPU after one step ([VALIDATION](VALIDATION.md#evidence-anima)). Ring and
+   hybrid keep the gathered order.
 
    **Anima text branch.** Stock `Anima.extra_conds` runs the Qwen3 rows
    through the `llm_adapter` and pads them to 512 rows once per
@@ -1825,7 +1827,9 @@ function replaces rather than stacks on a repeat call.
    ([VALIDATION](VALIDATION.md#wan-size-switch-2026-12-27)). In that range a rank
    now fills the call with zero rows to one GPU's count
    (`adapters/wan_norm_parity.py`), for Wan, SCAIL, WanDancer and Wan-Animate 2.
-   The fill has not been measured yet.
+   With it, on 2026-12-30, those 41 frames and Wan 2.1 14B at 832x480 and 9 frames
+   read bytes equal to one GPU. SCAIL, WanDancer and Wan-Animate 2 have no such
+   reading at a length in that range.
 
    **MiniMax H3 output head and block loop.** The H3 adapter rebinds only
    `_forward`, so stock's `forward` still runs it inside ComfyUI's malloc

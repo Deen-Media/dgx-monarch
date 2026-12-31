@@ -95,6 +95,7 @@ on:
       - "tests/test_held_rows_price.py"
       - "tests/test_vae_encode_item.py"
       - "tests/test_vae_decode_relief.py"
+      - "tests/test_driver_text_generation.py"
       - "tests/test_anima_cond_branch.py"
       - "tests/test_moss_image_comfy_exactness.py"
       - "tests/test_moss_image_parity.py"
@@ -624,6 +625,18 @@ jobs:
         env:
           COMFYUI_DIR: ../ComfyUI
         run: pytest -q tests/test_vae_decode_relief.py
+      # With --disable-async-offload ComfyUI cannot open the cache of a text
+      # model that writes, and the driver makes that cache ready
+      # (driver_text_generation.py): comfy's own Qwen3.5 forward must give the
+      # text of a cache in memory, the queue comfy builds with streams must stay
+      # as it is, and no other place in comfy may open such a weight. Once comfy
+      # writes the same text without the correction, a warning says that it can
+      # go. The regular CI job has no ComfyUI, so these cases skip there.
+      - name: Text generation without async offload vs comfy master (CPU)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          COMFYUI_DIR: ../ComfyUI
+        run: pytest -q tests/test_driver_text_generation.py
       # Anima's text branch: the Worker's bind of stock's extra_conds under
       # inference mode, stock's model calls on the Worker's KSampler path, and
       # the persistence canary with LoRA units on the llm_adapter.
@@ -917,6 +930,7 @@ jobs:
           tests/test_held_rows_price.py
           tests/test_vae_encode_item.py
           tests/test_vae_decode_relief.py
+          tests/test_driver_text_generation.py
           tests/test_qwen_image21_adapter.py
           tests/test_qwen_image21_older_cache.py
           tests/test_qwen_image21_prefix_cache.py

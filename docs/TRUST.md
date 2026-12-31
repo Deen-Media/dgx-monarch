@@ -844,7 +844,7 @@ copied from historical evidence.
     state, and damage still deny, except an `INCONCLUSIVE` that records only a
     stock reference that cannot load: a typed class C capacity refusal, slab
     legs that agreed, and no LoRA stack (DESIGN.md, "Where the ceremony cannot
-    help"), and, since 1.5 (2026-11-13), an `INCONCLUSIVE` of a gate that
+    help"), and, since 1.5 (2026-12-31), an `INCONCLUSIVE` of a gate that
     compared nothing: its exercised row's `no_material` kind, or the
     `no_material_revocation` marker on the Fleet and explicit-on rows written
     with it, with no LoRA stack and no lever taken. That gate ran no slab
@@ -1107,7 +1107,7 @@ copied from historical evidence.
   ceremony had no material to compare also grants nothing: its render is
   submitted with both levers off by the same per-dispatch authorization, but it
   takes no lever from other combinations in the process, because it disproved
-  nothing about them. Since 1.5 (2026-11-13) the automatic path reaches that class without
+  nothing about them. Since 1.5 (2026-12-31) the automatic path reaches that class without
   proof renders where the driver reads no LoRA stack and no slab residency:
   every rank unloads and loads the file inside the proof-cohort attestation,
   and the Workers' empty-stack swap-cycle stamps go through the same v12

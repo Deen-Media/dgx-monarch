@@ -373,7 +373,8 @@ def test_snapshot_reports_driver_not_running_then_connected(tmp_path, monkeypatc
                 await runner.setup()
                 await web.TCPSite(runner, "127.0.0.1", port).start()
                 started = cycles["count"]
-                state = await wait_for(lambda state: state["state"] == "connected")
+                # The snapshot says connected before the cycle's telemetry read has ended, and so before it is counted.
+                state = await wait_for(lambda state: state["state"] == "connected" and cycles["connected"] is not None)
                 # One cycle may have begun before the driver listened; the next one connects.
                 assert cycles["connected"] is not None and cycles["connected"] - started <= 2
                 assert "code" not in state

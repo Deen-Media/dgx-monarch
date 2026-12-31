@@ -78,6 +78,10 @@ def test_a_painted_mask_adds_a_timestep_row_for_every_video_token(artifacts, sp,
 # Read on 2026-12-27 and 2026-12-28 on two DGX Sparks: LTX 2.5 INT8 with sound on uly2, three steps,
 # ComfyUI 0.50.0. Canvas, video rows, mask, and the GiB by which a Spark had less memory free at its
 # lowest than in the same render without a mask: the highest of the four readings, two Sparks on two days.
+# The same renders on 2026-12-30 (docs/VALIDATION.md#ltx-masks-2026-12-30) are not in the list. The Spark
+# without the driver read no more than the list has. The one with it, where ComfyUI and other programs run,
+# read 27.6 hidden rows a token against 27.5 charged (padded, painted) and 7.5 against 5.5 (57,600 rows,
+# solid). Its readings move from run to run, so the price stayed as it is.
 READINGS = [
     ((1920, 1088, 121), 32_640, "painted", 4.49), ((2560, 1440, 121), 57_600, "painted", 7.74),
     ((1952, 1120, 113), 32_025, "painted", 6.60),       # an odd count, so the clip is padded

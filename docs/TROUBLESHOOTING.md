@@ -2514,6 +2514,14 @@ custom sampler may instead return a flat or missing second output. Older Gate
 builds can appear to inspect the video-shaped first modality without proving
 the audio modality.
 
+**Not this fault:** `'NestedTensor' object has no attribute 'contiguous'` at
+ComfyUI's own Save Latent node. That node cannot store a latent of picture and sound
+together, in a graph of ComfyUI's own nodes too, and an update of dgx-monarch does not
+change that. Put ComfyUI's Separate AV Latent node before it and store the two latents
+it gives with a Save Latent node each. This way out is read from the code of ComfyUI
+0.50.0 and was not run. It does not work after Set Latent Noise Mask on the joint
+latent, where Separate AV Latent [itself stops](#minimax-h3-latent-noise-masks).
+
 **Cause:** ComfyUI represents packed audio/video samples as `NestedTensor`.
 Its public shape describes the first modality, while Tensor-only operations do
 not validate the complete wrapper. The custom sampler's second output is
@@ -8584,8 +8592,9 @@ satisfying `==0.8.0`, the row and the refusal give
 `<python> -m pip install --force-reinstall --no-deps xfuser==0.8.0` instead.
 After a verified update from 1.4.0, an interpreter whose dgx-monarch install
 metadata still reads 1.4.0, as the driver's does, gives pip the requirement of
-release 1.4.0, `xfuser==0.7.0+dgxm.npuimport1`, and pip then reports a conflict: run
-`<python> -m pip install -e <checkout> --no-deps` with that Python first, as
+release 1.4.0, `xfuser==0.7.0+dgxm.npuimport1`, and pip then reports a conflict. On the
+driver run `<python> -m pip install -e <checkout> --no-deps` with that Python first. On
+a Worker host the conflict needs nothing, as
 [INSTALL](INSTALL.md#upgrading-from-140) item 30 says.
 Then finish or stop every other render on these Workers and restart that box's
 Worker (`dgxm restart`; in local mode, where the
@@ -11870,8 +11879,9 @@ pixel-identical to stock at one step and at 8 (NRMS 0.0), and on the pair
 under `auto` (uly2) pixel-identical to one rank; each Worker logged the bake
 lines, its first quantized key dequantized to bf16. On 2026-12-27 all 8 steps of
 Kromoss with its DMD2 LoRA at 1.0 were bytes equal to stock, on one GPU and on two
-Sparks. The other Kromoss LoRA and MOSS-Image's INT8 files have not run on the new
-bake.
+Sparks. On 2026-12-30 so was Anima BF16 on `uly2+fsdp`, at two steps with a LoRA made
+only for this test. The other Kromoss LoRA and MOSS-Image's INT8 files have not run on
+the new bake.
 
 A key stock bakes at load itself keeps ComfyUI's classic bake, as it does in
 stock: a module of 16 KiB or less, a LoRA that resizes the weight, or, in a layer
@@ -11881,7 +11891,13 @@ classic bake on a Worker, and there the two renders differ: stock's DynamicVRAM
 load leaves the LoRA's change to it out. The classic bake also stays for a key where stock's first
 forward uses another weight than the later ones, a weight stored in another
 dtype than the forward or a quantized layer on a full-precision matmul; the
-log names the first such key and why. A partial load keeps the full load's weights:
+log names the first such key and why. HunyuanImage 2.1 in FP8 is such a file: on
+2026-12-30, at 1024 square, two steps and with a LoRA made only for this test, it
+rendered the same bytes on one Spark and on two, at NRMS 0.0137 from ComfyUI's own
+nodes. The LoRA is not lost: in the eight layers read, both ways keep its whole
+change. But the classic bake rounds the changed weight back to FP8, and here
+that rounding was 1.24 to 1.65 times as large as the change of this very weak LoRA
+([VALIDATION](VALIDATION.md#hunyuanimage-lora-2026-12-30)). A partial load keeps the full load's weights:
 where ComfyUI leaves a patched module off the device, every key whose full
 load is not ComfyUI's own cast-time patch takes the full load's weight when
 its layer casts. The log names the first key of each kind once (`is off the
@@ -12621,15 +12637,16 @@ topology set by hand it shows only there; on three or four, `auto` runs other
 families on a ring too. The first-use check could fail on a ring for the same
 reason.
 
-**Cause, as read in the code:** yunchang, the package under xFuser's ring
+**Cause:** yunchang, the package under xFuser's ring
 attention, merges the blocks of the ring in a TorchScript function. Torch runs
 such a function plainly the first time in a process and may run it as one fused
 GPU kernel afterwards, and the two round differently. The readings are in
 [VALIDATION](VALIDATION.md#ring2-later-render).
 
 **What to do:** update dgx-monarch. Each Worker now merges the blocks with a plain
-function, so every ring render uses the same operations. No run on two Sparks has
-shown the effect yet. If later renders still differ, look in the Worker log for
+function, so every ring render uses the same operations. On two Sparks, on
+2026-12-30, two OmniGen2 renders of one seed were then equal to the bit, on
+TORCH_FLASH and on TORCH_CUDNN. If later renders still differ, look in the Worker log for
 "yunchang merges the blocks of a ring in a way this release does not know". That
 yunchang keeps its own function; report its version.
 
@@ -12692,3 +12709,29 @@ A package that was built against torch 2.16, such as sageattention, has to be bu
 again ([#89](#89-doctors-sageattention-row-fails-its-kernel-probe-or-counts-fallbacks)).
 Then finish or stop every other render on these Workers, run `dgxm restart`, restart
 ComfyUI, and run `dgxm doctor`: its `yunchang` rows name torch 2.15.0.
+
+## 164. Generate Text fails with "Writable weights require prefetch"
+
+**Symptom:** Generate Text with a Qwen3.5 text model stops with `!!! Exception during
+processing !!! Writable weights require prefetch`, and the traceback ends in
+`comfy/ops.py` with `AssertionError: Writable weights require prefetch`. The p-h3-image
+template ends there without a picture, because it runs its prompt upsampler that way as
+shipped. It happens on ComfyUI 0.48.0 and later when ComfyUI was started with
+`--disable-async-offload`, as `scripts/comfy-driver.sh` and the unit in
+[STUDIO](STUDIO.md) start it, or with `--deterministic`.
+
+**Cause:** since 0.48.0 ComfyUI can move the cache of such a text model out of GPU memory
+and back. It makes the cache ready in the queue that loads the next layer ahead of time,
+and with either option it builds no queue. The error is ComfyUI's own and comes without
+this pack too. From 1.5.0 on the driver makes the cache ready itself, with ComfyUI's own
+calls, and the ComfyUI log says so once: `text generation: ComfyUI builds no queue for the
+text model's cache, so this pack makes it ready layer by layer`. So the error means one of
+three things. The driver runs an older dgx-monarch. Or this ComfyUI has changed those
+calls: then the log of its start holds a warning that begins with `text generation:`. Or
+this ComfyUI is newer and opens such a cache in a place that this pack does not know: then
+dgx-monarch is 1.5.0 or later and the log holds no such warning.
+
+**Fix:** if dgx-monarch on the driver is older than 1.5.0, update it and restart ComfyUI.
+In the other two cases, or until you can update, render without the text model: set the
+If/Else switch behind Generate Text to false ([MODELS](MODELS.md#model-p-h3-image) says
+what to keep in the box then).

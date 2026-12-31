@@ -1160,7 +1160,7 @@
       "test_a_missing_driver_library_is_an_unknown_gpu": "6b6daeae1102c5a4",
       "test_a_process_that_has_its_context_makes_no_room": "da4d0512fc3e163e",
       "test_a_rank_that_never_answers_ends_at_the_setup_s_deadline": "0e4ffd5ba84f6e60",
-      "test_a_rank_whose_first_cuda_call_fails_refuses_before_it_joins_the_group": "1780b36d9a301544",
+      "test_a_rank_whose_first_cuda_call_fails_refuses_before_it_joins_the_group": "d163687507b07037",
       "test_a_reading_a_hair_under_the_need_never_prints_as_the_need": "ea48836e1b09d766",
       "test_a_reading_that_fails_between_the_steps_is_named_as_that": "39a8673a97ed5267",
       "test_a_refusal_from_the_bootstrap_carries_what_was_free_when_it_asked": "8e92d029db590430",
@@ -4782,7 +4782,7 @@
       "test_the_requirement_admits_both_builds_and_only_code_refuses_stock_0_7_0": "d45914a8ffe53ca7",
       "test_the_requirement_is_one_string_in_pyproject_requirements_and_the_module": "4a46d72ce7873e9e",
       "test_with_no_pep_440_parser_builds_compare_as_exact_strings_and_nothing_else_is_admitted": "dc4f58378c67a695",
-      "test_worker_setup_goes_on_with_either_allowed_build": "f3ed9d0fb6c52141",
+      "test_worker_setup_goes_on_with_either_allowed_build": "800b62dda584c9fa",
       "test_worker_setup_refuses_any_other_build_before_it_changes_anything": "d2dc19c5eef29a2d"
     },
     "tests/test_yunchang_load.py": {
