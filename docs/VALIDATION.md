@@ -1745,11 +1745,34 @@ this pack logs it, with the model loaded.
 The first case of each session also holds the first call's setup, so its times
 say less than the others.
 
-@@SHIPPED@@
+**The two workflows as shipped**, with the FP8 text model, Magic Prompt on, the
+first-use check on and layout `auto`, once where `auto` sees one GPU and once on the
+pair, where it took `uly2`. The latent of every picture was bit-identical on both.
+
+| Workflow | Sampling, one GPU | Sampling, pair | Each further picture, one GPU | Each further picture, pair |
+|---|---:|---:|---:|---:|
+| Text to image, 1664x2496 | 80.3 | 48.3 | 82.9 | 51.2 |
+| Edit of one picture of 1024 square | 20.3 | 12.2 | 21.1 | 13.2 |
+
+A further picture is a new seed on the same request, so its time holds the sampling, the
+VAE decode and the saving. The first picture took 147 s on the pair for text to image and
+65 s for the edit, with the models loaded from disk and the caption written. The latents
+were also equal with the If/Else Switch set to false, at 1184x1760, and with the BF16
+text model in the text to image workflow. In the edit, which turns a clay vase blue,
+Ideogram 4.6 Snapback left 68 to 69 percent of the pixels exactly as they were in the
+source, and 21 percent moved by more than 15 of 255 levels.
+
+**Magic Prompt.** Alone, on the first Spark: 71 s for the text to image request, with the
+file loaded from disk, and then 19 s for the edit with the FP8 text model; 106 and 26 s
+with the BF16 one. The answers held 263 to 623 tokens, at 13.6 to 15.5 tokens a second with FP8 and 10.8 to 11.5 with BF16.
 
 @@INT8@@
 
-@@OTHER@@
+**Other layouts.** At 1024 square, without and with one reference, `uly2+fsdp` gave the
+exact latent of `uly2`, in 21.7 and 22.8 s of sampling against 12.7 and 13.6.
+`ring2` refused class K, because that length needs padding, and cfg2 refused
+class P, because no unconditional model is there. NOT RUN: a batch above one, a LoRA on
+the picture model, the slab and low-RSS levers and more than two GPUs.
 
 <a id="evidence-flux-1-dev"></a>
 

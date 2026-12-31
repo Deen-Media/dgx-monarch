@@ -157,7 +157,7 @@ that match the tested configurations in its model details. See
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
 | Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses. A pair of two entries, or with a timestep range, an area or the same ControlNet on both sides, in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
-| Ideogram 4.6 | ✓ | @@CFG2@@ | ★ | 🔒 | @@FSDP@@ | **HW** | @@ROW@@ [Details](#model-ideogram46) · [Workflow](../example_workflows/dgx-monarch-ideogram46-t2i.json) |
+| Ideogram 4.6 | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | One model without CFG on Ideogram4's adapter, with reference pictures; ComfyUI 0.48.0 or newer. BF16 with all 12 steps is bit-identical on uly2, on one GPU and with ComfyUI's own nodes from 1024 to 2048 square and with up to three references, and `uly2+fsdp` equals uly2. cfg2 has nothing to split and refuses; padded ring needs a waiver. The INT8 file pins an approximate attention kernel on 27 layers, which one GPU keeps and uly2 drops. Gated, non-commercial weights. [Details](#model-ideogram46) · [Workflow](../example_workflows/dgx-monarch-ideogram46-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux2 | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | FP8-mixed Ulysses and BF16 `uly2+fsdp` were compared with references. LoRA/FSDP rendered, but its reference ran out of memory. [Details](#model-flux2) · [Workflow](../example_workflows/dgx-monarch-flux2-t2i.json) |
@@ -526,7 +526,12 @@ Detail status (`Ideogram 4.6`): **HW**.
 **Recommended workflows.** [Text to image](../example_workflows/dgx-monarch-ideogram46-t2i.json)
 and [image edit](../example_workflows/dgx-monarch-ideogram46-edit.json).
 
-@@TESTED@@
+**Tested configurations.** The BF16 file with all its 12 steps, on 2026-12-30: ComfyUI's
+own nodes, one GPU and `uly2` gave bit-identical latents at 1024, 1040 and 2048
+square, at 1184x1760, and with one and three reference pictures. Both workflows as shipped gave
+the same pictures on one GPU and on the pair. A further picture took 83 s on one
+Spark and 51 s on two for text to image at 1664x2496, and 21 and 13 s for an edit at
+1024 square. `uly2+fsdp` equals `uly2` at 1024 square.
 
 **What differs from Ideogram4.** It is the same architecture, so the adapter is
 Ideogram4's and the header reads as `ideogram4`, but it runs one model without
@@ -568,7 +573,14 @@ INT8 attention on 27 of its 34 layers. One GPU keeps the pins, as ComfyUI does,
 and two Sparks drop them. @@INT8@@ The workflows load the BF16 file, which pins
 nothing.
 
-**Known limitations.** @@LIMITS@@
+**Known limitations.** cfg2 refuses (class P): without CFG there is nothing to split. A
+row count that two Sparks cannot share evenly, which depends on the caption and the
+size, refuses on `ring2` (class K) unless waived; use `uly2`, which `auto` takes.
+`uly2+fsdp` renders the same picture and left about 6 GiB more free on each Spark, but
+took 21.7 s of sampling at 1024 square where `uly2` took 12.7.
+As on Ideogram4, a Ulysses degree that does not divide the 18 heads refuses, and sharded
+attention runs Torch Flash. A LoRA on the picture model, a batch above one and the
+other files of the model have not been tested.
 
 **Licence.** The weights are gated and under the Ideogram 4.6 Non-Commercial
 licence, which allows commercial use only below US$1M of total annual revenue.
