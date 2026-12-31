@@ -167,7 +167,7 @@ that match the tested configurations in its model details. See
 | MOSS-Image Base | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | CFG 3, 50 steps, euler on the `normal` scheduler, with the same layer-22 skip. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule; its FSDP reading comes from the scoped sweep. Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-moss-image-base) · [Workflow](../example_workflows/dgx-monarch-moss-image-base-t2i.json) |
 | Kromoss | ✓ | 🔒 | ★ | 🔒 | ✓ | **HW** | MOSS-Image Base fine-tune; no header field tells it from Base or SFT. CFG 3, 50 steps, euler on the `normal` scheduler, with the layer-22 skip, or 8 Euler steps on `simple` at CFG 1 with a DMD LoRA, where cfg2 has nothing to split and refuses. BF16 uly2 is bit-identical to one GPU at 1024 and 1536 square, one step and full schedule. The DMD LoRAs render the same on uly2 and one GPU; with the classic bake of earlier releases they read one-step NRMS 0.0365 to 0.0635 against stock at strengths 0.8 and 1.0, because stock applies them at cast time, and this release bakes the weight that cast computes: on 2026-12-27 all 8 steps with the DMD2 LoRA at 1.0 were bytes equal to stock on uly2 and on one GPU ([TROUBLESHOOTING #145](TROUBLESHOOTING.md#145-a-lora-render-on-a-worker-differs-from-stock-comfyui)). Same cfg2, INT8, quantization, ring, LoRA, edit and driver notes as MOSS-Image SFT. An edit with `image_strength` other than 1.0 refuses class P under sequence parallelism, at the driver before dispatch; on 2026-10-27 a hardware run observed that refusal on uly2 and ring2 with MOSS-Image SFT, whose edits on single, cfg2 and dp2 row 0 were bit-identical to stock on one GPU ([TROUBLESHOOTING #135](TROUBLESHOOTING.md#135-a-moss-image-edit-with-an-image-strength-other-than-10-refuses-under-sequence-parallelism)). [Details](#model-kromoss) · [Workflow](../example_workflows/dgx-monarch-kromoss-t2i.json) |
 | p-h3-image | 🔒 | ✗ | ★ | 🔒 | 🔒 | **HW** | A MiniMax H3 DiT with one video latent frame, on the H3 adapter: batch one, cfg2 and dp2 refuse, padded ring needs a waiver, and the W4A8 file refuses FSDP. Needs ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0; without any H3 shift the image latent refuses class P ([TROUBLESHOOTING #144](TROUBLESHOOTING.md#144-a-p-h3-image-render-or-modelsamplingminimaxh3-dgx-monarch-refuses)). BF16, INT8 ConvRot and W4A8 on one rank are pixel-identical to stock and uly2 to one rank; the LoRA route on the pruned INT8 H3 file is pixel-identical to stock; BF16 on `uly2+fsdp` runs after the first-use gate's clean-reload proof on that preset. On four Sparks `auto` takes uly4: p-h3-image reads as `minimax_h3` and runs H3's DiT attention (56 heads of 128), so H3's fold applies to it, though no one has run p-h3-image there. On one Spark the BF16 DiT beside the BF16 prompt upsampler refuses at the loader, before any load, and the refusal names the INT8 ConvRot and W4A8 files ([TROUBLESHOOTING #52](TROUBLESHOOTING.md#52-driver-side-footprint-preflight-refused-a-render)). [Details](#model-p-h3-image) · [Workflow](../example_workflows/dgx-monarch-p-h3-image.json) |
-| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | impl | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files; the BF16 file has no record against stock. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
+| MiniMax-H3-Image | 🔒 | ✗ | ★ | 🔒 | ✓ | **HW** | Its own adapter, on ComfyUI 0.45.0 or newer. Batch one only. cfg2 and dp2 refuse. On four Sparks, `auto` can choose `uly4` for one model when a known whole stream would pad and all head counts split four ways. Otherwise `uly2+ring2` can remain. Ring padding refuses without a waiver option. The driver checks known whole calls before sampler setup and Workers check actual packed rows. One GPU runs stock's forward with the header attention pins. Text to image and edit templates ship. On 2026-11-11, with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), uly2 matched stock ComfyUI exactly on a pin-stripped copy of the INT8 ConvRot and W4A8 files, one GPU with the pins matched stock with the pins, and `uly2+fsdp` matched uly2 exactly at 2048 square on the BF16 and INT8 ConvRot files. On 2026-12-30 all 6 steps of the BF16 file without its pins were bit-identical on uly2 and one GPU up to 4096 square, and so were both templates' INT8 file without its pins. As published, one GPU keeps the pins and a pair drops them, so the two give different pictures. [Details](#model-minimax-h3-image) · [Workflow](../example_workflows/dgx-monarch-minimax-h3-image-t2i.json) |
 | LongCat-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Padded image streams use Ulysses; ring/hybrid padding is guarded. [Details](#model-longcat-image) · [Workflow](../example_workflows/dgx-monarch-longcat-t2i.json) |
 | HunyuanImage 2.1 (+refiner) | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | cfg2 with a prompt and a negative of different length runs one on each rank and read bytes equal to one GPU on 2026-12-27 (FP8 base); refiner FSDP measured at FP8 only; SR FSDP unmeasured. [Details](#model-hunyuanimage-2-1-refiner) · [Workflow](../example_workflows/dgx-monarch-hunyuan-image.json) |
 | Qwen-Image | ✓ | ★ | ★ | ✓ | ✓ | **HW** | Auto cfg2 covers base 2512 FP8 from 1.2 to 1.77 MP. Edit reference-method limits differ from base; sharded Edit can refuse. [Details](#model-qwen-image) · [Workflow](../example_workflows/dgx-monarch-qwen-image-t2i.json) |
@@ -1322,7 +1322,7 @@ H3's audio stream and carries six output heads on a sigma grid in the file's
 
 ### MiniMax-H3-Image
 
-Detail status (`MiniMax-H3-Image`): impl.
+Detail status (`MiniMax-H3-Image`): **HW**.
 
 MiniMax-H3-Image needs text conditioning for an active negative pass.
 On Dual Model Guider, connect the encoded negative prompt even if it is empty.
@@ -1331,9 +1331,17 @@ The CPU proof runs against ComfyUI 0.45.0. The first hardware record, of
 2026-11-11 with the first Spark capped at max 2100 MHz (reading 2067 to 2099 MHz under load), holds identity for the INT8 ConvRot and W4A8 files on a pair and
 in a world of one GPU, and dev `dcdbc26` timed 4096 on 2026-11-12. On 2026-12-27
 the first render of the INT8 file at 2048 square took 38.2 GiB on the second Spark,
-charged 47.0 ([VALIDATION](VALIDATION.md#candidate-runs-2026-12-27)). The BF16 file's
-identity and the driver's memory are not recorded yet
+charged 47.0 ([VALIDATION](VALIDATION.md#candidate-runs-2026-12-27)). On 2026-12-30
+two Sparks gave one GPU's latents over all 6 steps, on the BF16 file and in both
+templates, once the files' attention pins were emptied on the one GPU. The
+driver's memory is not recorded yet
 ([VALIDATION](VALIDATION.md#minimax-h3-image)).
+
+**One Spark and two give different pictures from the published files.** Each file pins
+an approximate attention kernel. One Spark keeps the pins, as ComfyUI does, and two
+Sparks drop them and compute the attention in full. In text to image as shipped, the
+latents were NRMS 0.378 and 0.151 apart at two seeds, and in the edit 0.052 and 0.047.
+Pick one of the two layouts for a series that must match.
 
 MiniMax-H3-Image is MiniMax's image model on the H3 DiT: text to image, and
 edits with reference pictures. ComfyUI 0.45.0 builds it as `MiniMaxH3Image`
@@ -1584,22 +1592,26 @@ sampled its 6 steps in 7.5 seconds a rank, 10.0 seconds wall, and left 51.5
 GiB available on the first Spark and 82.0 GiB on the second. On dev
 `dcdbc26` a day later, under the same cap, the same file sampled 4096 square in
 39.2 seconds a rank, 42 seconds wall, and the same again on a warm repeat.
-The BF16 file
-does not fit a world of one GPU: that load refuses, 83.7 GiB needed against
-68.0 GiB available on the day
+That day the BF16 file's load refused in a world of one GPU, 83.7 GiB needed against
+68.0 GiB available. On 2026-12-30, with the text encoder unloaded first, it
+loaded there and rendered up to 4096 square
 ([VALIDATION](VALIDATION.md#minimax-h3-image)).
 
+**Measured on 2026-12-30, all 6 steps.** Text to image at 2048 square as shipped: a further
+picture took 12 s on one Spark and 9 s on two. The edit as shipped: 27 and 20 s. The
+BF16 file at 4096 square sampled in 82 s on one and 51 s on two.
+
 **Known limitations.** The BF16 file has no identity record against stock: a
-stock BF16 load on one GPU is priced at about 122 GiB, past a Spark, so only
-its `uly2+fsdp` match and its 4096 row calls are recorded. No
+stock BF16 load on one GPU is priced at about 122 GiB, past a Spark. Its records are the
+match of `uly2` with this pack's one GPU without the pins, the `uly2+fsdp` match and the
+4096 row calls. No
 activation calibration of this family's own and no driver memory figure is
-recorded yet. The edit template as shipped rendered on the pair under `auto` on
-2026-12-30, without a comparison with one GPU; the text to image template as shipped
-under `auto` is a NOT RUN row
+recorded yet
 ([VALIDATION](VALIDATION.md#minimax-h3-image)). A pair under `auto` drops the
 checkpoint's INT8 attention pins and a world of one GPU keeps them, so the two
 renders are not identical: at one step uly2 read NRMS 0.023 to 0.034 against
-stock with the pins on the INT8 ConvRot file and 0.015 to 0.038 on W4A8.
+stock with the pins on the INT8 ConvRot file and 0.015 to 0.038 on W4A8, and the
+difference grows over the 6 steps.
 The prompt expander ships off, with this project's own texts in its two
 prompt boxes. Its text stage has a record on the shipped graphs at five
 expander seeds a request

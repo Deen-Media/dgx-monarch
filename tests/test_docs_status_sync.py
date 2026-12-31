@@ -71,7 +71,7 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("image", "MOSS-Image Base"): ("moss_image", "HW"),
     ("image", "Kromoss"): ("moss_image", "HW"),
     ("image", "p-h3-image"): ("minimax_h3", "HW"),
-    ("image", "MiniMax-H3-Image"): ("minimax_h3_image", "impl"),
+    ("image", "MiniMax-H3-Image"): ("minimax_h3_image", "HW"),
     ("image", "LongCat-Image"): ("longcat", "HW"),
     ("image", "HunyuanImage 2.1 (+refiner)"): ("hunyuan", "HW"),
     ("image", "Qwen-Image"): ("qwen_image", "HW"),
@@ -231,6 +231,12 @@ _REQUIRED_DETAIL_EVIDENCE: dict[
         '<a id="evidence-p-h3-image"></a>',
         ("PASS for all three files", "pixel-identical to stock",
          "minimax_h3 USP injected: 50 blocks, sp=2", "NRMS 0.0)"),
+    ),
+    "MiniMax-H3-Image": (
+        "VALIDATION.md",
+        '<a id="minimax-h3-image"></a>',
+        ("BF16 without the pins, one GPU against `uly2`", "4096 square", "Bit-identical, both seeds",
+         "`uly2` against one GPU as published"),
     ),
     "Wan 2.2 TI2V 5B": (
         "VALIDATION.md",
@@ -894,6 +900,9 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("p-h3-image", "uly"): (
         "granted", "2026-11-05 BF16, INT8 ConvRot and W4A8 uly2 pixel-identical to one "
         "rank, and one rank to stock, at one step and 2912 square"),
+    ("MiniMax-H3-Image", "uly"): (
+        "granted", "2026-12-30 all 6 steps bit-identical to one GPU without the attention pins: BF16 "
+        "at 1024, 2048 and 4096 square and with a reference, and the INT8 ConvRot file in both templates"),
     ("Wan 2.2 TI2V 5B", "uly"): (
         "granted", "2026-11-04 uly2 pixel-identical to one GPU for text and image to "
         "video, and one GPU to stock for text to video, 121 of 121 frames at 20 steps"),

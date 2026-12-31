@@ -5447,13 +5447,48 @@ and every other tensor kept byte for byte, and deleted when the pass closed.
 | behaviour | what a run must show | status |
 |---|---|---|
 | The row-keyed calls at a rank's rows | `tools/h3_image_row_check.py` on each DiT file at 1024, 2048 and 4096 square, every call equal on every rank | Equal on GB10 at all three sizes for INT8 ConvRot and W4A8, and for BF16 at 4096, with the tool's negative control firing in every run. The BF16 runs at 1024 and 2048 ran on the CPU and say nothing of GB10: NOT RUN there |
-| Identity on uly2 | uly2 against stock on one GPU on the pin-stripped copy, text to image at 1024, 2048 and 4096 square for the BF16, INT8 ConvRot and W4A8 DiTs, latents compared | Identical at all three sizes for INT8 ConvRot and for W4A8 (98,304, 393,216 and 1,572,864 elements). BF16: NOT RUN, since a BF16 stock load on one GPU is priced at about 122 GiB on the first Spark and stock has no guard |
+| Identity on uly2 | uly2 against stock on one GPU on the pin-stripped copy, text to image at 1024, 2048 and 4096 square for the BF16, INT8 ConvRot and W4A8 DiTs, latents compared | Identical at all three sizes for INT8 ConvRot and for W4A8 (98,304, 393,216 and 1,572,864 elements). BF16 against stock: NOT RUN, since a BF16 stock load on one GPU is priced at about 122 GiB on the first Spark and stock has no guard. BF16 against this pack's one GPU on 2026-12-30: identical at all three sizes over all 6 steps (below) |
 | Edits on uly2 | one and three reference pictures at 2048, against stock on one GPU on the pin-stripped copy | Identical for both, INT8 ConvRot (385,440 elements) |
 | A world of one GPU with the pins | each DiT file against stock with the pins, latents identical | Identical for INT8 ConvRot at 1024, 2048 and 4096, for W4A8 at 1024 and 2048, and for the INT8 ConvRot edits with one and three pictures; the record reads `render pinned: comfy_kitchen_int8 x 50 modules, kept`. BF16: the one-GPU load refused class C as priced (83.7 GiB needed on the box, 68.0 available), so NOT RUN |
 | The first-use gate | in a world of one GPU and on uly2 | Levers as shipped, on an empty ledger: INCONCLUSIVE, nothing to gate, in 15.2 s on one GPU and 17.8 s on uly2; the render follows and a second queue skips the gate. The graph has no LoRA and no engaged slab, so there is nothing for the gate to compare |
 | `uly2+fsdp` | BF16 and INT8 ConvRot against uly2 | Identical for both at 2048 |
 | Speed and memory | 2048 and 4096 square; activation calibration; the driver's memory with each text encoder and with the prompt expander loaded | INT8 ConvRot on uly2 at 2048, the full 6 steps: 7.49 s and 7.46 s of sampling a rank, 10.0 s wall, at a 1-minute load of 1.8 on the first Spark, with 51.5 GiB left available on the first Spark and 82.0 GiB on the second; a repeat at another seed read 7.48 s. On dev `dcdbc26` (2026-11-12, the first Spark capped at max 2100 MHz and reading at most 2093 MHz, its 1-minute load 1.6 to 2.3): 2048 at 7.44 s and 7.41 s a rank, and 7.42 s and 7.40 s on a warm repeat; 4096, the full 6 steps, at 39.18 s and 39.13 s a rank, 42.0 s wall, and 39.16 s and 39.20 s on a warm repeat, 40.0 s wall. On dev `4180679` four 4096 renders read 39.6 to 46.7 s at a load of 1.3 to 3.9, and one repeat read 173 s at a load of 5.4, which is not timing evidence; its cause is not established and it has not come back. The activation calibration and the driver's memory with each text encoder: NOT RUN as a record yet |
 | A public LoRA with a head-bank key | loads and renders on uly2 against one GPU | NOT RUN: no LoRA on either box holds head keys for this family |
+
+**All six steps, two Sparks against one (2026-12-30).** Release 1.5.0 (`8c9891ee`) ran
+on ComfyUI 0.50.0, torch 2.15.0, xFuser 0.8.0 and comfy-kitchen 0.2.45, with the first
+Spark under its clock cap. Each published file pins an attention kernel on 50 modules.
+A world of one GPU keeps those pins and two Sparks drop them, so the exact comparison
+takes a copy of the file whose pins are emptied on the one GPU. The copies were test
+files, not published ones. Every render used 6 steps, CFG 1, `euler` and `simple`.
+
+BF16 without the pins, one GPU against `uly2`, at seed 1031. Every latent was
+bit-identical. Seconds are the sampling.
+
+| Case | One GPU | `uly2` | Speedup |
+|---|---:|---:|---:|
+| 1024 square | 4.3 | 4.9 | 0.87x |
+| 2048 square | 15.5 | 9.8 | 1.58x |
+| 2048 square, one reference of 2048 square | 39.7 | 24.7 | 1.61x |
+| 4096 square | 82.2 | 50.7 | 1.62x |
+
+The 1024 case came first in each session, so its time holds the first call's setup. The
+text encoder was unloaded before the BF16 file loaded; the lowest memory available
+was 39.1 GiB on one GPU and 31.5 GiB on the pair. The published BF16 file, with
+its pins, was not run on one GPU.
+
+The two templates as shipped, INT8 ConvRot, the switch false, under `auto`, at seeds
+1031 and 1032. On the pair `auto` took `uly2`. A further picture is the second
+seed on the same request, so its time holds the sampling, the VAE decode and the saving.
+
+| Template | `uly2` against one GPU without the pins | `uly2` against one GPU as published, NRMS | A further picture, one GPU | A further picture, pair |
+|---|---|---:|---:|---:|
+| Text to image, 2048 square | Bit-identical, both seeds | 0.378 and 0.151 | 12.1 | 9.1 |
+| Edit of one picture | Bit-identical, both seeds | 0.052 and 0.047 | 27.1 | 20.1 |
+
+So the pinned kernel's own difference, 0.02 to 0.04 at one step, grows over the six
+steps, and in text to image one seed ended as a clearly different picture. Without the
+pins a further picture on one GPU took 12.0 s for text to image and 30.6 s for the edit.
 
 On the published, pinned files uly2 differs from stock by the pinned kernel's
 own difference, as for every pinned INT8 family here: the measured figures
@@ -5626,8 +5661,8 @@ tree.
 
 | template behaviour | what a run must show | status |
 |---|---|---|
-| The text to image template | `dgx-monarch-minimax-h3-image-t2i.json` as shipped, the switch false, 6 steps at 2048 square, on the pair under `auto` and in a world of one GPU | NOT RUN |
-| The edit template | `dgx-monarch-minimax-h3-image-edit.json` as shipped, the switch false, one picture, on the pair under `auto` and in a world of one GPU | On the pair, on dev `3aea2a9b` on 2026-12-30: rendered with its 6 steps, `auto` took `uly2`, and both Sparks had one digest of the latent; not compared with one GPU ([record](#candidate-runs-2026-12-30)). In a world of one GPU: NOT RUN |
+| The text to image template | `dgx-monarch-minimax-h3-image-t2i.json` as shipped, the switch false, 6 steps at 2048 square, on the pair under `auto` and in a world of one GPU | Ran on both on 2026-12-30 at two seeds: the pair equals one GPU without the attention pins; against one GPU as published NRMS 0.378 and 0.151 ([above](#minimax-h3-image)) |
+| The edit template | `dgx-monarch-minimax-h3-image-edit.json` as shipped, the switch false, one picture, on the pair under `auto` and in a world of one GPU | On the pair, on dev `3aea2a9b` on 2026-12-30: rendered with its 6 steps, `auto` took `uly2`, and both Sparks had one digest of the latent; not compared with one GPU ([record](#candidate-runs-2026-12-30)). On release 1.5.0 the same day, on both, at two seeds: the pair equals one GPU without the attention pins; against one GPU as published NRMS 0.052 and 0.047 ([above](#minimax-h3-image)) |
 | The expander on, text stage | each shipped template with the switch true, the shipped texts and the shipped Generate Text settings, a set of requests at five values of Generate Text's own seed: both outputs of Generate Text and the extracted caption recorded; every counted run returns a caption; quoted words are kept letter for letter; an edit names its picture `<Picture 1>`; the shipped request queued four times at one seed to see whether the caption repeats; the expander's median and longest time and the driver's memory with it loaded | On dev `dcdbc26`, on the text chain of each deployed template: 220 of 220 counted runs gave a caption, quoted words letter for letter in 70 of 70, `<Picture 1>` in 67 of 68 edit captions, one caption over four queues at one seed, medians 7.07 s and 12.89 s ([above](#expander-shipped-graphs)). The driver's memory with the expander loaded: NOT RUN yet |
 | The expander on, picture stage | text to image and edit pairs with the expander on and off at the same KSampler seed, judged on the subject and, for an edit, on what lies outside the change | NOT RUN |
 | The caption read and its fallback | each shipped template with the switch true: a request that holds a JSON object or quoted words gives the image stage a caption, at five expander seeds; an answer that holds no caption, from a task prompt replaced with one that asks for plain prose, renders the request, and Preview as Text shows the request | The first half in the third probe, on its pattern: 22 requests with a JSON object, quoted words or marks, each at five seeds, gave a caption in 110 of 110 runs. On the shipped pattern, on dev `dcdbc26`: every counted run gave a caption by the pattern read, 220 of 220, the JSON-object request at 5 of 5 seeds ([above](#expander-shipped-graphs)). The fallback half: NOT RUN yet (no run fell back) |
