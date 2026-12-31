@@ -527,8 +527,9 @@ and [image edit](../example_workflows/dgx-monarch-ideogram46-edit.json).
 
 **Tested configurations.** The BF16 file with all its 12 steps, on 2026-12-30: ComfyUI's
 own nodes, one GPU and `uly2` gave bit-identical latents at 1024, 1040 and 2048
-square, at 1184x1760, and with one and three reference pictures. Both workflows as shipped gave
-the same pictures on one GPU and on the pair. A further picture took 83 s on one
+square, at 1184x1760, and with one and three reference pictures. The INT8 ConvRot
+file equals ComfyUI's own nodes on one GPU, and one GPU equals `uly2` once the file's
+attention pins are emptied there. Both workflows as shipped gave the same pictures on one GPU and on the pair. A further picture took 83 s on one
 Spark and 51 s on two for text to image at 1664x2496, and 21 and 13 s for an edit at
 1024 square. `uly2+fsdp` equals `uly2` at 1024 square.
 
@@ -569,8 +570,11 @@ input of both Magic Prompt and Set Reference Multi Latent.
 
 **The INT8 file.** `ideogram_4.6_int8_convrot.safetensors` pins ComfyUI's approximate
 INT8 attention on 27 of its 34 layers. One GPU keeps the pins, as ComfyUI does,
-and two Sparks drop them. @@INT8@@ The workflows load the BF16 file, which pins
-nothing.
+and two Sparks drop them, so the two give different pictures: NRMS 0.11 to 0.23
+apart without a reference picture and 0.02 to 0.05 with one. Without the pins they are
+bit-identical. The INT8 file is the faster one, 38.5 s of sampling at 2048 square on two
+Sparks against 49.5 for BF16. The workflows load the BF16 file, which pins nothing, so
+one Spark and two give the same picture.
 
 **Known limitations.** cfg2 refuses (class P): without CFG there is nothing to split. A
 row count that two Sparks cannot share evenly, which depends on the caption and the

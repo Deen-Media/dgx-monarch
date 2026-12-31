@@ -1766,7 +1766,24 @@ source, and 21 percent moved by more than 15 of 255 levels.
 file loaded from disk, and then 19 s for the edit with the FP8 text model; 106 and 26 s
 with the BF16 one. The answers held 263 to 623 tokens, at 13.6 to 15.5 tokens a second with FP8 and 10.8 to 11.5 with BF16.
 
-@@INT8@@
+**INT8 ConvRot, all 12 steps**, in the same test graph. The published file pins an approximate
+attention kernel, which one GPU keeps and two Sparks drop. One GPU gave the latents of
+ComfyUI's own nodes in all seven cases, with the pins on both. `uly2` gave the
+latents of one GPU on a copy whose pins were emptied, in all seven. That copy was a
+test file, not a published one.
+
+| Case | One GPU as published | `uly2` | Speedup | `uly2` against one GPU as published, NRMS |
+|---|---:|---:|---:|---:|
+| 1024 square | 12.4 | 10.3 | 1.20x | 0.161 |
+| 1040 square, an odd grid | 11.9 | 7.7 | 1.54x | 0.105 |
+| 1184x1760, 2 MP | 24.0 | 16.4 | 1.47x | 0.146 |
+| 2048 square, 4 MP | 55.6 | 38.5 | 1.45x | 0.232 |
+| 1024 square, one reference of 1024 square | 14.6 | 9.3 | 1.58x | 0.024 |
+| 1024 square, three references of three shapes | 18.4 | 12.0 | 1.53x | 0.045 |
+| 2048 square, one reference of 2048 square | 76.7 | 51.5 | 1.49x | 0.030 |
+
+On `uly2` the INT8 file's latents were NRMS 0.13 to 0.31 from the BF16 file's without a
+reference and 0.02 to 0.04 with one, and at 4 MP it sampled in 38.5 s where BF16 took 49.5.
 
 **Other layouts.** At 1024 square, without and with one reference, `uly2+fsdp` gave the
 exact latent of `uly2`, in 21.7 and 22.8 s of sampling against 12.7 and 13.6.
