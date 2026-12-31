@@ -1930,10 +1930,9 @@ At world 4 with an odd batch, `auto` folds a uly2 row's spare ranks into uly4 wh
 it can count the streams from the sampler's prompts, on the families whose
 heads split four ways, for a render of one model, and into ring (uly2+ring2)
 otherwise (proved on CPU, and reported on four Sparks for Krea2;
-[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). Before 1.5.1 it took
-uly4 only where a stream pads. So from that fold
-this refusal then comes only on a render the driver could not count, whose
-heads do not split four ways, or that uses a dual-model guider. Dual requests
+[MODELS.md](MODELS.md#checking-the-four-spark-uly4-fold)). So from that fold
+this refusal comes only on a render the driver could not count, whose heads do
+not split four ways, or that uses a dual-model guider. Dual requests
 keep uly2+ring2 even when CFG at 1 skips the negative. The driver does not
 read the second file's heads and the proof covers one model's forward.
 The Identity Gate reads a verdict only in the

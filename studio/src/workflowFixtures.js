@@ -15,6 +15,19 @@ export function graph(stem) {
   return row.workflow;
 }
 
+/** The recorded driver schema without some node classes. */
+export function without(...classes) {
+  return Object.fromEntries(Object.entries(recorded).filter(([name]) => !classes.includes(name)));
+}
+
+/** Of these, every packaged editing workflow but FLUX.3 Klein Base needs one. */
+export const OTHER_EDITS = [
+  'ConditioningZeroOut',
+  'Ideogram46Snapback',
+  'TextEncodeMageFlowEdit',
+  'TextEncodeQwenImage21',
+];
+
 const SCALAR = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO']);
 
 /**

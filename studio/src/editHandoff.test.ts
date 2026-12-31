@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bundled, recorded } from './workflowFixtures.js';
+import { bundled, OTHER_EDITS, recorded, without } from './workflowFixtures.js';
 import {
   editDraft,
   editImageNeed,
@@ -67,19 +67,6 @@ function loaded(stem: string, change: Partial<Draft> = {}): Draft {
   const workflow = entry(stem).workflow;
   const values = Object.fromEntries(inspected(workflow).map((b) => [b.id, b.value ?? 'x']));
   return { ...emptyDraft(), workflow, workflowName: `dgx-monarch-${stem}`, values, ...change };
-}
-
-/** A driver schema without the classes some editing workflows need. */
-// Node classes that every packaged editing workflow but FLUX.3 Klein Base needs one of.
-const OTHER_EDITS = [
-  'ConditioningZeroOut',
-  'Ideogram46Snapback',
-  'TextEncodeMageFlowEdit',
-  'TextEncodeQwenImage21',
-];
-
-function without(...classes: string[]) {
-  return Object.fromEntries(Object.entries(recorded).filter(([name]) => !classes.includes(name)));
 }
 
 interface Setup {
@@ -164,10 +151,7 @@ test('the editing workflows are the packaged ones that load an image, make no vi
     'dgx-monarch-qwen-image21-edit-rgba',
   ]);
   // A driver without a workflow's nodes cannot run it, so Studio does not offer it.
-  assert.deepEqual(
-    editing(without(...OTHER_EDITS)),
-    ['dgx-monarch-flux3-klein-base-edit'],
-  );
+  assert.deepEqual(editing(without(...OTHER_EDITS)), ['dgx-monarch-flux3-klein-base-edit']);
   assert.deepEqual(editing({ StudioCPUFixture: {} }), []);
 });
 

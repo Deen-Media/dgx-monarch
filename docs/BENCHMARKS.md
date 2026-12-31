@@ -1302,6 +1302,7 @@ release 1.5.0 and [reported them](https://github.com/Deen-Media/dgx-monarch/issu
 
 | Item | Value, as reported |
 |---|---|
+| Reported | 2026-12-30, on the project's issue tracker |
 | Sparks and fabric | Four, one port each into a switch, about 200 Gb/s per Spark, GPU clock capped at 2000 MHz |
 | Software | DGX Monarch 1.5.0 (`8c9891e`), ComfyUI 0.48.0, torch 2.14.0+cu130, NCCL 2.30.7, torchmonarch 0.8.0, xFuser 0.7.0 with a local import patch, comfy-kitchen 0.2.40 |
 
