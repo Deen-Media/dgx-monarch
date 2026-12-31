@@ -257,8 +257,8 @@ def test_the_edit_graph_stores_three_values_on_each_resize_node_at_4_mp():
 
 def _reveals(node_class: str, inputs: dict, names) -> bool:
     return any(isinstance(name, convert.GroupName)
-               or isinstance(name, convert.DynamicName) and name not in inputs_links(inputs)
-               and name.revealed(inputs.get(name)) for name in names(node_class))
+               or (isinstance(name, convert.DynamicName) and name not in inputs_links(inputs)
+               and name.revealed(inputs.get(name))) for name in names(node_class))
 
 
 def inputs_links(inputs: dict) -> set[str]:

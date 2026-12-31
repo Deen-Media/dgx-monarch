@@ -1714,7 +1714,42 @@ unconditional model stayed loaded across it
 shipped was bytes equal to one GPU on uly2, with 25.2 s of sampling against 35.5.
 Its first-use check read INCONCLUSIVE, because the graph has nothing to compare.
 The same seed gives another picture on ComfyUI 0.50.0 than on 0.45.0, most likely
-because ComfyUI changed the model's code between them. Ideogram 4.6 has not run.
+because ComfyUI changed the model's code between them. Ideogram 4.6 had not run then;
+its own record is [below](#evidence-ideogram46).
+
+<a id="evidence-ideogram46"></a>
+
+### Ideogram 4.6
+
+On 2026-12-30 release 1.5.0 (`8c9891ee`) ran Ideogram 4.6 dev on the pair, on
+ComfyUI 0.50.0, torch 2.15.0, xFuser 0.8.0 and comfy-kitchen 0.2.45, with the first
+Spark under its clock cap. The files are those of
+`ideogram-ai/Ideogram-4.6-dev-Comfy` at revision `d93b2476`.
+
+**BF16, all 12 steps.** A test graph with a fixed JSON caption, the workflows' sampler
+settings and seed 1031 ran three times: with ComfyUI's own nodes on one GPU, with this
+pack on one GPU, and on `uly2`. In each of the seven cases the three latents were
+bit-identical, and both ranks held the same one. Seconds are the sampling, as
+this pack logs it, with the model loaded.
+
+| Case | Against ComfyUI's nodes | One GPU | `uly2` | Speedup |
+|---|---|---:|---:|---:|
+| 1024 square | Identical | 18.9 | 12.6 | 1.49x |
+| 1040 square, an odd grid | Identical | 18.1 | 10.3 | 1.76x |
+| 1184x1760, 2 MP | Identical | 34.4 | 22.7 | 1.52x |
+| 2048 square, 4 MP | Identical | 80.3 | 49.5 | 1.62x |
+| 1024 square, one reference of 1024 square | Identical | 21.1 | 12.9 | 1.64x |
+| 1024 square, three references of three shapes | Identical | 25.6 | 15.8 | 1.62x |
+| 2048 square, one reference of 2048 square | Identical | 108.6 | 62.5 | 1.74x |
+
+The first case of each session also holds the first call's setup, so its times
+say less than the others.
+
+@@SHIPPED@@
+
+@@INT8@@
+
+@@OTHER@@
 
 <a id="evidence-flux-1-dev"></a>
 

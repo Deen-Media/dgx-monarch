@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Everyday use
+
+- Two new templates make 77: Ideogram 4.6 text to image at 4 MP and image
+  editing, both with Magic Prompt, on ComfyUI 0.48.0 or newer. On both Sparks
+  the BF16 file gives the picture of ComfyUI's own nodes on one GPU
+  ([Models](docs/MODELS.md#model-ideogram46)).
+- Studio opens and runs workflows with ComfyUI's row nodes, such as Load LoRA
+  (Text Encoder). It refused every one before. Dynamic slots are the one
+  field type it still refuses ([#124](docs/TROUBLESHOOTING.md#124-studio-refuses-a-submission-retry-upload-cancellation-operation-or-update)).
+- The advice for a stock Load LoRA behind a DGX Monarch loader also names Load
+  LoRA (Text Encoder), for a LoRA that belongs to the text encoder alone.
+
 ## [1.5.0] - 2026-12-31
 
 **Upgrading from 1.4.0.** Follow [INSTALL](docs/INSTALL.md#upgrading-from-140) in its order: the first update runs

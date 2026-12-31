@@ -7000,7 +7000,7 @@ TEMPLATES["dgx-monarch-minimax-h3-image-edit"] = _minimax_h3_image_template(edit
 # Selector. And Preview as Text sits beside the text path, not on it, as in the
 # p-h3-image graph. The prompts are this project's own.
 IG46_DIT = "ideogram_4.6_bf16.safetensors"
-IG46_ENCODER = "qwen3vl_8b_bf16.safetensors"
+IG46_ENCODER = "qwen3vl_8b_fp8_scaled.safetensors"
 IG46_LORA = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
 IG46_VAE = "flux2-vae.safetensors"
 IG46_SIZE = (1664, 2496)
@@ -7048,21 +7048,23 @@ def _ideogram46_note(*, edit: bool) -> str:
             "which is 20 pictures of 1024x1024, so scale a large photo down first. ")
     else:
         head = (
-            "Ideogram 4.6 dev text to image at %dx%d (4 MP), 12 steps without CFG. The two "
-            "Int nodes titled Width and Height set the size for the latent, the scheduler and "
-            "Magic Prompt in one place: multiples of 16, each side at least 256, at most "
-            "4096x4096 pixels in all and no longer than 6 to 1. Write the words you want printed "
-            "in quotes and say where they sit, and give colours as hex codes; two to four huge "
-            "words over one short line is what this model does best. " % IG46_SIZE)
+            f"Ideogram 4.6 dev text to image at {IG46_SIZE[0]}x{IG46_SIZE[1]} (4 MP), 12 steps "
+            "without CFG. The two Int nodes titled Width and Height set the size for the latent, "
+            "the scheduler and Magic Prompt in one place, so a new size also writes a new caption. "
+            "Keep to multiples of 16, each side at least 256, at most 4096x4096 pixels in all and "
+            "no longer than 6 to 1. Write the words you want printed in quotes and say where they "
+            "sit, and give colours as hex codes; two to four huge words over one short line is "
+            "what this model does best. ")
     return (
         head +
         "Ideogram 4.6 Magic Prompt rewrites the request on the driver into the JSON caption the "
         "model was trained on, with a LoRA on the text model; Preview as Text shows it. The "
         "switch titled " + IG46_SWITCH_TITLE + " set to false sends the request box as it is: "
         "do that for a JSON caption of your own or for wording that must not change. The caption "
-        "is encoded by the text model without the LoRA. Magic Prompt's seed is fixed, so a new "
-        "picture seed keeps the caption. The sampler settings are the vendor's only preset: "
-        "euler and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25. That node's own "
+        "is encoded by the text model without the LoRA. On a DGX Spark a new text to image request "
+        "takes Magic Prompt about a minute and an edit about 20 seconds. Its seed is fixed, so a "
+        "new picture seed keeps the caption and skips that. The sampler settings are the vendor's "
+        "only preset: euler and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25. Its own "
         "defaults are for Ideogram 4, and so is a second, unconditional file: 4.6 runs one model "
         "through Basic Guider (DGX Monarch). auto takes uly2 on a configured pair and one GPU on "
         "one box; cfg2 has nothing to split here. " + GATE + " The BF16 file is the default: the "

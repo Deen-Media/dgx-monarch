@@ -16,8 +16,8 @@ import re
 from pathlib import Path
 
 import pytest
-
 from benchmark.sweep.convert import object_info_widget_names
+
 from dgx_monarch.studio.drafts import DraftError, validate_value
 from dgx_monarch.studio.widget_values import finalize_inputs, layout_values
 from dgx_monarch.studio.workflows import WorkflowError, compile_workflow, inspect_workflow

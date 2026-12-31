@@ -18,6 +18,7 @@ EVIDENCE_ANCHORS = {
     "evidence-chroma",
     "evidence-radiance",
     "evidence-ideogram4",
+    "evidence-ideogram46",
     "evidence-flux-1-dev",
     "evidence-flux-1-schnell",
     "evidence-flux2",

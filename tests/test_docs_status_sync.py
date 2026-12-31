@@ -61,6 +61,7 @@ _SUPPORT_ROW_CONTRACT: dict[_RowKey, tuple[str, str]] = {
     ("image", "Chroma"): ("chroma", "HW"),
     ("image", "Radiance"): ("chroma", "HW"),
     ("image", "Ideogram4"): ("ideogram4", "HW"),
+    ("image", "Ideogram 4.6"): ("ideogram4", "HW"),
     ("image", "Flux 1 Dev"): ("flux", "HW"),
     ("image", "Flux 1 Schnell"): ("flux", "HW"),
     ("image", "Flux2"): ("flux2", "HW"),
@@ -122,6 +123,12 @@ _REQUIRED_DETAIL_EVIDENCE: dict[
          "uly2+fsdp", "dp2+fsdp", "7.335538%", "8.570618%",
          "fsdp_clean_reload", "**BLOCKED**, no end-to-end comparison",
          "341d8e1bdd34d3c5119b5b768badf87ed2a1d663e79d331b85b4c1fc4f7bf498"),
+    ),
+    "Ideogram 4.6": (
+        "VALIDATION.md",
+        '<a id="evidence-ideogram46"></a>',
+        ("ComfyUI's own nodes on one GPU", "seven cases", "bit-identical",
+         "1184x1760", "three references"),
     ),
     "FLUX.3 Klein": (
         "VALIDATION.md",
@@ -799,6 +806,9 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
     ("Chroma", "uly"): ("granted", "2026-08-21 requalification: fp8 NRMS 0.023 / bf16 0.010 at 1536"),
     ("Ideogram4", "uly"): (
         "granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 fp8 dual-model pair, DP2 NRMS 0.000"),
+    ("Ideogram 4.6", "uly"): (
+        "granted", "2026-12-30 full 12-step schedule bit-identical to one GPU and to stock at "
+        "1024, 1040 and 2048 square and 1184x1760, and with one and three references (BF16)"),
     ("Flux 1 Dev", "uly"): ("granted", "2026-10-06 bit-identical to dp2 and one GPU; 2026-08-11 DP2 NRMS 0.008"),
     ("Flux2", "uly"): ("scoped", "BF16 `uly2+fsdp`"),
     ("FLUX.3 Klein", "uly"): (

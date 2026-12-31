@@ -1098,13 +1098,13 @@ sha256 = "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
 "dgx-monarch-ideogram46-edit" = [
     "diffusion_models/ideogram_4.6_bf16.safetensors",
     "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
-    "text_encoders/qwen3vl_8b_bf16.safetensors",
+    "text_encoders/qwen3vl_8b_fp8_scaled.safetensors",
     "vae/flux2-vae.safetensors",
 ]
 "dgx-monarch-ideogram46-t2i" = [
     "diffusion_models/ideogram_4.6_bf16.safetensors",
     "loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
-    "text_encoders/qwen3vl_8b_bf16.safetensors",
+    "text_encoders/qwen3vl_8b_fp8_scaled.safetensors",
     "vae/flux2-vae.safetensors",
 ]
 "dgx-monarch-kandinsky5-image" = [

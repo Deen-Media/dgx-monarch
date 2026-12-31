@@ -19241,7 +19241,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6f0887d0b96bbd8946de05b88ff5df88e8663fbdc141ff12da932d8e000386e8",
+      "digest": "0bb5bfaef77ec79d399f8fe801ee21d84ba40741410406d24977c5fc7fd32b1f",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ideogram46-edit",
       "interfaces": {
@@ -19282,7 +19282,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "ec7b0424929d056b5b499036ad9ecec50a5a3622a7afa24ac43dbd25d8c8d0a1",
+      "digest": "b1aafada867ddda88d53c84ff8ce3e4658e3c90cdbed67446260f7accc4a8eac",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-ideogram46-t2i",
       "interfaces": {

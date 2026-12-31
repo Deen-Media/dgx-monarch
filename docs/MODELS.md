@@ -29,6 +29,7 @@ Templates > dgx-monarch** in ComfyUI, or use the links below.
 | [Kromoss](#model-kromoss) | Text-to-image at 50 steps, and at 8 steps with a DMD LoRA | A MOSS-Image Base fine-tune on the same files and adapter. Pin the manifest's revision: the vendor replaces the files under the same names. Use the DMD LoRAs with the BF16 file: a LoRA on the INT8 file refuses, and so would one on a grouped INT8 or ConvRot W4A4 file. BF16 Ulysses at 1024 and 1536 square matched one GPU exactly; see the [tested configurations](VALIDATION.md#evidence-kromoss). |
 | [p-h3-image](#model-p-h3-image) | Text to image at 8 MP in 8 steps, and edits with reference images | Needs ComfyUI 0.45.0 or newer, as this whole release does. A MiniMax H3 DiT on the H3 adapter. Keep the template's ModelSamplingMiniMaxH3 (DGX Monarch) at 1.0 and 1.0 and its prompt upsampler. On stock residency the BF16 DiT does not fit one Spark beside the BF16 upsampler: the loader refuses before anything loads, names the files that fit and offers the slab card, which renders it on one Spark. BF16, INT8 ConvRot and W4A8 matched stock on one rank, and uly2 matched one rank, on hardware on 2026-11-05. |
 | [Ideogram4](#model-ideogram4) | Dual-model text-to-image | Explicit cfg2 puts the conditional and unconditional checkpoints on separate ranks. Use the supplied guider and sampler wiring. |
+| [Ideogram 4.6](#model-ideogram46) | Text to image at 4 MP, and edits with reference pictures | One model and no CFG, unlike Ideogram4. Magic Prompt writes the caption. Needs ComfyUI 0.48.0 or newer. The weights are gated and under a non-commercial licence: accept it on Hugging Face first. |
 | [Qwen Image 2.1](#model-qwen-image-2-1) | Text-to-image, RGBA and masked-reference editing, up to ten references in the shipped graph | Use Torch Flash. Reference masks condition generation; they do not lock output pixels. |
 | [Mage Flow](#model-mage-flow-t2i-edit-quality-turbo) | Quality, Turbo, Edit and Edit Turbo | Each variant needs its own checkpoint and graph. |
 | [MiniMax H3](#model-minimax-h3-t2va-fl2va-ref2va-av) | Video with audio, still and clip guides | Use batch one and the matching guide settings. Clip encoding needs additional memory. |
@@ -156,6 +157,7 @@ that match the tested configurations in its model details. See
 | Chroma | ✓ | ★ | ★ | ✓ | ✓ | **HW** | NVFP4 is waiver-only; Ulysses rejects effective masks. Auto cfg2 covers a prompt and a negative of different text rows below 1.64 MP, as on the shipped graph; an equal pair is measured, not the same math (BF16 NRMS 0.034 on cfg2), so `auto` keeps Ulysses for it. Two kinds of pair stay on cfg2 below 1.64 MP: FP8 from 1.2 MP up, where Ulysses runs SAGE and is not bytes equal to one GPU, and an MXFP8, NVFP4 or cast file. At 1.64 MP and above every pair takes Ulysses. [Details](#model-chroma) · [Workflow](../example_workflows/dgx-monarch-chroma-t2i.json) |
 | Radiance | ✓ | ★ | ★ | ✓ | ✓ | **HW** | cfg2 requires equal-length prompts, so `auto` skips Chroma's cfg2 rows for a Radiance pair of different text rows, a ControlNet, a timestep range or an area included: such a pair takes Ulysses. A pair of two entries, or with a timestep range, an area or the same ControlNet on both sides, in which an entry ships a keep-mask keeps cfg2, which runs it unpadded, and so does a pair of combined prompts whose two sides hold the same rows; where a mask hides a row, combined prompts take Ulysses. [Details](#model-radiance) · [Workflow](../example_workflows/dgx-monarch-radiance-t2i.json) |
 | Ideogram4 | ✓ | ✓ | ★ | 🔒 | ✓ | **HW** | Explicit cfg2 splits the two checkpoints; sharded attention uses Torch Flash. The fp8_scaled pair is measured, not the same math as the BF16 pair: one-step NRMS 0.161 against it on one GPU, past the 0.10 floor, from the file's quantization, not the parallel method. [Details](#model-ideogram4) · [Workflow](../example_workflows/dgx-monarch-ideogram4-t2i.json) |
+| Ideogram 4.6 | ✓ | @@CFG2@@ | ★ | 🔒 | @@FSDP@@ | **HW** | @@ROW@@ [Details](#model-ideogram46) · [Workflow](../example_workflows/dgx-monarch-ideogram46-t2i.json) |
 | Flux 1 Dev | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | Padded ring is guarded; distilled checkpoints use CFG 1. Use converted LoRAs. [Details](#model-flux-1-dev) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux 1 Schnell | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | CFG 1; Schnell-specific padded inputs remain unmeasured. [Details](#model-flux-1-schnell) · [Workflow](../example_workflows/dgx-monarch-flux1-t2i.json) |
 | Flux2 | ✓ | 🔒 | ★ | ✓ | ✓ | **HW** | FP8-mixed Ulysses and BF16 `uly2+fsdp` were compared with references. LoRA/FSDP rendered, but its reference ran out of memory. [Details](#model-flux2) · [Workflow](../example_workflows/dgx-monarch-flux2-t2i.json) |
@@ -461,22 +463,15 @@ such as `uly4`, refuses after the load and before any forward binds
 #137](TROUBLESHOOTING.md#137-an-ideogram4-render-on-a-ulysses-degree-that-does-not-divide-18-heads-refuses-after-the-load-and-before-any-forward-binds)).
 No claim extends to other artifacts or kernels.
 
-**ComfyUI 0.48.0 and Ideogram 4.6.** ComfyUI 0.48.0 rebuilt how Ideogram
+**ComfyUI 0.48.0.** ComfyUI 0.48.0 rebuilt how Ideogram
 4's forward packs its rows (ComfyUI commit `7f20a415`): it projects the
-prompt, Ideogram 4.6's reference images and the image apart and joins them,
+prompt, [Ideogram 4.6](#model-ideogram46)'s reference images and the image apart and joins them,
 and runs the final layer on the image rows alone. Older releases projected
 one packed stream. The sharded forward reads which of the two the installed
 ComfyUI has and builds it the same way; on a ComfyUI with neither, it refuses
 at the first forward, before any collective
-(class P, [DESIGN 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do)). Ideogram 4.6, the
-same model with reference images, runs sharded: the sharded forward follows
-stock's construction and is bit-identical to it on CPU at two ranks, with and
-without references (`tests/test_ideogram4_stock_equivalence.py`, on ComfyUI
-v0.49.1 and master). No hardware row exists for 4.6 yet, so no render of it on
-two Sparks has been compared with ComfyUI. The Identity Gate is no such
-comparison: it shows that a render repeats after a swap or a reload. A one-GPU
-topology
-runs stock's own forward.
+(class P, [DESIGN 5.9](DESIGN.md#59-refusal-taxonomy-what-a-typed-refusal-is-allowed-to-do)). A one-GPU
+topology runs stock's own forward.
 
 The same commit changed one of the 13 text encoder layers Ideogram 4 reads:
 the last one now comes before the encoder's final norm. So an Ideogram 4
@@ -521,6 +516,65 @@ residency. Its JSON caption reaches CLIP Text Encode through a link from Text
 prompt pass would strip its braces. On a Ulysses or ring topology the worker
 runs TORCH_FLASH in place of a cuDNN or sage kernel named on the Init node,
 because neither carries head dimension 256.
+
+<a id="model-ideogram46"></a>
+
+### Ideogram 4.6
+
+Detail status (`Ideogram 4.6`): **HW**.
+
+**Recommended workflows.** [Text to image](../example_workflows/dgx-monarch-ideogram46-t2i.json)
+and [image edit](../example_workflows/dgx-monarch-ideogram46-edit.json).
+
+@@TESTED@@
+
+**What differs from Ideogram4.** It is the same architecture, so the adapter is
+Ideogram4's and the header reads as `ideogram4`, but it runs one model without
+CFG: Basic Guider (DGX Monarch) in the place of the Dual Model Guider, and no
+second, unconditional file. It also takes reference pictures. It needs ComfyUI
+0.48.0 or newer on the driver and every Worker, which is newer than the 0.45.0
+that this pack asks for.
+
+**Settings.** The vendor publishes one preset, and both workflows carry it: 12
+steps, `euler`, and Ideogram 4 Scheduler at mu 1.25, std 2.25 and alpha 0.25.
+The defaults of that node are for Ideogram 4. Sides are multiples of 16, or of
+32 for a reference picture, from 256 up, with at most 4096x4096 pixels in all
+and a ratio of at most 6 to 1. References may hold 20,480 tokens in all, one for
+each 32x32 pixels. The text to image workflow renders 1664x2496, about 4 MP,
+from two number nodes that set the latent, the scheduler and Magic Prompt.
+
+**Magic Prompt.** The model was trained on JSON captions. ComfyUI's Ideogram 4.6
+Magic Prompt writes one from a plain request, with the vendor's LoRA on the
+Qwen3-VL 8B text model, and the text model without the LoRA then encodes it. All
+of that runs on the driver. The LoRA goes in through ComfyUI's Load LoRA (Text
+Encoder), because Load LoRA (Model and CLIP) also needs a stock model. Its seed is
+fixed, so a new picture seed keeps the caption and ComfyUI's cache answers it.
+A new request costs time: it writes two answers for text to image, a brief and then
+the caption, and one for an edit. On 2026-12-30 that took 71 and 19 s on a DGX
+Spark with the FP8 text model that the workflows load, and 106 and 26 s with the
+BF16 one, at about 15 and 11 tokens a second. The size goes into the
+request, so a new size writes a new caption.
+The If/Else Switch set to false sends the request as it is written, for a JSON
+caption of your own.
+
+**Edits.** Set Reference Multi Latent hands the pictures to the model. Keep its VAE
+input wired: without it ComfyUI leaves the pictures out and says nothing. Ideogram
+4.6 Snapback then puts back the pixels that the edit did not change; it needs the
+edited picture as its reference. For more pictures, wire each to the next image
+input of both Magic Prompt and Set Reference Multi Latent.
+
+**The INT8 file.** `ideogram_4.6_int8_convrot.safetensors` pins ComfyUI's approximate
+INT8 attention on 27 of its 34 layers. One GPU keeps the pins, as ComfyUI does,
+and two Sparks drop them. @@INT8@@ The workflows load the BF16 file, which pins
+nothing.
+
+**Known limitations.** @@LIMITS@@
+
+**Licence.** The weights are gated and under the Ideogram 4.6 Non-Commercial
+licence, which allows commercial use only below US$1M of total annual revenue.
+Accept it on the page of `ideogram-ai/Ideogram-4.6-dev-Comfy` before you download.
+
+**Test results.** [Comparisons and limits](VALIDATION.md#evidence-ideogram46).
 
 <a id="model-flux-1-dev"></a>
 

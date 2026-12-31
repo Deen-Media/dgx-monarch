@@ -453,6 +453,7 @@ TEMPLATE_FOR_ROW: dict[str, str | None] = {
     "Chroma": "dgx-monarch-chroma-t2i.json",
     "Radiance": "dgx-monarch-radiance-t2i.json",
     "Ideogram4": "dgx-monarch-ideogram4-t2i.json",
+    "Ideogram 4.6": "dgx-monarch-ideogram46-t2i.json",
     "Flux 1 Dev": "dgx-monarch-flux1-t2i.json",
     "Flux 1 Schnell": "dgx-monarch-flux1-t2i.json",
     "Flux2": "dgx-monarch-flux2-t2i.json",

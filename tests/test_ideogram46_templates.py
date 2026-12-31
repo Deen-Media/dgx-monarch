@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from benchmark.sweep import convert
 
 ROOT = Path(__file__).resolve().parents[1]
