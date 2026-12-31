@@ -8,7 +8,7 @@ supports a Worker
 on the driver's host; [Validation](VALIDATION.md#operator-checks) records the
 update results and limits. The benchmark
 campaign covers a documented subset, not the full matrix. The package declares
-version 1.5.0 and moves the Monarch dependency from 0.7.0, which 1.2.0 moved
+version 1.5.1. Release 1.5.0 moved the Monarch dependency from 0.7.0, which 1.2.0 moved
 to and which has local CPU, native-load and [exact-source paired hardware evidence](VALIDATION.md#gpu-checks-for-the-070-migration),
 to 0.8.0, which has local CPU and native-load evidence and paired hardware runs
 [on dev builds](VALIDATION.md#pair-runs-late-1-5-0) and on

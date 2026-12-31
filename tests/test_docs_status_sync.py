@@ -884,7 +884,7 @@ _STARRED_MODE_GRANT: dict[tuple[str, str], tuple[str, str]] = {
         "granted", "2026-12-30 two steps of euler at 832x480, 9 frames, bit-identical to one GPU"),
     ("Wan FlowRVS", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("Wan Bernini-R", "uly"): ("granted", "2026-09-27 archived video comparison"),
-    ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses, FP16 one- and four-step synthetic 256x256x5 only"),
+    ("Wan SCAIL Preview", "uly"): ("scoped", "World-2 Ulysses only"),
     ("Wan SCAIL2", "uly"): ("granted", "2026-09-27 archived video comparison"),
     ("WanDancer", "uly"): ("granted", "2026-08-06 two-pass FP8 acceptance, cross-rank identity"),
     ("Wan-Animate 2", "uly"): ("granted", "bounded true-native Base twelve-format"),

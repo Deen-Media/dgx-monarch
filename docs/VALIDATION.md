@@ -960,10 +960,79 @@ compared as numbers, and nobody looked at the pictures.
 | The three full renders of the README's speed table on xFuser 0.8.0, `uly2` against one Worker on the first Spark: Krea2 RAW BF16 at 1536 square with 8 steps and Ideogram4 FP8 at 1024 square with 20 steps, three seeds each, and MiniMax H3 INT8 ConvRot at 1280x720 with 241 frames and 20 steps, one seed | The latents of every render were bytes equal on one GPU and two, for MiniMax H3 the video and the audio. The times stand in [BENCHMARKS](BENCHMARKS.md#selected-results) |
 | The release test: every shipped template once on both Sparks, each sampler cut to one step, seed 1031, with the layout that the test sets, and with `euler` in the four templates that ship with `uni_pc` (Wan 2.1 text to video and image to video, Wan 2.2 TI2V 5B and SCAIL Preview), on xFuser 0.8.0 and the test build that also ran p-h3-image above | All 75 templates ended with success: 73 in the main pass and the two LoRA templates in a second leg, with LoRA files made up for the test, which say nothing about a real LoRA. Nothing was compared with one GPU, and nobody looked at the pictures ([record](#release-test-2026-12-30)) |
 
-These runs do not cover Wan 2.1 with its shipped sampler `uni_pc`, a Wan render
-above CFG 1 at a length that meets the switch, a reference latent that was
+These runs do not cover Wan 2.1 with its shipped sampler `uni_pc` (compared the day after,
+[below](#video-templates-2026-12-31)), a Wan render above CFG 1 at a length that meets the switch, a reference latent that was
 upscaled, the Hunyuan models on ComfyUI 0.45.0 or 0.46.0, or a trained LoRA on
 Anima or HunyuanImage 2.1.
+
+<a id="video-templates-2026-12-31"></a>
+
+### Video templates with all their steps, 2026-12-30 and 31
+
+**Two DGX Sparks with GB10 GPUs, release 1.5.0 (`8c9891ee`), ComfyUI 0.50.0
+(`908b255d8`), torch 2.15.0, torchmonarch 0.8.0, xFuser 0.8.0 and comfy-kitchen 0.2.45
+on both, the first Spark under a 2100 MHz clock cap and the second uncapped.** The tests
+of release 1.5.0 had not rendered these 14 video templates with all their steps. Here each
+ran once as shipped, in a new ComfyUI, with its own size, length, sampler and steps, and
+seed 1031. `auto` chose `uly2` for all of them.
+
+All 14 finished, with one digest of the latent on both Sparks. A program compared
+neighbouring places within the frames, in all of the picture and in each half, and
+found no noise. Seconds are the longer of the two Sparks' sampling, and the whole prompt
+with the text model, the load, the decode and the saved file.
+
+| Template | File | Size, frames | Steps, sampler, CFG | Sampling, s | Whole prompt, s |
+|---|---|---|---|---:|---:|
+| Wan-Animate 2 (`wan-animate2`) | INT8 ConvRot | 480x832, 81 | 6, `lcm`, 1 | 193.0 | 250 |
+| Wan-Animate 2 Distilled (`wan-animate2-distilled`) | BF16 | 480x832, 81 | 10, `lcm`, 1 | 357.4 | 439 |
+| Wan-Animate 2, warm (`wan-animate2-bfloat16-warm`) | BF16 | 480x832, 81 | 6, `lcm`, 1 | 230.6 | 306 |
+| Wan-Animate 2, memory saver (`wan-animate2-memory-saver`) | BF16 | 480x832, 81 | 6, `lcm`, 1 | 274.8 | 353 |
+| Wan-Animate 2, base quality (`wan-animate2-base-quality`) | BF16 | 480x832, 81 | 20, `euler`, 1 | 723.5 | 793 |
+| Wan 2.1 text to video (`wan-t2v`) | FP8-scaled | 832x480, 81 | 20, `uni_pc`, 5 | 525.2 | 567 |
+| Wan 2.1 image to video (`wan21-i2v`) | FP8-scaled | 832x480, 81 | 20, `uni_pc`, 6 | 533.7 | 585 |
+| Wan 2.2 text to video (`wan22-t2v`) | FP16, cast to BF16 | 832x480, 81 | 10 and 10, `euler`, 3.5 | 262.8 and 265.6 | 595 |
+| Wan 2.2 image to video (`wan22-i2v`) | FP8-scaled | 640x640, 81 | 10 and 10, `euler`, 3.5 | 223.9 and 223.4 | 505 |
+| Wan Bernini-R (`wan-bernini`) | FP8-scaled | 832x480, 81 | 20 and 20, `res_multistep`, 5 | 436.7 and 435.7 | 923 |
+| Wan SCAIL Preview (`wan-scail`) | BF16 | 512x896, 81 | 40, `uni_pc`, 5 | 1394.8 | 1452 |
+| Kandinsky5-Video Lite (`kandinsky5-video-lite`) | as published | 768x512, 121 | 50, `euler_ancestral`, 5 | 501.4 | 557 |
+| Kandinsky5-Video Pro (`kandinsky5-video-pro`) | as published | 768x512, 121 | 50, `euler_ancestral`, 5 | 2749.1 | 2826 |
+| HunyuanVideo 1.5 (`hunyuan-video`) | FP16 | 1280x720, 121 | 20, `euler`, 6 | 1842.8 | 1971 |
+
+"File" is how the weights are stored. By default ComfyUI computed the Wan and
+HunyuanVideo templates in FP16, those with a BF16 file too, and both Kandinsky
+templates in BF16. `wan22-t2v` asks for BF16 and got it.
+
+The figures of `wan-animate2` are from its second run, on 2026-12-31. The first, the
+evening before, ran beside other work on the first Spark: it gave the same latent and
+sampled for 325.3 s. The warm template and the memory saver sample the same file with the
+same settings and gave the same latent. The least memory available on the first Spark was
+20.7 GiB, in the warm template.
+
+**Against one Spark.** On 2026-12-31 each template also ran for its first two steps, at the
+same size and length, with this pack on one GPU and then, in a new ComfyUI, on both Sparks
+with `uly2`. The three templates with two models gave one step to each. All 14 latents
+were bit-identical, for those three both after the first model and at the end. Two steps
+do not measure the rest of a render, and nobody looked at the videos.
+
+| Template | One GPU, s | `uly2`, s |
+|---|---:|---:|
+| `wan-animate2` | 89.8 | 67.2 |
+| `wan-animate2-distilled` | 100.8 | 73.4 |
+| `wan-animate2-bfloat16-warm` | 108.9 | 76.8 |
+| `wan-animate2-memory-saver` | 110.3 | 86.4 |
+| `wan-animate2-base-quality` | 101.9 | 73.3 |
+| `wan-t2v` | 93.6 | 53.1 |
+| `wan21-i2v` | 94.5 | 54.8 |
+| `wan22-t2v` | 47.1 and 46.2 | 26.7 and 25.9 |
+| `wan22-i2v` | 39.2 and 39.0 | 22.9 and 22.5 |
+| `wan-bernini` | 38.5 and 38.0 | 22.6 and 22.0 |
+| `wan-scail` | 122.6 | 85.3 |
+| `kandinsky5-video-lite` | 35.0 | 20.7 |
+| `kandinsky5-video-pro` | 193.4 | 109.9 |
+| `hunyuan-video` | 339.8 | 187.4 |
+
+These seconds are the sampling, with the first step's setup in it, so they say less about
+the speed than a whole render would.
 
 <a id="release-1-4-0-checks"></a>
 

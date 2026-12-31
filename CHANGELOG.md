@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-31
+
+**Upgrading from 1.5.0.** Stop ComfyUI, run `dgxm update --verify` and start ComfyUI
+again ([INSTALL](docs/INSTALL.md#upgrading-from-150)). No dependency changes. Every
+combination runs its first-use Gate again, and memory consents are asked for once more.
+On four Sparks many renders move to `uly4` and so give another picture for the same seed.
+
 ### Everyday use
 
 - Two new templates make 77: Ideogram 4.6 text to image at 4 MP and image
@@ -15,6 +22,10 @@
   count and whose heads split four ways, not only where a stream pads. It gives
   one GPU's picture, where `uly2+ring2` came close. This rests on a community
   report, not on runs here ([Models](docs/MODELS.md#checking-the-four-spark-uly4-fold)).
+- 14 video templates of Wan, HunyuanVideo 1.5 and Kandinsky 5 now have a full
+  render on two Sparks with their shipped settings. After its first two steps
+  each gave exactly one GPU's result
+  ([Validation](docs/VALIDATION.md#video-templates-2026-12-31)).
 - MiniMax-H3-Image is hardware-tested over all its steps. Its files pin an
   approximate attention that one GPU keeps and two Sparks drop, so the two give
   different pictures ([Models](docs/MODELS.md#model-minimax-h3-image)).
