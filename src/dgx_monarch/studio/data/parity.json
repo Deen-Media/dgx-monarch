@@ -20266,7 +20266,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "e48b0ae2507d3f99a1e58d3490bdd893659c0f34600e5612327c87d18af1d58e",
+      "digest": "aa110c3df1df68b75c8d650389d5021c8b07f19f3f0322f437e3e4fcdd7ff802",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-image-edit",
       "interfaces": {
@@ -20307,7 +20307,7 @@
       "choices": null,
       "datatype": "comfy_workflow",
       "default": null,
-      "digest": "6598d3dd3966e8a234d2a3b60fa985844db7c1f63dd87537721a24a967643650",
+      "digest": "be19063020e0ad54e89bcb29aea00e667142b3624558c28b2c071756aac077fc",
       "guard": "Existing backend consent, ownership, admission and lifecycle guards remain mandatory.",
       "id": "workflow.dgx-monarch-minimax-h3-image-t2i",
       "interfaces": {

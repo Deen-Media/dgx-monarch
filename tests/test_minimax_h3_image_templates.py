@@ -710,11 +710,12 @@ def test_the_note_names_the_files_the_topologies_the_gate_and_the_record(name):
     assert "docs/VALIDATION.md, under MiniMax-H3-Image" in note and "NOT RUN" in note
     assert "ComfyUI 0.45.0 or newer" in note
     assert "ModelSamplingMiniMaxH3 (DGX Monarch) refuses this family" in note
-    # The family has dated hardware records (the identity legs of 2026-11-11,
-    # the release test of 2026-11-14) beside legs still NOT RUN, so the Note
-    # names both and claims no render it did not have: no figure, no pass.
+    # The family has dated hardware records (the identity legs of 2026-11-11, the
+    # full renders of 2026-12-30) beside legs still NOT RUN, so the Note names
+    # both and claims no render it did not have: no figure, no pass.
     assert "No render of this family has run on hardware" not in note
-    assert "On 2026-11-11 on hardware" in note and "on 2026-11-14 the release test" in note
+    assert "On 2026-11-11 on hardware" in note and "On 2026-12-30 this graph ran all 6 steps" in note
+    assert "one GPU keeps the pins" in note and "the two give different pictures" in note
     for claim in ("bit-identical", "pixel-identical", "passed", "NRMS"):
         assert claim not in note
 

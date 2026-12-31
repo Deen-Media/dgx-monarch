@@ -6683,17 +6683,15 @@ H3I_CANVAS = ("4 MP is this project's choice: ComfyUI's template takes 4 MP in 0
 
 def _minimax_h3_image_record(*, edit: bool) -> str:
     """What docs/VALIDATION.md, under MiniMax-H3-Image, records of this graph."""
-    shapes = ("edits with one and three pictures at 2048" if edit else
-              "text to image at 1024, 2048 and 4096 square")
+    shapes = ("edits with one and three pictures" if edit else "text to image up to 4096 square")
     return (
-        "On 2026-11-11 on hardware, this graph's " + shapes + " on the INT8 ConvRot "
-        "DiT matched stock ComfyUI bit for bit at one step: on uly2 against stock "
-        "on a copy of the file without its attention pins, and in a world of one "
-        "GPU against stock with them; on 2026-11-14 the release test rendered this "
-        "graph on the pair at one step. docs/VALIDATION.md, under MiniMax-H3-Image, "
-        "lists what is still NOT RUN, among it this graph's full 6-step render as "
-        "shipped under auto and in a world of one GPU, and the picture stage with "
-        "the expander on.")
+        "On 2026-11-11 on hardware, " + shapes + " on the INT8 ConvRot DiT matched "
+        "stock ComfyUI at one step: uly2 on a copy of the file without its attention "
+        "pins, one GPU with them. On 2026-12-30 this graph ran all 6 steps, with the "
+        "expander off and on, and the pair gave the latent of one GPU on that copy. "
+        "The pins are an approximate attention: one GPU keeps the pins and the pair "
+        "drops them, so the two give different pictures. "
+        "docs/VALIDATION.md, under MiniMax-H3-Image, lists what is still NOT RUN.")
 
 
 def _minimax_h3_image_note(*, edit: bool) -> str:
