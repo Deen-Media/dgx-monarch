@@ -1396,6 +1396,20 @@ old Python modules while restarted workers load the new ones. Start ComfyUI
 again afterwards; that restart loads the updated modules, so the node set on
 the canvas matches the tree.
 
+### Upgrading from 1.5.0
+
+Stop ComfyUI, run `dgxm update --verify`, and start ComfyUI again. No dependency,
+`cluster.toml` key or Worker unit changes. Three things differ afterwards:
+
+1. Every combination runs its first-use Gate again, and a consent that you gave for
+   memory is asked for once more, as after any update.
+2. The Ideogram 4.6 workflows need ComfyUI 0.48.0 or newer on every host. The rest of this
+   release keeps 0.45.0 as its minimum.
+3. On four Sparks `auto` takes `uly4` in place of `uly2+ring2` for more renders, so one
+   that ran there gives another picture for the same seed: now the picture of one GPU
+   ([MODELS](MODELS.md#checking-the-four-spark-uly4-fold)). One and two Sparks keep
+   their layouts.
+
 ### Upgrading from 1.4.0
 
 Read this before the first update from 1.4.0, in this order. An install on
@@ -1482,7 +1496,7 @@ Read this before the first update from 1.4.0, in this order. An install on
    REPO_DIR=/absolute/path/to/the/installed/dgx-monarch
    CONFIG_PATH=/absolute/path/to/cluster.toml
    CHECK_DIR="$(mktemp -d)"
-   git clone --depth 1 --branch v1.5.0 "$(git -C "$REPO_DIR" remote get-url origin)" "$CHECK_DIR"
+   git clone --depth 1 --branch v1.5.1 "$(git -C "$REPO_DIR" remote get-url origin)" "$CHECK_DIR"
    PYTHONPATH="$CHECK_DIR/src" "$COMFY_PYTHON" -B -c 'import sys; from dgx_monarch.cli.lifecycle_host import local_other_account as other; from dgx_monarch.config import load_cluster_config as load; print(other(load(sys.argv[1])) or "accepted")' "$CONFIG_PATH"
    ```
 
