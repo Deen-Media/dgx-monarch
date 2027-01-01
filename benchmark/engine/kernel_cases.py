@@ -10,12 +10,16 @@ from torch import Tensor
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing, unpack
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.kernels.plain import ClampedGate
 from dgx_monarch.engine.weights.buffers import HostBuffer
 
 from .shapes import half_of
 
 QUERY_HEADS, KEY_HEADS, HEAD_SIZE = 64, 8, 128
 SINKS = (-10.0, 0.0, 10.0)
+# The experts that are measured. The kernels have no sizes of their own.
+EXPERTS = ExpertShape(width=512, hidden=2048, experts_per_head=256, chosen=8, heads=8)
+GATE = ClampedGate(slope=1.702, limit=7.0)
 
 
 @dataclass(frozen=True)

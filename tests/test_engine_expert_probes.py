@@ -9,17 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from benchmark.engine import a11_expert_probes as a11  # noqa: E402
-from benchmark.engine import expert_layer, expert_probes, guard, kernel_bench, probe_kernels  # noqa: E402
-from benchmark.engine import kernel_cases as cases  # noqa: E402
-from benchmark.engine.expert_layer import Layer, LayerCase  # noqa: E402
+from benchmark.engine import a11_expert_probes as a11
+from benchmark.engine import expert_layer, expert_probes, guard, kernel_bench, probe_kernels
+from benchmark.engine import kernel_cases as cases
+from benchmark.engine.expert_layer import Layer, LayerCase
 
-from dgx_monarch.engine.kernels import packing, plain  # noqa: E402
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from engine_interpreter_helpers import interpreted, only_inside  # noqa: E402, F401 (every test here runs in the first)
+from dgx_monarch.engine.kernels import packing, plain
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from engine_interpreter_helpers import interpreted, only_inside  # noqa: F401 (every test here runs in the first)
 
 SMALL = ExpertShape(width=256, hidden=256, experts_per_head=4, chosen=2, heads=2)
 
@@ -80,7 +80,7 @@ def test_probe_f_unpacks_every_group_into_the_same_place() -> None:
     for unpack_group, right in zip(groups.unpacks, wanted, strict=True):
         unpack_group()
         assert kernel_bench.same_bytes(groups.place[:right.numel()], right.flatten().contiguous())
-    assert ExpertShape().hidden * 2 * 2 * ExpertShape().width * 2 == 8 << 20
+    assert cases.EXPERTS.hidden * 2 * 2 * cases.EXPERTS.width * 2 == 8 << 20
 
 
 def test_probe_f_counts_every_batch_and_notices_a_gpu_that_waited() -> None:
@@ -168,7 +168,7 @@ def test_gate_and_up_alone_is_the_same_kernel_with_more_inputs() -> None:
                                         alone.table.count[made].tolist(), strict=True):
             cut = slice(first, first + count)
             wide = rows[cut].float() @ weights.gate_up[expert].float().T * weights.gate_up_scale[expert]
-            right = plain.clamped_gate(*wide.chunk(2, dim=-1))
+            right = plain.clamped_gate(*wide.chunk(2, dim=-1), cases.GATE)
             assert plain.snr_db(alone.buffers.middle[cut], right) > 45
         short = expert_probes.GateUpAlone(width, 40, 5, "cpu", summed=True, shape=shape)
         short()

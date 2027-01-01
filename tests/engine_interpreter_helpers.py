@@ -5,13 +5,13 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from benchmark.engine import probe_kernels  # noqa: E402
+from benchmark.engine import probe_kernels
 
-from dgx_monarch.engine.kernels import experts_bf16, experts_int8, triton_parts, unpack  # noqa: E402
+from dgx_monarch.engine.kernels import experts_bf16, experts_int8, triton_parts, unpack
 
 BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, experts_bf16.kernels, experts_int8.kernels,
          probe_kernels.kernels)

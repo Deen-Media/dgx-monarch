@@ -43,7 +43,16 @@ from . import expert_layout as layout
 from .card import KernelCard
 from .expert_groups import GroupedWeights
 from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
-from .experts_bf16 import NUMBER_BYTES, SUM_TILE, check_turn, given, number_rows, run_add_up
+from .experts_bf16 import (
+    NUMBER_BYTES,
+    SUM_TILE,
+    check_piece,
+    check_room,
+    check_turn,
+    given,
+    number_rows,
+    run_add_up,
+)
 from .packing import FILE_TURN, TURNS
 from .plain import ClampedGate
 from .triton_parts import FUSE_ROUNDING, launch, parts
@@ -272,7 +281,8 @@ def run_to_int8(inputs: Tensor, buffers: Int8Buffers) -> None:
 
 
 def run_gate_up(buffers: Int8Buffers, table: TileTable, weights: Int8Weights | GroupedWeights, tile: Tile,
-                shape: ExpertShape, setting: ClampedGate, rows_in: Tensor, row_scale: Tensor, numbers: Tensor | None) -> None:
+                shape: ExpertShape, setting: ClampedGate, rows_in: Tensor, row_scale: Tensor,
+                numbers: Tensor | None) -> None:
     """``rows_in`` and their scales -> middle. Without ``numbers`` both must lie sorted."""
     tile.check(1, True, shape.width, shape.hidden)
     if weights.turn != "none" and tile.cols != 256:
@@ -314,7 +324,7 @@ def run_down(buffers: Int8Buffers, table: TileTable, weights: Int8Weights | Grou
 
 def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weights | GroupedWeights, buffers: Int8Buffers,
               out: Tensor, gate_up_tile: Tile | None = None, down_tile: Tile | None = None,
-              shape: ExpertShape = ExpertShape(), setting: ClampedGate = ClampedGate(),
+              *, shape: ExpertShape, setting: ClampedGate,
               after: Callable[[str], None] = lambda stage: None) -> None:
     """One piece: ``inputs [heads, tokens, width]`` BF16 in, ``out`` of the same shape in FP32.
 
@@ -335,11 +345,13 @@ def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weight
     gate_up_tile, down_tile = gate_up_tile or usual[0], down_tile or usual[1]
     if buffers.middle_scale.shape[1] != shape.hidden // gate_up_tile.cols:
         raise ValueError("the buffers were made for another gate and up tile")
+    check_piece(inputs, choice, share, out, weights, shape)
+    check_room(buffers, choice.numel(), max(gate_up_tile.rows, down_tile.rows), shape)
+    if buffers.inputs.shape[0] < inputs.shape[0] * inputs.shape[1]:
+        raise ValueError("the piece buffers are too small for these tokens")
     plan = layout.order_rows(choice, shape.experts_per_head)
     after("sort")
     rows, experts = plan.source.numel(), plan.offsets.numel() - 1
-    if min(len(buffers.numbers), len(buffers.middle)) < rows + max(gate_up_tile.rows, down_tile.rows):
-        raise ValueError("the piece buffers are too small for these rows and their spare rows")
     run_to_int8(inputs, buffers)
     after("to_int8")
     found = buffers.rows_for(plan)

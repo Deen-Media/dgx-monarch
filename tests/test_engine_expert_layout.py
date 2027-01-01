@@ -4,17 +4,15 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+import torch
+from benchmark.engine import expert_layer, loads
+from benchmark.engine import kernel_cases as cases
 
-torch = pytest.importorskip("torch")
-
-from benchmark.engine import expert_layer, loads  # noqa: E402
-from benchmark.engine import kernel_cases as cases  # noqa: E402
-
-from dgx_monarch.engine.kernels import expert_layout as layout  # noqa: E402
-from dgx_monarch.engine.kernels import packing, plain  # noqa: E402
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile  # noqa: E402
-from dgx_monarch.engine.kernels.experts_bf16 import PieceBuffers, Weights  # noqa: E402
-from dgx_monarch.engine.kernels.experts_int8 import Int8Weights  # noqa: E402
+from dgx_monarch.engine.kernels import expert_layout as layout
+from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing, plain, unpack
+from dgx_monarch.engine.kernels.expert_layout import Tile
+from dgx_monarch.engine.kernels.experts_bf16 import PieceBuffers, Weights
+from dgx_monarch.engine.kernels.experts_int8 import Int8Weights
 
 EDGE_ROWS = (0, 1, 127, 128, 129, 0, 300)
 
@@ -26,7 +24,7 @@ def one_choice(counts: tuple[int, ...], seed: int = 1) -> torch.Tensor:
 
 
 def test_sizes_match_the_plan() -> None:
-    shape = ExpertShape()
+    shape = cases.EXPERTS
     assert shape.rows(72_547) == 4_643_008 and shape.rows(30_737) == 1_967_168
     assert shape.flop_per_row == 6_291_456
     piece = PieceBuffers.planned_bytes(shape, shape.rows(72_547, 1), 0)  # the plan has 3.3 with a copy of the rows
@@ -114,7 +112,7 @@ def run_blocks(rows: torch.Tensor, table: layout.TileTable, weights: torch.Tenso
 
 def test_blockwise_arithmetic_equals_the_plain_piece() -> None:
     """The whole piece with the kernels' indices, small sizes, two heads and uneven rows."""
-    shape = ExpertShape(width=32, hidden=64, experts_per_head=24, chosen=2, heads=2)
+    shape = replace(cases.EXPERTS, width=32, hidden=64, experts_per_head=24, chosen=2, heads=2)
     source = torch.Generator().manual_seed(7)
     choice = loads.make_choice("even", 2, 90, 24, 2, seed=8)
     choice[0, :40, 0], choice[0, :40, 1] = 3, 4  # two full experts and some that lose rows
@@ -127,13 +125,13 @@ def test_blockwise_arithmetic_equals_the_plain_piece() -> None:
     tile = Tile(16, 32, 16, 3, 4)
     table = layout.tile_table(plan.offsets, 16, layout.tile_bound(shape.rows(90), 48, 16))
     wide = run_blocks(gathered, table, gate_up, tile)
-    middle = plain.clamped_gate(*wide.chunk(2, dim=-1))
+    middle = plain.clamped_gate(*wide.chunk(2, dim=-1), cases.GATE)
     assert not middle[:360].isnan().any() and middle[360:].isnan().all()
     results = run_blocks(middle.nan_to_num(), table, down, tile)
     total = torch.zeros(180, 32)
     for rank in range(2):
         total += share.reshape(-1, 2)[:, rank, None] * results[plan.position[:, rank]]
-    truth = plain.piece_plain(inputs, choice, share, gate_up, down)
+    truth = plain.piece_plain(inputs, choice, share, gate_up, down, cases.GATE)
     assert torch.allclose(total.reshape(2, 90, 32), truth, atol=1e-4)
 
 
@@ -184,8 +182,73 @@ def test_weight_forms_refuse_what_does_not_belong_together() -> None:
         Int8Weights(one, one, one, one, "regular", one, one)
 
 
+@pytest.mark.parametrize("fast", (False, True), ids=("16-bit", "8-bit"))
+def test_a_piece_of_other_sizes_never_reaches_a_kernel(fast: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kernel gets bare addresses: with a tensor that is too small it would read or write somebody else's memory."""
+    def reached(*given: object, **options: object) -> None:
+        raise AssertionError("a kernel was started")
+
+    for module in (experts_bf16, experts_int8):
+        monkeypatch.setattr(module, "launch", reached)
+    shape = replace(cases.EXPERTS, width=256, hidden=512, experts_per_head=2, chosen=1, heads=2)
+    good = {"inputs": torch.zeros(2, 10, 256, dtype=torch.bfloat16), "choice": torch.zeros(2, 10, 1, dtype=torch.int32),
+            "share": torch.ones(2, 10, 1), "out": torch.zeros(2, 10, 256)}
+    packed = cases.packed_heads("int8", shape, 2, 1, "cpu")
+    weights = packed.whole("none") if fast else replace(packed.inside(), turn="none")
+    tiles = expert_layer.LayerCase("fast" if fast else "bf16", 1, 1, "even", 0).tiles
+
+    def run(tokens: int = 10, room: layout.ExpertShape = shape, held: object = weights, **changed: torch.Tensor) -> None:
+        given = {**good, **changed}
+        if fast:
+            whole = experts_int8.Int8Buffers.allocate(room, tokens, 2, 128, tiles[0].cols, "cpu")
+            experts_int8.run_piece(given["inputs"], given["choice"], given["share"], held, whole, given["out"], *tiles,
+                                   shape=shape, setting=cases.GATE)
+        else:
+            piece = PieceBuffers.allocate(room, 2 * tokens, 128, "cpu")
+            experts_bf16.run_piece(given["inputs"], given["choice"], given["share"], held, piece, given["out"], *tiles,
+                                   shape=shape, setting=cases.GATE)
+
+    with pytest.raises(AssertionError, match="was started"):
+        run()
+    for name, wrong in (("inputs", good["inputs"][:, :9]), ("inputs", good["inputs"].float()),
+                        ("share", good["share"][:1]), ("out", good["out"][..., :128]),
+                        ("out", torch.zeros(2, 256, 10).transpose(1, 2))):
+        with pytest.raises(ValueError, match=f"{name} must be"):
+            run(**{name: wrong})
+    for name in ("gate_up", "gate_up_scale", "down", "down_scale"):
+        with pytest.raises(ValueError, match=f"{name} must be"):
+            run(held=replace(weights, **{name: getattr(weights, name)[:3]}))
+    with pytest.raises(ValueError, match="too small"):
+        run(tokens=9)
+    with pytest.raises(ValueError, match="another size"):
+        run(room=replace(shape, width=512))
+
+
+def test_a_pass_over_other_sizes_never_reaches_a_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reached(*given: object, **options: object) -> None:
+        raise AssertionError("a kernel was started")
+
+    monkeypatch.setattr(unpack, "launch", reached)
+    wide, codes, blocks = torch.zeros(64, 256, dtype=torch.bfloat16), torch.zeros(64, 128, dtype=torch.uint8), torch.zeros(
+        64, 16, dtype=torch.uint8)
+    whole, scale = torch.zeros(64, 256, dtype=torch.int8), torch.ones(64)
+    for word, wrong in (
+            ("weights must hold", lambda: unpack.widen(codes[:32], blocks, wide)),
+            ("weights must hold", lambda: unpack.widen(codes, None, wide)),
+            ("block_scales must hold", lambda: unpack.widen(codes, blocks[:, :8], wide)),
+            ("block_scales must hold", lambda: unpack.widen(codes, None, whole, torch.zeros(1, 16))),
+            ("levels must hold", lambda: unpack.widen(codes, blocks, whole, torch.zeros(1, 17))),
+            ("multiple of 256", lambda: unpack.widen(codes[:, :64], blocks[:, :8], wide[:, :128].contiguous())),
+            ("weights must hold", lambda: unpack.turn_back(whole[:32], scale, wide)),
+            ("cannot be turned", lambda: unpack.turn_inputs(wide, wide[:32])),
+            ("packed must hold", lambda: unpack.round_fp4(codes[:32], blocks, whole, scale)),
+            ("out_scale must hold", lambda: unpack.round_fp4(codes, blocks, whole, scale[:32]))):
+        with pytest.raises(ValueError, match=word):
+            wrong()
+
+
 def test_made_up_weights_are_close_to_the_dense_ones_in_every_form() -> None:
-    shape = ExpertShape(width=256, hidden=256, experts_per_head=2, chosen=1, heads=1)
+    shape = replace(cases.EXPERTS, width=256, hidden=256, experts_per_head=2, chosen=1, heads=1)
     gate_up, down = cases.dense_experts(shape, 2, 3, "cpu")
     for form, least in (("bf16", 50), ("fp4-pass", 12), ("int8-pass", 35)):
         made = cases.weights_from_dense(form, gate_up, down)
@@ -206,7 +269,7 @@ def test_made_up_weights_are_close_to_the_dense_ones_in_every_form() -> None:
 
 @pytest.mark.parametrize("kind", ("bf16", "int8", "fp4", "w4a8"))
 def test_packed_heads_take_the_planned_bytes(kind: str) -> None:
-    shape = ExpertShape(width=256, hidden=256, experts_per_head=4, heads=2)
+    shape = replace(cases.EXPERTS, width=256, hidden=256, experts_per_head=4, heads=2)
     packed = cases.packed_heads(kind, shape, 2, 1, "cpu")
     assert sum(part.numel() * part.element_size() for part in packed.tensors.values()) == cases.packed_bytes(
         kind, shape, 2)
@@ -215,7 +278,7 @@ def test_packed_heads_take_the_planned_bytes(kind: str) -> None:
 
 @pytest.mark.parametrize("form", tuple(expert_layer.FORMS))
 def test_a_layer_allocates_what_its_case_plans(form: str) -> None:
-    shape = ExpertShape(experts_per_head=24, heads=2)
+    shape = replace(cases.EXPERTS, experts_per_head=24, heads=2)
     case = expert_layer.LayerCase(form, 64, 2, "even", 1, shape=shape)
     layer, memory = expert_layer.Layer(case, "cpu"), case.memory()
     piece = layer.whole_buffers or layer.buffers

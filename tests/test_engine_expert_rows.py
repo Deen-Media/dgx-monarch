@@ -5,19 +5,19 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from benchmark.engine import expert_layer, gathered_rows, kernel_bench, kernel_table, rig  # noqa: E402
-from benchmark.engine import kernel_cases as cases  # noqa: E402
-from benchmark.engine.shapes import SHAPES  # noqa: E402
-from triton.runtime.errors import InterpreterError  # noqa: E402
+from benchmark.engine import expert_layer, gathered_rows, kernel_bench, kernel_table, rig
+from benchmark.engine import kernel_cases as cases
+from benchmark.engine.shapes import SHAPES
+from triton.runtime.errors import InterpreterError
 
-from dgx_monarch.engine.kernels import expert_layout as layout  # noqa: E402
-from dgx_monarch.engine.kernels import experts_bf16, experts_int8  # noqa: E402
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from dgx_monarch.engine.weights import buffers as memory  # noqa: E402
-from engine_interpreter_helpers import interpreted, only_inside  # noqa: E402, F401 (every test here runs in the first)
+from dgx_monarch.engine.kernels import expert_layout as layout
+from dgx_monarch.engine.kernels import experts_bf16, experts_int8
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.weights import buffers as memory
+from engine_interpreter_helpers import interpreted, only_inside  # noqa: F401 (every test here runs in the first)
 
 FORMS = tuple(expert_layer.FORMS)
 OWN_WEIGHTS = ("bf16", "fp4-inside", "int8-inside", "w4a8-inside", "fast", "fast-turned", "fast-w4a8-inside")
@@ -64,7 +64,7 @@ def edge_piece(form: str, gathered: bool = False) -> tuple[Callable[[], torch.Te
         room.fill_(NO_ROW if name == "numbers" else 0)
 
     def run() -> torch.Tensor:
-        module.run_piece(inputs, *given, weights, buffers, out, shape=shape)
+        module.run_piece(inputs, *given, weights, buffers, out, shape=shape, setting=cases.GATE)
         return out.clone()
 
     return run, [rows, weights.gate_up, weights.down, buffers.middle, buffers.results]
@@ -125,7 +125,8 @@ def test_a_buffer_without_room_for_the_spare_numbers_is_refused() -> None:
     buffers.numbers = buffers.numbers[:-1]
     with pytest.raises(ValueError, match="too small"):
         experts_bf16.run_piece(torch.zeros(1, 8, 256, dtype=torch.bfloat16), torch.zeros(1, 8, 2, dtype=torch.int32),
-                               torch.ones(1, 8, 2), weights, buffers, torch.empty(1, 8, 256), shape=shape)
+                               torch.ones(1, 8, 2), weights, buffers, torch.empty(1, 8, 256), shape=shape,
+                               setting=cases.GATE)
 
 
 def test_the_measured_tiles_are_fixed_for_each_form_of_the_weights() -> None:
@@ -212,7 +213,8 @@ def test_weights_anywhere_in_a_pinned_slot_are_refused(part: str, module: Any, p
         object.__setattr__(weights, part, inside.view(usual.dtype).view(usual.shape))
         nothing: Any = None
         with pytest.raises(memory.BufferMemoryError, match="again for every tile of rows"):
-            module.run_piece(nothing, nothing, nothing, weights, nothing, nothing)
+            module.run_piece(nothing, nothing, nothing, weights, nothing, nothing, shape=EIGHT_HEADS,
+                             setting=cases.GATE)
     finally:
         slot.free()
 

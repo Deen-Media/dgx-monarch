@@ -22,7 +22,8 @@ RECORD_VERSION = 2
 def write(out: Path, name: str, role: str, settings: dict[str, Any], samples: Any, summary: dict[str, Any],
           warm_up: dict[str, Any] | None, machine_samples: list[dict[str, Any]] | None, started: float) -> Path:
     """Write one record under a name that sorts by time. A half-written file never gets that name."""
-    ended = time.time()
+    moment = time.time_ns()  # one reading: seconds and fraction from two would not sort across a full second
+    ended = moment / 10**9
     data = {
         "record_version": RECORD_VERSION, "name": name, "role": role, "started": _utc(started), "ended": _utc(ended),
         "seconds": ended - started, "versions": machine.versions(), "git": machine.git_state(),
@@ -31,7 +32,7 @@ def write(out: Path, name: str, role: str, settings: dict[str, Any], samples: An
         "warm_up": warm_up, "samples": samples, "machine": machine_samples,
         "memory_at_the_end": machine.memory(),
     }
-    path = out / f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime(ended))}-{time.time_ns() % 10**9:09d}-{name}-{role}.json"
+    path = out / f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime(moment // 10**9))}-{moment % 10**9:09d}-{name}-{role}.json"
     partial = path.with_suffix(".partial")
     try:
         with open(partial, "x", encoding="utf-8") as file:

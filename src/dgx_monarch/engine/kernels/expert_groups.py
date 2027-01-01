@@ -35,7 +35,7 @@ for the second one at the end of each half. So ``down`` finds the whole middle
 result, a slot is not given back too early, and memory that torch frees afterwards on
 the caller's stream is no longer in use.
 
-Time of the CPU. At the standard sizes a layer has 1,536 groups and so 3,072 starts.
+Time of the CPU. A layer of 2,048 experts in groups of two and of four has 1,536 groups and so 3,072 starts.
 ``Bound`` prepares them, so that a start passes two or three numbers.
 """
 from __future__ import annotations
@@ -178,6 +178,15 @@ class GroupedWeights:
         """The turn that is left in the weights when the products read them."""
         return "none" if self.form == "bf16" else self.packed.turn
 
+    def check_room(self, shape: ExpertShape, experts: int) -> None:
+        """Refuse room that was made for other experts, or new scales for another number of them."""
+        if any(space.numel() < self.room.grouping.values(shape) for space in self.room.spaces):
+            raise ValueError("the room for a group was made for experts of another size")
+        if self.rounds and self.room.scales is not None:
+            sizes = [tuple(scale.shape) for scale in self.room.scales]
+            if sizes != [(experts, 2 * shape.hidden), (experts, shape.width)]:
+                raise ValueError("the room was made for pieces of another size")
+
     def run_gate_up(self, kernel: Any, tile: Tile, table: TileTable, shape: ExpertShape,
                     arguments: dict[str, Any]) -> None:
         """Unpack and multiply every group of gate and up with the walking kernel."""
@@ -202,8 +211,6 @@ class GroupedWeights:
         new_scale = scale
         if self.rounds and self.room.scales is not None:
             new_scale = self.room.scales[0 if paired else 1]
-            if new_scale.shape != (experts, rows):
-                raise ValueError("the room was made for pieces of another size")
         elif self.turn != self.packed.turn:
             new_scale = scale * TURN_FACTOR
         walkers = UNITS * tile.blocks_on_a_unit(self.room.kind.itemsize, paired)

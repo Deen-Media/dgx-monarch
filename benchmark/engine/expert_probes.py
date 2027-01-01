@@ -16,7 +16,6 @@ from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels import experts_bf16, unpack
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape, TileTable
 from dgx_monarch.engine.kernels.experts_bf16 import PieceBuffers, Weights
-from dgx_monarch.engine.kernels.plain import ClampedGate
 
 from . import kernel_cases as cases
 from . import loads, probe_kernels
@@ -65,7 +64,7 @@ class SharedExperts(Layer):
         rows_in, numbers = buffers.rows_for(inputs, plan)
         after("gather")
         tiles = table(self.gate_up_tile.rows)
-        experts_bf16.run_gate_up(buffers, tiles, self._two, self.gate_up_tile, shape, ClampedGate(), rows_in, numbers)
+        experts_bf16.run_gate_up(buffers, tiles, self._two, self.gate_up_tile, shape, cases.GATE, rows_in, numbers)
         after("gate_up")
         if self.down_tile.rows != self.gate_up_tile.rows:
             tiles = table(self.down_tile.rows)
@@ -136,7 +135,7 @@ class UnpackGroups:
     LAUNCHES_AT_ONCE = 256
 
     def __init__(self, seed: int, device: str, clock: Callable[[Batch], Spent],
-                 shape: ExpertShape = ExpertShape()) -> None:
+                 shape: ExpertShape = cases.EXPERTS) -> None:
         self._clock = clock
         experts = shape.heads * shape.experts_per_head
         packed = cases.packed_heads("fp4", shape, shape.heads, seed + 1, device)
@@ -164,7 +163,7 @@ class UnpackGroups:
         return lambda: torch.sum(part, dim=0, out=cell)
 
     @staticmethod
-    def planned_bytes(shape: ExpertShape = ExpertShape()) -> int:
+    def planned_bytes(shape: ExpertShape = cases.EXPERTS) -> int:
         """Packed weights, the small buffer, the other memory and the products that hold the queue."""
         return (cases.packed_bytes("fp4", shape, shape.heads) + UnpackGroups.GROUP * 4 * shape.hidden * shape.width
                 + UnpackGroups.OTHER_BYTES + 2 * 4096 * 4096 * 4)
@@ -187,7 +186,7 @@ class GateUpAlone:
     """
 
     def __init__(self, width: int, tokens: int, seed: int, device: str, summed: bool,
-                 shape: ExpertShape = ExpertShape()) -> None:
+                 shape: ExpertShape = cases.EXPERTS) -> None:
         self.shape = shape = replace(shape, width=width)
         self.tile = layout.GATE_UP_BF16[0]
         choice = loads.make_choice("even", 1, tokens, shape.experts_per_head, shape.chosen, seed + 2, device)
@@ -211,7 +210,7 @@ class GateUpAlone:
         self.sums = torch.zeros(blocks, device=device) if summed else None
 
     @staticmethod
-    def planned_bytes(width: int, tokens: int, shape: ExpertShape = ExpertShape()) -> int:
+    def planned_bytes(width: int, tokens: int, shape: ExpertShape = cases.EXPERTS) -> int:
         """Weights and inputs of one head and its middle result."""
         rows = shape.rows(tokens, 1) + 128
         return 2 * (shape.experts_per_head * 2 * shape.hidden * width + rows * (width + shape.hidden)) + rows * 48
@@ -230,7 +229,7 @@ class GateUpAlone:
         for _ in range(self.shape.heads):
             if self.sums is None:
                 experts_bf16.run_gate_up(self.buffers, self.table, self.weights, self.tile, self.shape,
-                                         ClampedGate(), self.rows, None)
+                                         cases.GATE, self.rows, None)
             else:
                 probe_kernels.run_gate_up_summed(self.rows, self.table, self.weights, self.tile, self.shape,
                                                  self.sums)

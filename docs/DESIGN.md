@@ -27,8 +27,12 @@ This document defines the architecture and safety requirements. See
 [CONCEPTS.md](CONCEPTS.md) for terminology, [TRUST.md](TRUST.md) for the
 identity-gate trust model, and CHANGELOG.md for release history.
 
-dgx-monarch distributes ComfyUI workloads across GPU nodes using Monarch
-actors, typed failures, and benchmark-seeded topology selection.
+dgx-monarch runs image and video generation across GPU nodes using Monarch
+actors and typed failures. It is one project with two front ends. The ComfyUI
+pack, with benchmark-seeded topology selection, is the one that exists and
+ships today. The second, DGX Monarch Engine, is under
+construction and is not in any release; section 12 holds its contract. Unless
+a sentence names the engine, this document describes the ComfyUI path.
 
 [Validation](VALIDATION.md) records tested configurations and their limits.
 The canaries under `tests/canary/` catch ComfyUI and torchmonarch API changes.
@@ -37,14 +41,16 @@ The canaries under `tests/canary/` catch ComfyUI and torchmonarch API changes.
 
 ## 1. Vision and positioning
 
-dgx-monarch is a **ComfyUI custom-node pack and cluster runtime** that runs
-diffusion inference across multiple GPUs/nodes using:
+dgx-monarch runs diffusion inference across multiple GPUs/nodes. Today it is a
+**ComfyUI custom-node pack and cluster runtime**. DGX Monarch Engine, which
+will need no ComfyUI, is being built beside that as a second front end (§12).
+The ComfyUI path uses:
 
 - **PyTorch Monarch** (BSD-3-Clause) for orchestration: persistent per-GPU actors,
   supervision trees, typed remote errors, one persistent
   Worker service per host;
 - **xDiT/xfuser** (Apache-2.0) for the sequence/CFG-parallel algorithms,
-  stock 0.8.0 from the package index (§3.1);
+  stock 0.8.0 from the package index (§3.1); the engine will not use it;
 - **NCCL / torch.distributed** for tensor communication.
 
 The runtime provides:
@@ -60,7 +66,9 @@ The runtime provides:
 | Repository license | Apache-2.0; dependency boundaries are documented in LICENSE-NOTES.md |
 
 The control plane improves operation, failure handling, and user experience;
-render speed depends on the unchanged data plane.
+on the ComfyUI path, render speed depends on the unchanged data plane. The
+engine will have a data plane of its own, and its results are recorded apart
+from those of the ComfyUI path (§12).
 
 ---
 
@@ -83,10 +91,11 @@ These models set distinct architecture and capacity requirements.
 the reference for each family's recommended topology, quantization support, and
 hardware-validation status.
 
-Quantization follows the **stock ComfyUI loader** surface: bf16, scaled fp8,
-and the comfy_kitchen formats (int8-convrot, mxfp8, nvfp4). GGUF remains
-deferred. The project's exact-math policy excludes caching and staleness
-accelerators such as TeaCache, EasyCache, and FBCache.
+On the ComfyUI path, quantization follows the **stock ComfyUI loader** surface:
+bf16, scaled fp8, and the comfy_kitchen formats (int8-convrot, mxfp8, nvfp4).
+GGUF remains deferred. On both paths, the project's exact-math policy excludes
+caching and staleness accelerators such as TeaCache, EasyCache, and FBCache.
+Section 12.5 defines the words the engine uses for its results and formats.
 
 ### 2.2 Hardware targets
 
@@ -139,13 +148,19 @@ distribution-boundary inventory.
    `DGXMonarch*` and "DGX Monarch".
 6. `LICENSE` is Apache-2.0. External contributions use DCO sign-off; there is
    no CLA.
+7. Engine model code is written from a numbered specification by someone who
+   has not read the model maker's source code. Whoever writes the specification
+   does not write that code. For engine models, the repository holds none of the
+   model maker's weights, configuration files, prompt texts or outputs.
 
 ### 3.2 Engineering implications
 
 The USP attention bridge from Comfy model forwards to xfuser attention is a
-maintained integration surface (§5.3). Loaders and samplers stay stock where
-possible. The benchmark harness is authored in this repository and preserves
-the documented matrix, quality-gate, and N/A contracts.
+maintained integration surface (§5.3). On the ComfyUI path, loaders and samplers
+stay stock where possible. The engine will have loaders, samplers and decoders
+of its own and imports neither ComfyUI nor the adapters (§12.3). The benchmark
+harness is authored in this repository and preserves the documented matrix,
+quality-gate, and N/A contracts.
 
 ---
 
@@ -173,23 +188,26 @@ the documented matrix, quality-gate, and N/A contracts.
 | NCCL, UMA, and fabric measurements | **retain as dated evidence** | canonical in VALIDATION.md and fabric profiles |
 | Cluster lifecycle | **use the `dgxm` CLI** | centralized preflight and idempotent service control (§6) |
 
-**Kernel replacements.** DGX Monarch replaces a dependency's kernel inside its
-own processes only when a dated record proves the replacement gives identical
-output on the shapes, dtypes and releases it admits; every other call stays on
-the stock kernel. A replacement ships on by default with an off switch. Where
+**Kernel replacements on the ComfyUI path.** DGX Monarch replaces a dependency's
+kernel inside its own processes only when a dated record proves the replacement
+gives identical output on the shapes, dtypes and releases it admits; every other
+call stays on the stock kernel. A replacement ships on by default with an off switch. Where
 its prerequisites are missing it steps aside for the stock kernel with one
 warning and never refuses a render: §5.9's rule that rules gate accuracy, never
 availability, holds for it too. The one replacement is the INT8 ConvRot GEMM
 (`kernels/int8_gemm.py`, with the vendored kernel in
 `kernels/int8_gemm_triton.py`). Its record is
 [VALIDATION.md, INT8 GEMM kernel comparison](VALIDATION.md#int8-gemm-kernel-comparison-2026-10-28-and-29),
-and it runs only on the comfy-kitchen releases that record covers.
+and it runs only on the comfy-kitchen releases that record covers. Kernels the
+engine calls follow rule 4 of section 12.2 instead.
 
 ---
 
 ## 5. Architecture specification
 
 ### 5.1 Process topology
+
+This section describes the ComfyUI path. Section 12 covers the engine.
 
 ```
 ComfyUI (the driver; user's normal comfy process, any frontend)
@@ -275,10 +293,10 @@ ComfyUI (the driver; user's normal comfy process, any frontend)
   restart; a fleet whose loops did not all move stays latched. Mechanism and
   evidence:
   [TROUBLESHOOTING.md #2](TROUBLESHOOTING.md#2-every-attach-times-out-after-one-failed-attach).
-- The ComfyUI process is the single Monarch client: when it dies its procs die,
-  so no orphaned process holds a model. A supervision-class failure on a
-  setup, load or render dispatch evicts the fleet, so the next Init or render
-  respawns it (`MeshHandle._await_or_evict`). A fleet so evicted takes no new
+- On the ComfyUI path, the ComfyUI process is the single Monarch client: when it
+  dies its procs die, so no orphaned process holds a model. A supervision-class
+  failure on a setup, load or render dispatch evicts the fleet, so the next Init
+  or render respawns it (`MeshHandle._await_or_evict`). A fleet so evicted takes no new
   policy and no setup, and its cleanup stops it from a thread of its own
   (`mesh_teardown.reconcile_stop`): it waits out a transition that holds the
   lifecycle lock and, if that transition published nothing, stops the fleet
@@ -684,7 +702,8 @@ respond while rendering holds the GPU lock; model mutations remain serialized.
 
 ### 5.3 Attention adapters
 
-A small registry is keyed by Comfy model class:
+A small registry is keyed by Comfy model class. Engine models are not adapters
+and will have a registry of their own (§12):
 
 ```
 adapters/
@@ -997,6 +1016,7 @@ before.
 
 Adapter acceptance requires identical cross-rank latent statistics and
 fidelity against a single-GPU reference within the measured noise floor.
+Engine models are not accepted through these gates; section 9 lists theirs.
 
 ### 5.4 Topology + auto mode
 
@@ -6503,6 +6523,8 @@ Seven seams are held outside the behavioral suite:
 
 ### 6.1 Install paths
 
+These paths install the ComfyUI pack. The engine has no install path yet.
+
 1. **Source install:** follow [INSTALL.md](INSTALL.md) to place the checkout in
    ComfyUI's custom-node path and install its Python package. A first graph run
    with a local-only mesh (single host, N local GPUs) needs no cluster config or
@@ -7068,6 +7090,7 @@ dgx-monarch/
 │   │                          #   normalization for the driver and companion
 │   ├── studio_resource_validation.py # data-only check of packaged Studio files,
 │   │                          #   run by setup, update and Worker cleanup
+│   ├── engine/                # the engine without ComfyUI, under construction (§12)
 │   ├── studio/                # optional Studio companion and its optional
 │   │                          #   user unit, with the compiled bundle
 │   │                          #   (frontend source in studio/); see
@@ -7255,6 +7278,8 @@ dgx-monarch/
 ├── example_workflows/input/   # the demo images, clips and music the templates'
 │                              #   input nodes name
 ├── benchmark/                 # matrix and sweep harnesses + quality gates
+├── benchmark/engine/          # guarded speed measurements for the engine's parts,
+│                              #   on random numbers; its README has the order
 ├── docs/                      # DESIGN.md (this), INSTALL, CLUSTER, MODELS,
 │                              #   TROUBLESHOOTING, VALIDATION, ADAPTERS
 ├── skills/                    # §6.2
@@ -7265,9 +7290,9 @@ dgx-monarch/
 
 Maintainability rules: type public and internal boundaries; run ruff, mypy and
 pytest in CI; keep each module at 500 lines or fewer unless the ledger below
-lists it; keep per-model conditionals in `adapters/`; represent the auto-mode
-table as data; cite dated evidence for empirical constants; record release
-changes in CHANGELOG.md.
+lists it; keep per-model conditionals in `adapters/`, and those of the engine in
+its own `models/` folder (§12.2); represent the auto-mode table as data;
+cite dated evidence for empirical constants; record release changes in CHANGELOG.md.
 
 Keep concurrency order, failure direction, lifetime, math, and empirical
 provenance close to the code. Record release history in CHANGELOG.md and public results in docs/VALIDATION.md.
@@ -7390,6 +7415,7 @@ Sparks, and passing CPU checks does not establish hardware acceptance.
 | Native latent RDMA | Scoped selected-rail checks; one-step at-threshold sampling; one full render | Disabled by default. Section 5.6 and [Validation](VALIDATION.md#native-rdma) separate CPU-staged protocol checks, one-step sampling, one full 20-step render and untested recovery paths. Messaging or NCCL results do not qualify native return. |
 | Fresh installation on two Sparks | Passed within the documented scope | A fresh agent installed Python, ComfyUI and Monarch, saved two distributed renders, and checked a safe setup rerun. Existing OS, drivers and model files were retained; see [fresh installation](VALIDATION.md#fresh-agent-installation). |
 | Full launch benchmark matrix | Incomplete | The campaign selected 2,632 of 7,192 cases; 35 selected cases lacked a usable reference and did not run. Published results cover the recorded subset. See [campaign limits](VALIDATION.md#campaign-summary). |
+| DGX Monarch Engine (§12) | Not run | Under construction and in no release. It needs records of its own: each fast path against its plain version, equal bytes on one host and on two, a comparison with reference data from outside the project, and runs on a pair with no ComfyUI installed. No result of the ComfyUI path counts for it. |
 
 ## 10. Risks & mitigations
 
@@ -7442,6 +7468,157 @@ Every milestone must satisfy this checklist:
    The setup skill covers discovery, configuration, validation and safe recovery.
 8. **Licensing is explicit.** Project code is Apache-2.0 and dependency boundaries are
    documented.
+
+---
+
+## 12. DGX Monarch Engine
+
+**Status: under construction. It is not in any release, and there is nothing to
+install or switch on.** Nothing changes for ComfyUI users today. On a machine
+without the engine, nodes, workflows, settings and commands will stay as they
+are. Where both are installed, a ComfyUI job can be told that the engine is busy
+(§12.4). This section is the contract that engine code must meet before it
+ships, not a description of a feature.
+
+### 12.1 What it is
+
+DGX Monarch Engine, in short the engine, is an inference program of this project
+that will run a model on the GPUs of the pair without ComfyUI. It is not
+part of PyTorch Monarch, which it uses to run its processes. It takes a job, reads the weights, computes
+every step and writes the finished file. It lives in this package, under
+`src/dgx_monarch/engine/`, with the same version and update path as the rest.
+At run time it will use its own Python environment, its own Worker loops and
+its own ports, so the ComfyUI environment stays untouched. Monarch will start,
+watch and stop its processes; NCCL will carry the tensors between the hosts.
+
+The ComfyUI pack remains a front end in its own right. Its models stay on the
+ComfyUI path, and the engine is no replacement for it.
+
+### 12.2 Five rules
+
+1. **The core knows no model.** Model names, sizes and step counts stay in the
+   engine's `models/` folder.
+2. **Model code knows no machine.** A forward pass works on the rows it is
+   given. It sees no rank, no cable and no disk.
+3. **The plan is data.** What stays in memory, what is read and when, and what
+   crosses the cable are decided before the first step by a function that needs
+   no GPU. Tests can therefore check plans for machines the project does not own.
+4. **Every fast path has a plain twin.** Each fast kernel, the path that streams
+   weights and the path that splits work have a slow, simple version. The fast
+   one is admitted by a dated comparison with it and has an off switch for
+   diagnosis.
+5. **One job, one record.** Each job, also a failed one, keeps its plan, the
+   measured values, the software versions, the identity of the weights and the
+   digests of its results. What was submitted is fixed before the job starts and
+   has its own digest; what was measured is added when the job ends and never
+   changes the submitted part.
+
+### 12.3 What it may import
+
+From this package the engine may import its own files and these modules, and
+nothing else:
+
+- `actor_lifetime.py`, `config.py`, `fabric_rails.py`, `refusal.py` and
+  `safetensors_header.py`;
+- `actor/fabric_env.py`, `actor/rendezvous.py` and `actor/worker_io.py`.
+
+ComfyUI, xFuser, `nodes/`, `adapters/` and `mesh.py` are never allowed, neither
+directly nor through a module on the list. From outside this package an engine
+file may import the standard library, `torch`, `monarch` and `safetensors`.
+Files in `engine/kernels/` may also import `triton` and `sageattention`, inside
+the function that builds or calls a kernel, so that nothing else needs them.
+`tests/test_engine_boundaries.py` holds both lists, follows each module to the
+end and fails on any other import. Adding a module is a change to this section.
+
+### 12.4 Sharing the pair with ComfyUI
+
+Both front ends may be installed on one pair, but only one may have a model in
+memory on a host at a time. Each host will have one lock, which the operating
+system frees when its holder dies:
+
+- The pack and its Workers will hold the lock as shared for as long as a model is
+  resident, not only while it loads, because Workers keep models between renders.
+- The engine will hold it as exclusive on every host it uses, taken in a fixed
+  order. If it cannot get them all, it gives back those it has.
+- Either side may ask the other to release its memory. Neither ends the other's
+  running job; a busy holder says that it is busy.
+
+Other programs do not know this lock, so the engine must also read the free
+memory before each job. On a machine without the engine, ComfyUI users must
+notice nothing of the lock. None of this exists yet: today's pack takes no such
+lock.
+
+### 12.5 Words for results and formats
+
+These words have one meaning each wherever the project describes the engine:
+
+- **Complete:** every step, every layer, every expert the model chose and every
+  attention pair is computed from current values. Nothing is skipped, reused or
+  estimated. The word says nothing about number formats, so a result from
+  weights stored in 4 or 8 bits can be complete.
+- **Exact:** equal bit for bit to a named run. Without that run's name the word
+  is not used. Complete does not imply exact.
+- **Named number formats:** every result says in which format the weights were
+  stored and in which format the arithmetic ran, for example "stored as INT8,
+  computed in BF16". Where parts of a model differ, each is named. A result from
+  rounded weights is never called equal to one from the original weights.
+
+The exact-math policy of section 2.1 is older than these definitions. For the
+engine it means that every result is complete.
+
+### 12.6 What exists so far
+
+The core exists: the public records, the planner, the exchange over gloo, the
+plain operations, the step loop, and Tiny, a small model with random weights
+that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
+weights on the drive exist as parts that the core does not use yet (§12.7).
+There is no real model. No node, command or Studio page uses
+the engine.
+
+| Rule of §12.2 | State | Held by |
+|---|---|---|
+| 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py` |
+| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
+
+**Without torch.** `engine/api/`, `engine/planner/` and the `planning.py` of a
+model folder load no torch, so a process that only describes or plans stays
+light. A test runs that import and looks.
+
+**Between ranks.** Before the first step all ranks compare what they were given,
+and different weights, text, parts or starting steps are refused. A rank lost in
+the middle of an exchange ends the others with `LinkError`, at the latest after
+the timeout.
+A callback that fails on one rank (`on_step`, `cancelled`) stops every rank at the same place: that rank
+raises its own error, the others raise `LinkError` with its number.
+
+### 12.7 Kernels, slots and measurements
+
+These parts are built and tested on a CPU. None of them has run a model, and the
+core does not use them yet.
+
+- **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
+  unpacking 4-bit and turned weights, and thin calls for attention: torch's own
+  in BF16 and SageAttention's in INT8. `plain.py` is the slow truth for all of
+  them. Sizes and activation constants are arguments, never defaults. Each kernel
+  has a card that names what it computes and the record that proved it. A card
+  without a record may not be picked by the planner; today no card has one.
+- **`engine/weights/`** reads from the drive with direct reads only and fills a
+  fixed set of slots. A slot becomes free in one place, when the GPU events of
+  every stream that used it have passed.
+- **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
+  parts. It refuses an address that is not on the cable, and a watcher notices
+  a rank that has died. It does not implement `Link` yet.
+- **`benchmark/engine/`** measures all of this on random numbers, behind a guard
+  for memory, time, other GPU programs and a clock cap. It is no part of the
+  installed package. Its [README](../benchmark/engine/README.md) has the order.
+
+On a CPU the tests compile the kernels for the Spark's chip and run their code
+in Triton's interpreter against the plain twins. That proves indices, masks and
+sums. It says nothing about speed, about the rounding order of the GPU, or about
+equal bytes on one and two Sparks. Those need a record from a GPU.
 
 ---
 

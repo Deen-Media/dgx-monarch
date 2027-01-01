@@ -17,7 +17,8 @@ This scan reads the source of each ``tests/*.py`` and finds each such rank:
 - a module function that starts one and is handed to ``spawn`` or to a
   ``Process`` target. Its last statement must be a call to ``leave``, and it
   must hold no ``return`` of its own and no such exit before it;
-- a helper module (not a test file) that starts one at module level, whose
+- a helper module (not a test file) that starts one at module level, or that
+  names the engine's ``CpuLink`` anywhere, since that class starts one, whose
   last statement must call ``leave``.
 
 The scan is strict on purpose, so some shapes that would behave fail it and
@@ -163,7 +164,7 @@ def _module_rank(path: Path, tree: ast.Module):
     if path.name.startswith("test_") or path.name == "conftest.py":
         return
     module_level = list(_own(tree.body))
-    if any(_gloo_call(part) for part in module_level):
+    if any(_gloo_call(part) for part in module_level) or any(_named(part, "CpuLink") for part in ast.walk(tree)):
         last = tree.body[-1]
         ends = isinstance(last, ast.Expr) and isinstance(last.value, ast.Call) and _named(last.value.func, "leave")
         if not ends:
@@ -200,7 +201,7 @@ def test_the_scan_sees_the_ranks_it_guards():
     assert {"test_backup_agreement_two_ranks.py", "test_cond_batch_agreement.py",
             "test_cond_batch_agreement_four_ranks.py", "test_rank_readiness.py",
             "test_moss_image_attention_bias_worker.py", "test_adaln_parity_blocks.py",
-            "test_qwen_image21_adapter.py", "test_wan_variants.py"} <= seen, seen
+            "test_qwen_image21_adapter.py", "test_wan_variants.py", "engine_rank_probe.py"} <= seen, seen
 
 
 def test_the_scan_fails_each_planted_rank_that_could_bring_the_abort_back():
@@ -309,3 +310,13 @@ def test_spawned_and_module_scanners_handle_compound_endings_and_misplaced_or_du
         helper_file.write_text(body, encoding="utf-8")
         result = scan(helper_file)
         assert result == [(stem, 1, stem == "helper_valid")], (stem, result)
+
+
+def test_a_helper_that_joins_through_the_engines_link_counts_as_a_gloo_rank(tmp_path):
+    """``CpuLink`` starts the group inside the package, so the helper never spells the backend."""
+    body = ("from functools import partial\nfrom dgx_monarch.engine.link import CpuLink\n"
+            "def main():\n    with partial(CpuLink, 0, 2)('file:///x') as link:\n        link.close()\n")
+    for stem, end, ok in (("engine_plain", "main()\n", False), ("engine_leaves", "main()\nleave()\n", True)):
+        path = tmp_path / f"{stem}.py"
+        path.write_text(body + end, encoding="utf-8")
+        assert scan(path) == [(stem, 1, ok)]

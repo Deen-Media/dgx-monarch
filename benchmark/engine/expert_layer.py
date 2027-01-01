@@ -8,7 +8,7 @@ used come from ``loads.py``, so that the load is known.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any
 
@@ -67,7 +67,7 @@ class LayerCase:
     seed: int
     gate_up_tile: Tile | None = None
     down_tile: Tile | None = None
-    shape: ExpertShape = field(default_factory=ExpertShape)
+    shape: ExpertShape = cases.EXPERTS
     gathered: bool = False
     weights_in: str = ON_GPU
     groups: Grouping | None = None
@@ -240,7 +240,7 @@ class Layer:
         weights = packed.inside() if self.room is None else self._grouped(packed, self.room)
         after("unpack")
         experts_bf16.run_piece(*given, weights, self.buffers, out, self.gate_up_tile, self.down_tile,
-                               shape=self.case.shape, after=after)
+                               shape=self.case.shape, setting=cases.GATE, after=after)
 
     def __call__(self, after: Callable[[str], None] = lambda stage: None) -> Tensor:
         """Run every piece and return the FP32 results ``[heads, tokens, width]``."""
@@ -268,7 +268,7 @@ class Layer:
             whole = self._whole_weights(packed)
             after("unpack")
             experts_int8.run_piece(*given, whole, self.whole_buffers, self.out[heads], self.gate_up_tile,
-                                   self.down_tile, shape=shape, after=after)
+                                   self.down_tile, shape=shape, setting=cases.GATE, after=after)
         else:
             self.run_bf16(given, packed, self.out[heads], after)
 

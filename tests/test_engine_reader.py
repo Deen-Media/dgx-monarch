@@ -6,8 +6,6 @@ import platform
 
 import pytest
 
-pytest.importorskip("torch")
-
 from dgx_monarch.engine.weights import reader as reading
 from dgx_monarch.engine.weights.buffers import ALIGN, BufferMemoryError, HostBuffer
 from dgx_monarch.engine.weights.reader import (
@@ -128,6 +126,39 @@ def test_the_thread_reader_waits_for_all_threads_after_an_error(content, monkeyp
         backend.close()
 
 
+def test_a_thread_that_cannot_be_started_leaves_no_other_one_writing(content, monkeypatch):
+    import threading
+    import time
+
+    started, ended = threading.Event(), []
+
+    def slow(fd, offset, address, nbytes):
+        started.set()
+        time.sleep(0.2)
+        ended.append(offset)
+
+    monkeypatch.setattr(reading, "_read_chunk", slow)
+    backend = make_backend("threads-4", ALIGN)
+    submit = backend._pool.submit
+
+    def only_one(work):
+        if started.is_set():
+            raise RuntimeError("can't start new thread")
+        task = submit(work)
+        assert started.wait(10)
+        return task
+
+    monkeypatch.setattr(backend._pool, "submit", only_one)
+    try:
+        with DirectFile(content[0]) as file, pytest.raises(RuntimeError, match="new thread"):
+            backend.read(file, 0, 0, SIZE)
+        assert ended == [0]
+        time.sleep(0.3)
+        assert ended == [0]
+    finally:
+        backend.close()
+
+
 @pytest.mark.parametrize("name", ("threads", "threads-0", "uring-4", "queue--3"))
 def test_unknown_backends_are_refused(name):
     with pytest.raises(ValueError, match="threads-N or queue-N"):
@@ -210,6 +241,30 @@ def test_a_tensor_shares_the_memory_of_its_buffer():
     buffer.free()
     with pytest.raises(BufferMemoryError, match="freed"):
         buffer.view()
+
+
+@pytest.mark.parametrize("memory", ("pinned", "registered"))
+def test_memory_that_cuda_does_not_give_is_a_clear_refusal(monkeypatch, memory):
+    import torch
+
+    def nothing(*given, **options):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(torch, "empty", nothing)
+    monkeypatch.setattr(torch.cuda._pin_memory_utils, "pin_memory", nothing)
+    with pytest.raises(BufferMemoryError, match=r"CUDA .*4096 bytes.*out of memory"):
+        HostBuffer(ALIGN, memory)
+
+
+def test_more_memory_than_there_is_is_a_clear_refusal(monkeypatch):
+    from dgx_monarch.engine.weights import buffers
+
+    def nothing(*given, **options):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(buffers.mmap, "mmap", nothing)
+    with pytest.raises(BufferMemoryError, match="cannot be had"):
+        HostBuffer(ALIGN)
 
 
 def test_memory_the_gpu_cannot_reach_is_refused(monkeypatch):

@@ -136,7 +136,8 @@ class LayerRig:
                        .normal_(0.0, shape.width ** -0.5) for _ in range(math.ceil(shape.dense_bytes / product))]
         self._resident = {layer: self._random_bytes(shape.layer_bytes)
                           for layer, place in self._plan.items() if place is None}
-        self._buffers = [HostBuffer(shape.layer_bytes, setting.memory) for _ in range(shape.slots)]
+        for _ in range(shape.slots):  # one by one, so that ``close`` frees those that were had before an error
+            self._buffers.append(HostBuffer(shape.layer_bytes, setting.memory))
         self._on_gpu = {buffer.address: buffer.tensor(str(device)) for buffer in self._buffers}
         self._streams = torch.randn((shape.streams, own, shape.width), dtype=torch.float32, device=device)
         self._turn = torch.linalg.qr(torch.randn(shape.streams, shape.streams))[0].to(device)
@@ -261,6 +262,11 @@ class LayerRig:
     def reads(self) -> list[Any]:
         """Return every layer read so far."""
         return list(self._stream.samples) if self._stream is not None else []
+
+    def raise_error(self) -> None:
+        """Raise what ended the reading early. A read ahead that failed is otherwise told by the next step only."""
+        if self._stream is not None:
+            self._stream.raise_error()
 
     def close(self) -> None:
         """Stop reading, wait for the GPU, and free the slots."""

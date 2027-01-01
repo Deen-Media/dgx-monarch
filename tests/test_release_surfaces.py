@@ -90,7 +90,7 @@ def _assert_extracted_sdist_benchmark_membership(repo: Path) -> None:
     shipped_benchmark = {
         path.relative_to(repo).as_posix()
         for path in (repo / "benchmark").rglob("*")
-        if path.is_file() and path.suffix in {".gz", ".json", ".py", ".toml"}
+        if path.is_file() and path.suffix in {".gz", ".json", ".md", ".py", ".sh", ".toml", ".txt"}
     }
     assert shipped_benchmark == COMMITTED_BENCHMARK_FILES, (
         "sdist benchmark membership drift: "
@@ -213,7 +213,10 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "triton comes with CUDA PyTorch builds (including CI's pinned cu132 "
         "torch) rather than the dev extra; the freeze-shutdown regression "
         "checks real triton nanobind teardown where triton is installed, "
-        "and the synthetic freeze-isolation tests beside it run everywhere"),
+        "and the synthetic freeze-isolation tests beside it run everywhere. "
+        "The engine's kernels are compiled and interpreted on the CPU behind "
+        "the same gate, so CI runs both files; a torch without CUDA skips them "
+        "by name and still runs the plain twins and the row layout"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
 IMPORT_NAME_TO_DISTRIBUTION = {"yaml": "pyyaml", "PIL": "pillow"}

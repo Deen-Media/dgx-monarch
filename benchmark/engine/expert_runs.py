@@ -11,7 +11,7 @@ from torch import Tensor
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing
 from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile
+from dgx_monarch.engine.kernels.expert_layout import Tile
 from dgx_monarch.engine.kernels.plain import cosine, expert_int8_plain, expert_plain, snr_db
 
 from . import gathered_rows, loads
@@ -44,7 +44,7 @@ class Target:
 def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int, gathered: bool = False,
                   groups: Grouping | None = None) -> None:
     """Experts with 0, 1, 127, 128, 129 and more rows against the plain twin of the same format."""
-    shape = ExpertShape(experts_per_head=len(EDGE_ROWS), chosen=1, heads=1)
+    shape = replace(cases.EXPERTS, experts_per_head=len(EDGE_ROWS), chosen=1, heads=1)
     tokens, device = sum(EDGE_ROWS), bench.device
     choice = torch.repeat_interleave(torch.arange(len(EDGE_ROWS)), torch.tensor(EDGE_ROWS))
     choice = choice[torch.randperm(tokens, generator=torch.Generator().manual_seed(seed))].to(device)
@@ -62,12 +62,13 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int,
         buffers = gathered_rows.GatheredInt8(buffers) if gathered else buffers
         start = packing.turn(inputs, table=whole.turn).to(torch.bfloat16)
         weights_given = whole if room is None else GroupedWeights(experts_bf16.Weights(whole.form, **vars(whole)), room)
-        experts_int8.run_piece(start, given, share, weights_given, buffers, out, tile, down, shape=shape)
+        experts_int8.run_piece(start, given, share, weights_given, buffers, out, tile, down, shape=shape,
+                               setting=cases.GATE)
 
         def twin(rows: Tensor, number: int) -> Tensor:
             result = expert_int8_plain(packing.turn(rows, table=plain.turn).to(torch.bfloat16), plain.gate_up[number],
                                        plain.gate_up_scale[number], plain.down[number], plain.down_scale[number],
-                                       tile.cols, plain.turn)
+                                       tile.cols, plain.turn, cases.GATE)
             return result.to(torch.bfloat16).float()  # as the kernel stores its rows
     else:
         packed = cases.weights_from_dense(form.replace("pass", "inside") if room else form, gate_up, down_dense)
@@ -76,20 +77,20 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int,
         piece = experts_bf16.PieceBuffers.allocate(shape, tokens, spare, device)
         piece = gathered_rows.GatheredPiece(piece) if gathered else piece
         start = packing.turn(inputs, table=weights.turn).to(torch.bfloat16)
-        experts_bf16.run_piece(start, given, share, weights, piece, out, tile, down, shape=shape)
+        experts_bf16.run_piece(start, given, share, weights, piece, out, tile, down, shape=shape, setting=cases.GATE)
         used = packed if form == "int8-inside" else wide  # turned INT8 runs as it is and has no wide twin
 
         def twin(rows: Tensor, number: int) -> Tensor:
             return expert_plain(packing.turn(rows, table=used.turn).to(torch.bfloat16),
                                 used.gate_up[number].float() * used.gate_up_scale[number][:, None],
                                 used.down[number].float() * used.down_scale[number][:, None],
-                                turn=used.turn, rounded=True)
+                                cases.GATE, turn=used.turn, rounded=True)
     expected, truth = torch.empty_like(out[0]), torch.empty_like(out[0])
     for number in range(len(EDGE_ROWS)):
         mine = choice == number
         if mine.any():
             expected[mine] = twin(inputs[0, mine], number)
-            truth[mine] = expert_plain(inputs[0, mine], gate_up[number], down_dense[number])
+            truth[mine] = expert_plain(inputs[0, mine], gate_up[number], down_dense[number], cases.GATE)
     bench.result(f"numbers {form} {tile.label()} {down.label()}{' gathered' if gathered else ''}"
                  f"{f' groups of {groups.label()}' if groups else ''}", {"form": form, "rows_of_the_experts": EDGE_ROWS},
                  [kb.Mark("cosine with the plain twin", SAME_COSINE, cosine(out[0], expected), "", at_least=True)],

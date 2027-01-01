@@ -1,15 +1,16 @@
 """The NCCL link's own logic, run over gloo between CPU processes, and its choice of rails."""
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
-
-torch = pytest.importorskip("torch")
+import torch
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -19,6 +20,7 @@ from benchmark.engine import a07_cable  # noqa: E402
 
 from dgx_monarch.engine.link import nccl, peers  # noqa: E402
 from dgx_monarch.engine.link.nccl import CableError, NcclLink  # noqa: E402
+from rank_exit_helpers import leave  # noqa: E402
 
 CASES = (((5, 3), (2, 2)), ((3, 5), (1, 3)), ((4, 4), (2, 2)), ((6, 0), (4, 0)))
 
@@ -52,9 +54,14 @@ def _work(rank, world, port, route, dtype, results):
                     link.gather_rows(whole[my_rows], wrong)
             with pytest.raises(CableError):
                 link.swap_heads(whole[my_rows], rows, (7, 7))
+            with pytest.raises(CableError, match="smaller than nothing"):
+                link.gather_rows(whole[:3], (3, -1) if rank == 0 else (-1, 3))
         results.put((rank, None))
     except BaseException as error:
         results.put((rank, repr(error)))
+    results.close()
+    results.join_thread()  # the answer is out before the process ends at once
+    leave()
 
 
 def _free_port():
@@ -84,8 +91,7 @@ def test_two_ranks_exchange_unequal_parts(route, dtype):
 def _stores(port):
     """A store and two clients, as the two ranks would have them."""
     listener = nccl.listen_on("127.0.0.1", port)
-    holder = torch.distributed.TCPStore("127.0.0.1", port, None, True, wait_for_workers=False,
-                                        master_listen_fd=listener.detach())
+    holder = nccl.serve_store(listener, "127.0.0.1", port, None, timedelta(seconds=60))
     return holder, [torch.distributed.TCPStore("127.0.0.1", port, None, False, wait_for_workers=False) for _ in "ab"]
 
 
@@ -139,27 +145,56 @@ def test_a_rank_that_ended_in_good_order_gives_the_other_time_to_finish():
 def _rank_that_dies(port):
     NcclLink(0, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={})
     time.sleep(1)
-    import os
-
     os._exit(9)
 
 
+def _rank_that_notices(port, results):
+    told = []
+    with NcclLink(1, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={}, gone=told.append):
+        _until(lambda: told, 20)
+    results.put(told)
+    results.close()
+    results.join_thread()
+    leave()
+
+
 def test_the_death_of_the_rank_that_holds_the_store_is_noticed_at_once():
-    context, port, told = torch.multiprocessing.get_context("spawn"), _free_port(), []
-    other = context.Process(target=_rank_that_dies, args=(port,))
-    other.start()
-    link = NcclLink(1, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={}, gone=told.append)
+    """Both ranks are processes of their own, so no Gloo thread stays behind in the test run."""
+    context, port = torch.multiprocessing.get_context("spawn"), _free_port()
+    results = context.Queue()
+    ranks = [context.Process(target=_rank_that_dies, args=(port,)),
+             context.Process(target=_rank_that_notices, args=(port, results))]
+    for rank in ranks:
+        rank.start()
     try:
-        assert _until(lambda: told, 20) and "store of rank 0 is gone" in told[0]
+        told = results.get(timeout=150)
     finally:
-        link.close()
-        other.join(20)
+        for rank in ranks:
+            rank.join(20)
+            if rank.is_alive():
+                rank.kill()
+    assert len(told) == 1 and "store of rank 0 is gone" in told[0]
 
 
 def test_ranks_that_do_not_come_are_named():
     holder, (store, _) = _stores(_free_port())
     with pytest.raises(TimeoutError, match="1 of 2 ranks came to 'a point'"):
         peers.meet(store, "a point", 2, 0.2)
+    del holder
+
+
+def test_a_rank_that_stays_alone_says_who_is_missing():
+    with pytest.raises(CableError, match="1 of 2 ranks came to 'the start'"):
+        NcclLink(0, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+    with pytest.raises(CableError, match="rank 0 did not answer"):
+        NcclLink(1, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+
+
+def test_a_meeting_has_a_name_of_its_own():
+    holder, (store, _) = _stores(_free_port())
+    peers.meet(store, "a point", 1, 1.0)
+    with pytest.raises(ValueError, match="was met before"):
+        peers.meet(store, "a point", 1, 1.0)
     del holder
 
 
@@ -173,6 +208,49 @@ def test_the_port_is_open_on_the_given_address_only():
     with pytest.raises(CableError, match="cannot open port"):
         nccl.listen_on("127.0.0.1", port)
     del holder
+
+
+def _is(number, opened):
+    """Whether a number still stands for the file it stood for."""
+    try:
+        return os.path.samestat(os.fstat(number), opened)
+    except OSError:
+        return False
+
+
+def test_a_store_that_refuses_the_open_port_leaves_no_socket_behind():
+    """torch itself refuses here, because the socket has another port than it is told."""
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        listener = nccl.listen_on("127.0.0.1", 0)
+        number, opened = listener.fileno(), os.fstat(listener.fileno())
+        with pytest.raises(torch.distributed.DistError, match="expected to be bound"):
+            nccl.serve_store(listener, "127.0.0.1", other.getsockname()[1], None, timedelta(seconds=5))
+        assert not _is(number, opened)
+
+
+@pytest.mark.parametrize("closed_by_the_store", (False, True))
+def test_the_socket_of_a_link_that_cannot_start_is_closed_exactly_once(monkeypatch, closed_by_the_store):
+    seen, listen = {}, nccl.listen_on
+
+    def watched_listen(*given):
+        listener = listen(*given)
+        seen["number"], seen["opened"] = listener.fileno(), os.fstat(listener.fileno())
+        return listener
+
+    def failing_store(*given, master_listen_fd, **named):
+        if closed_by_the_store:  # and another part of the process gets the number at once
+            os.dup2(other.fileno(), master_listen_fd)
+        raise torch.distributed.DistStoreError("no store today")
+
+    monkeypatch.setattr(nccl, "listen_on", watched_listen)
+    monkeypatch.setattr(nccl.dist, "TCPStore", failing_store)
+    with open(os.devnull, "rb") as other:
+        with pytest.raises(CableError, match="rank 0 did not answer"):
+            NcclLink(0, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+        assert not _is(seen["number"], seen["opened"])
+        if closed_by_the_store:
+            assert _is(seen["number"], os.fstat(other.fileno()))
+            os.close(seen["number"])
 
 
 def test_an_address_off_the_cable_is_refused_before_anything_is_opened():

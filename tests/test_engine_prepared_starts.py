@@ -11,18 +11,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from benchmark.engine.compile_kernels import CAPABILITY  # noqa: E402
-from benchmark.engine.expert_layer import GROUPED, Layer, LayerCase  # noqa: E402
+from benchmark.engine import kernel_cases as cases
+from benchmark.engine.compile_kernels import CAPABILITY
+from benchmark.engine.expert_layer import GROUPED, Layer, LayerCase
 
-from dgx_monarch.engine.kernels import expert_groups, experts_bf16, experts_int8, triton_parts, unpack  # noqa: E402
-from dgx_monarch.engine.kernels import expert_layout as layout  # noqa: E402
-from dgx_monarch.engine.kernels.expert_groups import Grouping  # noqa: E402
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from dgx_monarch.engine.kernels.plain import ClampedGate  # noqa: E402
-from dgx_monarch.engine.kernels.triton_parts import Bound  # noqa: E402
+from dgx_monarch.engine.kernels import expert_groups, experts_bf16, experts_int8, triton_parts, unpack
+from dgx_monarch.engine.kernels import expert_layout as layout
+from dgx_monarch.engine.kernels.expert_groups import Grouping
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.kernels.triton_parts import Bound
 
 # Nine experts, so that the last group is smaller and the numbers of the groups are of every kind.
 SHAPE = ExpertShape(width=256, hidden=256, experts_per_head=9, chosen=2, heads=1)
@@ -107,7 +107,7 @@ def test_a_prepared_start_equals_an_ordinary_one_on_its_own_stream(form: str, st
     buffers: Any = layer.buffers or layer.whole_buffers
     module: Any = experts_bf16 if layer.buffers is not None else experts_int8
     found = buffers.rows_for(layer.inputs, plan) if layer.buffers is not None else buffers.rows_for(plan)
-    module.run_gate_up(buffers, table, weights, layer.gate_up_tile, SHAPE, ClampedGate(), *found)
+    module.run_gate_up(buffers, table, weights, layer.gate_up_tile, SHAPE, cases.GATE, *found)
     module.run_down(buffers, table, weights, layer.down_tile, SHAPE)
     assert len(checked) == Grouping(2, 4, 2).launches(9) and (8, 9) in checked
     # Each buffer is filled and read on one stream only, and both streams are used.

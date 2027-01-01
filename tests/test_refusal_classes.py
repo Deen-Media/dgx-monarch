@@ -130,6 +130,10 @@ REFUSAL_CLASSES = frozenset({
 # flow, lifecycle faults, IO faults and internal invariants. Adding an exception
 # class to src forces a choice between these two sets.
 NOT_REFUSAL_CLASSES = frozenset({
+    # engine/link/base.py and engine/loop/: the engine's exchange failed or was laid out for
+    # another number of ranks, a saved step does not fit its clip, or a clip was cancelled
+    # between layers. Nothing asks for consent, and no render path raises them yet.
+    "LinkError", "WorldSizeError", "SavedStepError", "Cancelled",
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",
@@ -308,6 +312,24 @@ NOT_REFUSAL_CLASSES = frozenset({
     # fault, refuses nothing, and is raised only for an error of Monarch's or
     # Python's own type that carries no tag, so no refusal turns into it.
     "WorkerLostError",
+    # The engine's NCCL exchange (engine/link/nccl.py): the ranks could not meet, a rail
+    # is down, or the parts do not fit. A setup or lifecycle fault, like MeshAttachError.
+    "CableError",
+    # The engine's weight reading (engine/weights/reader.py, buffers.py). A failed or stopped
+    # direct read is an IO fault, and BufferMemoryError says that the system or CUDA did not
+    # give a buffer of the kind that was asked for. Nothing asks for consent, and only the
+    # measuring scripts reach them: no render path raises them yet.
+    "ReadError",
+    "ReadStopped",
+    "BufferMemoryError",
+    # The engine's slots (engine/weights/slots.py): a slot used out of turn, a stopped pool or
+    # a wait past its limit. Internal invariants and liveness, with nothing to consent to.
+    "SlotError",
+    "SlotTimeout",
+    # The operator's own file for measuring a drive (engine/weights/testfile.py). It can say
+    # that the drive has too little room for that file. Its command prints the reason and
+    # exits 2; no model and no render is asked about.
+    "TestFileError",
 })
 
 # A class P message must point somewhere reachable. One of these must appear.

@@ -4,7 +4,7 @@ Both Sparks run the same command with another rank. Every exchange is timed by
 itself, the received bytes are checked once before and once after, and the
 adapters' own counters show whether both rails carried the load. With --busy the
 drive and the GPU work at the same time, as they do in A2; only such a run is
-held against the mark of 15 GB/s.
+held against the mark of 15 GB/s, and only if both worked all the time.
 
     python -m benchmark.engine.a07_cable --role head   --rank 0 --address ADDRESS --out DIR
     python -m benchmark.engine.a07_cable --role worker --rank 1 --address ADDRESS --out DIR
@@ -105,19 +105,21 @@ def _time_case(link: Any, case: str, rows: tuple[int, int], seconds: float) -> d
     # Both ranks must do the same number of exchanges, so they agree on one.
     count = link.most(max(10, int(seconds / statistics.median(warm[1:]))))
     before = machine.rail_bytes()
+    begin = time.perf_counter()
     samples = [timed() for _ in range(count)]
+    window = begin, time.perf_counter()
     shares = rail_shares(before, machine.rail_bytes())
     ok = right(exchange()) and ok
     if link.most(int(not ok)):
         raise RuntimeError(f"{case} delivered wrong bytes on at least one Spark")
-    return {"samples": samples, "warm_up": {"seconds": warm}, "rails": shares}
+    return {"samples": samples, "warm_up": {"seconds": warm}, "rails": shares, "window": window}
 
 
 def measure(run: guard.Run) -> None:
     """Measure every case and size and write one record for each."""
     import torch
 
-    from .lanes import stop_all
+    from .lanes import agreed, stood_still, stop_all, wait_for_a_sample_after, wait_until_at_work
 
     args = run.args
     link = open_link(args)
@@ -133,12 +135,16 @@ def measure(run: guard.Run) -> None:
             lanes.append(GpuLane())
         for lane in lanes:
             lane.start()
+        wait_until_at_work(lanes)
         link.meet("every lane is at work")
-        unjudged, words = no_verdict(busy), {True: "PASS", False: "MISS", None: "no verdict"}
+        reasons, words = [], {True: "PASS", False: "MISS", None: "no verdict"}
         for case in args.cases.split(","):
             for size in args.sizes_mb.split(","):
                 rows, started = rows_for(float(size), case), time.time()
                 result = _time_case(link, case, rows, args.seconds)
+                # A lane that failed ends the run here, before anything is judged.
+                wait_for_a_sample_after(lanes, result["window"][1])
+                unjudged = agreed(no_verdict(busy) or stood_still(lanes, *result["window"]), link.most)
                 torch.cuda.empty_cache()
                 bytes_in = received(rows, link.rank, case)
                 rates = [bytes_in / seconds / 1e9 for seconds in result["samples"]]
@@ -150,10 +156,10 @@ def measure(run: guard.Run) -> None:
                 rails = ", ".join(f"{name} {100 * share:.0f}%" for name, share in result["rails"].items())
                 print(f"{case:<10}{size:>5} MB {summary['gb_per_s']:7.2f} GB/s   slowest {min(rates):6.2f}   {rails}   "
                       f"{words[summary['passed']]}", flush=True)
-                for lane in lanes:
-                    lane.raise_error()
-        if unjudged:
-            print(f"no verdict: {unjudged}")
+                if unjudged and unjudged not in reasons:
+                    reasons.append(unjudged)
+        for reason in reasons:
+            print(f"no verdict: {reason}")
     finally:
         try:
             stop_all(lanes)
@@ -170,8 +176,10 @@ def _drive_lane(args: Any, clean: list[Callable[[], None]]) -> Any:
     from .lanes import DriveLane, layer_pieces
 
     shape = SHAPES["720p6s-high"]
-    file, backend = DirectFile(args.file), make_backend(args.backend)
-    clean += [file.close, backend.close]
+    file = DirectFile(args.file)
+    clean.append(file.close)
+    backend = make_backend(args.backend)
+    clean.append(backend.close)
     buffers = []
     for _ in range(shape.slots):
         buffers.append(HostBuffer(shape.layer_bytes))

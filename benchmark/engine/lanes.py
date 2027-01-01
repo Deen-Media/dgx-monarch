@@ -1,9 +1,11 @@
 """Lanes that keep the drive, the GPU and the cable busy, each on a thread of its own."""
 from __future__ import annotations
 
+import itertools
+import statistics
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import torch
@@ -13,6 +15,10 @@ from dgx_monarch.engine.weights.reader import Backend, DirectFile, LayerStream, 
 from dgx_monarch.engine.weights.slots import SlotPool
 
 GROUP = 10  # products, or exchanges, per sample
+TAKE_S = 300.0  # how long the drive lane waits for one layer
+AT_WORK_S = TAKE_S + 30.0  # longer, so that a drive that hangs is told by its own error
+# A lane stood still if it finished nothing for so many of its usual samples, and for so many seconds.
+REST_SAMPLES, REST_S = 10, 3.0
 
 
 class _Passed:
@@ -46,6 +52,11 @@ class _Lane:
         self._error: BaseException | None = None
         self._thread = threading.Thread(target=self._guarded, name=name, daemon=True)
 
+    @property
+    def name(self) -> str:
+        """What the lane is called in a message."""
+        return self._thread.name
+
     def start(self) -> None:
         """Begin to work."""
         self._thread.start()
@@ -65,6 +76,10 @@ class _Lane:
         """Raise what ended the lane early. Call it now and then while the lane runs."""
         if self._error is not None:
             raise RuntimeError(f"{self._thread.name} failed") from self._error
+
+    def finished(self) -> list[float]:
+        """Return when each sample was complete, by ``time.perf_counter``."""
+        raise NotImplementedError
 
     def _guarded(self) -> None:
         try:
@@ -90,6 +105,10 @@ class DriveLane(_Lane):
         """Every layer read so far."""
         return list(self._stream.samples)
 
+    def finished(self) -> list[float]:
+        """Return when each layer was complete."""
+        return [sample.ended_at for sample in self._stream.samples]
+
     def _work(self) -> None:
         self._stream.start()
         try:
@@ -97,7 +116,7 @@ class DriveLane(_Lane):
                 for piece in self._pieces:
                     if self._stop.is_set():
                         return
-                    self._stream.release(self._stream.take(piece.key, timeout=300), None)
+                    self._stream.release(self._stream.take(piece.key, timeout=TAKE_S), None)
         finally:
             self._stream.stop()
 
@@ -113,6 +132,10 @@ class GpuLane(_Lane):
     def tflops(self, seconds: float) -> float:
         """Return the speed of one sample."""
         return GROUP * 2 * self.size**3 / seconds / 1e12
+
+    def finished(self) -> list[float]:
+        """Return when each ten products were complete."""
+        return [ended for ended, _ in self.samples]
 
     def _work(self) -> None:
         stream = torch.cuda.Stream()
@@ -143,6 +166,10 @@ class CableLane(_Lane):
         """Return the bytes received per second, in GB/s, for one sample."""
         return GROUP * self.received / seconds / 1e9
 
+    def finished(self) -> list[float]:
+        """Return when each ten exchanges were complete."""
+        return [ended for ended, _ in self.samples]
+
     def _work(self) -> None:
         stream = torch.cuda.Stream()
         with torch.cuda.stream(stream):
@@ -155,6 +182,55 @@ class CableLane(_Lane):
                 stream.synchronize()
                 now = time.perf_counter()
                 self.samples.append((now, now - before))
+
+
+def wait_until_at_work(lanes: Sequence[_Lane]) -> None:
+    """Return once every lane has finished two samples, or raise what stopped it. Measure only after this."""
+    _wait_for(lanes, lambda ended: len(ended) >= 2)
+
+
+def wait_for_a_sample_after(lanes: Sequence[_Lane], moment: float) -> None:
+    """Return once every lane has finished a sample after ``moment``, or raise what stopped it."""
+    _wait_for(lanes, lambda ended: bool(ended) and ended[-1] > moment)
+
+
+def _wait_for(lanes: Sequence[_Lane], enough: Callable[[list[float]], bool]) -> None:
+    until = time.monotonic() + AT_WORK_S
+    for lane in lanes:
+        while True:
+            lane.raise_error()
+            if enough(lane.finished()):
+                break
+            if time.monotonic() >= until:
+                raise RuntimeError(f"{lane.name} finished nothing for {AT_WORK_S:.0f} s")
+            time.sleep(0.05)
+    for lane in lanes:  # the first one may have failed while the last one was awaited
+        lane.raise_error()
+
+
+def stood_still(lanes: Sequence[_Lane], begin: float, end: float) -> str | None:
+    """Return which lanes did not work all the time between two moments of ``time.perf_counter``, or None."""
+    idle = []
+    for lane in lanes:
+        ended = lane.finished()
+        if len(ended) < 2:
+            idle.append(f"the {lane.name} did not work")
+            continue
+        usual = statistics.median_low([after - before for before, after in itertools.pairwise(ended)])
+        # From the last sample before the window to the first one after it, if there are such samples.
+        marks = [max((moment for moment in ended if moment <= begin), default=begin),
+                 *(moment for moment in ended if begin < moment < end),
+                 min((moment for moment in ended if moment >= end), default=end)]
+        rest = max(after - before for before, after in itertools.pairwise(marks))
+        if rest > max(REST_SAMPLES * usual, REST_S):
+            idle.append(f"the {lane.name} stood still for {rest:.0f} s")
+    return " and ".join(idle) or None
+
+
+def agreed(idle: str | None, most: Callable[[int], int]) -> str | None:
+    """Return why lanes spoil a result, on both Sparks if they did on one. ``most`` is the link's own."""
+    spoiled = most(int(idle is not None))
+    return idle or ("a lane of the other Spark did not work all the time" if spoiled else None)
 
 
 def stop_all(lanes: Sequence[_Lane]) -> None:

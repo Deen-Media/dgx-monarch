@@ -8,18 +8,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from benchmark.engine import expert_layer, expert_runs, kernel_bench  # noqa: E402
-from benchmark.engine import kernel_cases as cases  # noqa: E402
-from benchmark.engine.expert_layer import GROUPED, Layer, LayerCase  # noqa: E402
+from benchmark.engine import expert_layer, expert_runs, kernel_bench
+from benchmark.engine import kernel_cases as cases
+from benchmark.engine.expert_layer import GROUPED, Layer, LayerCase
 
-from dgx_monarch.engine.kernels import expert_groups, expert_layout, experts_bf16, experts_int8  # noqa: E402
-from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping, GroupRoom  # noqa: E402
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from dgx_monarch.engine.kernels.triton_parts import Bound  # noqa: E402
-from engine_interpreter_helpers import interpreted, only_inside  # noqa: E402, F401 (every test here runs in the first)
+from dgx_monarch.engine.kernels import expert_groups, expert_layout, experts_bf16, experts_int8
+from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping, GroupRoom
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.kernels.triton_parts import Bound
+from engine_interpreter_helpers import interpreted, only_inside  # noqa: F401 (every test here runs in the first)
 
 # Nine experts a head, so that groups of 2 and of 4 both end with a smaller one.
 SHAPE = ExpertShape(width=256, hidden=256, experts_per_head=9, chosen=2, heads=2)
@@ -96,7 +96,7 @@ def test_the_products_read_weights_from_the_small_buffer_only() -> None:
 
 
 def test_the_buffer_of_the_standard_sizes_has_8_mib() -> None:
-    shape, groups = ExpertShape(), Grouping()
+    shape, groups = cases.EXPERTS, Grouping()
     assert GroupRoom.planned_bytes(groups, shape, 256, torch.bfloat16) == 8 << 20
     assert GroupRoom.planned_bytes(replace(groups, buffers=2), shape, 256, torch.int8) == 8 << 20
     assert groups.launches(256) * shape.heads == 3072
@@ -141,7 +141,7 @@ def test_the_cpu_never_asks_how_many_rows_a_group_has(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(expert_groups, "Bound", Silent)
     monkeypatch.setattr("dgx_monarch.engine.kernels.unpack.Bound", Silent)
-    shape = ExpertShape()
+    shape = cases.EXPERTS
     groups = Grouping(2, 4)
     room = GroupRoom.allocate(groups, shape, 256, torch.bfloat16, "meta")
     packed = SimpleNamespace(form="fp4", turn="none", gate_up_levels=None, down_levels=None)
@@ -255,11 +255,11 @@ def test_slots_of_every_kind_may_hold_the_packed_weights(form: str, whole: dict[
         with pytest.raises(buffers.BufferMemoryError):
             if layer.buffers is not None:
                 experts_bf16.run_piece(layer.inputs, layer.choice, layer.share, layer.packed.inside(), layer.buffers,
-                                       layer.out, shape=SHAPE)
+                                       layer.out, shape=SHAPE, setting=cases.GATE)
             else:
                 assert layer.whole_buffers is not None
                 experts_int8.run_piece(layer.inputs, layer.choice, layer.share, layer.packed.whole("none"),
-                                       layer.whole_buffers, layer.out, shape=SHAPE)
+                                       layer.whole_buffers, layer.out, shape=SHAPE, setting=cases.GATE)
     layer.close()
     assert LayerCase(form, 1, 1, "even", 0, groups=Grouping(), weights_in="pinned").groups is not None
     assert not experts_bf16.CARD_GROUPS.rereads_weights and not experts_int8.CARD_TURNED_GROUPS.rereads_weights
@@ -283,11 +283,46 @@ def test_what_has_no_sense_is_refused() -> None:
     rounding = GroupRoom.allocate(Grouping(), small, 2, torch.int8, "cpu", rounds=True)
     nothing: Any = None
     with pytest.raises(ValueError, match="changes their numbers"):
-        experts_bf16.run_piece(nothing, nothing, nothing, GroupedWeights(packed["fp4"], rounding), nothing, nothing)
+        experts_bf16.run_piece(nothing, nothing, nothing, GroupedWeights(packed["fp4"], rounding), nothing, nothing,
+                               shape=small, setting=cases.GATE)
     with pytest.raises(ValueError, match="room for INT8"):
-        experts_int8.run_piece(nothing, nothing, nothing, GroupedWeights(packed["int8"], wide), nothing, nothing)
+        experts_int8.run_piece(nothing, nothing, nothing, GroupedWeights(packed["int8"], wide), nothing, nothing,
+                               shape=small, setting=cases.GATE)
     with pytest.raises(ValueError, match="BF16 or as INT8"):
         GroupRoom.allocate(Grouping(), small, 2, torch.float32, "cpu")
+
+
+@pytest.mark.parametrize("fast", (False, True), ids=("16-bit", "8-bit"))
+def test_grouped_weights_or_a_room_of_other_sizes_never_reach_a_kernel(fast: bool) -> None:
+    """The same rule as for weights that are read whole: a kernel gets bare addresses and would read past the end."""
+    def reached(*given: Any, **options: Any) -> None:
+        raise AssertionError("a kernel was started")
+
+    shape = replace(SHAPE, experts_per_head=2, chosen=1, heads=1)
+    module: Any = experts_int8 if fast else experts_bf16
+    form, kind = ("fast-from-fp4", torch.int8) if fast else ("fp4-pass", torch.bfloat16)
+    layer = Layer(LayerCase(form, 10, 1, "even", 5, shape=shape), "cpu")
+    packed, buffers = layer.packed.inside(), layer.buffers or layer.whole_buffers
+    room = GroupRoom.allocate(Grouping(), shape, 2, kind, "cpu", rounds=fast)
+
+    def run(weights: Any = packed, held: GroupRoom = room) -> None:
+        module.run_piece(layer.inputs, layer.choice, layer.share, GroupedWeights(weights, held), buffers, layer.out,
+                         shape=shape, setting=cases.GATE)
+
+    with pytest.MonkeyPatch.context() as patch:
+        for place in (experts_bf16, experts_int8):
+            patch.setattr(place, "launch", reached)
+        patch.setattr(Bound, "__call__", reached)
+        with pytest.raises(AssertionError, match="was started"):
+            run()
+        for name in ("gate_up", "gate_up_blocks", "gate_up_scale", "down", "down_blocks", "down_scale"):
+            with pytest.raises(ValueError, match=f"{name} must be"):
+                run(replace(packed, **{name: getattr(packed, name)[:1]}))
+        with pytest.raises(ValueError, match="experts of another size"):
+            run(held=GroupRoom.allocate(Grouping(), replace(shape, hidden=128), 2, kind, "cpu", rounds=fast))
+        if fast:
+            with pytest.raises(ValueError, match="pieces of another size"):
+                run(held=GroupRoom.allocate(Grouping(), shape, 1, kind, "cpu", rounds=True))
 
 
 def test_a_bound_kernel_takes_only_its_own_numbers() -> None:
@@ -327,7 +362,7 @@ def test_the_bench_checks_grouped_numbers_against_the_plain_twin(form: str) -> N
     bench = Clock()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(expert_runs, "EDGE_ROWS", (0, 1, 0, 129, 7))
-        patch.setattr(expert_runs, "ExpertShape", lambda **sizes: ExpertShape(width=256, hidden=256, **sizes))
+        patch.setattr(cases, "EXPERTS", replace(cases.EXPERTS, width=256, hidden=256))
         case = LayerCase(form, 1, 1, "even", 0)
         expert_runs.check_numbers(bench, form, *case.tiles, 3, groups=Grouping(2, 4))  # type: ignore[arg-type]
     (mark,) = bench.marks

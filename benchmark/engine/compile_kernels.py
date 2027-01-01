@@ -144,12 +144,12 @@ def _unpack_builds() -> Iterator[Build]:
                                  ("int8 copied", "int8", "*i8")):
             yield Build(f"unpack widen {name} {width}", unpack._widen_kernel(form),
                         {**PACKED[form], "wide": kind, "start": "i32"},
-                        {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": 256}, 4)
+                        {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": unpack.WIDE_TILE}, 4)
         yield Build(f"unpack turn_back {width}", built.turn_back, {"weights": "*i8", "wide": "*bf16", "start": "i32"},
                     {"WIDTH": width, "TURN": TURN, "BN": unpack.ROW_TILE}, 8)
         yield Build(f"unpack round_fp4 {width}", built.round_fp4,
                     {"packed": "*u8", "block_scales": "*u8", "whole": "*i8", "row_scale": "*fp32", "start": "i32"},
-                    {"WIDTH": width, "BN": 32 if width == 512 else 8}, 4)
+                    {"WIDTH": width, "BN": 32 if width <= unpack.NARROW_ROW else 8}, 4)
     yield Build("unpack turn_inputs 512", built.turn_inputs, {"values": "*bf16", "turned": "*bf16", "rows": "i32"},
                 {"WIDTH": 512, "TURN": TURN, "BN": 16}, 4)
 

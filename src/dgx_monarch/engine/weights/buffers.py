@@ -6,12 +6,11 @@ On a machine with shared memory there are three ways to get it:
 ``system``      the same memory without that, for programs without a GPU; a GPU walks the host's page tables
 ``pinned``      memory that CUDA allocates
 
-The drive fills all three equally fast. They differ in what the GPU's cache does with
-them. The expert kernels read packed weights again for every tile of rows, and from
-pinned memory each time anew: on a Spark a 540p layer with INT8 weights took 790 ms from
-pinned slots, 266 from registered ones and 263 from the GPU's own memory. So whoever
-reads weights more than once refuses pinned slots (``refuse_pinned``). A pass that reads
-every byte once, as in ``kernels/unpack.py``, may take them.
+They differ in what the GPU's cache does with them. The expert kernels read packed
+weights again for every tile of rows, and what comes from pinned memory is not kept,
+so each of these reads goes out to memory. So whoever reads weights more than once
+refuses pinned slots (``refuse_pinned``). A pass that reads every byte once, as in
+``kernels/unpack.py``, may take them.
 """
 from __future__ import annotations
 
@@ -96,7 +95,10 @@ class HostBuffer:
 
     def _allocate_mapped(self) -> None:
         size = round_up(self.nbytes, LARGE_PAGE)
-        self._map = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            self._map = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        except OSError as error:
+            raise BufferMemoryError(f"{size} bytes of memory cannot be had: {error.strerror}") from error
         anchor = ctypes.c_ubyte.from_buffer(self._map)
         self.address = ctypes.addressof(anchor)
         del anchor  # it would keep the map from closing
@@ -116,7 +118,10 @@ class HostBuffer:
     def _allocate_pinned(self) -> None:
         import torch
 
-        self._pinned = torch.empty(self.nbytes + ALIGN, dtype=torch.uint8, pin_memory=True)
+        try:
+            self._pinned = torch.empty(self.nbytes + ALIGN, dtype=torch.uint8, pin_memory=True)
+        except RuntimeError as error:
+            raise BufferMemoryError(f"CUDA gives no {self.nbytes} bytes of pinned memory: {error}") from error
         self.address = round_up(self._pinned.data_ptr())
 
     def _register(self) -> None:
@@ -124,8 +129,10 @@ class HostBuffer:
 
         try:
             pin_memory(self.address, round_up(self.nbytes, LARGE_PAGE))
-        except BaseException:
+        except BaseException as error:
             self.free()
+            if isinstance(error, RuntimeError):
+                raise BufferMemoryError(f"CUDA does not take {self.nbytes} bytes of ours: {error}") from error
             raise
         self._registered = True
 
@@ -134,8 +141,8 @@ def pinned_refusal(reader: str) -> BufferMemoryError:
     """The error that says why ``reader`` may not get its weights from pinned slots."""
     return BufferMemoryError(
         f"{reader} reads its weights again for every tile of rows, and the GPU's cache does not keep what it reads "
-        "from pinned memory. Every read would go out to memory, which made a layer three times as slow. Use "
-        "registered slots, or unpack the weights into GPU memory in a pass of their own first")
+        "from pinned memory, so every read would go out to memory. Use registered slots, or unpack the weights into "
+        "GPU memory in a pass of their own first")
 
 
 def refuse_pinned(reader: str, *weights: Any) -> None:

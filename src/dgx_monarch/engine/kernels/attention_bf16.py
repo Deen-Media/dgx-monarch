@@ -61,6 +61,17 @@ def apply_sink(output: Tensor, log_sum: Tensor, sink: Tensor, out: Tensor) -> No
         out[rows] = output[rows].to(torch.float32) * factor
 
 
+def check_inputs(query: Tensor, key: Tensor, value: Tensor, sink: Tensor) -> None:
+    """Refuse types and sizes that do not belong together. A single sink would otherwise serve every head."""
+    if not query.dtype == key.dtype == value.dtype == torch.bfloat16:
+        raise ValueError("query, key and value must be BF16")
+    if key.shape != value.shape or query.shape[2] != key.shape[2] or query.shape[1] % key.shape[1]:
+        raise ValueError(f"query {tuple(query.shape)}, key {tuple(key.shape)} and value {tuple(value.shape)} "
+                         "do not belong together")
+    if sink.shape != (query.shape[1],):
+        raise ValueError(f"need one sink per query head, got {tuple(sink.shape)} for {query.shape[1]} heads")
+
+
 def _call(query: Tensor, key: Tensor, value: Tensor) -> tuple[Tensor, Tensor]:
     from torch.nn.attention import SDPBackend, sdpa_kernel
     from torch.nn.attention.varlen import AuxRequest, varlen_attn
@@ -83,10 +94,7 @@ def attend(query: Tensor, key: Tensor, value: Tensor, sink: Tensor,
     ``[Hq, Tq]`` without the sink. Key and value must be whole on both Sparks;
     only the query rows are cut, at a multiple of ``ROW_MULTIPLE``.
     """
-    if not query.dtype == key.dtype == value.dtype == torch.bfloat16:
-        raise ValueError("query, key and value must be BF16")
-    if sink.shape != (query.shape[1],):
-        raise ValueError(f"need one sink per query head, got {tuple(sink.shape)} for {query.shape[1]} heads")
+    check_inputs(query, key, value, sink)
     result = torch.empty_like(query)
     log_sum = torch.empty(query.shape[1], query.shape[0], dtype=torch.float32, device=query.device)
     for start, stop in call_edges(query.shape[0], rows_per_call):

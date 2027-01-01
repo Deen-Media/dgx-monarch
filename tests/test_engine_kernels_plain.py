@@ -4,10 +4,9 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
-
-from dgx_monarch.engine.kernels import (  # noqa: E402
+from dgx_monarch.engine.kernels import (
     attention_bf16,
     attention_int8,
     card,
@@ -16,6 +15,8 @@ from dgx_monarch.engine.kernels import (  # noqa: E402
     packing,
     plain,
 )
+
+GATE = plain.ClampedGate(slope=1.702, limit=7.0)
 
 
 def normal(*size: int, seed: int = 1) -> torch.Tensor:
@@ -171,7 +172,7 @@ def test_clamped_gate_follows_its_formula() -> None:
     gate, up = torch.tensor([-3.0, 0.5, 9.0, 9.0]), torch.tensor([1.0, -9.0, 9.0, 0.0])
     held = torch.tensor([-3.0, 0.5, 7.0, 7.0])
     wanted = held / (1 + torch.exp(-1.702 * held)) * (torch.tensor([1.0, -7.0, 7.0, 0.0]) + 1)
-    assert torch.allclose(plain.clamped_gate(gate, up), wanted)
+    assert torch.allclose(plain.clamped_gate(gate, up, GATE), wanted)
 
 
 def test_the_sink_factor_equals_a_softmax_with_one_more_score() -> None:
@@ -210,7 +211,6 @@ def test_call_edges_cover_all_rows_and_refuse_odd_blocks() -> None:
 def test_torch_accepts_the_attention_call() -> None:
     """Shapes and arguments against the installed torch, with fake tensors and no kernel run."""
     from torch._subclasses.fake_tensor import FakeTensorMode
-    pytest.importorskip("torch.nn.attention.varlen")
     with FakeTensorMode():
         query = torch.empty(256, 64, 128, dtype=torch.bfloat16)
         key = torch.empty(300, 8, 128, dtype=torch.bfloat16)
@@ -228,14 +228,27 @@ def test_attention_refuses_wrong_inputs() -> None:
         attention_bf16.attend(half, half, half, torch.zeros(3))
 
 
+@pytest.mark.parametrize("module", (attention_bf16, attention_int8))
+def test_both_attentions_refuse_sizes_that_do_not_belong_together(module) -> None:
+    """Checked before the kernel's library is asked for, so this runs without SageAttention and without a GPU."""
+    query, key, sink = (torch.zeros(*size, dtype=torch.bfloat16) for size in ((5, 4, 128), (6, 2, 128), (4,)))
+    for given, word in (((query, key, key, sink[:1]), "one sink per query head"),
+                        ((query, key, key[:4], sink), "belong together"),
+                        ((query[:, :3], key, key, sink[:3]), "belong together"),
+                        ((query[..., :64], key, key, sink), "belong together"),
+                        ((query.float(), key, key, sink), "BF16")):
+        with pytest.raises(ValueError, match=word):
+            module.attend(*given)
+
+
 def test_the_int8_expert_stays_close_to_the_truth_turned_or_not() -> None:
     rows, gate_up, down = normal(33, 256), normal(1024, 256, seed=2) * 0.19, normal(256, 512, seed=3) * 0.044
-    truth = plain.expert_plain(rows, gate_up, down)
+    truth = plain.expert_plain(rows, gate_up, down, GATE)
     for table in packing.TURNS:
         weights = (*packing.turned_int8(gate_up, table), *packing.turned_int8(down, table))
         for fed in packing.TURNS:
             for undone in packing.TURNS:  # only the file's own table works, for the inputs and for the middle result
-                result = plain.expert_int8_plain(packing.turn(rows, table=fed), *weights, 256, undone)
+                result = plain.expert_int8_plain(packing.turn(rows, table=fed), *weights, 256, undone, GATE)
                 decibel = plain.snr_db(result, truth)
                 assert decibel > 25 if fed == undone == table else decibel < 3
 

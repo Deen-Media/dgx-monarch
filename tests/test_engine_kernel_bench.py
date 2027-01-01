@@ -4,13 +4,12 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-
-torch = pytest.importorskip("torch")
-
-from benchmark.engine import (  # noqa: E402
+import torch
+from benchmark.engine import (
     a03_attention_cut,
     a04_attention_speed,
     a05_experts_bf16,
@@ -25,10 +24,10 @@ from benchmark.engine import (  # noqa: E402
     kernel_cases,
     kernel_stress,
     layer_path,
+    records,
 )
 
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from dgx_monarch.engine.kernels.plain import attention_plain, piece_plain  # noqa: E402
+from dgx_monarch.engine.kernels.plain import attention_plain, piece_plain
 
 SCRIPTS = (a03_attention_cut, a04_attention_speed, a05_experts_bf16, a06_experts_int8, a09_repeats,
            a10_slot_overwrite)
@@ -287,9 +286,24 @@ def test_a_missed_mark_changes_the_exit_code(tmp_path: Path, monkeypatch: pytest
         kernel_bench.run("a.module", bench.run.args, [], 1.0, 1.0, lambda mine: None)
 
 
+def test_record_names_sort_by_time_across_a_full_second(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record takes a tenth of a second to put together. The second one ends in the next second."""
+    now = [1_000_000_000_850_000_000]
+
+    def slow() -> dict[str, str]:
+        now[0] += 100_000_000
+        return {}
+
+    monkeypatch.setattr(records.time, "time_ns", lambda: now[0])
+    monkeypatch.setattr(records.time, "time", lambda: now[0] / 10**9)
+    monkeypatch.setattr(records.machine, "git_state", slow)
+    written = [records.write(tmp_path, name, "worker", {}, None, {}, None, None, 0.0) for name in ("first", "second")]
+    assert sorted(tmp_path.glob("*.json")) == written
+
+
 def test_one_and_two_sparks_give_equal_bytes_on_the_path() -> None:
     """The plain kernels on small sizes: this checks the path's own cuts, not a fast kernel."""
-    shape = ExpertShape(width=32, hidden=32, experts_per_head=16, chosen=2)
+    shape = replace(kernel_cases.EXPERTS, width=32, hidden=32, experts_per_head=16, chosen=2)
     case = layer_path.PathCase(tokens=300, seed=4, rows_per_product=64, heads=4, query_heads=8, key_heads=2,
                                head_size=16, shape=shape)
     source = torch.Generator().manual_seed(5)
@@ -301,7 +315,7 @@ def test_one_and_two_sparks_give_equal_bytes_on_the_path() -> None:
         return torch.cat([part[0] for part in parts]).to(torch.bfloat16), torch.cat([part[1] for part in parts], 1)
 
     def head(inputs: torch.Tensor, choice: torch.Tensor, share: torch.Tensor) -> torch.Tensor:
-        return piece_plain(inputs, choice, share, gate_up, down)
+        return piece_plain(inputs, choice, share, gate_up, down, kernel_cases.GATE)
 
     one, two = (layer_path.run_path(case, attend, sparks, "cpu", head) for sparks in (1, 2))
     assert case.edges(2) == [(0, 128), (128, 300)]

@@ -6,15 +6,16 @@ tensor cores' rounding order is not the interpreter's.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from benchmark.engine import (  # noqa: E402
+from benchmark.engine import (
     a09_repeats,
     expert_layer,
     expert_runs,
@@ -22,21 +23,22 @@ from benchmark.engine import (  # noqa: E402
     kernel_bench,
     kernel_stress,
 )
-from benchmark.engine import kernel_cases as cases  # noqa: E402
+from benchmark.engine import kernel_cases as cases
 
-from dgx_monarch.engine.kernels import expert_layout as layout  # noqa: E402
-from dgx_monarch.engine.kernels import (  # noqa: E402
+from dgx_monarch.engine.kernels import expert_layout as layout
+from dgx_monarch.engine.kernels import (
     experts_bf16,
     experts_int8,
     packing,
     plain,
     unpack,
 )
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
-from engine_interpreter_helpers import interpreted  # noqa: E402, F401 (every test here runs in it)
+from engine_interpreter_helpers import interpreted  # noqa: F401 (every test here runs in it)
 
-SMALL = ExpertShape(experts_per_head=4, chosen=2, heads=2)
-SMALLEST = ExpertShape(experts_per_head=2, chosen=1, heads=1)
+# The interpreter is slow, so only the test of each form below runs the sizes that are measured.
+LITTLE = replace(cases.EXPERTS, width=256, hidden=512)
+SMALL = replace(LITTLE, experts_per_head=4, chosen=2, heads=2)
+SMALLEST = replace(LITTLE, experts_per_head=2, chosen=1, heads=1)
 
 
 def make_bench(tmp_path: Path) -> kernel_bench.Bench:
@@ -96,7 +98,7 @@ def test_a_level_table_gives_the_same_bytes_in_a_pass_or_inside_and_in_any_piece
 def test_level_tables_at_the_edges_of_the_row_tiles(fast: bool) -> None:
     """Experts with 0, 1, 127, 128 and 129 rows in both heads, every code and every block scale, one piece or two."""
     counts = (0, 1, 127, 128, 129)
-    shape, tokens = ExpertShape(experts_per_head=len(counts), chosen=1, heads=2), sum(counts)
+    shape, tokens = replace(LITTLE, experts_per_head=len(counts), chosen=1, heads=2), sum(counts)
     packed = cases.packed_heads("w4a8", shape, 2, 21, "cpu")
     assert packed.gate_up_blocks is not None and packed.down_blocks is not None
     for blocks in (packed.gate_up_blocks, packed.down_blocks):
@@ -112,7 +114,7 @@ def test_level_tables_at_the_edges_of_the_row_tiles(fast: bool) -> None:
     tiles = expert_layer.LayerCase("fast-w4a8-inside" if fast else "w4a8-inside", 1, 1, "even", 0).tiles
 
     def run(heads: int, separate: bool, source: cases.PackedHeads = packed) -> torch.Tensor:
-        out = torch.empty(2, tokens, 512)
+        out = torch.empty(2, tokens, shape.width)
         for first in range(0, 2, heads):
             part = source.part(first * 5, heads * 5)
             if separate:
@@ -122,10 +124,12 @@ def test_level_tables_at_the_edges_of_the_row_tiles(fast: bool) -> None:
             given = inputs[rows], choice[rows, :, None], torch.ones(heads, tokens, 1)
             if fast:
                 whole = experts_int8.Int8Buffers.allocate(shape, tokens, heads, 128, 256, "cpu")
-                experts_int8.run_piece(*given, part.whole("regular"), whole, out[rows], *tiles, shape=shape)
+                experts_int8.run_piece(*given, part.whole("regular"), whole, out[rows], *tiles, shape=shape,
+                                       setting=cases.GATE)
             else:
                 buffers = experts_bf16.PieceBuffers.allocate(shape, heads * tokens, 128, "cpu")
-                experts_bf16.run_piece(*given, part.inside(), buffers, out[rows], *tiles, shape=shape)
+                experts_bf16.run_piece(*given, part.inside(), buffers, out[rows], *tiles, shape=shape,
+                                       setting=cases.GATE)
         return out
 
     wanted = run(1, separate=True, source=clean)
@@ -143,12 +147,12 @@ def test_the_last_row_tile_writes_nothing_behind_its_expert(form: str) -> None:
     rows are written last.
     """
     rows, spare, mark = 130, 128, 7.0
-    shape = ExpertShape(experts_per_head=1, chosen=1, heads=1)
+    shape = replace(LITTLE, experts_per_head=1, chosen=1, heads=1)
     case = expert_layer.LayerCase(form, rows, 1, "even", 0, shape=shape)
     packed = cases.packed_heads(case.kind, shape, 1, 51, "cpu")
     given = cases.expert_inputs(shape, 1, rows, 52, "cpu"), torch.zeros(1, rows, 1, dtype=torch.int32), torch.ones(
         1, rows, 1)
-    out = torch.empty(1, rows, 512)
+    out = torch.empty(1, rows, shape.width)
     buffers: Any
     if case.fast:
         buffers = experts_int8.Int8Buffers.allocate(shape, rows, 1, spare, case.tiles[0].cols, "cpu")
@@ -159,9 +163,11 @@ def test_the_last_row_tile_writes_nothing_behind_its_expert(form: str) -> None:
     for room in written:
         room.fill_(mark)
     if case.fast:
-        experts_int8.run_piece(*given, packed.whole(case.sign_table), buffers, out, *case.tiles, shape=shape)
+        experts_int8.run_piece(*given, packed.whole(case.sign_table), buffers, out, *case.tiles, shape=shape,
+                               setting=cases.GATE)
     else:
-        experts_bf16.run_piece(*given, packed.inside(), buffers, out, *case.tiles, shape=shape)
+        experts_bf16.run_piece(*given, packed.inside(), buffers, out, *case.tiles, shape=shape,
+                               setting=cases.GATE)
     for room in written:
         assert room.shape[0] == rows + spare and (room[rows:] == mark).all()
         assert (room[:rows] != mark).any(dim=-1).all()
@@ -213,7 +219,7 @@ def test_a_stage_that_is_left_out_never_looks_like_a_repeat(form: str, tmp_path:
 
 
 def test_the_separate_passes_equal_their_plain_versions() -> None:
-    shape = ExpertShape(experts_per_head=1, heads=1)
+    shape = replace(LITTLE, experts_per_head=1, heads=1)
     gate_up, down = cases.dense_experts(shape, 1, 7, "cpu")
     for dense in (gate_up, down):
         for table in ("regular", "sylvester"):
@@ -258,23 +264,25 @@ def test_the_level_pass_equals_its_plain_version_for_every_code_and_scale() -> N
 @pytest.mark.parametrize(("module", "form"), ((experts_bf16, "int8-inside"), (experts_int8, "fast-turned")))
 def test_the_kernels_need_the_table_the_weights_were_turned_with(module: Any, form: str) -> None:
     """Weights and inputs turned with one table, the middle result with the kernel's: only its own fits."""
-    shape = ExpertShape(experts_per_head=1, chosen=1, heads=1)
+    shape = replace(LITTLE, experts_per_head=1, chosen=1, heads=1)
     gate_up, down = cases.dense_experts(shape, 1, 41, "cpu")
     rows = cases.expert_inputs(shape, 1, 40, 42, "cpu")
-    truth = plain.expert_plain(rows[0], gate_up[0], down[0])
+    truth = plain.expert_plain(rows[0], gate_up[0], down[0], cases.GATE)
     tiles = expert_layer.LayerCase(form, 1, 1, "even", 0).tiles
     for table in ("regular", "sylvester"):
         (gate, gate_scale), (low, low_scale) = packing.turned_int8(gate_up, table), packing.turned_int8(down, table)
         fed = unpack.turn_inputs(rows, torch.empty_like(rows), table)
         for undone in ("regular", "sylvester"):
-            out = torch.empty(1, 40, 512)
+            out = torch.empty(1, 40, shape.width)
             given = fed, torch.zeros(1, 40, 1, dtype=torch.int32), torch.ones(1, 40, 1)
             if module is experts_int8:
                 module.run_piece(*given, module.Int8Weights(gate, gate_scale, low, low_scale, undone),
-                                 module.Int8Buffers.allocate(shape, 40, 1, 128, 256, "cpu"), out, *tiles, shape=shape)
+                                 module.Int8Buffers.allocate(shape, 40, 1, 128, 256, "cpu"), out, *tiles, shape=shape,
+                                 setting=cases.GATE)
             else:
                 module.run_piece(*given, module.Weights("int8", gate, gate_scale, low, low_scale, turn=undone),
-                                 module.PieceBuffers.allocate(shape, 40, 128, "cpu"), out, *tiles, shape=shape)
+                                 module.PieceBuffers.allocate(shape, 40, 128, "cpu"), out, *tiles, shape=shape,
+                                 setting=cases.GATE)
             decibel = plain.snr_db(out[0], truth)
             assert decibel > 25 if undone == table else decibel < 3, (table, undone)
     with pytest.raises(ValueError, match="no sign table"):

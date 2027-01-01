@@ -13,16 +13,15 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from .attention_bf16 import ROW_MULTIPLE, apply_sink
+from .attention_bf16 import ROW_MULTIPLE, apply_sink, check_inputs
 from .card import KernelCard
 
 
 def attend(query: Tensor, key: Tensor, value: Tensor, sink: Tensor) -> tuple[Tensor, Tensor]:
     """As ``attention_bf16.attend``, in 8 bits."""
+    check_inputs(query, key, value, sink)
     from sageattention.core import sageattn_qk_int8_pv_fp8_cuda
 
-    if not query.dtype == key.dtype == value.dtype == torch.bfloat16:
-        raise ValueError("query, key and value must be BF16")
     with torch.no_grad():
         part, log_sum = sageattn_qk_int8_pv_fp8_cuda(
             query[None], key[None], value[None], tensor_layout="NHD", qk_quant_gran="per_warp",

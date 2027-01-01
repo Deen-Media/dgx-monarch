@@ -40,7 +40,7 @@ from dgx_monarch.engine.kernels.expert_layout import ExpertShape
 from dgx_monarch.engine.kernels.packing import widen_fp4
 from dgx_monarch.engine.kernels.plain import attention_plain, clamped_gate, piece_plain
 
-from .kernel_cases import PackedHeads, WideBuffers
+from .kernel_cases import GATE, PackedHeads, WideBuffers
 from .shapes import RigShape
 
 ROWS_PER_PRODUCT = 8192  # keeps the stand-in's middle result small for an expert with very many rows
@@ -115,7 +115,7 @@ def _stand_in_experts(shape: RigShape, piece: int, device: torch.device) -> Kern
                     cut = slice(first, min(first + ROWS_PER_PRODUCT, start + count))
                     wide = (sorted_rows[cut] @ gate_up.T) * packed.gate_up_scale[expert]
                     gate, up = wide.chunk(2, dim=-1)
-                    middle = clamped_gate(gate, up).to(torch.bfloat16)
+                    middle = clamped_gate(gate, up, GATE).to(torch.bfloat16)
                     ranked[order[cut]] = ((middle @ down.T) * packed.down_scale[expert]).to(torch.bfloat16)
                 start += count
             for rank in range(chosen):  # in a fixed order, in FP32
@@ -130,7 +130,7 @@ def _plain_experts(shape: RigShape, piece: int, device: torch.device) -> Kernel:
         pairs = [_widened(packed, expert) for expert in range(packed.gate_up.shape[0])]
         gate_up = torch.stack([pair[0] for pair in pairs]).float() * packed.gate_up_scale[..., None]
         down = torch.stack([pair[1] for pair in pairs]).float() * packed.down_scale[..., None]
-        return piece_plain(inputs, choice, share, gate_up, down)
+        return piece_plain(inputs, choice, share, gate_up, down, GATE)
 
     return experts
 
@@ -150,7 +150,7 @@ def _experts_bf16(first_widen: bool) -> Build:
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
             weights = (packed if wide is None else wide.fill(packed)).inside()
             given = unpack.turn_inputs(inputs, inputs_turned, experts_bf16.CARD_INSIDE.turn) if turned else inputs
-            experts_bf16.run_piece(given, choice, share, weights, buffers, out, shape=sizes)
+            experts_bf16.run_piece(given, choice, share, weights, buffers, out, shape=sizes, setting=GATE)
             return out
 
         return experts
@@ -169,7 +169,7 @@ def _experts_bf16_groups(grouping: Grouping) -> Build:
 
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
             experts_bf16.run_piece(inputs, choice, share, GroupedWeights(packed.inside(), room), buffers, out,
-                                   shape=sizes)
+                                   shape=sizes, setting=GATE)
             return out
 
         return experts
@@ -193,7 +193,7 @@ def _experts_int8_turned(shape: RigShape, piece: int, device: torch.device, grou
     def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
         weights = packed.whole(table) if room is None else GroupedWeights(packed.inside(), room)
         experts_int8.run_piece(unpack.turn_inputs(inputs, turned, table), choice, share, weights, buffers, out,
-                               shape=sizes)
+                               shape=sizes, setting=GATE)
         return out
 
     return experts

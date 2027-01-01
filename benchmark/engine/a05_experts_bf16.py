@@ -25,7 +25,6 @@ from collections.abc import Sequence
 import torch
 
 from dgx_monarch.engine.kernels import unpack
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape
 
 from . import kernel_bench as kb
 from . import kernel_cases as cases
@@ -41,7 +40,7 @@ ALONE = (("widen 4-bit", "fp4"), ("level table to INT8", "w4a8"), ("widen INT8, 
 
 def unpack_alone(bench: kb.Bench, seed: int) -> None:
     """The separate passes for a whole layer of 8 heads, and what the turn costs in them."""
-    shape = ExpertShape()
+    shape = cases.EXPERTS
     found: dict[str, float] = {}
     for name, kind in ALONE:
         wide = cases.WideBuffers.allocate(kind, shape, shape.experts_per_head, bench.device)
