@@ -89,6 +89,15 @@ class Tile:
         """Running sums that each thread holds in registers."""
         return self.rows * self.cols * (2 if paired else 1) / (self.warps * THREADS_PER_WARP)
 
+    def blocks_on_a_unit(self, value_bytes: int, paired: bool) -> int:
+        """How many blocks of this tile one of the chip's units can hold at once: two, or one.
+
+        Each may take half of the unit's shared memory and half of its 65,536 registers, which is 128 a
+        thread with 8 warps. Registers are not looked at here, and the INT8 kernel for down takes more.
+        That is no fault: this is a guide for how many blocks to start, and blocks that find no room wait.
+        """
+        return 2 if 2 * self.shared_bytes(value_bytes, paired) <= SHARED_MEMORY_BYTES and self.warps <= 8 else 1
+
     def check(self, value_bytes: int, paired: bool, inner: int, cols: int) -> None:
         """Refuse a tile that does not divide the sizes or cannot fit in shared memory."""
         if inner % self.inner or cols % self.cols:
@@ -117,11 +126,15 @@ class RowPlan:
 
 @dataclass(frozen=True)
 class TileTable:
-    """Expert, first sorted row and row count of each row tile; spare tiles have a count of 0."""
+    """Expert, first sorted row and row count of each row tile; spare tiles have a count of 0.
+
+    ``start[e]`` is the first tile of expert e, with the number of used tiles at the end.
+    """
 
     expert: Tensor
     first: Tensor
     count: Tensor
+    start: Tensor
 
 
 def order_rows(choice: Tensor, experts_per_head: int) -> RowPlan:
@@ -158,13 +171,31 @@ def tile_table(offsets: Tensor, tile_rows: int, tiles: int) -> TileTable:
     expert = expert.clamp(max=counts.numel() - 1)
     first = offsets[expert] + (number - before[expert]) * tile_rows
     count = (offsets[expert + 1] - first).clamp(min=0, max=tile_rows)
-    return TileTable(expert=expert.to(torch.int32), first=first.to(torch.int64), count=count.to(torch.int32))
+    return TileTable(expert=expert.to(torch.int32), first=first.to(torch.int64), count=count.to(torch.int32),
+                     start=before.to(torch.int64))
 
 
 def block_place(block: int, columns: int, tile_cols: int) -> tuple[int, int]:
     """Row tile and first column of a block; all column tiles of a row tile come first."""
     column_tiles = columns // tile_cols
     return block // column_tiles, (block % column_tiles) * tile_cols
+
+
+def expert_groups(experts: int, size: int) -> list[tuple[int, int]]:
+    """First and last-plus-one expert of each group of ``size`` experts; the last group may be smaller."""
+    if size < 1:
+        raise ValueError("a group needs at least one expert")
+    return [(first, min(first + size, experts)) for first in range(0, experts, size)]
+
+
+def walk(walker: int, walkers: int, start: int, stop: int, column_tiles: int) -> list[tuple[int, int]]:
+    """The row tile and column tile of each block's work that one walker does, in order.
+
+    ``start`` and ``stop`` are the row tiles of a group. Only the GPU knows them, so the CPU starts
+    the same number of walkers for every group, and each takes every ``walkers``-th piece of work.
+    """
+    return [(start + number // column_tiles, number % column_tiles)
+            for number in range(walker, (stop - start) * column_tiles, walkers)]
 
 
 def weight_cell(expert: int, row: int, step: int, rows: int, width: int) -> int:
@@ -177,11 +208,38 @@ def cut_rows(total: int, multiple: int = 128, share: float = 0.5) -> int:
     return min(total, round(total * share / multiple) * multiple)
 
 
-# Candidates to time, the first guess first. "Turned" gate and up tiles need 256
-# columns, because a turn mixes 256 hidden values and must happen inside one block.
-GATE_UP_BF16 = (Tile(128, 64, 64, 4, 8), Tile(128, 64, 64, 3, 8), Tile(64, 64, 64, 4, 8), Tile(128, 128, 32, 4, 8))
-GATE_UP_BF16_TURNED = (Tile(64, 256, 32, 3, 16), Tile(32, 256, 32, 3, 8))
-DOWN_BF16 = (Tile(128, 128, 64, 4, 8), Tile(128, 128, 64, 3, 8), Tile(64, 128, 64, 4, 8), Tile(128, 256, 32, 4, 8))
-GATE_UP_INT8 = (Tile(128, 64, 64, 4, 8), Tile(128, 128, 64, 3, 8), Tile(64, 128, 64, 4, 8), Tile(128, 128, 32, 4, 8))
-GATE_UP_INT8_TURNED = (Tile(64, 256, 32, 3, 16), Tile(32, 256, 32, 3, 8), Tile(64, 256, 64, 3, 16))
-DOWN_INT8 = (Tile(128, 128, 64, 4, 8), Tile(64, 128, 64, 4, 8), Tile(128, 256, 64, 3, 16))
+# Half the inputs at each step. A tile then takes half the shared memory and few enough
+# registers that two blocks of 256 threads fit on one of the chip's units.
+GATE_UP_HALF_STEP = Tile(128, 64, 32, 4, 8)
+GATE_UP_HALF_STEP_TURNED = Tile(32, 256, 32, 3, 8)
+DOWN_HALF_STEP = Tile(128, 128, 32, 4, 8)
+
+# Candidates to time, in the order in which they were thought of. "Turned" gate and up tiles need
+# 256 columns, because a turn mixes 256 hidden values and must happen inside one block.
+GATE_UP_BF16 = (Tile(128, 64, 64, 4, 8), Tile(128, 64, 64, 3, 8), Tile(64, 64, 64, 4, 8), Tile(128, 128, 32, 4, 8),
+                GATE_UP_HALF_STEP)
+GATE_UP_BF16_TURNED = (Tile(64, 256, 32, 3, 16), GATE_UP_HALF_STEP_TURNED)
+DOWN_BF16 = (Tile(128, 128, 64, 4, 8), Tile(128, 128, 64, 3, 8), Tile(64, 128, 64, 4, 8), Tile(128, 256, 32, 4, 8),
+             DOWN_HALF_STEP)
+GATE_UP_INT8 = (Tile(128, 64, 64, 4, 8), Tile(128, 128, 64, 3, 8), Tile(64, 128, 64, 4, 8), Tile(128, 128, 32, 4, 8),
+                GATE_UP_HALF_STEP)
+GATE_UP_INT8_TURNED = (Tile(64, 256, 32, 3, 16), GATE_UP_HALF_STEP_TURNED, Tile(64, 256, 64, 3, 16))
+DOWN_INT8 = (Tile(128, 128, 64, 4, 8), Tile(64, 128, 64, 4, 8), Tile(128, 256, 64, 3, 16), DOWN_HALF_STEP)
+
+# The gate and up tile and the down tile of each form, by the form in which the kernel itself reads the
+# weights. Measured once on a Spark and fixed here: nothing chooses a tile by timing when the engine runs,
+# because another tile may round in another order. The half step made gate and up of BF16 weights more
+# than a fifth quicker and gave the same bytes. It gained nothing for down, for turned INT8 and in the
+# INT8 kernels, so those keep their first tile. So do 4-bit codes read inside, which were not timed with it.
+TILES_BF16 = {"bf16": (GATE_UP_HALF_STEP, DOWN_BF16[0]), "fp4": (GATE_UP_BF16[0], DOWN_BF16[0]),
+              "int8": (GATE_UP_BF16_TURNED[0], DOWN_BF16[0]), "w4a8": (GATE_UP_BF16_TURNED[0], DOWN_BF16[0])}
+
+
+def tiles_bf16(form: str) -> tuple[Tile, Tile]:
+    """The tiles of the BF16 kernels for weights that they read as ``form``."""
+    return TILES_BF16[form]
+
+
+def tiles_int8(turn: str) -> tuple[Tile, Tile]:
+    """The tiles of the INT8 kernels for weights turned with the table ``turn``, or with ``none``."""
+    return (GATE_UP_INT8 if turn == "none" else GATE_UP_INT8_TURNED)[0], DOWN_INT8[0]

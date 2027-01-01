@@ -171,7 +171,7 @@ class _Writer:
         return index
 
     def _work(self) -> None:
-        buffer = HostBuffer(self._block)
+        buffer = HostBuffer(self._block, "system")
         try:
             view = buffer.view()
             while (index := self._claim()) is not None:
@@ -257,7 +257,7 @@ def damaged_blocks(record: FileRecord, offset: int, data: memoryview) -> list[in
 def check(path: Path, every: int = 1) -> int:
     """Read every ``every``-th block and compare its checksum. Returns how many were read."""
     record = read_record(path)
-    buffer, backend = HostBuffer(record.block), ThreadReader(1, record.block)
+    buffer, backend = HostBuffer(record.block, "system"), ThreadReader(1, record.block)
     numbers = range(0, len(record.checksums), max(1, every))
     try:
         with DirectFile(path) as file:

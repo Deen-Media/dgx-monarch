@@ -9,6 +9,9 @@ that need no turning. The sizes at 25 frames a second have none. Further forms h
 * ``fast-w4a8-pass`` and ``fast-w4a8-inside``: 4-bit codes with a level table, which
   are the INT8 numbers of a turned file, made in a pass of their own or inside the
   kernel. Only on request, with ``--forms``.
+
+``--groups`` and ``--buffers`` are those of A5. ``fast`` and ``fast-turned`` have nothing to
+unpack; their bytes are then copied into the small buffer, so that each is read once from its slot.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ import torch
 
 from . import kernel_bench as kb
 from . import kernel_cases as cases
-from .expert_runs import Target, check_forms, even_first, grid_options, planned, run_grid
+from .expert_runs import Target, change_of, check_forms, even_first, grid_options, planned, run_grid
 
 FORMS = ("fast", "fast-turned", "fast-from-fp4", "fast-w4a8-pass", "fast-w4a8-inside")
 MARKS_MS = {("720p6s", "fast"): 365.0, ("540p", "fast"): 165.0, ("540p", "fast-from-fp4"): 300.0}
@@ -38,8 +41,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     def body(bench: kb.Bench) -> None:
         # The 4-bit form runs the plain INT8 kernel, whose numbers "fast" checks.
         check_forms(bench, sorted({target.form for target in targets} - {"fast-from-fp4"} | {"fast"}),
-                    args.every_tile, args.seed)
-        run_grid(bench, targets, args.pieces, even_first(args.loads), args.every_tile, args.seed)
+                    args.every_tile, args.seed, change_of(args))
+        run_grid(bench, targets, args.pieces, even_first(args.loads), args.every_tile, args.seed, change_of(args))
 
     memory, minutes = planned(targets, args)
     return kb.run("benchmark.engine.a06_experts_int8", args, argv, memory, minutes, body)

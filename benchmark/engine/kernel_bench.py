@@ -1,4 +1,4 @@
-"""Timing, pass marks and byte comparison for the kernel experiments A3 to A6, A9 and A10.
+"""Timing, pass marks and byte comparison for the kernel experiments A3 to A6 and A9 to A12.
 
 The guard, the records and the random loads are shared with the Layer Rig
 (``guard.py``, ``records.py``, ``loads.py``). This file adds what a kernel

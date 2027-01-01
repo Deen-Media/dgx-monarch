@@ -54,7 +54,7 @@ def backend(request):
 @pytest.mark.parametrize(("offset", "nbytes"), [(0, SIZE), (3 * ALIGN, 10 * ALIGN), (SIZE - ALIGN, ALIGN)])
 def test_every_backend_delivers_the_bytes_of_the_file(content, backend, offset, nbytes):
     path, data = content
-    buffer = HostBuffer(SIZE)
+    buffer = HostBuffer(SIZE, "system")
     try:
         buffer.view()[:] = b"\xee" * SIZE
         with DirectFile(path) as file:
@@ -67,7 +67,7 @@ def test_every_backend_delivers_the_bytes_of_the_file(content, backend, offset, 
 
 @pytest.mark.parametrize("backend", ("threads-2", "queue-4"), indirect=True)
 def test_reads_off_the_grid_or_past_the_end_are_refused(content, backend):
-    buffer = HostBuffer(SIZE)
+    buffer = HostBuffer(SIZE, "system")
     try:
         with DirectFile(content[0]) as file:
             for offset, address, nbytes in ((1, 0, ALIGN), (0, 1, ALIGN), (0, 0, 100), (0, 0, 0), (SIZE, 0, ALIGN)):
@@ -80,7 +80,7 @@ def test_reads_off_the_grid_or_past_the_end_are_refused(content, backend):
 @pytest.mark.parametrize("backend", ("threads-2", "queue-4"), indirect=True)
 def test_a_file_that_shrinks_is_an_error_and_nothing_stays_in_flight(content, backend):
     path, _ = content
-    buffer = HostBuffer(SIZE)
+    buffer = HostBuffer(SIZE, "system")
     try:
         with DirectFile(path) as file:
             os.truncate(path, 5 * ALIGN)
@@ -95,7 +95,7 @@ def test_a_file_that_shrinks_is_an_error_and_nothing_stays_in_flight(content, ba
 
 @pytest.mark.parametrize("backend", ("threads-2", "queue-4"), indirect=True)
 def test_a_read_can_be_stopped(content, backend):
-    buffer = HostBuffer(SIZE)
+    buffer = HostBuffer(SIZE, "system")
     try:
         with DirectFile(content[0]) as file, pytest.raises(ReadStopped):
             backend.read(file, 0, buffer.address, SIZE, lambda: True)
@@ -136,7 +136,7 @@ def test_unknown_backends_are_refused(name):
 
 def _stream(path, slots, count=4, check=None, buffer_size=16 * ALIGN):
     file, backend = DirectFile(path), make_backend("threads-2", 4 * ALIGN)
-    buffers = [HostBuffer(buffer_size) for _ in range(slots)]
+    buffers = [HostBuffer(buffer_size, "system") for _ in range(slots)]
     pieces = [Piece(number, number * 16 * ALIGN, 16 * ALIGN) for number in range(count)]
     return file, backend, buffers, LayerStream(file, backend, SlotPool(buffers, lambda stream: _Passed()), pieces, check)
 
@@ -195,7 +195,7 @@ def test_a_piece_larger_than_its_slot_is_never_read(content):
 def test_a_tensor_shares_the_memory_of_its_buffer():
     import torch
 
-    buffer = HostBuffer(3 * ALIGN + 5)
+    buffer = HostBuffer(3 * ALIGN + 5, "system")
     try:
         assert buffer.address % ALIGN == 0
         tensor = buffer.tensor("cpu")
@@ -216,9 +216,79 @@ def test_memory_the_gpu_cannot_reach_is_refused(monkeypatch):
     from dgx_monarch.engine.weights import buffers
 
     monkeypatch.setattr(buffers, "gpu_reads_system_memory", lambda: False)
-    buffer = HostBuffer(ALIGN)
+    buffer = HostBuffer(ALIGN, "system")
     try:
-        with pytest.raises(BufferMemoryError, match="registered or pinned"):
+        with pytest.raises(BufferMemoryError, match="use pinned"):
             buffer.tensor("cuda:0")
+    finally:
+        buffer.free()
+
+
+@pytest.fixture
+def registrations(monkeypatch):
+    """Registration without a GPU: what CUDA would be told, as address and length."""
+    from torch.cuda import _pin_memory_utils
+
+    told = {}
+    monkeypatch.setattr(_pin_memory_utils, "pin_memory", told.__setitem__)
+    monkeypatch.setattr(_pin_memory_utils, "unpin_memory", told.__delitem__)
+    yield told
+    assert not told
+
+
+@pytest.mark.parametrize("nbytes", (1, SIZE, (2 << 20) + 5))
+def test_slots_are_registered_memory_on_the_grid_of_direct_reads(registrations, nbytes):
+    buffer = HostBuffer(nbytes)
+    try:
+        assert buffer.memory == "registered" and buffer.address % ALIGN == 0
+        (address, length), = registrations.items()
+        assert address == buffer.address and length % (2 << 20) == 0 and nbytes <= length < nbytes + (2 << 20)
+    finally:
+        buffer.free()
+    buffer.free()
+
+
+@pytest.mark.parametrize("backend", BACKENDS, indirect=True)
+def test_every_backend_reads_into_registered_memory(content, backend, registrations):
+    path, data = content
+    buffer = HostBuffer(SIZE)
+    try:
+        with DirectFile(path) as file:
+            backend.read(file, ALIGN, buffer.address + ALIGN, SIZE - ALIGN)
+        assert bytes(buffer.view()[ALIGN:]) == data[ALIGN:]
+        assert bytes(buffer.tensor("cpu")[ALIGN:2 * ALIGN].tolist()) == data[ALIGN:2 * ALIGN]
+    finally:
+        buffer.free()
+
+
+def test_memory_that_cuda_will_not_register_is_given_back(monkeypatch):
+    from torch.cuda import _pin_memory_utils
+
+    def refuse(address, nbytes):
+        raise RuntimeError("no")
+
+    freed, free = [], HostBuffer.free
+    monkeypatch.setattr(_pin_memory_utils, "pin_memory", refuse)
+    monkeypatch.setattr(HostBuffer, "free", lambda buffer: (freed.append(buffer), free(buffer)))
+    with pytest.raises(RuntimeError, match="no"):
+        HostBuffer(ALIGN)
+    assert len(freed) == 1 and freed[0].address == 0
+
+
+def test_a_child_process_gets_no_share_of_a_slot():
+    """A process started during a direct read into private memory could damage it, says open(2)."""
+    from pathlib import Path
+
+    buffer = HostBuffer(ALIGN, "system")
+    try:
+        flags, inside = None, False
+        for line in Path("/proc/self/smaps").read_text().splitlines():
+            head = line.split()[0]
+            if "-" in head and not head.endswith(":"):
+                first, last = (int(part, 16) for part in head.split("-"))
+                inside = first <= buffer.address < last
+            elif inside and head == "VmFlags:":
+                flags = line.split()[1:]
+        assert flags is not None and "dc" in flags
     finally:
         buffer.free()

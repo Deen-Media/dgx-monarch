@@ -10,12 +10,14 @@ import torch
 from torch import Tensor
 
 from dgx_monarch.engine.kernels import attention_bf16, attention_int8
+from dgx_monarch.engine.kernels.expert_groups import Grouping
 
 from . import kernel_cases as cases
-from .expert_layer import FORMS, Layer, LayerCase
+from .expert_layer import FORMS, GROUPED, Layer, LayerCase
 
 ATTENTION = {"attention-16-bit": attention_bf16.attend, "attention-8-bit": attention_int8.attend}
-NAMES = (*ATTENTION, *(f"experts-{form}" for form in FORMS))
+IN_GROUPS = "-in-groups"  # unpacked a few experts at a time, with two buffers and so with two streams
+NAMES = (*ATTENTION, *(f"experts-{form}" for form in FORMS), *(f"experts-{form}{IN_GROUPS}" for form in GROUPED))
 GIB = 1 << 30
 
 
@@ -33,11 +35,18 @@ class Subject:
     written: tuple[Tensor, ...] = field(default=())
 
 
+def layer_case(name: str, tokens: int, seed: int = 0) -> LayerCase:
+    """The layer of experts that a name stands for, with one head a piece and the uneven load."""
+    form = name.removeprefix("experts-")
+    return LayerCase(form.removesuffix(IN_GROUPS), tokens, 1, "uneven", seed,
+                     groups=Grouping(buffers=2) if form.endswith(IN_GROUPS) else None)
+
+
 def planned_bytes(name: str, tokens: int, rows: int) -> float:
     """Memory of a subject with its result, one copy of the result, and the slot's master copy."""
     if name in ATTENTION:
         return 2.5 * cases.attention_bytes(rows, tokens)
-    memory = LayerCase(name.removeprefix("experts-"), tokens, 1, "uneven", 0).memory()
+    memory = layer_case(name, tokens).memory()
     return sum(memory.values()) + memory["weights"] + 2 * memory["results"]
 
 
@@ -45,7 +54,7 @@ def free_block_bytes(name: str, tokens: int, rows: int) -> int:
     """Size of the block that holds everything a run allocates for itself: results, rounded copies, sorting."""
     if name in ATTENTION:
         return round(1.5 * cases.attention_bytes(rows, tokens)) + GIB // 4
-    return LayerCase(name.removeprefix("experts-"), tokens, 1, "uneven", 0).memory()["sorting"] + GIB
+    return layer_case(name, tokens).memory()["sorting"] + GIB
 
 
 def expected_seconds(name: str, tokens: int, rows: int) -> float:
@@ -53,7 +62,7 @@ def expected_seconds(name: str, tokens: int, rows: int) -> float:
     if name in ATTENTION:
         flop = attention_bf16.attention_flop(rows, tokens, cases.QUERY_HEADS, cases.HEAD_SIZE)
         return 0.2 + flop / (70e12 if name.endswith("8-bit") else 35e12)
-    return 0.5 + LayerCase(name.removeprefix("experts-"), tokens, 1, "uneven", 0).rows * 6.291e6 / 35e12
+    return 0.5 + layer_case(name, tokens).rows * 6.291e6 / 35e12
 
 
 def subject(name: str, tokens: int, rows: int, seed: int, device: str) -> Subject:
@@ -62,7 +71,7 @@ def subject(name: str, tokens: int, rows: int, seed: int, device: str) -> Subjec
         attend = ATTENTION[name]
         inputs = cases.attention_inputs(rows, tokens, seed, device)
         return Subject(name, lambda: attend(*inputs.rows(0, rows)), (inputs.key, inputs.value))
-    return layer_subject(LayerCase(name.removeprefix("experts-"), tokens, 1, "uneven", seed), device)
+    return layer_subject(layer_case(name, tokens, seed), device)
 
 
 def layer_subject(case: LayerCase, device: str) -> Subject:

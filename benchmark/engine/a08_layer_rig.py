@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from . import guard, machine, records
-from .arguments import add_drive_arguments, add_link_arguments, check_link_arguments, open_link
+from .arguments import add_drive_arguments, add_link_arguments, check_link_arguments, group_options, open_link
 from .shapes import (
     GIB,
     LIMIT,
@@ -32,6 +32,7 @@ from .shapes import (
 
 LANES = {"all": (True, True), "maths+drive": (True, False), "maths+cable": (False, True), "maths": (False, False)}
 TABLE_SHAPE = "720p6s-high"
+BF16_EXPERTS = ("experts-bf16-inside", "experts-bf16-pass", "experts-bf16-groups")
 
 
 def may_be_judged(args: Any) -> str | None:
@@ -44,7 +45,7 @@ def may_be_judged(args: Any) -> str | None:
         return "the step was shortened"
     if args.load != "uneven" or args.resident is not None or args.slots is not None:
         return "the load or the memory plan was changed"
-    if args.attention != "attention-bf16" or args.experts not in ("experts-bf16-inside", "experts-bf16-pass"):
+    if args.attention != "attention-bf16" or args.experts not in BF16_EXPERTS:
         return "the table is for BF16 maths with the engine's own kernels"
     return None
 
@@ -69,15 +70,19 @@ def measure(run: guard.Run) -> None:
     os.environ["TRITON_CACHE_DIR"] = str(run.temp / "triton")
     import torch
 
+    from dgx_monarch.engine.kernels.expert_groups import Grouping
     from dgx_monarch.engine.weights.reader import DirectFile, make_backend
 
-    from .kernel_table import kernel_table, pick
+    from .kernel_table import kernel_table, pick, regrouped
     from .rig import LayerRig, NoCable, RigSetting
 
     args, shape = run.args, _shape(run.args)
     drive, cable = LANES[args.lanes]
     table = kernel_table(args.table)
-    setting = RigSetting(pick(table, args.attention, "attention"), pick(table, args.experts, "experts"), args.load,
+    experts = pick(table, args.experts, "experts")
+    if args.groups is not None:
+        experts = regrouped(experts, Grouping(args.groups[0], args.groups[1], args.buffers))
+    setting = RigSetting(pick(table, args.attention, "attention"), experts, args.load,
                          args.heads_per_piece, args.memory, drive)
     started, steps, rig = time.time(), [], None
     backend = make_backend(args.backend, args.chunk_mib << 20)
@@ -157,6 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lanes", choices=sorted(LANES), default="all")
     parser.add_argument("--attention", default="attention-bf16", help="name on the kernel's card")
     parser.add_argument("--experts", default="standin-experts", help="name on the kernel's card")
+    group_options(parser)
     parser.add_argument("--table", action="append", help="module:name of a table with more kernels; may be repeated")
     parser.add_argument("--load", choices=("even", "uneven"), default="uneven")
     parser.add_argument("--heads-per-piece", type=int, choices=(1, 2, 4, 8), default=1)
@@ -167,6 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--longest-step", type=float, default=900.0, help="allowance for one step in the time limit")
     args = parser.parse_args(argv)
     check_link_arguments(parser, args)
+    if args.groups is not None and not args.experts.endswith("-groups"):
+        parser.error("--groups is for an expert kernel whose name ends in -groups")
     if args.world == 1 and LANES[args.lanes][1]:
         parser.error("one Spark has no cable lane; use --lanes maths+drive or --lanes maths")
     # Warm-up, the step that is running when the time is over, and filling the memory.

@@ -7,13 +7,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from dgx_monarch.engine.weights.buffers import MEMORY_KINDS
+from dgx_monarch.engine.weights.buffers import MEMORY_KINDS, SLOT_MEMORY
 
 
 def add_drive_arguments(parser: argparse.ArgumentParser, backend: str | None = "threads-8") -> None:
     """Add the arguments of every script that reads the test file."""
     parser.add_argument("--file", type=Path, required=True, help="the random test file")
-    parser.add_argument("--memory", choices=MEMORY_KINDS, default="pinned", help="what the slots are made of")
+    parser.add_argument("--memory", choices=MEMORY_KINDS, default=SLOT_MEMORY,
+                        help="what the slots are made of; kernels that read weights repeatedly refuse pinned ones")
     parser.add_argument("--chunk-mib", type=int, default=4, help="size of one read")
     if backend is not None:
         parser.add_argument("--backend", default=backend, help="threads-N or queue-N; take the best of a01")
@@ -54,3 +55,11 @@ def open_link(args: argparse.Namespace) -> Any:
 
     return NcclLink(args.rank, args.world, args.address, args.port, route=args.route, timeout_s=EXCHANGE_S,
                     meet_s=MEET_S, gone=_other_spark_gone)
+
+
+def group_options(parser: argparse.ArgumentParser) -> None:
+    """The options that unpack the weights a few experts at a time."""
+    parser.add_argument("--groups", nargs=2, type=int, choices=range(1, 257), metavar=("GATE_UP", "DOWN"),
+                        help="unpack so many experts at a time for gate and up and for down, into the same small buffer")
+    parser.add_argument("--buffers", type=int, choices=(1, 2), default=1,
+                        help="with --groups: one small buffer, or two that two streams fill and read side by side")

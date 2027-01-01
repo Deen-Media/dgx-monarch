@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import argparse
+import statistics
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing
+from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile
 from dgx_monarch.engine.kernels.plain import cosine, expert_int8_plain, expert_plain, snr_db
 
+from . import gathered_rows, loads
 from . import kernel_bench as kb
 from . import kernel_cases as cases
-from . import loads
-from .expert_layer import FORMS, Layer, LayerCase, candidates, stage_times
+from .arguments import group_options
+from .expert_layer import FORMS, GROUPED, Layer, LayerCase, candidates, first_form, half_step, stage_times
+from .expert_probes import HeldQueue
 
 # GiB for a piece at the sizes the plan has a table for: its line for one head plus what it leaves over.
 PIECE_LIMIT_GIB = {"540p": 1.4 + 6.9, "720p6s": 3.3 + 6.6, "720p8s": 4.3 + 5.6}
@@ -24,6 +28,8 @@ PLAN_ROUTER_NS = 21.0 * 85.74 / 134.04
 UNEVEN_LIMIT = 1.25
 EDGE_ROWS = (0, 1, 127, 128, 129, 0, 1000, 64)
 SAME_COSINE = 0.999999
+QUEUE_RUNS = 5
+Change = Callable[[LayerCase], LayerCase]
 
 
 @dataclass(frozen=True)
@@ -35,7 +41,8 @@ class Target:
     limit_ms: float | None
 
 
-def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int) -> None:
+def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int, gathered: bool = False,
+                  groups: Grouping | None = None) -> None:
     """Experts with 0, 1, 127, 128, 129 and more rows against the plain twin of the same format."""
     shape = ExpertShape(experts_per_head=len(EDGE_ROWS), chosen=1, heads=1)
     tokens, device = sum(EDGE_ROWS), bench.device
@@ -47,12 +54,15 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int)
     share = torch.ones(1, tokens, 1, device=device)
     spare = max(tile.rows, down.rows)
     given = choice[None, :, None]
+    room = LayerCase(form, tokens, 1, "even", seed, shape=shape, groups=groups).room(len(EDGE_ROWS), device)
     if FORMS[form][1]:
-        whole = cases.whole_from_dense(form, gate_up, down_dense)
+        whole = cases.whole_from_dense(form.replace("pass", "inside") if room else form, gate_up, down_dense)
         plain = cases.whole_from_dense(form.replace("inside", "pass"), gate_up, down_dense)
         buffers = experts_int8.Int8Buffers.allocate(shape, tokens, 1, spare, tile.cols, device)
+        buffers = gathered_rows.GatheredInt8(buffers) if gathered else buffers
         start = packing.turn(inputs, table=whole.turn).to(torch.bfloat16)
-        experts_int8.run_piece(start, given, share, whole, buffers, out, tile, down, shape=shape)
+        weights_given = whole if room is None else GroupedWeights(experts_bf16.Weights(whole.form, **vars(whole)), room)
+        experts_int8.run_piece(start, given, share, weights_given, buffers, out, tile, down, shape=shape)
 
         def twin(rows: Tensor, number: int) -> Tensor:
             result = expert_int8_plain(packing.turn(rows, table=plain.turn).to(torch.bfloat16), plain.gate_up[number],
@@ -60,12 +70,14 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int)
                                        tile.cols, plain.turn)
             return result.to(torch.bfloat16).float()  # as the kernel stores its rows
     else:
-        weights = cases.weights_from_dense(form, gate_up, down_dense)
+        packed = cases.weights_from_dense(form.replace("pass", "inside") if room else form, gate_up, down_dense)
+        weights = packed if room is None else GroupedWeights(packed, room)
         wide = cases.weights_from_dense(form.replace("inside", "pass"), gate_up, down_dense)
         piece = experts_bf16.PieceBuffers.allocate(shape, tokens, spare, device)
+        piece = gathered_rows.GatheredPiece(piece) if gathered else piece
         start = packing.turn(inputs, table=weights.turn).to(torch.bfloat16)
         experts_bf16.run_piece(start, given, share, weights, piece, out, tile, down, shape=shape)
-        used = weights if weights.form == "int8" else wide  # turned INT8 runs as it is and has no wide twin
+        used = packed if form == "int8-inside" else wide  # turned INT8 runs as it is and has no wide twin
 
         def twin(rows: Tensor, number: int) -> Tensor:
             return expert_plain(packing.turn(rows, table=used.turn).to(torch.bfloat16),
@@ -78,11 +90,31 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int)
         if mine.any():
             expected[mine] = twin(inputs[0, mine], number)
             truth[mine] = expert_plain(inputs[0, mine], gate_up[number], down_dense[number])
-    bench.result(f"numbers {form} {tile.label()} {down.label()}", {"form": form, "rows_of_the_experts": EDGE_ROWS},
+    bench.result(f"numbers {form} {tile.label()} {down.label()}{' gathered' if gathered else ''}"
+                 f"{f' groups of {groups.label()}' if groups else ''}", {"form": form, "rows_of_the_experts": EDGE_ROWS},
                  [kb.Mark("cosine with the plain twin", SAME_COSINE, cosine(out[0], expected), "", at_least=True)],
                  notes={"snr_db_against_the_twin": snr_db(out[0], expected),
                         "snr_db_against_unrounded_weights": snr_db(out[0], truth)})
     bench.clean()
+
+
+def queueing(layer: Layer, device: str) -> dict[str, float | int | bool]:
+    """What the CPU needs to queue one piece, while products keep the GPU busy so that it never waits for work.
+
+    ``kept_ahead`` says whether the GPU was still busy when the last kernel was queued. If not,
+    the time is right all the same, but the kernels may have run with gaps. The driver may hold
+    up a caller whose queue is full; its length is not documented, and the time would then be too long.
+    """
+    case = layer.case
+    inputs = layer.inputs if layer.turned is None else layer.turned
+    queue, pieces = HeldQueue(device), case.shape.heads // case.heads_per_piece
+    spent = [queue([lambda: layer.piece(0, inputs)]) for _ in range(QUEUE_RUNS)]
+    piece_ms = statistics.median(one.queue_ms for one in spent)
+    found: dict[str, float | int | bool] = {"cpu_ms_a_piece": piece_ms, "cpu_ms_a_layer": pieces * piece_ms,
+                                            "kept_ahead": all(one.kept_ahead for one in spent)}
+    if case.groups is not None:
+        found["group_launches"] = case.groups.launches(case.heads_per_piece * case.shape.experts_per_head) * pieces
+    return found
 
 
 def with_plan_router(median_ms: float, route_ms: float, rows: int) -> float:
@@ -115,15 +147,18 @@ def time_case(bench: kb.Bench, case: LayerCase, clip: cases.Clip, limit_ms: floa
     standing = sum(memory[name] for name in ("weights", "inputs", "results", "choice and share")) / kb.GIB
     used = bench.peak() - standing
     stages = stage_times(layer)
+    queued = queueing(layer, bench.device) if case.groups is not None else None
     fair, rate = with_plan_router(median, stages["route"], case.rows), case.rows * case.shape.flop_per_row / median / 1e9
     counts = loads.rows_per_expert(layer.choice, case.shape.experts_per_head)
     bench.result(f"{clip.name} {case.form} {case.load} {case.heads_per_piece} heads {case.tiles[0].label()} "
-                 f"{case.tiles[1].label()}", case.settings(), marks_of(clip, limit_ms, median, even_ms, used), timing,
+                 f"{case.tiles[1].label()}{' gathered' if case.gathered else ''}"
+                 f"{f' groups of {case.groups.label()}' if case.groups else ''}", case.settings(),
+                 marks_of(clip, limit_ms, median, even_ms, used), timing,
                  notes={"tflops": rate, "digest": found, "stages_ms": stages, "planned_gib": planned,
                         "piece_gib": used, "times_over_the_even_load": median / even_ms if even_ms else None,
                         "ms_with_the_plans_router": fair,
                         "router": "a stand-in: one product and a top 8. Its time says nothing about a real router",
-                        "bytes_of_each_buffer": memory, "rows_per_expert":
+                        "bytes_of_each_buffer": memory, "queueing": queued, "rows_per_expert":
                             {"least": int(counts.min()), "mean": float(counts.float().mean()),
                              "most": int(counts.max())}},
                  remark=f"{rate:.1f} TFLOPS; {fair:.1f} ms with the plan's allowance for a real router")
@@ -134,12 +169,14 @@ def time_case(bench: kb.Bench, case: LayerCase, clip: cases.Clip, limit_ms: floa
 
 def check_twins(bench: kb.Bench, target: Target, digests: dict[tuple[str, int], str],
                 twins: dict[tuple[str, str, str, int], str]) -> None:
-    """Unpacking in a pass and inside the kernel must give equal bytes, if both were run.
+    """Codes with a level table must give equal bytes from a pass and from inside the kernel, if both were run.
 
-    Not so for turned INT8: its pass turns the weights back, and inside the inputs are turned.
+    Not so for the other forms. For turned INT8 the pass turns the weights back, and inside the inputs are
+    turned. 4-bit weights with block scales get the same values both ways, but the sums take the input columns
+    in other groups (``Compiled.k_widths`` in ``compile_kernels.py``) and so round in another order.
     """
     family, _, way = target.form.rpartition("-")
-    if way not in ("pass", "inside") or family == "int8":
+    if way not in ("pass", "inside") or not family.endswith("w4a8"):
         return
     shared = [(found, twins[key]) for (load, heads), found in digests.items()
               if (key := (target.clip.name, family, load, heads)) in twins]
@@ -150,8 +187,11 @@ def check_twins(bench: kb.Bench, target: Target, digests: dict[tuple[str, int], 
 
 
 def run_grid(bench: kb.Bench, targets: Sequence[Target], pieces: Sequence[int], kinds: Sequence[str],
-             every_tile: bool, seed: int) -> None:
-    """Every clip size and form at every piece size and load, then the byte comparisons across them."""
+             every_tile: bool, seed: int, change: Change = lambda case: case) -> None:
+    """Every clip size and form at every piece size and load, then the byte comparisons across them.
+
+    ``change`` turns each case into the one to time, for example with other tiles.
+    """
     twins: dict[tuple[str, str, str, int], str] = {}
     for target in targets:
         tokens = target.clip.tokens
@@ -159,7 +199,7 @@ def run_grid(bench: kb.Bench, targets: Sequence[Target], pieces: Sequence[int], 
         even: dict[int, float] = {}
         for load in kinds:
             for heads in pieces:
-                case = LayerCase(target.form, tokens, heads, load, seed)
+                case = change(LayerCase(target.form, tokens, heads, load, seed))
                 median, found = time_case(bench, case, target.clip, target.limit_ms, even.get(heads))
                 if load == "even":
                     even[heads] = median
@@ -171,16 +211,17 @@ def run_grid(bench: kb.Bench, targets: Sequence[Target], pieces: Sequence[int], 
                              [kb.equal_mark("equal bytes for every piece size", len(same) == 1)])
         check_twins(bench, target, digests, twins)
         if every_tile:
-            for case in candidates(LayerCase(target.form, tokens, pieces[0], "even", seed)):
+            for case in candidates(change(LayerCase(target.form, tokens, pieces[0], "even", seed))):
                 time_case(bench, case, target.clip, None, None)
 
 
-def check_forms(bench: kb.Bench, forms: Sequence[str], every_tile: bool, seed: int) -> None:
-    """``check_numbers`` for each form, with the first tiles or with every candidate."""
+def check_forms(bench: kb.Bench, forms: Sequence[str], every_tile: bool, seed: int,
+                change: Change = lambda case: case) -> None:
+    """``check_numbers`` for each form, with the engine's tiles or with every candidate."""
     for form in forms:
-        case = LayerCase(form, 1, 1, "even", seed)
+        case = change(LayerCase(form, 1, 1, "even", seed))
         for one in candidates(case) if every_tile else [case]:
-            check_numbers(bench, form, *one.tiles, seed)
+            check_numbers(bench, form, *one.tiles, seed, one.gathered, one.groups)
 
 
 def grid_options(parser: argparse.ArgumentParser, clips: Sequence[str]) -> None:
@@ -190,14 +231,42 @@ def grid_options(parser: argparse.ArgumentParser, clips: Sequence[str]) -> None:
                         help="whole heads in one piece; the plan starts with one")
     parser.add_argument("--loads", nargs="+", choices=loads.LOADS, default=list(loads.LOADS))
     parser.add_argument("--every-tile", action="store_true", help="also time and check every candidate tile")
+    parser.add_argument("--tiles", choices=("engine", "first", "half-step"), default="engine",
+                        help="the engine's tiles for each form, the first candidates of every list, or those with half "
+                             "the inputs at each step")
+    parser.add_argument("--gathered", action="store_true",
+                        help="make a sorted copy of the rows first, as the engine did before it read them by number")
+    group_options(parser)
+
+
+def grouping_of(args: argparse.Namespace) -> Grouping | None:
+    """What ``--groups`` and ``--buffers`` ask for."""
+    return None if args.groups is None else Grouping(args.groups[0], args.groups[1], args.buffers)
+
+
+def can_group(args: argparse.Namespace, form: str) -> bool:
+    """Whether a form that nobody named can run with these options."""
+    return args.groups is None or form in GROUPED
+
+
+def change_of(args: argparse.Namespace) -> Change:
+    """What ``--tiles``, ``--gathered`` and ``--groups`` make of a case."""
+    def change(case: LayerCase) -> LayerCase:
+        case = {"engine": lambda same: same, "first": first_form, "half-step": half_step}[args.tiles](case)
+        return replace(case, gathered=args.gathered, groups=grouping_of(args))
+
+    return change
 
 
 def planned(targets: Sequence[Target], args: argparse.Namespace, extra: Callable[[], float] = lambda: 0.0
             ) -> tuple[float, float]:
     """Bytes of the largest case with room for the sort and the allocator, and minutes for all cases."""
-    most = max(sum(LayerCase(target.form, target.clip.tokens, max(args.pieces), "even", 0)
-                   .memory().values()) for target in targets)
-    runs = len(targets) * (len(args.pieces) * len(args.loads) + (6 if args.every_tile else 0))
+    change = change_of(args)
+    most = max(sum(change(LayerCase(target.form, target.clip.tokens, max(args.pieces), "even", 0)).memory().values())
+               for target in targets)
+    runs = len(targets) * len(args.pieces) * len(args.loads)
+    if args.every_tile:
+        runs += sum(len(candidates(change(LayerCase(target.form, 1, 1, "even", 0)))) for target in targets)
     return 1.1 * most + 2 * kb.GIB, runs * (args.seconds / 60 + 0.4) + 2 + extra()
 
 

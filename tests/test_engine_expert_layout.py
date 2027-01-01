@@ -1,6 +1,8 @@
 """Row order, tile table and block arithmetic of the expert kernels, run on the CPU."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -27,8 +29,8 @@ def test_sizes_match_the_plan() -> None:
     shape = ExpertShape()
     assert shape.rows(72_547) == 4_643_008 and shape.rows(30_737) == 1_967_168
     assert shape.flop_per_row == 6_291_456
-    middle = PieceBuffers.planned_bytes(shape, shape.rows(72_547, 1), 0)
-    assert middle / 2**30 == pytest.approx(3.3, abs=0.05)
+    piece = PieceBuffers.planned_bytes(shape, shape.rows(72_547, 1), 0)  # the plan has 3.3 with a copy of the rows
+    assert piece == shape.rows(72_547, 1) * (2 * (2048 + 512) + 8) and piece / 2**30 == pytest.approx(2.8, abs=0.05)
 
 
 def test_rows_are_sorted_by_expert_and_found_again() -> None:
@@ -218,8 +220,13 @@ def test_a_layer_allocates_what_its_case_plans(form: str) -> None:
     layer, memory = expert_layer.Layer(case, "cpu"), case.memory()
     piece = layer.whole_buffers or layer.buffers
     assert piece is not None
-    assert sum(part.numel() * part.element_size() for part in vars(piece).values()) == memory["piece"]
+    assert sum(part.numel() * part.element_size() for part in vars(piece).values() if part is not None) == memory["piece"]
     assert layer.inputs.numel() * 2 == memory["inputs"] and layer.out.numel() * 4 == memory["results"]
     assert (layer.choice.numel() + layer.share.numel()) * 4 == memory["choice and share"]
+    old = replace(case, gathered=True)
+    copied = expert_layer.Layer(old, "cpu")
+    other = copied.whole_buffers or copied.buffers
+    assert other is not None and not hasattr(piece, "gathered") and hasattr(other, "gathered")
+    assert sum(part.nbytes for part in vars(other).values()) == old.memory()["piece"] > memory["piece"]
     if layer.wide is not None:
         assert sum(part.nbytes for part in vars(layer.wide).values()) == memory["unpacked"]

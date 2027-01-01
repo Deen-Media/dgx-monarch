@@ -110,7 +110,7 @@ class RigShape:
             "keys, values, queries, attention result":
                 (self.tokens * 2 * self.key_heads * self.head_size + 2 * own * self.inner) * half,
             "expert inputs and results": self.tokens * self.heads_each * self.expert_width * (half + 4),
-            "one expert piece": routed * (2 * self.expert_width + self.expert_hidden) * half,
+            "one expert piece": routed * ((self.expert_width + self.expert_hidden) * half + 8),  # 8 for a row number
             "middle of the dense layers": own * 4 * self.inner * half,
         }
 

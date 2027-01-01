@@ -56,7 +56,7 @@ def test_the_layer_sizes_are_those_of_the_plan():
     assert round(STANDARD.streamed * STANDARD.layer_bytes / 1e9) == 87
 
 
-@pytest.mark.parametrize(("shape", "wanted"), [(HIGH, (3.3, 1.4, 1.7, 3.3, 2.2)), (STANDARD, (1.4, 0.6, 0.7, 1.4, 0.9))])
+@pytest.mark.parametrize(("shape", "wanted"), [(HIGH, (3.3, 1.4, 1.7, 2.8, 2.2)), (STANDARD, (1.4, 0.6, 0.7, 1.2, 0.9))])
 def test_the_working_memory_matches_the_plans_table(shape, wanted):
     assert tuple(round(size / GIB, 1) for size in shape.working_memory().values()) == wanted
 

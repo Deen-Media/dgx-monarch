@@ -121,3 +121,37 @@ def launch(kernel: Any, blocks: int, *args: Any, **options: Any) -> None:
     """Start ``blocks`` blocks of a Triton kernel on the current stream."""
     if blocks > 0:
         kernel[(blocks,)](*args, enable_fp_fusion=FUSE_ROUNDING, **options)
+
+
+class Bound:
+    """A kernel with all its arguments but a few whole numbers, for thousands of starts.
+
+    At an ordinary start Triton looks at the type and alignment of every argument, looks for the
+    compiled kernel and asks each tensor for its address. All that is done once here, and a start hands
+    the addresses and the new numbers to the compiled kernel. The kernel must be made with
+    ``do_not_specialize`` for the changing numbers, or the code compiled for one may not fit another.
+    The tensors are held, so their memory stays as long as this object does.
+    """
+
+    def __init__(self, kernel: Any, changing: tuple[str, ...], arguments: dict[str, Any], **options: Any) -> None:
+        if set(changing) - set(kernel.arg_names) or set(changing) & set(arguments):
+            raise ValueError(f"{changing} are not the free arguments of this kernel")
+        self._kernel, self._changing, self._arguments = kernel, changing, arguments
+        self._options = {"enable_fp_fusion": FUSE_ROUNDING, **options}
+        # Compiles only what was not compiled before. Triton's interpreter has no compiled kernel and gives None.
+        self._compiled = kernel.warmup(grid=(1,), **arguments, **dict.fromkeys(changing, 0), **self._options)
+        self._values = [value.data_ptr() if hasattr(value, "data_ptr") else value
+                        for value in (arguments.get(name, 0) for name in kernel.arg_names)]
+        self._places = [kernel.arg_names.index(name) for name in changing]
+
+    def __call__(self, blocks: int, *numbers: int, stream: Any = None) -> None:
+        """Start ``blocks`` blocks with these numbers, in the order of ``changing``, on a torch stream."""
+        if len(numbers) != len(self._places) or not all(0 <= number < 1 << 31 for number in numbers):
+            raise ValueError(f"{self._changing} need one number each that INT32 holds")
+        if self._compiled is None:
+            launch(self._kernel, blocks, **self._arguments, **dict(zip(self._changing, numbers, strict=True)),
+                   **{name: value for name, value in self._options.items() if name != "enable_fp_fusion"})
+            return
+        for place, number in zip(self._places, numbers, strict=True):
+            self._values[place] = number
+        self._compiled[(blocks, 1, 1)](*self._values, stream=None if stream is None else stream.cuda_stream)

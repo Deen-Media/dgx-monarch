@@ -10,6 +10,7 @@ from torch import Tensor
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing, unpack
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.weights.buffers import HostBuffer
 
 from .shapes import half_of
 
@@ -266,6 +267,22 @@ def packed_heads(kind: str, shape: ExpertShape, heads: int, seed: int, device: s
         if kind == "w4a8":
             levels = [level_tables(experts * each, device)[1].view(experts, each, packing.LEVELS) for each in (2, 1)]
     return PackedHeads(kind, made[0], made[1], gate_scale, down_scale, *blocks, *levels)
+
+
+def in_slots(packed: PackedHeads, memory: str, device: str) -> tuple[PackedHeads, list[HostBuffer]]:
+    """Copy packed weights into the memory the drive slots are made of. Free the buffers after the last use.
+
+    The output scales stay where they are, because the engine does not take them from a slot either.
+    """
+    slots: list[HostBuffer] = []
+
+    def moved(tensor: Tensor) -> Tensor:
+        slots.append(HostBuffer(tensor.numel() * tensor.element_size(), memory))
+        place = slots[-1].tensor(device).view(tensor.dtype).view(tensor.shape)
+        return place.copy_(tensor)
+
+    return PackedHeads(packed.kind, **{name: value if name in ("gate_up_scale", "down_scale") else moved(value)
+                                       for name, value in packed.tensors.items()}), slots
 
 
 def packed_bytes(kind: str, shape: ExpertShape, heads: int) -> int:

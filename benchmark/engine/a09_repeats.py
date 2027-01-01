@@ -5,7 +5,8 @@ given, are overwritten. So a kernel that did not write a result, or had not yet
 written it, cannot show the right bytes of the repeat before. Every repeat is
 compared byte for byte with the first, so there is one digest or the kernel is
 out. Experts run with the uneven load. The forms with a level table (w4a8) run on
-request, with ``--kernels``.
+request, with ``--kernels``. So do the forms that unpack a few experts at a time, whose names
+end in ``-in-groups``: they use two streams of their own, and an order that is not kept shows here.
 """
 from __future__ import annotations
 
