@@ -1,18 +1,41 @@
 """What the loop asks of a model, and what a model's forward may ask of the loop.
 
-Model code imports this module and ``ops`` only. It sees its own rows and never
-a rank, a cable or a disk.
+Model code imports this module, ``maths/contract.py`` and ``ops`` only. It sees
+its own rows and never a rank, a cable, a disk or a kernel.
+
+Two ways stand side by side here. ``attention``, ``experts``, ``look_at_all``
+and ``expert_pieces`` with the sources ``WeightSource`` and
+``FusedWeightSource`` are the slow path, which runs. ``all_rows``, ``to_heads``,
+``from_heads``, ``fills`` and ``count`` with ``BankSource`` and ``Maths`` are
+what streamed weights and fast kernels need.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import NamedTuple, Protocol
 
 import torch
 
+from ..maths.contract import ExpertBank, FusedExpertHead, Weight
 from ..ops import GroupedRows
+from ..pending import Pending
 
-# The parts of a clip that are being denoised, by name, for example a picture and a sound part.
+__all__ = [
+    "BankSource",
+    "ExpertHead",
+    "FusedExpertHead",
+    "FusedWeightSource",
+    "Latent",
+    "Pending",
+    "RowWork",
+    "StepModel",
+    "Weight",
+    "WeightSource",
+]
+
+# Everything that goes from one step to the next, by name: the parts of a clip that are being denoised, for example a
+# picture and a sound part, and what a sampler remembers. Saved steps hold all of it.
 Latent = dict[str, torch.Tensor]
 
 
@@ -45,13 +68,6 @@ class WeightSource(Protocol):
         ...
 
 
-class FusedExpertHead(NamedTuple):
-    """The expert weights of one head when gate and up lie in one matrix. Its router is a tensor of its own."""
-
-    gate_up: torch.Tensor  # [experts, 2 hidden, width]
-    down: torch.Tensor  # [experts, width, hidden]
-
-
 class FusedWeightSource(Protocol):
     """A ``WeightSource`` for a model with fused experts."""
 
@@ -66,6 +82,36 @@ class FusedWeightSource(Protocol):
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         """Return the expert weights of one head of one layer."""
+        ...
+
+
+class BankSource(Protocol):
+    """Where a clip's weights come from when its experts are read as they lie in the file.
+
+    It takes the place of ``FusedWeightSource``.
+    """
+
+    @property
+    def identity(self) -> str:
+        """Which weights these are, with every extra weight file and its strength. It goes into the clip's key."""
+        ...
+
+    def __getitem__(self, name: str) -> Weight:
+        """Return a weight that every rank holds whole.
+
+        It is good until the next ``next_layer()`` and not longer, so a forward
+        asks again in every layer and keeps nothing. What goes into ``linear`` or
+        ``gated`` comes as [1 or classes, width out, width in] and is passed on
+        unseen. Every other tensor has the shape that it has in the file.
+        """
+        ...
+
+    def bank(self, layer: int, heads: range) -> AbstractContextManager[ExpertBank]:
+        """Lend the expert weights of some neighbouring heads of one layer, one of the ranges of ``fills()``.
+
+        Every kernel that reads them is queued inside the ``with`` block.
+        Leaving it gives the memory back for the next read.
+        """
         ...
 
 
@@ -121,9 +167,41 @@ class RowWork(Protocol):
         """
         ...
 
+    def all_rows(self, mine: torch.Tensor) -> Pending:
+        """Start to gather [my rows, ...] to [all rows, ...].
+
+        This exchange and the two below keep the number type that they are given
+        and round nothing. The model rounds before it hands a tensor over, and it
+        does so on one rank too: where nothing crosses, the bytes must be the same.
+        """
+        ...
+
+    def to_heads(self, mine: torch.Tensor) -> Pending:
+        """Start to turn [my rows, all heads, width] into [all rows, my heads, width], in the type that it has."""
+        ...
+
+    def from_heads(self, answers: torch.Tensor) -> Pending:
+        """Start to turn [all rows, my heads, width] back into [my rows, all heads, width]."""
+        ...
+
+    def fills(self) -> tuple[range, ...]:
+        """Return my expert heads by their numbers in the layer, rising, one range for each ``bank``."""
+        ...
+
+    def count(self, name: str, number: torch.Tensor) -> None:
+        """Add to a counter of this step. The CPU reads it once, at the end of the step."""
+        ...
+
 
 class StepModel(Protocol):
-    """One clip of one model, ready to run."""
+    """One clip of one model, ready to run.
+
+    One step here is one run of the network. A sampler that runs the network
+    twice for a step counts two, and every one of them can be saved and continued
+    from. What a sampler remembers between steps are named tensors of the
+    ``Latent``. They are there from ``first_latent()`` on, with the same shapes
+    and types to the end, and nothing else carries over.
+    """
 
     @property
     def key(self) -> str:
@@ -131,10 +209,21 @@ class StepModel(Protocol):
         ...
 
     @property
-    def steps(self) -> int: ...
+    def steps(self) -> int:
+        """Runs of the network. The number that the user gave is ``Job.steps``."""
+        ...
 
     @property
     def rows(self) -> int: ...
+
+    @property
+    def borders(self) -> tuple[int, ...]:
+        """Row numbers, rising, where the numbering of calls starts again and where a cut between ranks may lie.
+
+        Empty for one numbering from row 0 on, as for a network that sees the
+        whole clip in one sequence.
+        """
+        ...
 
     @property
     def heads(self) -> int:

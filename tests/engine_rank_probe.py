@@ -106,7 +106,18 @@ def exchange(link: Link, job: dict) -> dict:
         "gathered": torch.equal(link.gather_rows(mine, rows), whole),
         "swapped": torch.equal(swapped, whole[:, part_range(heads, link.rank)]),
         "back": torch.equal(link.swap_heads(swapped, rows, heads, back=True), mine),
+        "started": _started(Work(link, rows, heads, 1, lambda: False), whole),
     }
+
+
+def _started(work: Work, whole: torch.Tensor) -> bool:
+    """Whether the exchanges that only start bring the same rows, in the type that they were given, in any order."""
+    mine = work.mine(whole)
+    gathered, swapped = work.all_rows(mine), work.to_heads(mine)
+    answers = swapped.wait()
+    back = work.from_heads(answers)
+    return all(got.dtype == whole.dtype and torch.equal(got, wanted)
+               for got, wanted in ((back.wait(), mine), (gathered.wait(), whole), (swapped.wait(), answers)))
 
 
 def notes(link: Link, job: dict) -> dict:

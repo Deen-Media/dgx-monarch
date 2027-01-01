@@ -7494,8 +7494,9 @@ At run time it will use its own Python environment, its own Worker loops and
 its own ports, so the ComfyUI environment stays untouched. Monarch will start,
 watch and stop its processes; NCCL will carry the tensors between the hosts.
 
-The ComfyUI pack remains a front end in its own right. Its models stay on the
-ComfyUI path, and the engine is no replacement for it.
+The ComfyUI pack remains a front end in its own right. No model moves from the
+ComfyUI path to the engine before the engine can do for it all that the ComfyUI
+path does today. Until then the ComfyUI path of that model stays.
 
 ### 12.2 Five rules
 
@@ -7533,6 +7534,29 @@ Files in `engine/kernels/` may also import `triton` and `sageattention`, inside
 the function that builds or calls a kernel, so that nothing else needs them.
 `tests/test_engine_boundaries.py` holds both lists, follows each module to the
 end and fails on any other import. Adding a module is a change to this section.
+
+The finished file is written by `ffmpeg`, an outside program and not an import;
+only `engine/output/` starts a program.
+
+Inside the engine the folders stand on each other in one direction. A folder may
+import what its line names, and nothing that stands above it. The same test
+holds the table.
+
+| Folder in `engine/` | May import |
+|---|---|
+| `api`, `ops`, `formats`, `weights` | Themselves |
+| `planner` | `api` |
+| `parts` | `ops`; a part never another part (§12.6) |
+| `link` | Itself and the started exchange in `pending.py` |
+| `kernels` | From `weights` the kinds of memory in `buffers.py`. Never `maths` |
+| `maths` | `contract.py`: `ops`, and the records of the stream kernels when they come. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
+| `loop` | `link`, `ops` and `maths/contract.py` |
+| `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
+| `output` | The writer of sound tracks in `parts/sound/wav.py` |
+| `session` | Everything below it, a model only through the package `models`. Nothing imports `session` |
+
+`rows.py`, which holds the block size, and `unbuilt.py`, which holds the error of
+parts that are not written yet, are open to all.
 
 ### 12.4 Sharing the pair with ComfyUI
 
@@ -7596,10 +7620,36 @@ Studio page uses the engine.
 | Rule of §12.2 | State | Held by |
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
-| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
 | 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet. The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
+
+**The contracts for the first clip.** Three packages have their interfaces and
+records, and no code behind them yet: `maths` puts plain and fast operations
+behind one interface, `output` will write the finished file, and `session` will
+run one rank's whole job and keep its record. A call to a missing part raises
+`NotBuiltYet`, which names the work that brings it and what can be used until
+then. The older interfaces in `loop/contract.py` stay beside the new ones, and
+every clip still runs through them. These rules bind both:
+
+- **One step is one run of the network.** A sampler that needs two runs for a
+  step counts two. What it remembers between steps are named tensors of the
+  latent, there from the first latent on. `Job.steps` stays the number that the
+  user gave.
+- **A weight got by name is good until the next layer begins**, so a source may
+  use its memory again.
+- **The model rounds, the exchange does not.** The new exchanges keep the number
+  type that they are given. The older ones round keys, values and expert rows to
+  BF16 themselves.
+- **The life of a model is not the life of a clip.** Link, weight source, slots
+  and kept layers may stay open from one job to the next. The maths belongs to
+  one clip, because calls are cut by its rows.
+- **Calls start again at a border.** A model may name rows where the numbering of
+  calls starts again and where a cut between ranks may lie. The step loop
+  refuses such a model until that is built.
+- **A record may grow.** A missing key takes the default of its field, and a key
+  that nobody knows is refused.
 
 **The parts around a network.** A part is plain functions over named tensors. It
 asks for its weights by name, layer by layer, each once per pass, so it never has
@@ -7631,10 +7681,10 @@ kernel x samples x 4 bytes passes 2^32 for one clip. The sound coder refuses suc
 a piece and works in short pieces by default. A reference program that runs there
 in one piece can be wrong.
 
-**Without torch.** `engine/api/`, `engine/planner/`, the `planning.py` of a model
-folder, and the sizes, published numbers and costs of each part load no torch, so
-a process that only describes or plans stays light. A test runs that import and
-looks.
+**Without torch.** `engine/api/`, `engine/planner/`, the record in
+`engine/session/record.py`, the `planning.py` of a model folder, and the sizes,
+published numbers and costs of each part load no torch, so a process that only
+describes or plans stays light. A test runs that import and looks.
 
 **Between ranks.** Before the first step all ranks compare what they were given,
 and different weights, text, parts or starting steps are refused. A rank lost in

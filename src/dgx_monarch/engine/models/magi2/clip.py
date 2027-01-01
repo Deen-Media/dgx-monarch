@@ -99,6 +99,11 @@ class Magi2Clip:
         return len(self._rows.kinds)
 
     @property
+    def borders(self) -> tuple[int, ...]:
+        """None: the network sees all rows as one sequence."""
+        return ()
+
+    @property
     def heads(self) -> int:
         """Heads of the expert banks."""
         return self.sheet.expert_heads

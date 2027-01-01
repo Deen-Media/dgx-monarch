@@ -10,6 +10,7 @@ from typing import TypeVar
 import torch
 
 from ..link import Link, LinkError, add_up, any_rank, from_first, same_on_all
+from ..unbuilt import NotBuiltYet
 from .contract import Latent, StepModel
 from .saved import (
     SavedStep,
@@ -62,6 +63,9 @@ def run_steps(
         )
     if not 0 <= continue_from <= model.steps:
         raise ValueError(f"cannot continue after step {continue_from} of {model.steps}")
+    if model.borders:
+        raise NotBuiltYet("cutting the calls of a clip at borders", "Plain maths, and the model on the contract",
+                          "only a model with one numbering of its rows can run")
     work = Work(link, rows, heads, model.piece_heads, cancelled)
     with torch.inference_mode():
         latent, before = _start(model, link, folder, continue_from)
@@ -86,6 +90,7 @@ def _need_same_work(model: StepModel, link: Link, rows: Sequence[int], heads: Se
     """
     mine = {
         "key": model.key, "clip rows": model.rows, "clip heads": model.heads, "heads per piece": model.piece_heads,
+        "borders": list(model.borders),
         "steps": model.steps, "rows": list(rows), "heads": list(heads), "continue from": continue_from,
         "number format": str(CARRIED),
     }

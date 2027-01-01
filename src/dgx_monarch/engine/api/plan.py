@@ -19,6 +19,12 @@ class Basis(StrEnum):
     ASSUMED = "assumed"
 
 
+# What a forward pass asks of the maths, one kernel each: the methods of ``Maths`` in maths/contract.py, named
+# here because a plan is made without torch. PLAIN is the kernel without a card that every one of them has.
+OPERATIONS = ("walk", "linear", "gated", "turned", "attend", "add_up", "route", "experts")
+PLAIN = "plain"
+
+
 class ExchangeKind(StrEnum):
     """What a machine receives: rows of all, rows for its parts, or its own rows back from all parts."""
 
@@ -42,10 +48,13 @@ class MemoryLine:
 
 @dataclass(frozen=True, slots=True)
 class Read:
-    """One layer read into one slot.
+    """One layer, or one part of it, read into one slot.
 
-    It may start when layer ``after_layer`` of step ``after_step`` is computed,
-    because that frees the slot. Both are None for a read before the first step.
+    ``part`` counts the reads of a layer from 0; a layer whose parts do not fit
+    into one slot takes several (``MachinePlan.parts_per_read``). The read may
+    start when part ``after_part`` of layer ``after_layer`` of step
+    ``after_step`` is computed, because that frees the slot. Step and layer are
+    None for a read before the first step, and the part is 0 then.
     """
 
     step: int
@@ -53,14 +62,17 @@ class Read:
     slot: int
     after_step: int | None
     after_layer: int | None
+    part: int = 0
+    after_part: int = 0
 
     def __post_init__(self) -> None:
         need_at_least(1, step=self.step, after_step=self.after_step)
-        need_at_least(0, layer=self.layer, slot=self.slot, after_layer=self.after_layer)
-        if (self.after_step is None) != (self.after_layer is None):
-            raise ValueError("after_step and after_layer go together")
+        need_at_least(0, layer=self.layer, slot=self.slot, after_layer=self.after_layer, part=self.part,
+                      after_part=self.after_part)
+        if (self.after_step is None) != (self.after_layer is None) or (self.after_step is None and self.after_part):
+            raise ValueError("after_step, after_layer and after_part go together")
         if (self.after_step is not None and self.after_layer is not None
-                and (self.after_step, self.after_layer) >= (self.step, self.layer)):
+                and (self.after_step, self.after_layer, self.after_part) >= (self.step, self.layer, self.part)):
             raise ValueError("a read must be able to start before its layer is due")
 
 
@@ -103,7 +115,13 @@ class StagePlan:
 
 @dataclass(frozen=True, slots=True)
 class MachinePlan:
-    """One machine's part of the clip: its rows, memory, reads and exchanges."""
+    """One machine's part of the clip: its rows, memory, reads and exchanges.
+
+    ``layer_bytes`` is a whole layer with all ``parts`` of this machine.
+    ``parts_per_read`` says how many of them one slot holds, None for all. The
+    reads of a layer take them from ``first_part`` upwards, and the last read
+    may bring fewer.
+    """
 
     machine: str
     first_row: int
@@ -119,9 +137,11 @@ class MachinePlan:
     reads: tuple[Read, ...]
     exchanges: tuple[Exchange, ...]
     stages: tuple[StagePlan, ...]
+    parts_per_read: int | None = None
 
     def __post_init__(self) -> None:
         need_text(machine=self.machine)
+        need_at_least(1, parts_per_read=self.parts_per_read)
         need_at_least(0, first_row=self.first_row, first_part=self.first_part, slots=self.slots,
                       layer_bytes=self.layer_bytes)
         need_at_least(1, rows=self.rows, parts=self.parts, limit_bytes=self.limit_bytes)
@@ -131,13 +151,25 @@ class MachinePlan:
         need_unique("layers", self.resident_layers + self.streamed_layers)
         if self.total_bytes > self.limit_bytes:
             raise ValueError(f"the plan of {self.machine} is over its memory limit")
-        if any(read.slot >= self.slots or read.layer not in self.streamed_layers for read in self.reads):
-            raise ValueError("a read names a slot or a layer that the plan does not have")
+        if any(read.slot >= self.slots or read.layer not in self.streamed_layers
+               or max(read.part, read.after_part) >= self.reads_per_layer for read in self.reads):
+            raise ValueError("a read names a slot, a layer or a part that the plan does not have")
 
     @property
     def total_bytes(self) -> int:
         """The sum of every memory line."""
         return sum(line.bytes for line in self.memory)
+
+    @property
+    def reads_per_layer(self) -> int:
+        """How many slots one layer fills."""
+        return -(-self.parts // (self.parts_per_read or self.parts))
+
+    def bytes_of(self, read: Read) -> int:
+        """What one read takes from the drive. The reads of a layer add up to ``layer_bytes``."""
+        each = self.parts_per_read or self.parts
+        start, stop = (self.layer_bytes * min(at * each, self.parts) // self.parts for at in (read.part, read.part + 1))
+        return stop - start
 
     @property
     def read_bytes_per_step(self) -> int:

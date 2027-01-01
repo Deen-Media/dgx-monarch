@@ -7,11 +7,14 @@ import torch
 
 from .. import ops
 from ..link import Link, any_rank, check_parts, part_range
+from ..pending import Pending
+from ..unbuilt import NotBuiltYet
 from .contract import ExpertHead
 
 # Keys, values, expert inputs and expert results are rounded to this dtype before
 # they cross between ranks, also when one process holds them all. These are the
 # only rounding points of the exchange. The prediction crosses in FP32, unrounded.
+# ``all_rows``, ``to_heads`` and ``from_heads`` do not round: there the model does it.
 CARRIED = torch.bfloat16
 
 
@@ -126,3 +129,27 @@ class Work:
             self.routed_rows += int(done.loads.sum())
             answers.append(done.rows.to(CARRIED))
         return self._link.swap_heads(torch.cat(answers, dim=1), self._rows, self._heads, back=True).float()
+
+    def all_rows(self, mine: torch.Tensor) -> Pending:
+        """Start to gather my rows with those of all ranks, in the type that they have."""
+        return self._link.start_gather(mine, self._rows)
+
+    def to_heads(self, mine: torch.Tensor) -> Pending:
+        """Start to swap to all rows of my heads, in the type that they have."""
+        return self._link.start_swap(mine, self._rows, self._heads)
+
+    def from_heads(self, answers: torch.Tensor) -> Pending:
+        """Start to swap back to my rows of all heads."""
+        return self._link.start_swap(answers, self._rows, self._heads, back=True)
+
+    def fills(self) -> tuple[range, ...]:
+        """Return my heads, one range for each bank."""
+        raise _unbuilt("sharing my heads out to banks")
+
+    def count(self, name: str, number: torch.Tensor) -> None:
+        """Add to a counter on the GPU."""
+        raise _unbuilt("counting on the GPU")
+
+
+def _unbuilt(part: str) -> NotBuiltYet:
+    return NotBuiltYet(part, "Plain maths, and the model on the contract", "a model calls expert_pieces")

@@ -7,6 +7,7 @@ from types import TracebackType
 
 import torch
 
+from ..pending import Arrived, Pending
 from .parts import part_range
 
 
@@ -22,6 +23,8 @@ class Link(ABC):
     """Two data operations between ranks, and short notes. Tensors keep their bytes and their dtype.
 
     Every rank must make the same calls in the same order with the same parts.
+    Each operation has a second form that only starts it and gives a ``Pending``.
+    Several may be on their way at once and may be waited for in any order.
     ``received_bytes`` counts the tensor bytes that came from other ranks, the
     measured value beside the planned exchanges. Notes are not counted.
     """
@@ -50,6 +53,16 @@ class Link(ABC):
         if tuple(mine.shape[:2]) != wanted:
             raise LinkError(f"rank {self.rank} holds {tuple(mine.shape[:2])} rows and heads, the parts say {wanted}")
         return self._swap(mine, rows, heads, back)
+
+    def start_gather(self, mine: torch.Tensor, rows: Sequence[int]) -> Pending:
+        """Start ``gather_rows``. This one does all of it at once; a link that can work beside the GPU overrides it."""
+        return Arrived(self.gather_rows(mine, rows))
+
+    def start_swap(
+        self, mine: torch.Tensor, rows: Sequence[int], heads: Sequence[int], back: bool = False
+    ) -> Pending:
+        """Start ``swap_heads``, in the same way."""
+        return Arrived(self.swap_heads(mine, rows, heads, back))
 
     @abstractmethod
     def gather_notes(self, mine: bytes) -> list[bytes]:

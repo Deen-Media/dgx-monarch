@@ -1,9 +1,15 @@
 """JSON in and out for the engine's frozen records.
 
-Reading is strict: an unknown, missing or repeated key, a wrong type, a number
-that is not finite, another record or another version raises ValueError with
-the path of the fault. Each text names its record, so one reader can accept a
-plan or a refusal.
+Reading is strict: an unknown or repeated key, a wrong type, a number that is
+not finite, another record or another version raises ValueError with the path of
+the fault. Each text names its record, so one reader can accept a plan or a
+refusal.
+
+A missing key takes the default of its field, and is a fault when the field has
+none. So a record may gain a field later: give it a default that says what was
+true before, and every older text stays readable. Writing always names every
+field. The digest of a stored text is therefore made from that text, never from
+the record written again.
 """
 from __future__ import annotations
 
@@ -11,7 +17,7 @@ import functools
 import json
 import math
 import types
-from dataclasses import is_dataclass
+from dataclasses import MISSING, fields, is_dataclass
 from enum import Enum
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
@@ -39,7 +45,7 @@ def from_json(text: str | bytes, *kinds: type[R]) -> R:
         body = json.loads(text, object_pairs_hook=_no_repeats, parse_constant=_no_constant)
     except RecursionError:
         raise ValueError("the JSON is nested too deeply") from None
-    _need_keys(body, _ENVELOPE, "the text")
+    _need_keys(body, _ENVELOPE, _ENVELOPE, "the text")
     if type(body["version"]) is not int or body["version"] != RECORD_VERSION:
         raise ValueError(f"record version {body['version']!r} is not {RECORD_VERSION}")
     for kind in kinds:
@@ -84,18 +90,23 @@ def _no_constant(token: str) -> Any:
     raise ValueError(f"{token} is not a finite number")
 
 
-def _need_keys(value: Any, names: set[str], path: str) -> None:
+def _need_keys(value: Any, names: set[str], needed: set[str], path: str) -> None:
     if not isinstance(value, dict):
         raise ValueError(f"{path} must be a JSON object")
     if unknown := sorted(set(value) - names):
         raise ValueError(f"{path} holds unknown keys: {', '.join(unknown)}")
-    if missing := sorted(names - set(value)):
+    if missing := sorted(needed - set(value)):
         raise ValueError(f"{path} lacks keys: {', '.join(missing)}")
 
 
 @functools.cache
 def _hints(kind: type) -> dict[str, Any]:
     return get_type_hints(kind)
+
+
+@functools.cache
+def _without_default(kind: type) -> set[str]:
+    return {each.name for each in fields(kind) if each.default is MISSING and each.default_factory is MISSING}
 
 
 def _read(hint: Any, value: Any, path: str) -> Any:
@@ -109,8 +120,8 @@ def _read(hint: Any, value: Any, path: str) -> Any:
         return tuple(_read(inner, item, f"{path}[{index}]") for index, item in enumerate(value))
     if is_dataclass(hint):
         hints = _hints(hint)  # type: ignore[arg-type]
-        _need_keys(value, set(hints), path)
-        found = {name: _read(inner, value[name], f"{path}.{name}") for name, inner in hints.items()}
+        _need_keys(value, set(hints), _without_default(hint), path)  # type: ignore[arg-type]
+        found = {name: _read(hints[name], value[name], f"{path}.{name}") for name in hints if name in value}
         try:
             return hint(**found)  # type: ignore[operator]
         except ValueError as fault:

@@ -80,7 +80,7 @@ def test_unequal_parts_and_notes_arrive_and_a_lost_rank_is_named(tmp_path: Path,
     ranks = run_ranks(tmp_path / "ranks", world, [*jobs, short, {"kind": "notes"}, {"kind": "leaves"}])
     for number, rank in enumerate(ranks):
         for done in rank[:3]:
-            assert (done["gathered"], done["swapped"], done["back"]) == (True, True, True)
+            assert (done["gathered"], done["swapped"], done["back"], done["started"]) == (True, True, True, True)
         assert rank[3]["error"] == "WorldSizeError"
         assert rank[4]["notes"] is True
         if number == 1:

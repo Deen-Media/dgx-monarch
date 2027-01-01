@@ -43,9 +43,29 @@ PLAIN_PLACES = (
     "parts/shapes.py",
     *(f"parts/{part}/{name}.py" for part in ("picture", "qwen", "sound") for name in ("costs", "published", "sizes")),
     *(f"parts/picture/{name}.py" for name in ("chain", "geometry", "names", "windows")),
+    "session/record.py", "unbuilt.py",
 )
 # The one module of a part that may name its model and hold its numbers.
 NAMED_PLACES = "parts/*/published.py"
+# What each folder of the engine may import from the others: whole folders, or single modules with a dot. The table
+# of DESIGN 12.3. ``parts`` has rules of its own below.
+EVERYWHERE = ("rows", "unbuilt")
+LAYERS: dict[str, tuple[str, ...]] = {
+    "api": (), "ops": (), "formats": (), "weights": (),
+    "planner": ("api",),
+    "link": ("pending",),
+    "pending.py": (), "rows.py": (), "unbuilt.py": (), "__init__.py": (),
+    "kernels": ("weights.buffers",),
+    "maths/contract.py": ("ops", "kernels.streams_plain"),  # the second holds records and no kernel
+    "maths/plain.py": ("ops", "maths.contract"),
+    "maths": ("ops", "kernels", "api"),
+    "loop/contract.py": ("ops", "maths.contract", "pending"),
+    "loop": ("link", "ops", "maths.contract", "pending"),
+    "models": ("ops", "loop.contract", "maths.contract", "api", "planner", "parts", "formats", "weights"),
+    "output": ("parts.sound.wav",),
+    "session": ("api", "planner", "ops", "link", "loop", "maths", "kernels", "weights", "formats", "models", "output",
+                "pending"),
+}
 
 
 def module_name(path: Path, src: Path = SRC) -> str:
@@ -224,7 +244,7 @@ def foreign_parts(where: str, names: list[tuple[int, str]]) -> list[str]:
             own = target[:2] == place[:2] and target[2:] != ["published"]
             if shared or own:
                 continue
-        elif target[0] != "parts":
+        elif target[0] != "parts" or (place[0] == "output" and target == ["parts", "sound", "wav"]):
             continue
         found.append(f"{where}:{line} {name}")
     return found
@@ -240,9 +260,53 @@ def test_a_part_stands_alone_and_only_a_model_folder_takes_it():
             ("parts/sound/coder.py", "parts.sound.sizes", True), ("parts/sound/coder.py", "parts.sound.published", False),
             ("parts/sound/coder.py", "parts.picture.sizes", False), ("parts/sound/coder.py", "parts.weights", True),
             ("parts/sound/coder.py", "loop.contract", False), ("parts/sound/coder.py", "ops", True),
+            ("output/mp4.py", "parts.sound.wav", True), ("output/mp4.py", "parts.sound.coder", False),
             ("loop/steps.py", "parts.sound.coder", False), ("planner/sheet.py", "parts.sound.costs", False),
             ("models/some/clip.py", "parts.sound.published", True)):
         assert (foreign_parts(where, [(1, f"{engine}.{name}")]) == []) is allowed, (where, name)
+
+
+def wrong_way(where: str, names: list[tuple[int, str]]) -> list[str]:
+    """The imports of the engine file ``where`` that go against LAYERS. A file's own line stands before its folder's."""
+    folder = where.split("/")[0]
+    if folder == "parts":
+        return []
+    line_of = where if where in LAYERS else folder
+    # A file with a line of its own may not reach into the rest of its folder.
+    allowed = (*EVERYWHERE, *LAYERS[line_of], *(() if line_of != folder else (folder,)))
+    found = []
+    for line, name in names:
+        target = name.removeprefix(f"{PACKAGE}.engine.")
+        if in_engine(name) and not any(target == each or target.startswith(f"{each}.") for each in allowed):
+            found.append(f"{where}:{line} {name}")
+    return found
+
+
+def test_the_folders_of_the_engine_stand_on_each_other_in_one_direction():
+    offenders = [entry for path in engine_files()
+                 for entry in wrong_way(path.relative_to(ENGINE).as_posix(), imported(path))]
+    assert not offenders, "DESIGN 12.3 does not allow: " + "; ".join(offenders)
+    engine = f"{PACKAGE}.engine"
+    for where, name, allowed in (
+            ("kernels/streams.py", "maths.contract", False), ("kernels/unpack.py", "weights.reader", False),
+            ("models/some/forward.py", "maths.contract", True), ("models/some/forward.py", "maths.fast", False),
+            ("models/some/forward.py", "kernels.plain", False), ("models/some/forward.py", "loop.work", False),
+            ("models/some/source.py", "weights.fill_stream", True), ("models/some/clip.py", "link", False),
+            ("models/some/clip.py", "session.rank", False), ("models/some/decoding.py", "output.mp4", False),
+            ("maths/contract.py", "maths.fast", False), ("maths/contract.py", "kernels.plain", False),
+            ("maths/plain.py", "kernels.plain", False), ("maths/fast.py", "kernels.experts_bf16", True),
+            ("maths/fast.py", "loop.contract", False), ("loop/contract.py", "link.base", False),
+            ("loop/work.py", "maths.fast", False), ("loop/steps.py", "session.record", False),
+            ("output/mp4.py", "loop", False), ("session/rank.py", "output.mp4", True),
+            ("session/rank.py", "parts.sound.coder", False), ("link/cable.py", "loop.contract", False)):
+        assert (wrong_way(where, [(1, f"{engine}.{name}")]) == []) is allowed, (where, name)
+
+
+def test_only_the_output_starts_a_program():
+    """DESIGN 12.3: ffmpeg is an outside program. Nothing else in the engine runs one."""
+    starters = {path.relative_to(ENGINE).parts[0] for path in engine_files()
+                for _, name in imported(path) if name.partition(".")[0] in {"subprocess", "multiprocessing", "pty"}}
+    assert starters <= {"output"}
 
 
 def test_the_import_scan_sees_every_spelling(tmp_path):

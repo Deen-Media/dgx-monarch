@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from dgx_monarch.engine.api import Basis, Forecast, MachinePlan, StagePlan
+from dgx_monarch.engine.api import Basis, Forecast, MachinePlan, Read, StagePlan
 from dgx_monarch.engine.planner import (
     Growth,
     JobSize,
@@ -21,7 +21,7 @@ from dgx_monarch.engine.planner import (
     TimeCard,
     When,
 )
-from dgx_monarch.engine.planner.forecast import forecast
+from dgx_monarch.engine.planner.forecast import _read_bytes, forecast
 from dgx_monarch.engine.planner.reading import read_order
 from engine_sheet_helpers import level
 
@@ -75,6 +75,17 @@ def test_every_read_is_charged_once_and_where_it_happens(steps, slots, before, r
     assert found.whole is not None
     assert found.whole.planned == pytest.approx(20.0 + before + in_steps + 5.0)
     assert before + sum(count * seconds for count, seconds in runs) == 3 * steps
+
+
+def test_a_layer_read_in_two_parts_takes_the_time_of_one_layer():
+    """Three parts of a layer of 100 bytes, two in the first read and one in the second."""
+    whole = [Read(1, 0, 0, None, None), Read(1, 1, 1, None, None), Read(1, 2, 0, 1, 0)]
+    halves = [Read(1, 0, 0, None, None), Read(1, 0, 1, None, None, part=1), Read(1, 1, 2, None, None),
+              Read(1, 1, 3, None, None, part=1), Read(1, 2, 0, 1, 0), Read(1, 2, 1, 1, 0, part=1, after_part=1)]
+    for reads, slots, each in ((whole, 2, None), (halves, 4, 2)):
+        plan = MachinePlan("m0", 0, 128, 0, 3, 10_000, (), (), LAYERS, 100, slots, tuple(reads), (), (),
+                           parts_per_read=each)
+        assert dict(_read_bytes(plan)) == {None: 200, 1: 100}
 
 
 def test_reading_behind_the_work_costs_the_clip_nothing():

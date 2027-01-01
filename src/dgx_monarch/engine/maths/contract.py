@@ -1,0 +1,225 @@
+"""What a forward pass asks of the maths, and what a weight source hands to it.
+
+Model code imports this module and never a kernel. Three rules hold for every
+call. Rows come first in every tensor. A weight is [1 or classes, ...], and with
+1 all rows share it. Plain maths answers in FP32 and fast maths may answer
+rounded to BF16 already, so the caller rounds every answer where its model does;
+on an answer in BF16 that changes nothing.
+
+Fast maths refuses a layout, an activation or a form that its kernel does not
+know. It never goes over to the plain side by itself.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import NamedTuple, Protocol, TypeAlias
+
+import torch
+
+from ..ops import Activation, GroupedRows
+
+# A weight as the source gives it and as ``linear`` and ``gated`` take it. Today it is a tensor. Model code passes
+# it on and looks at nothing in it, no shape and no type, because later it may be a matrix with its changes beside it.
+Weight: TypeAlias = torch.Tensor
+
+
+class StreamRecipe(Protocol):
+    """How the streams of a row are read and written around a sublayer.
+
+    The record itself comes with the stream kernels, as ``kernels/streams_plain.py``.
+    That merge puts its name here in place of this one. Until then nothing can be read from it.
+    """
+
+
+class Wanted(Protocol):
+    """What ``Walk`` needs for one sublayer: its weights and the norm behind the read. It comes with ``StreamRecipe``."""
+
+
+class FusedExpertHead(NamedTuple):
+    """The expert weights of one head when gate and up lie in one matrix. Its router is a tensor of its own."""
+
+    gate_up: torch.Tensor  # [experts, 2 hidden, width]
+    down: torch.Tensor  # [experts, width, hidden]
+
+
+@dataclass(frozen=True)
+class Mixing:
+    """How a row's raw table of numbers becomes its mixing table."""
+
+    rounds: int  # 0 takes the softmax of each row of the table instead
+    small: float  # added to each sum before the division
+    rows_first: bool  # which of the two divisions a round begins with
+
+
+class Row(NamedTuple):
+    """What a sublayer gets: one vector for each of my rows."""
+
+    normed: torch.Tensor  # [rows, width] BF16
+    source: torch.Tensor | None  # the same before its norm, only when the walk was told to keep it
+
+
+class Walk(Protocol):
+    """Owns the state of my rows during one forward pass. Call ``start``, ``cross`` between sublayers, ``finish``."""
+
+    def start(self, wanted: Wanted) -> Row:
+        """Read and normalize the row of the first sublayer."""
+        ...
+
+    def cross(self, answer: torch.Tensor, wanted: Wanted) -> Row:
+        """Write a sublayer's answer into the streams, then read and normalize the row of the next one."""
+        ...
+
+    def finish(self, answer: torch.Tensor) -> torch.Tensor:
+        """Write the last answer and return the state. The walk is over then."""
+        ...
+
+
+class TurnRule(NamedTuple):
+    """Which channels turn together: channel n with channel n + ``apart``, for the first ``pairs`` channels n."""
+
+    pairs: int
+    apart: int
+
+
+class RouteRule(NamedTuple):
+    """How each head chooses its experts, and how their scores become shares. See ``ops.route_by_logistic``."""
+
+    chosen: int
+    factor: float
+    floor: float
+    bias_on_logit: bool
+
+
+class Routed(NamedTuple):
+    """The chosen experts of some heads."""
+
+    experts: torch.Tensor  # [rows, heads, chosen] INT32, rising in each row: sums are added in this order
+    shares: torch.Tensor  # the same shape, FP32
+
+
+class ExpertBank(Protocol):
+    """The expert weights of some neighbouring heads of one layer, as they lie in the file.
+
+    It is good until the ``with`` block that gave it ends. Plain and fast maths
+    read the same bytes. A head is counted from 0 within the bank here; head 0
+    is number ``heads.start`` of the layer.
+    """
+
+    @property
+    def layer(self) -> int: ...
+
+    @property
+    def heads(self) -> range:
+        """Which heads of the layer these are."""
+        ...
+
+    @property
+    def form(self) -> str:
+        """How the planes are packed, by the name that the kernels have for it."""
+        ...
+
+    @property
+    def planes(self) -> Mapping[str, torch.Tensor]:
+        """Views of the bytes: ``gate_up`` and ``down``, and for forms with block scales ``gate_up_scale`` and
+        ``down_scale``. They may start at an odd address."""
+        ...
+
+    @property
+    def factors(self) -> Mapping[str, torch.Tensor]:
+        """One FP32 number for each expert, [heads, experts], under ``gate_up`` and ``down``."""
+        ...
+
+    def plain(self, head: int) -> FusedExpertHead:
+        """Decode one head of the bank with the slow reader of its format."""
+        ...
+
+
+class Maths(Protocol):
+    """Every operation of a forward pass. One object serves one clip, because calls are cut by the clip's rows.
+
+    ``classes`` names the class of each of my rows. ``layout`` says how gate and
+    up share their matrix, in the words of ``ops.split_fused``.
+    """
+
+    def walk(
+        self, recipe: StreamRecipe, mixing: Mixing, state: torch.Tensor, classes: torch.Tensor, keep_source: bool
+    ) -> Walk:
+        """Begin a forward pass on the state [rows, state width]."""
+        ...
+
+    def linear(self, rows: torch.Tensor, weight: Weight, classes: torch.Tensor) -> torch.Tensor:
+        """Multiply each row by the matrix of its class, [1 or classes, width out, width in]."""
+        ...
+
+    def gated(
+        self, rows: torch.Tensor, gate_up: Weight, down: Weight, classes: torch.Tensor, layout: str,
+        numbers: Activation,
+    ) -> torch.Tensor:
+        """Run each row through the gated product of its class. The hidden values are rounded to BF16."""
+        ...
+
+    def turned(
+        self, heads: torch.Tensor, scale: torch.Tensor, classes: torch.Tensor, small: float, angles: torch.Tensor,
+        rule: TurnRule,
+    ) -> torch.Tensor:
+        """Normalize every head of [rows, heads, width] with the scale of its row's class, then turn it.
+
+        ``scale`` is [1 or classes, width] and ``angles`` [rows, pairs].
+        """
+        ...
+
+    def attend(
+        self, queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor, sinks: torch.Tensor,
+        gates: torch.Tensor,
+    ) -> torch.Tensor:
+        """Let my rows look at all rows and at one empty row; return the gated heads [my rows, query heads, width].
+
+        Queries are [my rows, query heads, width], keys and values [all rows, key
+        heads, width], ``sinks`` [query heads] the score of the empty row, and
+        ``gates`` [my rows, query heads] the numbers before the logistic
+        function. Neighbouring query heads share a key head.
+        """
+        ...
+
+    def add_up(self, parts: Sequence[torch.Tensor], factors: Sequence[float]) -> torch.Tensor:
+        """Add the parts from the first to the last, each times its factor, in FP32 with one rounding at the end."""
+        ...
+
+    def route(self, rows: torch.Tensor, router: torch.Tensor, bias: torch.Tensor, rule: RouteRule) -> Routed:
+        """Choose the experts of [rows, heads, width]. Between equal scores the lower expert wins.
+
+        ``router`` is [heads, experts, width] and ``bias`` [heads, experts].
+        """
+        ...
+
+    def experts(
+        self, rows: torch.Tensor, routed: Routed, bank: ExpertBank, layout: str, numbers: Activation
+    ) -> GroupedRows:
+        """Let the chosen experts of the bank's heads answer [rows, heads of the bank, width].
+
+        The sum over a row's experts runs in FP32, from the lowest expert number
+        to the highest. All kernels are queued when it returns, and the caller's
+        stream waits for any other stream that took part.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class MathsSizes:
+    """The sizes of one clip that decide how its work is cut into calls.
+
+    Calls start at multiples of ``rows_per_call`` in the numbering of the whole
+    clip and never on a rank's own. The last call may be smaller, and nothing is
+    filled up. ``borders`` are row numbers where that numbering starts again.
+    """
+
+    rows: int  # mine
+    all_rows: int
+    first_row: int  # the number of my first row in the whole clip
+    rows_per_call: int
+    heads: int  # expert heads of the whole layer
+    experts: int
+    expert_width: int
+    expert_hidden: int
+    borders: tuple[int, ...] = ()
