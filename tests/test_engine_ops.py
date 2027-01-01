@@ -330,8 +330,8 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     source.py, where a clip's weights come from, or in text_features.py, which runs the text encoder before it.
     opening.py opens a whole job around the steps, with stored_text.py for its text and needs.py for its costs, and
     the package itself only hands a model out by its name.
-    The two files of the published weights are a weight source, which a forward gets through the contract. They open
-    files, so opening.py alone may import the source, and nothing else of a model may.
+    The files of the published weights are weight sources, which a forward gets through the contracts. They open
+    files, so opening.py alone may import a source, and nothing else of a model may.
     """
     allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
@@ -339,8 +339,11 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     apart = {"planning.py": {"api", "planner", refusal}, "prompt.py": {"api", refusal}, "given.py": {"api", refusal},
              "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract"}}
     around = {"decoding.py", "source.py", "text_features.py", "opening.py", "stored_text.py", "needs.py"}
-    sources = {"models.magi2.published", "models.magi2.published_set"}
-    may_open = {"models/magi2/opening.py": {"models.magi2.published"}, "models/magi2/published.py": sources}
+    one, files_of, banks, stored = (
+        f"models.magi2.{name}" for name in ("published", "published_set", "source", "stored_banks"))
+    sources = {one, files_of, banks, stored}
+    may_open = {"models/magi2/opening.py": {one, banks}, "models/magi2/published.py": {files_of},
+                "models/magi2/stored_banks.py": {files_of}, "models/magi2/source.py": {one, files_of, stored}}
     for_sources = {"bisect", "os", "pathlib", "threading", "types", "dgx_monarch.safetensors_header", "loop.contract", "weights.buffers",
                    "weights.reader", *(f"formats.{part}" for part in ("checks", "reader", "refusals", "shapes", "registry"))}
     for folder, more in (("ops", {"rows"}), ("models", {"ops", "loop.contract", "maths.contract"})):

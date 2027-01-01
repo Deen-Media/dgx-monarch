@@ -21,7 +21,7 @@ from ...formats.refusals import refuse_damaged
 from ...loop.contract import FusedExpertHead
 from ...weights.buffers import ALIGN, HostBuffer, round_up
 from ...weights.reader import DirectFile, ReadError, ThreadReader
-from .published_set import Found, Place, open_set
+from .published_set import Found, Place, PublishedSet, open_set
 from .sheet import Magi2Sheet
 from .tensors import BANK, layer_name
 
@@ -68,6 +68,11 @@ class PublishedWeights:
     def identity(self) -> str:
         """A digest of the headers, the file sizes and the readers."""
         return self._set.identity
+
+    @property
+    def files(self) -> PublishedSet:
+        """The checked set, for who reads the same files in another way."""
+        return self._set
 
     @property
     def forms(self) -> Mapping[str, str]:

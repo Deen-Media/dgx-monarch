@@ -49,6 +49,16 @@ def test_a_range_is_widened_to_the_blocks_that_it_touches_and_no_further(start, 
     assert fill_of(0, 0, [(FILE, start, nbytes)]).cuts[0].blocks == blocks
 
 
+def test_who_knows_the_format_says_which_planes_are_scales():
+    planes = [(FILE, 0, 10), (FILE, 10, 20), (FILE, 30, 5)]
+    assert [cut.scales for cut in fill_of(0, 0, planes).cuts] == [False, False, False]
+    marked = fill_of(0, 0, planes, frozenset({1}))
+    assert [cut.scales for cut in marked.cuts] == [False, True, False]
+    assert marked.slot_bytes == fill_of(0, 0, planes).slot_bytes
+    with pytest.raises(ValueError, match=r"has 3 planes and none at the places \[-1, 3\]"):
+        fill_of(0, 0, planes, frozenset({1, 3, -1}))
+
+
 @pytest.mark.parametrize(("layer", "part", "planes", "words"), [
     (-1, 0, [(FILE, 0, 1)], "count from 0"),
     (0, -1, [(FILE, 0, 1)], "count from 0"),

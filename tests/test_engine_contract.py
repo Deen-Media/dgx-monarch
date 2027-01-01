@@ -75,7 +75,7 @@ def test_the_records_of_the_streams_are_those_of_their_kernels_and_choose_nothin
     (plain_maths, "sizes"),
     (maths_of, "kernels sizes device measuring"),
     (weights_of, "form planes factors head"),
-    (fill_of, "layer part planes"),
+    (fill_of, "layer part planes scales"),
     (mixing_tables, "tables form rounds small rows_first"),
     (CableLink, "rank world address port gone timeout_s meet_s silent_s route backend settings"),
     (any_rank, "link flag error failed"),

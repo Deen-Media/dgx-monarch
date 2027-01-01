@@ -25,8 +25,14 @@ from engine_rank_helpers import forced_bank, forced_rows, seeded
 from rank_exit_helpers import leave
 
 
-def _model(job: dict) -> tuple:
+def _model(job: dict, rank: int) -> tuple:
     """Return the clip that a job names, and how many layers it has."""
+    if "streamed" in job:  # a small MAGI-2 on published files, with the banks of this rank's heads from slots
+        from engine_source_helpers import streamed_clip
+
+        heads = job["heads"]
+        model = streamed_clip(job["streamed"], sum(heads[:rank]), heads[rank], job["steps"], job["each"], job["kept"])
+        return model, model.sheet.layers
     if "magi2" in job:
         from engine_magi2_clip_helpers import small_clip
 
@@ -48,7 +54,7 @@ def clip(link: Link, job: dict) -> dict:
     time it is asked with that number. With ``exits`` they fail by ending the
     program, which this rank then does not do.
     """
-    model, layers = _model(job)
+    model, layers = _model(job, link.rank)
     asked = 0
     heard: list[StepDone] = []
     failure = SystemExit if job.get("exits") else RuntimeError

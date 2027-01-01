@@ -11,7 +11,6 @@ pool for its own lock, and never the other way round.
 """
 from __future__ import annotations
 
-import ctypes
 import os
 import threading
 import time
@@ -23,7 +22,8 @@ from typing import Any, NoReturn
 
 from .buffers import ALIGN, HostBuffer
 from .fills import Cut, Fill
-from .reader import Backend, DirectFile, ReadError
+from .reader import Backend, DirectFile, ReadError, read_last_block
+from .scale_bytes import ScaleBytes
 from .slots import Lease, SlotError, SlotPool
 
 WAIT_LIMIT_S = 120.0  # far above any read that still goes on; a longer wait means that something stands still
@@ -157,6 +157,7 @@ class FillStream:
         self._backend, self._pool = backend, pool
         self._turn = threading.Condition()
         self._sources: dict[Path, _Source] = {}
+        self._scales = ScaleBytes()
         self._kept: dict[_Key, _Kept] = {}
         self._held: dict[_Key, Lease] = {}  # taken and not released, without the kept ones
         self._clip: _Clip | None = None
@@ -473,6 +474,7 @@ class FillStream:
             raise ReadError(f"{name} could not be read: {error}") from error
         for source in sources.values():
             source.check()
+        self._scales.look(fill, buffer.address)
         with self._turn:
             counts = self._counts
             self._counts = replace(counts, fills_read=counts.fills_read + 1, bytes_read=counts.bytes_read + nbytes)
@@ -486,14 +488,4 @@ class FillStream:
         whole = min(nbytes, file.nbytes // ALIGN * ALIGN - start)
         if whole > 0:
             self._backend.read(file, start, slot + at, whole, clip.over.is_set)
-        return whole if whole == nbytes else whole + _read_last_block(file, slot + at + whole)
-
-
-def _read_last_block(file: DirectFile, address: int) -> int:
-    """Read the piece of a block that a file ends with. A direct read asks for the whole block and gets that piece."""
-    wanted = file.nbytes % ALIGN
-    target = memoryview((ctypes.c_ubyte * ALIGN).from_address(address)).cast("B")
-    count = os.preadv(file.fd, [target], file.nbytes - wanted)
-    if count != wanted:
-        raise ReadError(f"{count} bytes came from the end of the file instead of {wanted}")
-    return count
+        return whole if whole == nbytes else whole + read_last_block(file, slot + at + whole)

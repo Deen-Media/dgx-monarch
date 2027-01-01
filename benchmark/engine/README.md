@@ -134,6 +134,7 @@ of them changes its speed. Each script names its largest need and its time limit
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
 | after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
 | any time | A15 | How long do the picture and sound decoders take, and do two ranks give the bytes of one? | 3 minutes |
+| any time | A19 | Does the engine's weight source bring every bank in time and unchanged, with no maths behind it? | at most 4 minutes |
 | after 7 | A16 | Does the engine's own link give the bytes of the plain one, and what does it hide behind other work? | at most 3 minutes |
 | 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
 | 9 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
@@ -280,6 +281,17 @@ picture coder; this run leaves it out:
 
 ```bash
 run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4 --cases fp32 film
+```
+
+A19 opens a whole published 4-bit set as a job does, and takes the banks of some steps in the order of a plan. The GPU only
+sums their bytes, so the times are those of the drive, the slots and the order. Each step has its seconds, how long it
+waited and its longest wait. The first step is shown apart, since the source looks at every block scale in it. Then every
+bank of one more step goes through the GPU and is compared with an ordinary read. `--pace-ms` holds each bank for as long as the
+maths would, and then the waits should go to zero:
+
+```bash
+run a19_weight_source --weights "$NVFP4_FOLDER"
+run a19_weight_source --weights "$NVFP4_FOLDER" --parts times --pace-ms 900
 ```
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
@@ -434,7 +446,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a16_link.py` | One script for each experiment |
+| `a01_drive.py` to `a19_weight_source.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |

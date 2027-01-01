@@ -44,6 +44,7 @@ include benchmark/engine/a13_streams.py
 include benchmark/engine/a14_published_form.py
 include benchmark/engine/a15_decoders.py
 include benchmark/engine/a16_link.py
+include benchmark/engine/a19_weight_source.py
 include benchmark/engine/arguments.py
 include benchmark/engine/compile_kernels.py
 include benchmark/engine/env/make_env.sh
