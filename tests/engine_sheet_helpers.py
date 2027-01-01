@@ -90,7 +90,7 @@ def buffers() -> tuple[BufferLine, ...]:
 def level(name: str, layer: float, slots: int, *, held: float = 34.8) -> Level:
     """``layer`` is one bank layer's GiB on each of two machines, which is 8 of 16 parts."""
     return Level(name, gib(held), round(gib(layer) / 8), slots, buffers(),
-                 (KernelChoice("experts", "plain", 1), KernelChoice("attention", "plain")))
+                 (KernelChoice("experts", "plain", 1), KernelChoice("attend", "plain")))
 
 
 def size(name: str, *, decode: float | None = 20.0) -> Size:

@@ -86,4 +86,4 @@ def _level(sheet: TinyConfig) -> Level:
         (BufferLine("streams", bytes_per_row=2 * sheet.streams * sheet.width * FULL),
          BufferLine("keys and values", bytes_per_token=2 * sheet.key_heads * sheet.head_width * FULL),
          BufferLine("expert inputs and results", bytes_per_token=2 * sheet.width * FULL)),
-        (KernelChoice("attention", "plain"), KernelChoice("experts", "plain", 1)))
+        (KernelChoice("attend", "plain"), KernelChoice("experts", "plain", 1)))

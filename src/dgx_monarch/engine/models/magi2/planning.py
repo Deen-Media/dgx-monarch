@@ -159,7 +159,7 @@ def _level(name: str, stored: StoredAs, sheet: Magi2Sheet, layers: int) -> Level
          BufferLine("keys and values", bytes_per_token=2 * sheet.key_width * FULL),
          BufferLine("expert inputs and results", bytes_per_token=2 * sheet.split_width * HALF),
          BufferLine("latents and positions", bytes_per_token=2 * _channels(sheet) * FULL)),
-        (KernelChoice("attention", "plain"), KernelChoice("experts", "plain", sheet.piece_heads)), Basis.ESTIMATED)
+        (KernelChoice("attend", "plain"), KernelChoice("experts", "plain", sheet.piece_heads)), Basis.ESTIMATED)
 
 
 def _sizes(clip: Magi2Job, sheet: Magi2Sheet) -> tuple[Size, ...]:

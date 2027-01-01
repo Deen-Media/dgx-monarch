@@ -15,7 +15,8 @@ from dgx_monarch.engine.api import Count, Job, JobState, KernelChoice, NamedText
 from dgx_monarch.engine.api.plan import OPERATIONS, PLAIN
 from dgx_monarch.engine.kernels import streams_plain
 from dgx_monarch.engine.kernels.bank_views import weights_of
-from dgx_monarch.engine.link import CpuLink, Link, NoLink
+from dgx_monarch.engine.link import CpuLink, Link, NoLink, any_rank
+from dgx_monarch.engine.link.cable import CableLink
 from dgx_monarch.engine.loop import Work, run_steps
 from dgx_monarch.engine.loop import contract as loop_contract
 from dgx_monarch.engine.maths import contract
@@ -25,7 +26,9 @@ from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices, open_choices
 from dgx_monarch.engine.models.magi2.decoding import decode_picture, decode_sound
 from dgx_monarch.engine.models.tiny import TinyClip, TinyJob
+from dgx_monarch.engine.ops import mixing_tables
 from dgx_monarch.engine.output.mp4 import write_movie
+from dgx_monarch.engine.planner.reading import fill_order, kept_fills, read_order
 from dgx_monarch.engine.session.rank import RankSpec, run_rank
 from dgx_monarch.engine.session.record import RankRecord, StepRecord
 from dgx_monarch.engine.unbuilt import NotBuiltYet
@@ -48,6 +51,8 @@ def public(kind: type) -> set[str]:
 def test_a_plan_can_name_a_kernel_for_every_operation_and_for_nothing_else() -> None:
     assert set(OPERATIONS) == public(contract.Maths)
     assert len(set(OPERATIONS)) == len(OPERATIONS)
+    with pytest.raises(ValueError, match="no operation is called 'attention'; use one of walk"):
+        KernelChoice("attention", PLAIN)
 
 
 def test_the_loop_hands_on_the_names_that_model_code_needs() -> None:
@@ -71,6 +76,12 @@ def test_the_records_of_the_streams_are_those_of_their_kernels_and_choose_nothin
     (maths_of, "kernels sizes device measuring"),
     (weights_of, "form planes factors head"),
     (fill_of, "layer part planes"),
+    (mixing_tables, "tables form rounds small rows_first"),
+    (CableLink, "rank world address port gone timeout_s meet_s silent_s route backend settings"),
+    (any_rank, "link flag error failed"),
+    (read_order, "streamed steps slots reads_per_layer"),
+    (fill_order, "plan steps"),
+    (kept_fills, "plan"),
     (FillStream, "backend pool"),
     (FillStream.start, "self order kept"),
     (FillStream.take, "self layer part"),

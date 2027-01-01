@@ -7555,7 +7555,7 @@ holds the table.
 | `link` | Itself and the started exchange in `pending.py` |
 | `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the stream kernels, only `ops`. Never `maths` |
 | `maths` | `contract.py`: `ops`, and the records of the stream kernels in `kernels/streams_plain.py`. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
-| `loop` | `link`, `ops` and `maths/contract.py` |
+| `loop` | `link`, `ops`, `maths/contract.py` and the started exchange in `pending.py` |
 | `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
 | `output` | The writer of sound tracks in `parts/sound/wav.py` |
 | `session` | Everything below it, a model only through the package `models`. Nothing imports `session` |
@@ -7892,7 +7892,11 @@ ranges when it makes the fill. This check does not exist yet.
   reader cannot tell the right weights from such a file, so no consent could
   make the result right. The text names what to use instead. Three of the
   seven have no caller yet: another version of a set, a missing file beside the
-  weights, and a closed format. They wait for the code that loads a whole set.
+  weights, and a closed format. The code that opens a whole set
+  (`engine/models/magi2/published_set.py`) refuses what is missing, doubled or
+  of another shape, as damaged. It does not compare a set with the cards below,
+  so it does not notice another version. The identity in a job's record comes
+  from the headers too, and is the same for two versions with equal headers.
 - **Which sets exist is knowledge of a model.** The cards of the published
   MAGI-2 sets are in `engine/models/magi2/weight_sets.py`, each pinned to one
   revision.

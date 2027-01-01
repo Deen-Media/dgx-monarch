@@ -239,7 +239,7 @@ class Forecast:
 
 @dataclass(frozen=True, slots=True)
 class KernelChoice:
-    """Which kernel computes one operation, and how many parts it takes at once."""
+    """Which kernel computes one of ``OPERATIONS``, and how many parts it takes at once."""
 
     operation: str
     kernel: str
@@ -247,6 +247,8 @@ class KernelChoice:
 
     def __post_init__(self) -> None:
         need_text(operation=self.operation, kernel=self.kernel)
+        if self.operation not in OPERATIONS:
+            raise ValueError(f"no operation is called {self.operation!r}; use one of {', '.join(OPERATIONS)}")
         need_at_least(1, parts_at_once=self.parts_at_once)
 
 
