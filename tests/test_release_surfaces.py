@@ -26,6 +26,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/a11_expert_probes.py",
     "benchmark/engine/a12_expert_groups.py",
     "benchmark/engine/a14_published_form.py",
+    "benchmark/engine/a18_small_passes.py",
     "benchmark/engine/arguments.py",
     "benchmark/engine/compile_kernels.py",
     "benchmark/engine/env/make_env.sh",

@@ -41,6 +41,7 @@ include benchmark/engine/a10_slot_overwrite.py
 include benchmark/engine/a11_expert_probes.py
 include benchmark/engine/a12_expert_groups.py
 include benchmark/engine/a14_published_form.py
+include benchmark/engine/a18_small_passes.py
 include benchmark/engine/arguments.py
 include benchmark/engine/compile_kernels.py
 include benchmark/engine/env/make_env.sh

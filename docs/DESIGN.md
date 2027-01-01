@@ -7728,6 +7728,19 @@ core does not use them yet.
   FP32 number for each expert. It multiplies the output rows and never the BF16
   weights, which could not hold the product exactly. When weights are rounded
   to INT8 on the way, the new scale of a row is multiplied by it.
+- **The small passes between the products** hold FP32 in registers and write only
+  BF16: the norm and turn of queries and keys and the head gates in
+  `turned_heads.py`, the gated activation and the sum of three parts in
+  `small_passes.py`. Their plain twins are the operations in `engine/ops/`. In
+  plain torch the numbers between go to memory in FP32. A pass gets a kernel only
+  where torch on a few rows at a time is clearly slower, which A18 measures. The
+  head gates have none.
+- **The choice of experts** in `route.py` gives the lower expert the place
+  between equal scores, as the stable sort of the plain twin does, and returns
+  the experts in rising order. The plain twin refuses a row whose score is no
+  number. A kernel cannot stop, so it marks the row: its shares are no numbers,
+  and its experts are valid ones, so that no later kernel reads from a wrong
+  address. Whoever runs a step must look for that before the result is used.
 - **Rows by number.** Gate and up read each row from the inputs by its number,
   so no sorted copy of the rows is made. The places behind the last row hold
   the number of a real row, because a kernel reads past the end of an expert.
