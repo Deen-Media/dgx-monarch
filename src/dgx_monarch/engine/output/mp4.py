@@ -34,6 +34,7 @@ QUALITY = "14"  # CRF of H.264
 SOUND_BITS = "320k"  # per second, both sides together
 REPEATS_LAST = Fraction(25)  # at this rate the last frame is written twice, S-FILEOUT-1
 _SOUND, _FILM = "sound.wav", "film.mp4"
+UNFINISHED = ".unfinished-film-"  # how the hidden folder beside a film begins; one of a killed program stays
 _TAIL = 4096  # bytes that are kept of what a program says
 PATIENCE = 300.0  # seconds without any progress, after which a program counts as hung
 _LAST_WORDS = 5.0  # seconds to wait for the end of what an ended program said; something it started may still hold the pipe
@@ -180,7 +181,7 @@ def _write_sound(path: Path, sound: torch.Tensor, rate: int) -> None:
 def _unfinished(path: Path) -> Iterator[Path]:
     """A hidden folder beside the wanted file. It goes away with all that is in it, whatever happens."""
     try:
-        with tempfile.TemporaryDirectory(prefix=".unfinished-film-", dir=path.parent) as name:
+        with tempfile.TemporaryDirectory(prefix=UNFINISHED, dir=path.parent) as name:
             yield Path(name)
     except OSError as error:
         if error.errno in (errno.ENOSPC, errno.EDQUOT):

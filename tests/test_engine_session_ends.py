@@ -20,6 +20,7 @@ from dgx_monarch.engine.api import InputFile, JobState, from_json
 from dgx_monarch.engine.loop import saved_steps
 from dgx_monarch.engine.models import open_job
 from dgx_monarch.engine.models.magi2 import opening
+from dgx_monarch.engine.output.mp4 import UNFINISHED
 from dgx_monarch.engine.session import before, command, journal, machine, rank
 from dgx_monarch.engine.session.record import RankRecord
 from engine_session_helpers import (
@@ -75,7 +76,7 @@ def test_a_killed_job_goes_on_to_the_same_film(tmp_path):
     assert again.returncode == 2 and "refused (folder_used)" in again.stderr and "--continue" in again.stderr
     film = started(job, "--continue", signal_at=f"{14 * 4 + 4}:SIGKILL")
     assert film.returncode == -9 and "frame 2 of 9 is written" in film.stdout.splitlines()[-1]
-    assert len(saved_steps(out / "steps")) == 16 and list(out.glob(".clip-*"))
+    assert len(saved_steps(out / "steps")) == 16 and list(out.glob(f"{UNFINISHED}*"))
     done = started(job, "--continue")
     assert done.returncode == 0 and "continued after step 16" in done.stdout and not list(out.glob(".*"))
     assert same(record_of(out), whole)
@@ -156,7 +157,7 @@ REFUSALS: list[tuple[str, str, list[str], Callable[[Path, pytest.MonkeyPatch], o
      lambda path, _: (path / "network" / opening.SOUND_STATISTICS).write_bytes(b"other")),
     ("file_not_fit", "No such file", [], lambda path, _: (path / "network" / opening.SOUND_STATISTICS).unlink()),
     ("folder_wrong", "is a file", [], lambda path, _: (path / "out").write_text("")),
-    ("not_built_yet", "Published form", [],
+    ("file_not_fit", "pre_adapter.video_embedder.weight", [],
      lambda _, patch: patch.setattr(opening, "published_weights", READER)),
 ]
 READER = opening.published_weights
@@ -212,13 +213,13 @@ def test_another_job_is_not_continued_and_hears_what_differs(change, name, tmp_p
     put_small_magi2_in_place(monkeypatch.setattr)
     job = small_magi2(tmp_path)
     assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
-    old, opened = (tmp_path / "out/record-rank0.json").read_bytes(), len(StandIn.opened)
+    old, opened = (tmp_path / "out/record-rank0.json").read_bytes(), len(StandIn.used())
     small_magi2(tmp_path, replace(SMALL_JOB, **change))
     write_features(tmp_path / "text.safetensors", change.get("text", TEXT))
     assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
     said = capsys.readouterr().err
     assert "refused (other_job)" in said and name in said.split("Different are: ")[1].split(". ")[0].split(", ")
-    assert (tmp_path / "out/record-rank0.json").read_bytes() == old and len(StandIn.opened) == opened
+    assert (tmp_path / "out/record-rank0.json").read_bytes() == old and len(StandIn.used()) == opened
 
 
 @films
@@ -230,7 +231,7 @@ def test_the_steps_of_another_clip_are_not_continued(changed, tmp_path, monkeypa
     assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
     old = (tmp_path / "out/record-rank0.json").read_bytes()
     if changed == "weights":
-        monkeypatch.setattr(StandIn, "identity", lambda self: "other numbers")
+        monkeypatch.setattr(StandIn, "identity", "other numbers")
     else:
         file = tmp_path / "text.safetensors"
         data = bytearray(file.read_bytes())

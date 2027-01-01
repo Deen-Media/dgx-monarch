@@ -1,9 +1,9 @@
 """A whole MAGI-2 job: from the engine's description of it to frames and sound.
 
 Everything that can be wrong with the files is found in ``open_job``, before
-anything large is read. Two things come finished from a file until their models
-are connected: the text features, and the weights of the network through the one
-function ``published_weights``.
+anything large is read. The weights of the network come through the one function
+``published_weights``. The text features come finished from a file until the text
+model is connected.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import torch
 
 from ....refusal import RefusalClass
 from ...api import Job, ModelDescription, Refusal, ShapeOption, SizeOption
+from ...formats.refusals import FormatRefusalError
 from ...loop.contract import FusedWeightSource, Latent
 from ...parts.picture.published import STATISTICS, WINDOW_EPS
 from ...parts.picture.sizes import CoderSizes, WindowSizes
@@ -27,7 +28,6 @@ from ...parts.sound.checks import check_file
 from ...parts.sound.published import HELD_NUMBERS, PIECE, RATE
 from ...parts.sound.torch_zip import TorchZip
 from ...planner import settle
-from ...unbuilt import NotBuiltYet
 from ..contract import Film, Needs, OpenWeights
 from ..counted import CountedWeights
 from . import decoding
@@ -35,10 +35,12 @@ from .choices import AROUND_FIRST, FIRST
 from .clip import ClipInputs, Magi2Clip
 from .latents import SOUND_FILE_SHA256, sound_statistics, statistics
 from .needs import count_needs
-from .planning import FIRST_PICTURE, MOST_SEED, description
+from .planning import FIRST_PICTURE, LEVELS, MOST_SEED, description
+from .published import PublishedWeights
 from .sheet import Magi2Sheet
 from .sizes import Magi2Job, Standing, judge
 from .stored_text import features_name, read_features
+from .tensors import BANK, tensor_table
 
 SHEET = Magi2Sheet()
 WEIGHTS = {"network": "the folder with the weight files of the network",
@@ -46,17 +48,44 @@ WEIGHTS = {"network": "the folder with the weight files of the network",
            "sound": "the file ear_vae_44k.pyt"}
 TEXT, PICTURE_FILE = "text", "first_picture"
 SOUND_STATISTICS = "audio_latent_stats.safetensors"  # beside the weights of the network, S-LAT-3
+# The cards of ``formats`` that a stored form of ``planning.LEVELS`` means. Each of them is read the same way in every set.
+CARDS = {"BF16": ("bf16",), "INT8": ("int8_row",), "NVFP4": ("nvfp4_tiled", "nvfp4_plain", "nvfp4_parts")}
 _OWN_SIZE = re.compile(r"(\d{2,5})x(\d{2,5})")
 
 
-def published_weights(folder: Path, sheet: Magi2Sheet, device: torch.device) -> Any:
-    """Open the weight files of the network.
+def published_weights(folder: Path, sheet: Magi2Sheet, device: torch.device, level: str) -> Any:
+    """Open the weight files of the network. This looks at the header and the length of each one and reads no weight.
 
-    What comes back has ``identity()`` as text, ``weights[name]`` as a tensor on
+    What comes back has ``identity`` as text, ``weights[name]`` as a tensor on
     ``device``, ``fused_expert_head(layer, head)``, ``give_back(bank)`` and ``close()``.
+    It keeps nothing, so each request reads the drive again. ValueError says what does not fit.
     """
-    raise NotBuiltYet("the reader of the published weight files", "Published form",
-                      "the small network with random weights in the tests runs a whole job")
+    try:
+        weights = PublishedWeights(folder, sheet, device)
+    except FormatRefusalError as error:
+        raise ValueError(f"the weight files in {folder} do not fit: {error}") from error
+    try:
+        _need_level(weights.forms, sheet, level)
+    except BaseException:
+        weights.close()
+        raise
+    return weights
+
+
+def _need_level(forms: Mapping[str, str], sheet: Magi2Sheet, level: str) -> None:
+    """Refuse files that are stored in another way than the level of the job says. FP32 tensors are so in every set."""
+    wanted = LEVELS[level]
+    for name, facts in tensor_table(sheet).items():
+        if facts.stored == "FP32":
+            continue
+        kind = wanted.banks if facts.part == BANK else wanted.matrices
+        found = forms[name].split()[0]
+        if found not in CARDS[kind]:
+            fitting = [other for other, stored in LEVELS.items()
+                       if found in CARDS[stored.banks if facts.part == BANK else stored.matrices]]
+            raise ValueError(f"{name} is stored as {found}, and the level {level} of this job means {kind} there. "
+                             + (f"Ask for the level {' or '.join(fitting)}, or name" if fitting else "Name")
+                             + " the folder of other weight files")
 
 
 def open_job(job: Job, weights: Mapping[str, Path], files: Mapping[str, Path]) -> OpenMagi2 | Refusal:
@@ -68,7 +97,7 @@ def open_job(job: Job, weights: Mapping[str, Path], files: Mapping[str, Path]) -
         return settled
     try:
         text = read_features(files[TEXT], job.text, SHEET, AROUND_FIRST)
-        return OpenMagi2(replace(settled, text_rows=len(text)), text, weights)
+        return OpenMagi2(replace(settled, text_rows=len(text)), text, weights, job.level)
     except (OSError, ValueError, KeyError) as error:
         return Refusal(RefusalClass.PHYSICS, "file_not_fit", f"A file of this job cannot be used: {error}")
 
@@ -123,15 +152,16 @@ class OpenMagi2:
 
     devices = ("cuda", "cpu")
 
-    def __init__(self, clip: Magi2Job, text: torch.Tensor, weights: Mapping[str, Path]) -> None:
+    def __init__(self, clip: Magi2Job, text: torch.Tensor, weights: Mapping[str, Path], level: str) -> None:
         """Check every file that a later stage needs. ValueError and OSError say which one does not fit."""
-        self.clip, self._text, self._weights = clip, text, dict(weights)
+        self.clip, self._text, self._weights, self._level = clip, text, dict(weights), level
         folder = weights["network"]
         if not folder.is_dir():
             raise ValueError(f"the folder {folder} of the network does not exist")
         self._picture = statistics(*(torch.tensor(row, dtype=torch.float64) for row in (
             STATISTICS.means, STATISTICS.deviations)))
         self._sound = sound_statistics((folder / SOUND_STATISTICS).read_bytes(), SOUND_FILE_SHA256)
+        published_weights(folder, SHEET, torch.device("cpu"), level).close()  # a missing or cut file shows here
         self._decoder = _picture_sizes(weights["picture"])
         _check_sound_file(weights["sound"])
         (file,) = weights["picture"].glob("*.safetensors")  # the decoder looked that there is exactly one
@@ -168,8 +198,8 @@ class OpenMagi2:
 
     def open_weights(self, device: torch.device) -> OpenWeights:
         """A forward pass uses the banks of one call at a time, so no more of them stay out."""
-        source = published_weights(self._weights["network"], SHEET, device)
-        return CountedWeights(source, source.identity(), SHEET.piece_heads)
+        source = published_weights(self._weights["network"], SHEET, device, self._level)
+        return CountedWeights(source, source.identity, SHEET.piece_heads)
 
     def open_clip(self, weights: OpenWeights, device: torch.device) -> Magi2Clip:
         inputs = ClipInputs(self._text, self._picture, self._sound)

@@ -22,8 +22,11 @@ from .tensors import BANK, tensor_table
 
 COLOURS = 3
 # An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, once in BF16, and
-# once more where the plain pass puts the heads of a call side by side.
+# once more where the plain pass puts the heads of a call side by side. Measured with the published files on a CPU,
+# a read takes 2.0 GiB beside its bank of 1.5 GiB.
 COPIES_OF_A_BANK = 4
+# The reader unpacks a matrix whole. Measured in the same way, the widest one, 1.1 GiB in BF16, took up to 9.5 GiB.
+COPIES_OF_A_MATRIX = 9
 # The plain pass makes each sum in FP32 from rows in BF16, and holds a few results of a layer at the same time.
 ROOM_FOR_SUMS = 2
 # What a process on the CPU keeps of memory that the sound part has freed, as that part's own costs say.
@@ -43,7 +46,8 @@ def count_needs(
     weights = sum(facts.bytes for facts in tensor_table(sheet).values() if facts.part != BANK)
     return Needs(
         steps=(_line("weights that every row uses", weights), _line("one call of experts", _bank(sheet)),
-               _line("matrices of one layer in FP32", _wide_matrices(sheet)), *_rows(clip, sheet),
+               _line("matrices of one layer in FP32", _wide_matrices(sheet)),
+               _line("more than both while the widest matrix is read", _more_for_reading(sheet)), *_rows(clip, sheet),
                _line("latents", 2 * latents)),
         film=(_line("latents and finished sound", 2 * latents + samples * sound.sides * (HALF + FULL)),
               _line("the larger of both decoders", max(
@@ -55,6 +59,13 @@ def _bank(sheet: Magi2Sheet) -> int:
     banks = sum(facts.bytes for facts in tensor_table(sheet).values() if facts.part == BANK)
     layers = sheet.layers - len(sheet.dense_layers)
     return COPIES_OF_A_BANK * sheet.piece_heads * (banks // max(1, layers) // sheet.expert_heads)
+
+
+def _more_for_reading(sheet: Magi2Sheet) -> int:
+    """A matrix is read when no expert and no matrix in FP32 is at work. The source still has the memory of its bank."""
+    widest = max(facts.bytes for facts in tensor_table(sheet).values() if facts.part != BANK and facts.stored == "BF16")
+    reading = COPIES_OF_A_MATRIX * widest + _bank(sheet) // COPIES_OF_A_BANK
+    return max(0, reading - _bank(sheet) - _wide_matrices(sheet))
 
 
 def _wide_matrices(sheet: Magi2Sheet) -> int:

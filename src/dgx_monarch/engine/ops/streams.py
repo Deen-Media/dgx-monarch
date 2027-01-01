@@ -66,6 +66,16 @@ def balanced(tables: torch.Tensor, rounds: int, small: float, rows_first: bool) 
     return in_blocks(run, tables)
 
 
+def row_shares(tables: torch.Tensor) -> torch.Tensor:
+    """Turn each row's table [rows, n, n] into positive shares whose rows sum to one, in FP32: a softmax of each row."""
+    return in_blocks(lambda block: torch.softmax(block.float(), dim=-1), tables)
+
+
+def row_logs(tables: torch.Tensor) -> torch.Tensor:
+    """Return the logarithm of ``row_shares``, in FP32. ``balanced`` then starts from rows that sum to one."""
+    return in_blocks(lambda block: torch.log_softmax(block.float(), dim=-1), tables)
+
+
 def read_streams_by_row(state: torch.Tensor, weights: torch.Tensor, rounded: torch.dtype) -> torch.Tensor:
     """Return each row's weighted sum of its streams: state [rows, streams, width], weights [rows, streams].
 

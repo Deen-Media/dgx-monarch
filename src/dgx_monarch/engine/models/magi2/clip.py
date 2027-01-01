@@ -20,7 +20,7 @@ from .network import forward
 from .noise import rule_name, start_noise
 from .positions import ClipShape, Reference
 from .prompt import EMPTY, TextSlot
-from .rows import ClipRows, latent_rows, lay_out
+from .rows import latent_rows, lay_out
 from .sampling import euler_step, stream_levels
 from .sheet import Magi2Sheet, SamplerSheet
 from .sizes import Magi2Job, Standing, judge
@@ -139,7 +139,7 @@ class Magi2Clip:
         sound = torch.cat([latent["sound"].T, given_sound])
         features = work.mine(latent_rows(self.sheet, self._rows, picture, sound))
         times = work.mine(self._rows.times(self._picture.times[step], self._sound.times[step]))
-        rows = ClipRows(*(part.to(self._device) for part in self._rows.mine(work)))
+        rows = self._rows.mine(work).to(self._device)
         return forward(
             self.sheet, self._weights, work, rows, features.to(self._device), self._text, times.to(self._device),
             self.choices)

@@ -68,20 +68,15 @@ def first_state(
             lambda _, index: words(table[index]),
         ),
         rows.kinds, features, torch.where(rows.words == NO_WORD, len(text), rows.words))
-    marks = ops.waves(
+    state[:, : sheet.time_channels] = ops.waves(
         times, sheet.time_channels // 2, choices.time_scale, choices.time_base,
         choices.time_first == "sine", choices.time_spread == "alternating")
-    if choices.time_place == "added":
-        marks = state[:, : sheet.time_channels] + marks
-    state[:, : sheet.time_channels] = marks
     return state.to(STATE)
 
 
 def turning_angles(sheet: Magi2Sheet, places: torch.Tensor, choices: Choices) -> torch.Tensor:
     """Return the angle of every turned channel pair, [rows, pairs], S-ROPE-1 to S-ROPE-4."""
     order = choices.axis_order.split()
-    if choices.axes == "three":
-        order.remove("word")
     bands = frequencies(choices.frequencies, sheet.turned_pairs // len(order))
     angles = ops.band_angles(places[:, [AXES.index(axis) for axis in order]], [bands] * len(order))
     return -angles if choices.turn == "backward" else angles
@@ -108,6 +103,6 @@ def velocity(
     for kind, name in ((PICTURE, "video"), (SOUND, "audio")):
         matrix = weights[f"post_adapter.final_linear_{name}.weight"]
         heads[kind, : len(matrix)] = matrix
-    found = ops.rms_linear_by_class(state, heads, rows.heads, None, 1.0, eps)
+    found = ops.rms_linear_by_class(state, heads, rows.heads, None, eps)
     found[rows.heads == TEXT] = 0.0  # whatever their state holds, these rows say nothing
     return -found if choices.velocity == "clean minus noise" else found

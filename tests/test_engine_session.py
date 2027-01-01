@@ -96,9 +96,10 @@ def test_a_job_becomes_a_film_and_its_record_says_how(job):
     assert {"ffmpeg", "torch", "python"} <= {row.name for row in record.versions}
     if magi2:
         assert measured["memory of the weights"].planned < measured["memory of the weights"].measured  # one bank is out
-        (weights,) = StandIn.opened
+        (weights,) = StandIn.used()
         assert weights.closed and weights.most_out == SMALL.piece_heads and weights.out == 0
         assert weights.given == 16 * 2 * SMALL.expert_heads
+        assert len(weights.names) == len(set(weights.names))  # the reader of files would read them again in each step
         assert settings["picture decoder"] == "TurboVAED" and settings["text rows"] == "5"
         assert "gate input" in {row.name for row in record.choices}
 
@@ -202,7 +203,7 @@ def test_open_weights_serve_two_jobs_and_no_other_model(tmp_path):
     StandIn.opened.clear()
     with open_held(first) as held:
         together = [run_rank(each, never, held) for each in (first, second)]
-        (weights,) = StandIn.opened
+        (weights,) = StandIn.used()
         assert not weights.closed
         other = spec_of(write_job(tmp_path / "tiny.json", TINY, "tiny"))
         with pytest.raises(JobRefused, match="opened for another model"):
@@ -218,7 +219,7 @@ def test_only_the_weights_of_an_own_run_are_gone_before_the_decoders_come(tmp_pa
     real = session_run.write_movie
 
     def looked(*given: object) -> object:
-        seen.append(StandIn.opened[-1].closed)
+        seen.append(StandIn.used()[-1].closed)
         return real(*given)  # type: ignore[arg-type]
 
     monkeypatch.setattr(session_run, "write_movie", looked)
@@ -266,6 +267,10 @@ def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
     assert needs.weights_held == lines["weights that every row uses"] and 34.8 < needs.weights_held / gib < 34.9
     assert lines["one call of experts"] == 4 * 256 * 3 * 2048 * 512 * 2
     assert lines["matrices of one layer in FP32"] == (3 * 3 + 2) * 16384 * 6144 * 4
+    # A dense layer's gate and up for all classes, unpacked whole, and the bank that the reader still has.
+    reading = 9 * 3 * 2 * 16384 * 6144 * 2 + 256 * 3 * 2048 * 512 * 2
+    both = lines["one call of experts"] + lines["matrices of one layer in FP32"]
+    assert lines["more than both while the widest matrix is read"] == reading - both > 0
     assert lines["queries and their answers"] == 3 * (17 * 16 * 28 + 224 + 77) * 8192 * 4
     assert needs.saved_step == 4 * (48 * 17 * 16 * 28 + 64 * 224)
     assert needs.raw_film == 65 * 448 * 256 * 3 + 224 * 1024 * 2 * 2

@@ -15,6 +15,7 @@ from typing import Any
 
 from ..api.codec import from_json, to_json
 from ..api.jobs import JobState
+from ..output.mp4 import UNFINISHED
 from .record import RankRecord, StepRecord
 
 FILM = "clip.mp4"
@@ -59,7 +60,7 @@ class Journal:
         """
         self._path = record_path(folder, record.rank)
         folder.mkdir(parents=True, exist_ok=True)
-        for left in folder.glob(f".{Path(FILM).stem}-*"):  # an unfinished film. Its maker held the lock that we hold now
+        for left in folder.glob(f"{UNFINISHED}*"):  # an unfinished film. Its maker held the lock that we hold now
             shutil.rmtree(left)
         if self._path.exists():
             _write_whole(_free_name(self._path), self._path.read_bytes())

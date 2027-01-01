@@ -43,17 +43,25 @@ class StandIn:
 
     opened: list[StandIn] = []
 
-    def __init__(self, folder: Path, sheet: Any, device: torch.device) -> None:
+    def __init__(self, folder: Path, sheet: Any, device: torch.device, level: str) -> None:
         self._weights, self._device = RandomWeights(sheet, 1), device
         self.out = self.most_out = self.given = 0
+        self.names: list[str] = []
         self.closed = False
         self.opened.append(self)
 
+    @classmethod
+    def used(cls) -> list[StandIn]:
+        """Those that gave a weight. A look at the files before the job opens one that gives none."""
+        return [weights for weights in cls.opened if weights.names or weights.given]
+
+    @property
     def identity(self) -> str:
         return self._weights.identity
 
     def __getitem__(self, name: str) -> torch.Tensor:
         assert not self.closed
+        self.names.append(name)
         return self._weights[name].to(self._device)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:

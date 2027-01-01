@@ -12,8 +12,10 @@ class CountedWeights:
     """Stands between a forward pass and its source of weights, and changes no tensor.
 
     It implements ``OpenWeights``, and ``WeightSource`` or ``FusedWeightSource``
-    as its source does. A tensor got by name stays in memory to the end. With
-    ``banks_out`` None the banks do too. With a number the source takes banks
+    as its source does. A tensor got by name is kept here to the end, so a source
+    that reads the drive at each request does so once in a job. The source must
+    therefore leave the memory of such an answer alone. With
+    ``banks_out`` None the source keeps the banks. With a number it takes banks
     back: only so many are out at once, and the oldest goes back, through the
     source's ``give_back``, before the next one is asked for.
     """
@@ -23,7 +25,8 @@ class CountedWeights:
             raise ValueError(f"{banks_out} banks cannot be out at once; one call of experts needs at least 1")
         self._source, self._banks_out = source, banks_out
         self._identity = identity
-        self._held: dict[str, int] = {}
+        self._named: dict[str, torch.Tensor] = {}
+        self._held: dict[str, int] = {}  # banks that the source keeps
         self._out: list[ExpertHead | FusedExpertHead] = []
         self._given = 0
 
@@ -35,7 +38,8 @@ class CountedWeights:
     @property
     def held_bytes(self) -> int:
         """What is in memory now because it was asked for."""
-        return sum(self._held.values()) + sum(_bytes(bank) for bank in self._out)
+        named = sum(tensor.nbytes for tensor in self._named.values())
+        return named + sum(self._held.values()) + sum(_bytes(bank) for bank in self._out)
 
     @property
     def given_bytes(self) -> int:
@@ -44,9 +48,11 @@ class CountedWeights:
 
     def __getitem__(self, name: str) -> torch.Tensor:
         """Return a tensor that every rank holds whole."""
-        found: torch.Tensor = self._open()[name]
+        source = self._open()
+        if name not in self._named:
+            self._named[name] = source[name]
+        found = self._named[name]
         self._given += found.nbytes
-        self._held[name] = found.nbytes
         return found
 
     def expert_head(self, layer: int, head: int) -> ExpertHead:
@@ -68,6 +74,7 @@ class CountedWeights:
         source, self._source = self._source, None
         while self._out and source is not None:
             source.give_back(self._out.pop(0))
+        self._named.clear()
         self._held.clear()
         if hasattr(source, "close"):
             source.close()

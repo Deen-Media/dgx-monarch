@@ -7658,8 +7658,14 @@ The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
 equal bytes in every step, frame, sample and file. That says nothing yet about
 the real weights.
 
-All operations run plain and the record says so. Several ranks, fast kernels and
-the published weights of the network are refused with the name of what is missing.
+The published weights of the network are read through one function,
+`published_weights` in `engine/models/magi2/opening.py`. It looks at every header
+and every file length before anything starts, and refuses files that are stored
+in another way than the level of the job says. On a CPU it gave the same bytes as
+the reader alone (2027-01-01). No whole job has run with them yet.
+
+All operations run plain and the record says so. Several ranks and fast kernels
+are refused with the name of what is missing.
 
 **The contracts for the first clip.** `maths` has its interface and records, and
 no code behind them yet: it will put plain and fast operations behind one
@@ -7674,7 +7680,9 @@ every clip still runs through them. These rules bind both:
   latent, there from the first latent on. `Job.steps` stays the number that the
   user gave.
 - **A weight got by name is good until the next layer begins**, so a source may
-  use its memory again.
+  use its memory again. `CountedWeights` in `engine/models/counted.py` keeps such
+  weights to the end of a job, so only a source that leaves its answers alone may
+  stand behind it.
 - **The model rounds, the exchange does not.** The new exchanges keep the number
   type that they are given. The older ones round keys, values and expert rows to
   BF16 themselves.
@@ -7783,8 +7791,11 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 
 `src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
 way a published file stores a matrix. The readers are the slow, simple side: a
-fast path for a format is compared with its reader. Nothing loads a model
-through them yet.
+fast path for a format is compared with its reader. One thing loads a model
+through them: `PublishedWeights` in `engine/models/magi2/published.py`. It
+checks a whole set from its headers, then reads and unpacks each tensor when it
+is asked for, and keeps none. A job keeps what is no expert bank, so it reads
+those tensors once.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a

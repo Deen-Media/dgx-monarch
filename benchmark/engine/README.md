@@ -221,10 +221,11 @@ three sessions, today's form included. It comes with a second figure that has th
 kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.
 
 A15 is the only experiment that needs real files: the last latents of a clip and the published decoders. It writes a film
-and shows nothing of it. Without `--slow`, the folder of the Wan 2.2 picture coder, only the fast decoder runs:
+and shows nothing of it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
+picture coder; this run leaves it out:
 
 ```bash
-run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4
+run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4 --cases fp32 film
 ```
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:

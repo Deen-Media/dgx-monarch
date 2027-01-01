@@ -26,8 +26,7 @@ from .positions import (
 )
 from .sheet import Magi2Sheet
 
-PICTURE, SOUND, TEXT = range(3)  # kinds of row: which input matrix, and which output head
-KINDS = ("picture", "sound", "text")
+PICTURE, SOUND, TEXT = range(3)  # kinds of row: the input matrix, the class block, S-IN-4, and the output head
 CLEAN = 2  # the third value of ``levels``
 NO_WORD = -1
 
@@ -41,6 +40,10 @@ class ClipRows(NamedTuple):
     words: torch.Tensor  # the row of the text features, or NO_WORD
     levels: torch.Tensor  # PICTURE or SOUND for a row with that noise level, else CLEAN
     heads: torch.Tensor  # PICTURE or SOUND for a generated row, else TEXT: no output
+
+    def to(self, device: torch.device | str) -> ClipRows:
+        """Return the rows on another device. All tensors of a forward pass lie on one."""
+        return ClipRows(*(part.to(device) for part in self))
 
     def mine(self, work: RowWork) -> ClipRows:
         """Return my share of the rows."""
@@ -65,16 +68,14 @@ def lay_out(
         cells(choices, range(size), size, scale)
         for size, scale in zip(
             (shape.height, shape.width), grid_scales(choices, shape.height, shape.width), strict=True))
-    own = {kind: choices.class_order.split().index(kind) for kind in KINDS}
     first = shape.height * shape.width if shape.locked_first and choices.locked_time == "zero" else 0
     picture = grid(slice_times(sheet, choices.picture_time, shape.slices, clock), down, across, clip_word)
     parts = [
-        _part(picture[:first], PICTURE, own["picture"], CLEAN, PICTURE),
-        _part(picture[first:], PICTURE, own["picture"], PICTURE, PICTURE),
-        _part(line(sound_times(sheet, choices.sound_time, shape.sound, clock), clip_word),
-              SOUND, own["sound"], SOUND, SOUND),
-        _part(text_places(sheet, choices, shape), TEXT, own["text"], CLEAN, TEXT, torch.arange(shape.text)),
-        *_reference_parts(sheet, shape, references, choices, own),
+        _part(picture[:first], PICTURE, PICTURE, CLEAN, PICTURE),
+        _part(picture[first:], PICTURE, PICTURE, PICTURE, PICTURE),
+        _part(line(sound_times(sheet, choices.sound_time, shape.sound, clock), clip_word), SOUND, SOUND, SOUND, SOUND),
+        _part(text_places(sheet, choices, shape), TEXT, TEXT, CLEAN, TEXT, torch.arange(shape.text)),
+        *_reference_parts(sheet, shape, references, choices),
     ]
     rows = ClipRows(*(torch.cat(column) for column in zip(*parts, strict=True)))
     if choices.frequencies.startswith("scaled"):
@@ -90,7 +91,8 @@ def latent_rows(sheet: Magi2Sheet, rows: ClipRows, picture: torch.Tensor, sound:
     the reference videos. ``sound`` holds the generated rows, then the
     reference sounds. Channels that a row does not have are 0.
     """
-    features = torch.zeros((len(rows.kinds), max(sheet.picture_channels, sheet.sound_channels)), dtype=torch.float32)
+    widest = max(sheet.picture_channels, sheet.sound_channels)
+    features = torch.zeros((len(rows.kinds), widest), dtype=torch.float32, device=rows.kinds.device)
     features[rows.kinds == PICTURE, : sheet.picture_channels] = picture.float()
     features[rows.kinds == SOUND, : sheet.sound_channels] = sound.float()
     return features
@@ -105,17 +107,17 @@ def _part(
 
 
 def _reference_parts(
-    sheet: Magi2Sheet, shape: ClipShape, references: Sequence[Reference], choices: Choices, own: dict[str, int]
+    sheet: Magi2Sheet, shape: ClipShape, references: Sequence[Reference], choices: Choices
 ) -> list[ClipRows]:
     """Sounds, pictures and videos, each kind in the order of the prompt. S-IN-5 and S-REF-5."""
     starts = reference_starts(sheet, choices, shape, references)
-    classes = own if choices.reference_class == "own kind" else dict.fromkeys(own, own["text"])
+    sound_class, picture_class = (SOUND, PICTURE) if choices.reference_class == "own kind" else (TEXT, TEXT)
     parts = []
     for number, each in enumerate(references):
         if each.sound:
             inside = sound_times(sheet, choices.sound_time, each.sound, reference_clock(sheet, each, "sound"))
             places = line([starts[number, "sound"] + time for time in inside], _word(choices, shape, number))
-            parts.append(_part(places, SOUND, classes["sound"], CLEAN, TEXT))
+            parts.append(_part(places, SOUND, sound_class, CLEAN, TEXT))
     for kind in ("picture", "video"):
         for number, each in enumerate(references):
             if each.kind != kind:
@@ -123,13 +125,13 @@ def _reference_parts(
             word, start = _word(choices, shape, number), starts[number, kind]
             if kind == "picture" and choices.reference_marker == "one text row":
                 corner = reference_cells(choices, shape, each, (-1,), (-1,))
-                parts.append(_part(grid([start], *corner, word), TEXT, own["text"], CLEAN, TEXT))
+                parts.append(_part(grid([start], *corner, word), TEXT, TEXT, CLEAN, TEXT))
             inside = [0.0]
             if kind == "video":
                 inside = slice_times(sheet, choices.picture_time, each.slices, reference_clock(sheet, each, kind))
             axes = reference_cells(choices, shape, each, range(each.height), range(each.width))
             places = grid([start + time for time in inside], *axes, word)
-            parts.append(_part(places, PICTURE, classes["picture"], CLEAN, TEXT))
+            parts.append(_part(places, PICTURE, picture_class, CLEAN, TEXT))
     return parts
 
 
