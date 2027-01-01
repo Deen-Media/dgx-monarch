@@ -1,0 +1,248 @@
+# Engine measurements: campaign A
+
+These scripts find out how fast two DGX Sparks can run the engine's work. Everything uses random numbers. No model, no
+weights and no clip is involved. The result is a table of our own numbers that replaces the estimates in the engine plan.
+
+## What every script does for safety
+
+A script is started once and becomes two processes: a small one that watches, and one that measures.
+
+It refuses to start, with exit code 2, when one of these is true:
+
+- It runs on the head and `gb10-clock-cap.service` is not active. The script only reads the service. If it is not
+  active, tell the owner and stop. Do not start it yourself.
+- `--role worker` was given on the machine that the clock cap service is meant for.
+- The state of that service cannot be read, in either role.
+- Another measurement, or the building of the environment, holds the lock. One of them runs at a time.
+- Another compute program is on the GPU, or the driver does not answer.
+- Less memory is available than the planned amount plus 12 GiB.
+
+It ends the measurement, with exit code 3, when less than 10 GiB of memory are available, when the time limit is reached,
+when you press Ctrl+C, or when the other Spark is gone. On the head it also ends when the clock cap service is no longer
+active, when nobody could read its state for 30 seconds, or when the GPU runs above 2,100 MHz.
+
+On all these ways out the temporary files are removed and the memory is given back. There is one exception: if the
+watching process itself is killed with SIGKILL, the measurement dies with it, but a folder `running-...` stays in `--out`.
+The next run with the same `--out` removes it.
+
+The lock is `dgx-monarch-engine.lock` in `/run/user/` and your user number. To share a lock with other work that needs the
+GPU, name its file in `ENGINE_LOCK`, or with `--lock`.
+
+`--check-only` tells you whether a run may start and then stops. Use it first.
+
+Every result is one JSON file in the folder given with `--out`. It holds every single sample, the versions, the commit,
+the settings, and the memory, temperatures and clock during the measurement. It names the machine only as `head` or
+`worker`. Warm-up and compile time are reported apart. Each run also leaves a record of its watcher.
+
+`PASS` and `MISS` are about a mark of the plan. `INFO` has no mark. `NO VERDICT` means that the run could not show what it
+was meant to show, and says why; it does not count as passed.
+
+## Before the first run
+
+Do this on **both** Sparks, from the top folder of this checkout, with the same commit on both.
+
+```bash
+export PYTHONPATH=src
+ENV=/path/to/engine-env          # a new folder, made by the next command
+FILE=/path/to/engine-test.bin    # on the drive to be measured, outside every folder that is copied between the Sparks
+OUT=/path/to/engine-records
+```
+
+1. Make the environment. It needs the network, a CUDA 13 toolkit and 36 GiB of free memory, and takes a while because
+   SageAttention is compiled. The compiler may take 24 GiB and one hour, then it is ended. `SAGE_COMMIT` is a full commit
+   that contains `591d810e`; the script refuses others. It writes the commit into the environment, and A10 gives no
+   verdict on 8-bit attention without it.
+
+   ```bash
+   bash benchmark/engine/env/make_env.sh "$ENV" SAGE_COMMIT
+   ```
+
+   Compare `$ENV/installed.txt` on both Sparks. The two files must be equal.
+
+2. Make the test file of 187.1 GiB. It is refused if less than 150 GiB would stay free. A smaller file (`--gib 7`) is good
+   for trying things out, but A1, A2 and A8 give no verdict with it.
+
+   ```bash
+   "$ENV/bin/python" -m dgx_monarch.engine.weights.testfile make --path "$FILE"
+   ```
+
+3. Compile the kernels once on the CPU. This finds kernels that do not build before any GPU time is used.
+
+   ```bash
+   "$ENV/bin/python" -m benchmark.engine.compile_kernels
+   ```
+
+## The sizes
+
+Every script that depends on the size of a clip runs the two sizes at 25 frames a second first. They have no marks until
+the first results are in, so for them only speed, time and memory are reported. Equal bytes are asked of every size.
+
+| Name | Tokens | Rows of the first Spark | Marks |
+|---|---:|---:|---|
+| `540p-25fps` | 57,617 | 28,800 | none yet |
+| `720p-25fps` | 115,473 | 57,728 | none yet |
+| `720p6s` | 72,547 | 36,352 | yes, for comparison with others |
+| `540p` | 30,737 | 15,360 | yes, for comparison with others |
+
+`--clips` takes names and `--tokens` takes any token count, for example `--tokens 57617`. For the Layer Rig the names are
+`540p-25fps`, `720p-25fps`, `720p6s-high` and `540p-standard`, given with `--shape`, and `--tokens` changes the count.
+
+## The order
+
+A3 and A5 decide the shape of the engine, so they come first. A10 comes before every 8-bit run with other lanes at work.
+Write `head` or `worker` for `ROLE`. Steps 1 to 6 need one Spark. Run them on both, because the head has a clock cap and
+the worker has none. Each script names its largest need and its time limit with `--check-only`.
+
+| Step | Experiment | Question | Time |
+|---:|---|---|---|
+| 1 | A3 | Do both halves of an attention give the bytes of the whole? | half an hour |
+| 2 | A5 | How fast are the 16-bit experts, and how much memory do they take? | 1 to 1.5 hours |
+| 3 | A4 | How fast is attention, in 16 and in 8 bits? | half an hour |
+| 4 | A1 | How fast does our reader fill the slots? | 10 minutes |
+| 5 | A10 | Is a slot really free when its event has passed? | half an hour |
+| 6 | A6, A9 | How fast are the 8-bit experts, and does each kernel always give the same bytes? | A6 1 hour, A9 up to 2 |
+| 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
+| 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
+
+### One Spark
+
+```bash
+run() { "$ENV/bin/python" -m "benchmark.engine.$1" --role ROLE --out "$OUT" "${@:2}"; }
+
+run a03_attention_cut
+run a05_experts_bf16
+run a04_attention_speed
+run a01_drive --file "$FILE"
+run a10_slot_overwrite
+run a06_experts_int8
+run a09_repeats
+```
+
+A5 and A6 print a second time beside the median. The router in them is a stand-in, one product and a top 8, and the marks
+of the plan contain an allowance for a real one. The second time has that allowance in place of the stand-in. Compare it
+with the mark as well before you call the experts quick enough.
+
+Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
+
+```bash
+BEST=threads-8
+```
+
+If two backends are equally quick, take the one whose slowest layer is better. To see whether another kind of memory is
+quicker, repeat A1 with `--memory registered` and `--memory system`. What counts in the end is the speed of the expert
+kernel that reads the slot, so repeat the Layer Rig with the same option before you decide.
+
+The drive under load, and the rig without the cable, also run on one Spark:
+
+```bash
+run a02_drive_busy --file "$FILE" --backend "$BEST"
+run a08_layer_rig --file "$FILE" --backend "$BEST" --lanes maths+drive --layers 8 --seconds 60    # a short trial
+run a08_layer_rig --file "$FILE" --backend "$BEST" --lanes maths+drive
+```
+
+### Two Sparks
+
+Start each command on both Sparks within two minutes. `ADDRESS` is the head's address on the direct cable, the same value
+on both. Rank 0 is the head. It opens its port on that address only, and an address outside the cable's network is
+refused.
+
+If one Spark's run ends early, the other notices within about half a minute and ends too, with exit code 3. After such an
+end, look at **both** Sparks before you go on: run the next command with `--check-only` on each. If one of them answers that
+a program is on the GPU, that run did not end.
+
+```bash
+# on the head
+PAIR="--world 2 --rank 0 --address ADDRESS"
+# on the worker
+PAIR="--world 2 --rank 1 --address ADDRESS"
+```
+
+Then, on both, one after the other:
+
+```bash
+run a07_cable $PAIR                                                             # the cable alone
+run a07_cable $PAIR --route pairs --cases gather                                # the other way to gather
+run a07_cable $PAIR --busy drive,gpu --file "$FILE" --backend "$BEST"           # with drive and GPU at work
+run a02_drive_busy $PAIR --file "$FILE" --backend "$BEST"                       # half an hour with everything at work
+```
+
+A7 gives a verdict only in the third form, because the mark of 15 GB/s is for the cable while drive and GPU work. A2 needs
+the cable too: on one Spark it reports its figures and gives no verdict. Before its last word, the output of A7 shows how
+much each network adapter carried. Both rails must have a similar share.
+
+The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
+works, then name the real kernel:
+
+```bash
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --layers 8 --seconds 60                 # a short trial
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 540p-25fps
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 720p-25fps
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass             # the table below
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside           # unpacking inside
+```
+
+At 720p and 25 frames only three expert layers stay in memory, so 33 are read in each step. The test file holds 31; two of
+them are read twice. The record names the number of distinct layers.
+
+Then the price of shared memory, each with the better of the two kernels:
+
+```bash
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass --lanes maths
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass --lanes maths+drive
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass --lanes maths+cable
+```
+
+`--shape 540p-standard` runs the smaller size. `--attention attention-int8` and `--experts experts-int8-turned` run the
+8-bit kernels, after A10 has passed.
+
+## How to read the Layer Rig
+
+It prints the time of every step and its parts, the most memory that was in use on the whole machine, and for
+`720p6s-high` the table that decides about 720p:
+
+| Seconds per step | Clip | What happens |
+|---|---|---|
+| 96 or less | up to 25:50 | The promised time stands |
+| 96 to 104 | up to 27:58 | The range stands, and the public time becomes the measured one |
+| 104 to 115 | up to 30:54 | The promised range is broken; the owner is told and decides |
+| over 115 | over 30:54 | Stop; the lead brings a written choice |
+
+The table counts only for a full run with both Sparks, every lane on, the uneven load and the engine's own 16-bit
+kernels. The script says so when a run does not count, and why. Take the slower Spark's time. They wait for each other at
+every exchange, so the two times are close, and the wait of the quicker one shows up in its `cable` part.
+
+- `waiting for reads` is time in which the GPU stood still until a layer had arrived from the drive. It is measured on the
+  GPU's own clock, between the work before the layer's experts and the experts. If it is more than a few seconds in a
+  step, the reading is not hidden, and the step would be quicker with a quicker drive or more resident layers.
+- `host_waited_for_reads` in the record is how long Python waited for a slot. It is not lost time by itself, because
+  Python runs ahead of the GPU.
+- `experts` has the stand-in for the router inside, as in A5.
+- The dense part is equal work of a simpler kind: 240 products of 6,144 by 8,192 in each step. The numbers in all
+  buffers are noise. Only time and memory mean something.
+- INT8 scales are read from the file like everything else, but the kernels get a fixed set, because random bytes are
+  no usable scales.
+
+## Afterwards
+
+Remove the test file on **both** Sparks. Nothing removes it for you, because four experiments share it. The command
+touches only files that the record beside them marks as ours, also after a `make` that was killed.
+
+```bash
+"$ENV/bin/python" -m dgx_monarch.engine.weights.testfile remove --path "$FILE"
+```
+
+`testfile check --path "$FILE"` reads the whole file and compares every checksum. Use it if a reader reports damage.
+
+## The files
+
+| File | Job |
+|---|---|
+| `guard.py`, `machine.py`, `records.py` | The guard, the readings it needs, and the records |
+| `arguments.py`, `lanes.py` | What the scripts share: options, and threads that keep drive, GPU and cable busy |
+| `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
+| `kernel_table.py` | The kernels the rig can run, by the name on their card |
+| `rig.py` | The Layer Rig itself |
+| `a01_drive.py` to `a10_slot_overwrite.py` | One script for each experiment |
+| `kernel_bench.py`, `kernel_cases.py`, `kernel_stress.py`, `expert_runs.py`, `expert_layer.py`, `layer_path.py` | Shared parts of the kernel experiments |
+| `compile_kernels.py` | Compiles every kernel on the CPU |
+| `env/` | The environment: pinned versions and the script that builds it |

@@ -1,0 +1,13 @@
+# The engine's own environment: Python 3.12, one set of versions on both Sparks.
+# make_env.sh installs this file. torch brings its CUDA 13.2, cuDNN and NCCL
+# libraries, each with an exact version of its own. SageAttention is not in the
+# list: make_env.sh builds it from a commit, because its version number 2.2.0 does
+# not tell the builds apart.
+torch==2.15.0+cu132
+triton==3.9.0
+numpy==2.5.0
+torchmonarch==0.8.0
+# For building SageAttention and for the tests.
+setuptools==84.2.1
+packaging==26.2
+pytest==9.1.1
