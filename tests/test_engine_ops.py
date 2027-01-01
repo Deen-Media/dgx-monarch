@@ -333,11 +333,11 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     The two files of the published weights are a weight source, which a forward gets through the contract. They open
     files, so opening.py alone may import the source, and nothing else of a model may.
     """
-    allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
+    allowed = {"__future__", "collections.abc", "contextlib", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
     refusal = "dgx_monarch.refusal"  # the class of a refusal, which the whole package shares
     apart = {"planning.py": {"api", "planner", refusal}, "prompt.py": {"api", refusal}, "given.py": {"api", refusal},
-             "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract"}}
+             "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract", "maths.contract"}}
     around = {"decoding.py", "source.py", "text_features.py", "opening.py", "stored_text.py", "needs.py"}
     sources = {"models.magi2.published", "models.magi2.published_set"}
     may_open = {"models/magi2/opening.py": {"models.magi2.published"}, "models/magi2/published.py": sources}

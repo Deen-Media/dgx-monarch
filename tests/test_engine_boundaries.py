@@ -58,10 +58,10 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "kernels": ("weights.buffers",),
     "kernels/streams_plain.py": ("ops",),  # records and plain sums, no kernel
     "maths/contract.py": ("ops", "kernels.streams_plain"),  # the second holds records and no kernel
-    "maths/plain.py": ("ops", "maths.contract"),
+    "maths/plain.py": ("ops", "maths.contract", "kernels.streams_plain"),
     "maths": ("ops", "kernels", "api"),
-    "loop/contract.py": ("ops", "maths.contract", "pending"),
-    "loop": ("link", "ops", "maths.contract", "pending"),
+    "loop/contract.py": ("maths.contract", "pending"),
+    "loop": ("link", "maths.contract", "pending"),
     "models": ("ops", "loop.contract", "maths.contract", "api", "planner", "parts", "formats", "weights"),
     "output": ("parts.sound.wav",),
     "session": ("api", "planner", "ops", "link", "loop", "maths", "kernels", "weights", "formats", "models", "output",

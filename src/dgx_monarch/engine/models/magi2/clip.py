@@ -13,7 +13,8 @@ from dataclasses import asdict, dataclass
 
 import torch
 
-from ...loop.contract import FusedWeightSource, Latent, RowWork
+from ...loop.contract import BankSource, Latent, RowWork
+from ...maths.contract import MakeMaths, Maths, MathsSizes
 from .choices import AROUND_FIRST, FIRST, Around, Choices
 from .latents import ChannelStatistics
 from .network import forward
@@ -51,20 +52,23 @@ class Magi2Clip:
     """Implements ``StepModel`` for one job."""
 
     def __init__(
-        self, job: Magi2Job, inputs: ClipInputs, weights: FusedWeightSource, sheet: Magi2Sheet | None = None,
-        choices: Choices = FIRST, around: Around = AROUND_FIRST, device: torch.device | str = "cpu",
+        self, job: Magi2Job, inputs: ClipInputs, weights: BankSource, maths: MakeMaths,
+        sheet: Magi2Sheet | None = None, choices: Choices = FIRST, around: Around = AROUND_FIRST,
+        device: torch.device | str = "cpu",
     ) -> None:
         """Lay the clip out once. Inputs that do not fit the job are refused here, before the first step.
 
         The network runs on ``device``, where ``weights`` must be too. Rows, latents and the sampler stay in main
         memory: they are small, and so each step starts from the same bytes wherever the network runs.
+        ``maths`` is called once, in the first step, when it is known which rows are mine.
         """
         self._device = torch.device(device)
         self.job, self.sheet, self.choices, self.around = job, sheet or Magi2Sheet(), choices, around
         verdict = judge(self.sheet, job.width, job.height, job.frames_per_second, job.seconds)
         if verdict.standing is Standing.REFUSED:
             raise ValueError(verdict.reason)
-        self._inputs, self._weights = inputs, weights
+        self._inputs, self._weights, self._make_maths = inputs, weights, maths
+        self._maths: tuple[MathsSizes, Maths] | None = None
         length, (height, width) = job.length(self.sheet), job.cells
         self.shape = ClipShape(
             length.slices, height, width, length.sound_rows, job.text_rows, float(job.frames_per_second),
@@ -141,8 +145,8 @@ class Magi2Clip:
         times = work.mine(self._rows.times(self._picture.times[step], self._sound.times[step]))
         rows = self._rows.mine(work).to(self._device)
         return forward(
-            self.sheet, self._weights, work, rows, features.to(self._device), self._text, times.to(self._device),
-            self.choices)
+            self.sheet, self._weights, self._maths_for(work), work, rows, features.to(self._device), self._text,
+            times.to(self._device), self.choices)
 
     def advance(self, latent: Latent, prediction: torch.Tensor, step: int) -> Latent:
         """Cut the prediction into picture and sound and move both by one step, S-SAMP-4."""
@@ -162,6 +166,13 @@ class Magi2Clip:
         if self.around.picture_space == "normalized" and self.around.picture_undo == "before the decoder":
             picture = self._inputs.picture_statistics.undo(picture)
         return {"picture": picture, "sound": self._inputs.sound_statistics.undo(latent["sound"])}
+
+    def _maths_for(self, work: RowWork) -> Maths:
+        """Return the maths of this clip. Another share of the rows needs another one."""
+        sizes = work.sizes(self.sheet.experts, self.sheet.expert_width, self.sheet.expert_hidden)
+        if self._maths is None or self._maths[0] != sizes:
+            self._maths = sizes, self._make_maths(sizes)
+        return self._maths[1]
 
     def _hold(self, picture: torch.Tensor) -> torch.Tensor:
         """Set slice 0 to the clean given picture, if there is one."""

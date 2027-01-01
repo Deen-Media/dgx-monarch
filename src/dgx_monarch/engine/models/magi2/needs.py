@@ -21,10 +21,10 @@ from .sizes import Magi2Job
 from .tensors import BANK, tensor_table
 
 COLOURS = 3
-# An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, once in BF16, and
-# once more where the plain pass puts the heads of a call side by side. Measured with the published files on a CPU,
-# a read takes 2.0 GiB beside its bank of 1.5 GiB.
-COPIES_OF_A_BANK = 4
+# An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, and once in BF16. Plain
+# maths have one head out at a time. Measured with the published files on a CPU, a read takes 2.0 GiB beside its bank
+# of 1.5 GiB.
+COPIES_OF_A_BANK = 3
 # The reader unpacks a matrix whole. Measured in the same way, the widest one, 1.1 GiB in BF16, took up to 9.5 GiB.
 COPIES_OF_A_MATRIX = 9
 # The plain pass makes each sum in FP32 from rows in BF16, and holds a few results of a layer at the same time.

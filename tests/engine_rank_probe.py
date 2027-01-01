@@ -13,13 +13,15 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 
 from dgx_monarch.engine import ops
 from dgx_monarch.engine.link import CpuLink, Link, NoLink, part_range
-from dgx_monarch.engine.loop import Cancelled, ExpertHead, StepDone, Work, run_steps
+from dgx_monarch.engine.loop import ROUTED_ROWS, Cancelled, ExpertHead, StepDone, Work, run_steps
 from dgx_monarch.engine.models.tiny import TinyClip, TinyConfig, TinyJob
+from dgx_monarch.engine.models.tiny import forward as tiny
 from engine_cable_helpers import join_as_told
 from engine_rank_helpers import forced_bank, forced_rows, seeded
 from rank_exit_helpers import leave
@@ -27,14 +29,37 @@ from rank_exit_helpers import leave
 
 def _model(job: dict) -> tuple:
     """Return the clip that a job names, and how many layers it has."""
+    if "two_sequences" in job:
+        from engine_border_model import TwoSequences
+
+        return TwoSequences(), 1
     if "magi2" in job:
         from engine_magi2_clip_helpers import small_clip
 
         model = small_clip(**job["magi2"])
+        if spoiled := job.get("spoiled"):  # on this rank only, which its key does not say
+            model._weights = SpoiledWeights(model._weights, spoiled)
         return model, model.sheet.layers
     sheet = {name: tuple(value) if isinstance(value, list) else value for name, value in job.get("sheet", {}).items()}
     tiny = TinyClip(TinyJob(**job.get("job", {})), TinyConfig(**sheet))
     return tiny, len(tiny.sheet.layers)
+
+
+class SpoiledWeights:
+    """The weights of a clip with one number that is not finite in the tensor ``name``."""
+
+    def __init__(self, source, name: str) -> None:
+        self._source, self._name = source, name
+
+    def __getattr__(self, name: str):
+        return getattr(self._source, name)
+
+    def __getitem__(self, name: str) -> torch.Tensor:
+        found = self._source[name]
+        if name == self._name:
+            found = found.clone()
+            found.view(-1)[3] = torch.nan
+        return found
 
 
 def clip(link: Link, job: dict) -> dict:
@@ -142,17 +167,21 @@ def leaves(link: Link, job: dict) -> dict:
 def loads(link: Link, job: dict) -> dict:
     """Run experts with forced loads through the exchange and return the digest of all rows."""
     whole, router = forced_rows()
-    gate, up, down = forced_bank()
     work = Work(link, job["rows"], job["heads"], job["piece_heads"], lambda: False)
-    answer = work.experts(
-        work.mine(whole), lambda head: ExpertHead(router[head], gate[head], up[head], down[head]), k=1, limit=2.0
-    )
+    answer = _answers(work, whole, router, forced_bank(), 1)
     data = link.gather_rows(answer, job["rows"]).contiguous().numpy().tobytes()
-    return {"sha256": hashlib.sha256(data).hexdigest(), "routed_rows": work.routed_rows}
+    return {"sha256": hashlib.sha256(data).hexdigest(), "routed_rows": work.counts().get(ROUTED_ROWS, 0)}
+
+
+def _answers(work: Work, whole: torch.Tensor, router: torch.Tensor, bank: tuple, chosen: int) -> torch.Tensor:
+    """Run the expert part of Tiny on my rows of ``whole`` [rows, heads, width]."""
+    sheet = SimpleNamespace(expert_heads=whole.shape[1], expert_width=whole.shape[2], chosen=chosen, limit=2.0)
+    weights = SimpleNamespace(expert_head=lambda layer, head: ExpertHead(router[head], *(part[head] for part in bank)))
+    return tiny._experts(sheet, weights, work, 0, work.mine(whole).flatten(1)).unflatten(1, whole.shape[1:])
 
 
 def services(link: Link, job: dict) -> dict:
-    """Compare what a forward gets with the plain operations on the whole clip, rounded where the contract says."""
+    """Compare what a forward gets with the plain operations on the whole clip, rounded where the model says."""
     work = Work(link, job["rows"], job["heads"], job["piece_heads"], lambda: False)
     count = sum(job["rows"])
 
@@ -162,15 +191,19 @@ def services(link: Link, job: dict) -> dict:
     whole, router, bank = seeded(1, count, 4, 32), seeded(2, 4, 32, 32), forced_bank()
     experts, shares = ops.route(carried(whole), router, 3)
     wanted = carried(ops.grouped_experts(carried(whole), experts, shares, *bank, limit=2.0).rows)
-    got = work.experts(
-        work.mine(whole), lambda head: ExpertHead(router[head], *(part[head] for part in bank)), k=3, limit=2.0
-    )
-    queries, keys, values = seeded(3, count, 8, 16), seeded(4, count, 4, 16), seeded(5, count, 4, 16)
-    sinks = 3 * seeded(6, 4, 16), 3 * seeded(7, 4, 16)
-    seen = work.attention(work.mine(queries), work.mine(keys), work.mine(values), *sinks)
+    got = _answers(work, whole, router, bank, 3)
+    sheet = SimpleNamespace(query_heads=8, key_heads=4, head_width=16)
+    rows, angles = seeded(3, count, 128), seeded(8, count, 6)
+    weights = {f"x.{name}": seeded(at, *shape) for at, (name, shape) in enumerate({
+        "query": (128, 128), "key": (64, 128), "value": (64, 128), "out": (40, 128), "sink_key": (4, 16),
+        "sink_value": (4, 16)}.items())}
+    queries, keys, values = (ops.linear(rows, weights[f"x.{name}"]).unflatten(1, (-1, 16)) for name in ("query", "key", "value"))
+    seen = ops.attention(ops.rotate(queries, angles), carried(ops.rotate(keys, angles)), carried(values),
+                         weights["x.sink_key"], weights["x.sink_value"])
+    mine = tiny._attention(sheet, weights, work, "x", work.mine(rows), work.mine(angles))
     return {
         "experts": torch.equal(got, work.mine(wanted).float()),
-        "attention": torch.equal(seen, work.mine(ops.attention(queries, carried(keys), carried(values), *sinks))),
+        "attention": torch.equal(mine, work.mine(ops.linear(seen.flatten(1), weights["x.out"]))),
     }
 
 
@@ -181,10 +214,11 @@ def magi2(link: Link, job: dict) -> dict:
     from engine_magi2_helpers import LONG, make_clip, run_on
 
     choices = Choices(**job.get("choices", {}))
-    work = Work(link, job["rows"], job["heads"], SMALL.piece_heads, lambda: False)
+    work = Work(link, job["rows"], job["heads"], SMALL.piece_heads, lambda: False, rows_per_call=job.get("call", 128),
+                heads_per_fill=job.get("fill"))
     mine = run_on(work, make_clip(LONG, choices=choices), RandomWeights(SMALL, 1), choices)
     data = link.gather_rows(mine, job["rows"]).contiguous().numpy().tobytes()
-    return {"sha256": hashlib.sha256(data).hexdigest(), "routed_rows": work.routed_rows}
+    return {"sha256": hashlib.sha256(data).hexdigest(), "routed_rows": work.counts().get(ROUTED_ROWS, 0)}
 
 
 JOBS = {

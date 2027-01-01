@@ -21,7 +21,8 @@ import torch
 from ....refusal import RefusalClass
 from ...api import Job, ModelDescription, Refusal, ShapeOption, SizeOption
 from ...formats.refusals import FormatRefusalError
-from ...loop.contract import FusedWeightSource, Latent
+from ...loop.contract import BankSource, Latent
+from ...maths.contract import MakeMaths
 from ...parts.picture.published import STATISTICS, WINDOW_EPS
 from ...parts.picture.sizes import CoderSizes, WindowSizes
 from ...parts.sound.checks import check_file
@@ -57,7 +58,7 @@ def published_weights(folder: Path, sheet: Magi2Sheet, device: torch.device, lev
     """Open the weight files of the network. This looks at the header and the length of each one and reads no weight.
 
     What comes back has ``identity`` as text, ``weights[name]`` as a tensor on
-    ``device``, ``fused_expert_head(layer, head)``, ``give_back(bank)`` and ``close()``.
+    ``device``, ``bank(layer, heads)`` for a ``with`` block, and ``close()``.
     It keeps nothing, so each request reads the drive again. ValueError says what does not fit.
     """
     try:
@@ -197,13 +198,12 @@ class OpenMagi2:
         return count_needs(self.clip, SHEET, self._decoder, decoding.EAR_44K, HELD_NUMBERS, PIECE, device)
 
     def open_weights(self, device: torch.device) -> OpenWeights:
-        """A forward pass uses the banks of one call at a time, so no more of them stay out."""
         source = published_weights(self._weights["network"], SHEET, device, self._level)
-        return CountedWeights(source, source.identity, SHEET.piece_heads)
+        return CountedWeights(source, source.identity)
 
-    def open_clip(self, weights: OpenWeights, device: torch.device) -> Magi2Clip:
+    def open_clip(self, weights: OpenWeights, device: torch.device, maths: MakeMaths) -> Magi2Clip:
         inputs = ClipInputs(self._text, self._picture, self._sound)
-        return Magi2Clip(self.clip, inputs, cast(FusedWeightSource, weights), SHEET, FIRST, AROUND_FIRST, device)
+        return Magi2Clip(self.clip, inputs, cast(BankSource, weights), maths, SHEET, FIRST, AROUND_FIRST, device)
 
     def film(self, latent: Latent, device: torch.device) -> Film:
         """The sound goes first and whole. It is small, and a fault in it then shows before the long work."""

@@ -6,6 +6,7 @@ import json
 import math
 from collections.abc import Iterator
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,25 +26,17 @@ from dgx_monarch.engine.kernels.streams_plain import (
     Written,
     balance_plain,
     coefficients_plain,
-    cross_plain,
 )
 from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices
-from dgx_monarch.engine.models.magi2.sublayers import split_coefficients
+from dgx_monarch.engine.models.magi2.sublayers import stream_recipe
 from engine_interpreter_helpers import interpret
 from engine_magi2_helpers import REFERENCES, RICH, Clip, gap, make_clip, run
-from engine_stream_helpers import recipe_of, run_joined
+from engine_stream_helpers import CrossingMaths
 
 LITTLE = replace(cases.RECIPE, width=96)
 TILES = {"held 1": StreamTile("held", 1, 0, 4, 1, 0), "held 2": StreamTile("held", 2, 0, 2, 1, 0),
          "again": StreamTile("again", 4, 8, 0, 1, 0), "two": StreamTile("two", 8, 16, 0, 1, 1)}
-VARIANTS = {
-    "first": {},
-    "other order": {"coefficient_order": "write read mix", "mixing_direction": "column is output"},
-    "other rounding": {"coefficient_type": "BF16", "mixing_first": "rows", "norm_small": 1e-5},
-    "rounds alone": {"mixing_form": "rounds"},
-    "softmax alone": {"mixing_form": "softmax"},
-}
 
 
 @pytest.fixture(scope="module")
@@ -59,12 +52,6 @@ def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield from interpret(monkeypatch, (stream_kernels.kernels,))
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
-def test_the_joined_network_gives_the_bytes_of_the_plain_one(rich: Clip, variant: str) -> None:
-    choices = Choices(**VARIANTS[variant])  # type: ignore[arg-type]
-    assert same_bytes(run_joined(rich, choices, cross_plain), run(rich, choices))
-
-
 def _kernel_crossing(tile: StreamTile) -> Any:
     def crossing(recipe: StreamRecipe, state: torch.Tensor, classes: torch.Tensor, written: Written | None,
                  wanted: Wanted | None) -> Crossed:
@@ -78,7 +65,7 @@ def test_the_small_network_runs_on_the_kernels(interpreted: None, rich: Clip) ->
     """Classes in the clip's own order, dense and expert layers, both halves. Rounding may turn a few expert choices."""
     straight = run(rich)
     for name in ("held 2", "two"):
-        found = run_joined(rich, Choices(), _kernel_crossing(replace(TILES[name], channels=8)))
+        found = run(rich, make=partial(CrossingMaths, crossing=_kernel_crossing(replace(TILES[name], channels=8))))
         apart = (found - straight).norm(dim=1) / straight.norm(dim=1).clamp(min=1e-9)
         assert apart.median() < 0.02 and gap(found, straight) < 1, name
 
@@ -218,7 +205,7 @@ def test_the_forms_of_the_mixing_table_by_their_formulas() -> None:
 
 def test_the_benchmark_measures_the_pass_of_the_model() -> None:
     """Sizes, places, small numbers and the form of the table: a choice that changes in one place only is found here."""
-    assert recipe_of(Choices(), Magi2Sheet()) == cases.RECIPE
+    assert stream_recipe(Magi2Sheet(), Choices()) == cases.RECIPE
 
 
 @pytest.mark.parametrize("mixing", MIXINGS)
@@ -234,7 +221,7 @@ def test_model_twin_stand_in_and_kernel_make_one_table(interpreted: None, mixing
         table = [[value / sum(row) for value in row] for row in table]
     numbers = torch.cat([torch.zeros(1, 8), torch.tensor(raw).view(1, 16)], dim=1)
     recipe = replace(cases.RECIPE, mixing=mixing)
-    found = {"model": split_coefficients(Magi2Sheet(), Choices(mixing_form=mixing), numbers)[2],
+    found = {"model": coefficients_plain(stream_recipe(Magi2Sheet(), Choices(mixing_form=mixing)), numbers)[0],
              "twin": coefficients_plain(recipe, numbers)[0],
              "stand-in": streams.coefficients(recipe, numbers, cases.balance_torch)[0],
              "kernel": streams.coefficients(recipe, numbers, streams.run_balance)[0]}

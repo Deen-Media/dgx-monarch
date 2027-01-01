@@ -7,7 +7,6 @@ import threading
 from dataclasses import replace
 from math import ceil
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,7 +20,8 @@ from benchmark.engine.magi2.variants import read_variant, read_variants
 from safetensors.torch import save_file
 
 from dgx_monarch.engine.link import NoLink
-from dgx_monarch.engine.loop import Work
+from dgx_monarch.engine.loop import ROUTED_ROWS, Work
+from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import forward
 from dgx_monarch.engine.models.magi2.rows import PICTURE
 from dgx_monarch.engine.models.magi2.sheet import Magi2Sheet
@@ -100,11 +100,12 @@ def test_side_by_side_gives_the_bytes_of_the_network_alone(given: Given) -> None
     for run, outcome, kept in zip(runs, outcomes, before, strict=True):
         work = Work(NoLink(), (len(run.features),), (SHEET.expert_heads,), SHEET.piece_heads, lambda: False)
         with torch.inference_mode():
-            alone = forward(SHEET, RandomWeights(SHEET, 3), work, run.rows, run.features, run.text, run.times, run.choices)
+            maths = plain_maths(work.sizes(SHEET.experts, SHEET.expert_width, SHEET.expert_hidden))
+            alone = forward(SHEET, RandomWeights(SHEET, 3), maths, work, run.rows, run.features, run.text, run.times, run.choices)
         assert outcome.failed is None and outcome.answer is not None
         assert torch.equal(outcome.answer, alone), run.variant.name
         assert all(map(torch.equal, kept, (run.features, run.text, run.times, *run.rows)))
-        assert sum(int(load.sum()) for load in outcome.loads.values()) == work.routed_rows
+        assert sum(int(load.sum()) for load in outcome.loads.values()) == work.counts()[ROUTED_ROWS]
         assert [len(sizes) for sizes in outcome.sizes] == [SHEET.streams] * SHEET.layers
         answers.append(outcome.answer)
     # Each variant does something: no two answers are the same.
@@ -115,11 +116,8 @@ def test_side_by_side_gives_the_bytes_of_the_network_alone(given: Given) -> None
 
 
 def test_the_size_of_a_state_is_told_for_each_stream() -> None:
-    outcome = lockstep.Outcome()
-    work = lockstep.TurnWork(3, SHEET, lambda place: None, outcome)
     state = torch.cat([torch.full((3, SHEET.width), size) for size in (1.0, 2.0, 0.5, 4.0)], dim=1).bfloat16()
-    work.saw(SimpleNamespace(sheet=SHEET), state)  # type: ignore[arg-type]
-    assert outcome.sizes == [[1.0, 2.0, 0.5, 4.0]]
+    assert lockstep.stream_sizes(state, SHEET.streams) == [1.0, 2.0, 0.5, 4.0]
 
 
 def test_a_variant_that_explodes_leaves_the_others_alone(given: Given) -> None:

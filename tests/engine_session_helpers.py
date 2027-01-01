@@ -16,6 +16,7 @@ from dgx_monarch.engine.api import Job, NamedText, to_json
 from dgx_monarch.engine.loop import FusedExpertHead
 from dgx_monarch.engine.models.magi2 import decoding, opening
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
+from dgx_monarch.engine.models.magi2.unpacked import UnpackedBank
 from dgx_monarch.engine.ops import half_speeds
 from dgx_monarch.engine.parts.picture.chain import window_tensors
 from dgx_monarch.engine.parts.picture.published import WINDOW_EPS
@@ -63,6 +64,9 @@ class StandIn:
         assert not self.closed
         self.names.append(name)
         return self._weights[name].to(self._device)
+
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        return UnpackedBank(layer, heads, self.fused_expert_head, self.give_back)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         assert not self.closed

@@ -7554,8 +7554,8 @@ holds the table.
 | `parts` | `ops`; a part never another part (§12.6) |
 | `link` | Itself and the started exchange in `pending.py` |
 | `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the stream kernels, only `ops`. Never `maths` |
-| `maths` | `contract.py`: `ops`, and the records of the stream kernels in `kernels/streams_plain.py`. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
-| `loop` | `link`, `ops` and `maths/contract.py` |
+| `maths` | `contract.py`: `ops`, and the records of the stream kernels in `kernels/streams_plain.py`. The plain side: `ops`, the contract, and the plain twin in `kernels/streams_plain.py`. The fast side also `kernels`, and the records for the plan's choices |
+| `loop` | `link`, `maths/contract.py` and the started exchange in `pending.py` |
 | `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
 | `output` | The writer of sound tracks in `parts/sound/wav.py` |
 | `session` | Everything below it, a model only through the package `models`. Nothing imports `session` |
@@ -7627,9 +7627,9 @@ page uses the engine.
 | Rule of §12.2 | State | Held by |
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
-| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `BankSource` or `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py` and `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams has a dated comparison with its twin on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`; `tests/test_engine_part_qwen_text.py` both ways |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there, and `maths/plain.py` offers them under the names that a model calls. The fast kernels have plain twins in `engine/kernels/plain.py` and `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams has a dated comparison with its twin on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. A job on one rank writes its record at the start, after each step and at the end, whatever the end is. There is no plan in it yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py`, `tests/test_engine_session.py`, `tests/test_engine_session_ends.py` |
 
 **One job on one rank.** `engine/session/` runs a job file to its film:
@@ -7673,14 +7673,16 @@ the reader alone (2027-01-01). No whole job has run with them yet.
 All operations run plain and the record says so. Several ranks and fast kernels
 are refused with the name of what is missing.
 
-**The contracts for the first clip.** `maths` has its interface and records, and
-no code behind them yet: it will put plain and fast operations behind one
-interface. `output` writes the finished file, and `session` runs one rank's whole
+**The contracts for the first clip.** A model calls its operations by name on the
+`Maths` that its clip was given, and asks for its weights and exchanges the same
+way. `maths/plain.py` does all of them on `ops`. Every clip of MAGI-2 runs
+through it, with the bytes that it had before. The fast side is not built. Tiny
+is smaller than its maths would be, so it keeps its own sums, on the same
+exchanges. `output` writes the finished file, and `session` runs one rank's whole
 job and keeps its record. The frames go to `ffmpeg` one by one, and a film whose
 frames and samples are not all there never gets its name. A call to a missing
 part raises `NotBuiltYet`, which names the work that brings it and what can be
-used until then. The older interfaces in `loop/contract.py` stay beside the new ones, and
-every clip still runs through them. These rules bind both:
+used until then. These rules bind every model:
 
 - **One step is one run of the network.** A sampler that needs two runs for a
   step counts two. What it remembers between steps are named tensors of the
@@ -7690,16 +7692,23 @@ every clip still runs through them. These rules bind both:
   use its memory again. `CountedWeights` in `engine/models/counted.py` keeps such
   weights to the end of a job, so only a source that leaves its answers alone may
   stand behind it.
-- **The model rounds, the exchange does not.** The new exchanges keep the number
-  type that they are given. The older ones round keys, values and expert rows to
-  BF16 themselves.
+- **The model rounds, the exchange does not.** An exchange keeps the number type
+  that it is given. It only starts when it is called, and the model waits for it
+  where it needs the rows, so other work fits between. A rank without rows or
+  without heads starts every exchange as well.
+- **Counters are read once a step.** They add up where the numbers lie, and all
+  ranks sum them at the end of a step. One of them counts rows that hold a
+  number that is not finite. Such a row ends the clip on every rank, with the
+  name of the first layer that lost one, and the step is not saved.
 - **The life of a model is not the life of a clip.** Link, weight source, slots
   and kept layers may stay open from one job to the next. The maths belongs to
   one clip, because calls are cut by its rows.
 - **A border begins a new sequence.** A model may name rows where one begins, as
   for a prompt and a negative prompt in one run. Rows look only at rows of their
   own sequence, the numbering of calls starts again there, and a cut between
-  ranks may lie there. The step loop refuses such a model until that is built.
+  ranks may lie there. Each sequence has the bytes that it has alone. MAGI-2 has
+  no borders. Its first and last matrices are not cut at them yet, so a model
+  that brings some must see to that.
 - **A record may grow.** A missing key takes the default of its field, and a key
   that nobody knows is refused.
 

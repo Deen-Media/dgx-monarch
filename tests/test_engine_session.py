@@ -95,9 +95,9 @@ def test_a_job_becomes_a_film_and_its_record_says_how(job):
     assert measured["swapped out of memory, whole machine"].planned == 0
     assert {"ffmpeg", "torch", "python"} <= {row.name for row in record.versions}
     if magi2:
-        assert measured["memory of the weights"].planned < measured["memory of the weights"].measured  # one bank is out
+        assert measured["memory of the weights"].planned == measured["memory of the weights"].measured  # no bank is out
         (weights,) = StandIn.used()
-        assert weights.closed and weights.most_out == SMALL.piece_heads and weights.out == 0
+        assert weights.closed and weights.most_out == 1 and weights.out == 0
         assert weights.given == 16 * 2 * SMALL.expert_heads
         assert len(weights.names) == len(set(weights.names))  # the reader of files would read them again in each step
         assert settings["picture decoder"] == "TurboVAED" and settings["text rows"] == "5"
@@ -236,7 +236,7 @@ def test_the_key_of_a_clip_names_its_device():
     from engine_magi2_clip_helpers import small_clip
 
     plain = small_clip("bare")
-    given = (plain.job, plain._inputs, plain._weights, plain.sheet, plain.choices, plain.around)
+    given = (plain.job, plain._inputs, plain._weights, plain._make_maths, plain.sheet, plain.choices, plain.around)
     assert Magi2Clip(*given, torch.device("cpu")).key == plain.key
     assert Magi2Clip(*given, torch.device("meta")).key != plain.key
 
@@ -265,7 +265,7 @@ def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
     lines = {row.name: row.bytes for row in needs.steps}
     gib = 2**30
     assert needs.weights_held == lines["weights that every row uses"] and 34.8 < needs.weights_held / gib < 34.9
-    assert lines["one call of experts"] == 4 * 256 * 3 * 2048 * 512 * 2
+    assert lines["one call of experts"] == 3 * 256 * 3 * 2048 * 512 * 2
     assert lines["matrices of one layer in FP32"] == (3 * 3 + 2) * 16384 * 6144 * 4
     # A dense layer's gate and up for all classes, unpacked whole, and the bank that the reader still has.
     reading = 9 * 3 * 2 * 16384 * 6144 * 2 + 256 * 3 * 2048 * 512 * 2

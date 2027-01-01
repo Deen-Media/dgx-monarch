@@ -1,6 +1,9 @@
 """Small agreements between ranks, each made from one exchange of short notes."""
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
+
 import torch
 
 from .base import Link, LinkError
@@ -24,9 +27,13 @@ def any_rank(link: Link, flag: bool, error: BaseException | None, failed: str) -
     return b"1" in notes
 
 
-def add_up(link: Link, count: int) -> int:
-    """Return the sum of every rank's count."""
-    return sum(int(note) for note in link.gather_notes(str(count).encode()))
+def add_up(link: Link, counts: Mapping[str, int]) -> dict[str, int]:
+    """Return the sum over all ranks of each named count, in the order of the first rank that has the name."""
+    found: dict[str, int] = {}
+    for note in link.gather_notes(json.dumps(counts).encode()):
+        for name, count in json.loads(note).items():
+            found[name] = found.get(name, 0) + count
+    return found
 
 
 def same_on_all(link: Link, data: bytes) -> bool:

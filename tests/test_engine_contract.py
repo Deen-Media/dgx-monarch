@@ -16,7 +16,7 @@ from dgx_monarch.engine.api.plan import OPERATIONS, PLAIN
 from dgx_monarch.engine.kernels import streams_plain
 from dgx_monarch.engine.kernels.bank_views import weights_of
 from dgx_monarch.engine.link import CpuLink, Link, NoLink
-from dgx_monarch.engine.loop import Work, run_steps
+from dgx_monarch.engine.loop import Work
 from dgx_monarch.engine.loop import contract as loop_contract
 from dgx_monarch.engine.maths import contract
 from dgx_monarch.engine.maths.choose import maths_of
@@ -24,7 +24,6 @@ from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices, open_choices
 from dgx_monarch.engine.models.magi2.decoding import decode_picture, decode_sound
-from dgx_monarch.engine.models.tiny import TinyClip, TinyJob
 from dgx_monarch.engine.output.mp4 import write_movie
 from dgx_monarch.engine.session.rank import RankSpec, run_rank
 from dgx_monarch.engine.session.record import RankRecord, StepRecord
@@ -33,8 +32,7 @@ from dgx_monarch.engine.weights.fill_stream import FillStream
 from dgx_monarch.engine.weights.fills import fill_of
 
 ENGINE = Path(inspect.getfile(NotBuiltYet)).parent
-TASKS = {"Output and decoding", "One rank, slow path", "Published form", "Plain maths, and the model on the contract",
-         "Fills", "Fast maths"}
+TASKS = {"Output and decoding", "One rank, slow path", "Published form", "Fills", "Fast maths"}
 NOWHERE = Path("nowhere")
 SIZES = contract.MathsSizes(128, 300, 0, 128, 4, 8, 16, 32)
 SPEC = RankSpec(Job("made-up", "light", "small", "rain", 7), 0, 1, None, NOWHERE, {}, {})
@@ -114,25 +112,11 @@ def test_the_exchange_of_one_rank_rounds_nothing_and_is_there_at_once() -> None:
     for pending in (work.all_rows(rows), work.to_heads(rows), work.from_heads(rows)):
         assert pending.wait() is rows
         assert pending.wait() is rows
-    for call in (work.fills, lambda: work.count("rows", torch.ones(1))):
-        with pytest.raises(NotBuiltYet, match="expert_pieces"):
-            call()
 
 
 def test_a_link_that_only_blocks_gets_the_started_form_for_nothing() -> None:
     for name in ("start_gather", "start_swap"):
         assert name in vars(Link) and name not in vars(CpuLink) and name not in vars(NoLink)
-
-
-def test_a_clip_with_borders_is_refused_before_its_first_step(tmp_path: Path) -> None:
-    class TwoParts(TinyClip):
-        borders = (128,)  # type: ignore[assignment]
-
-    model = TwoParts(TinyJob())
-    with pytest.raises(NotBuiltYet, match="only a model with one numbering of its rows can run"):
-        run_steps(model, NoLink(), rows=(model.rows,), heads=(model.heads,), folder=tmp_path)
-    assert not list(tmp_path.iterdir())
-    assert TinyClip(TinyJob()).borders == ()
 
 
 @pytest.mark.parametrize(("change", "words"), [

@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from dgx_monarch.engine import ops
+from dgx_monarch.engine.kernels.streams_plain import coefficients_plain, read_weights
 from dgx_monarch.engine.models.magi2 import Magi2Sheet, network, sublayers
 from dgx_monarch.engine.models.magi2.choices import FIRST, Choices, open_choices
 from dgx_monarch.engine.models.magi2.positions import (
@@ -258,26 +259,31 @@ def test_the_parts_of_the_24_coefficients() -> None:
     """S-HC-2 and O7: where read, write and mixing lie, and entry (i, n) of the table at place 8 + 4 i + n."""
     numbers = torch.zeros(1, 24)
     numbers[0, [1, 6, 8 + 4 * 2 + 1]] = 3.0
-    read, write, mix = sublayers.split_coefficients(REAL, FIRST, numbers)
+    def split(given: torch.Tensor, choices: Choices = FIRST) -> tuple[torch.Tensor, ...]:
+        recipe = sublayers.stream_recipe(REAL, choices)
+        mix, write = coefficients_plain(recipe, given)
+        return read_weights(recipe, given), write, mix
+
+    read, write, mix = split(numbers)
     high = 1 / (1 + math.exp(-3))
     assert read[0].tolist() == pytest.approx([0.5, high, 0.5, 0.5])
     assert write[0].tolist() == pytest.approx([1, 1, 2 * high, 1])
     assert int(mix[0].argmax()) == 4 * 2 + 1
-    turned = sublayers.split_coefficients(REAL, Choices(mixing_direction="column is output"), numbers)[2]
+    turned = split(numbers, Choices(mixing_direction="column is output"))[2]
     assert torch.equal(turned, mix.transpose(1, 2))
     raw = numbers[:, 8:].view(1, 4, 4)
     forms = {"rounds": ops.balanced(raw, 20, 1e-12, False), "softmax": ops.row_shares(raw),
              "softmax-rounds": ops.balanced(ops.row_logs(raw), 20, 1e-12, False)}
     for form, table in forms.items():
-        assert torch.equal(sublayers.split_coefficients(REAL, Choices(mixing_form=form), numbers)[2], table), form
+        assert torch.equal(split(numbers, Choices(mixing_form=form))[2], table), form
     assert torch.equal(mix, forms["softmax-rounds"]) and not torch.equal(mix, forms["softmax"])
     other = torch.cat([numbers[:, 4:8], numbers[:, :4], numbers[:, 8:]], dim=1)
-    again = sublayers.split_coefficients(REAL, Choices(coefficient_order="write read mix"), other)
+    again = split(other, Choices(coefficient_order="write read mix"))
     assert all(torch.equal(a, b) for a, b in zip(again, (read, write, mix), strict=True))
     soft = Choices(mixing_form="softmax")
-    plain = sublayers.split_coefficients(REAL, soft, numbers)[2]
+    plain = split(numbers, soft)[2]
     low = 1 / (3 + math.exp(3))
     assert plain[0, 2].tolist() == pytest.approx([low, math.exp(3) * low, low, low])
     assert plain[0, [0, 1, 3]].unique().tolist() == [0.25]
-    turned = sublayers.split_coefficients(REAL, replace(soft, mixing_direction="column is output"), numbers)[2]
+    turned = split(numbers, replace(soft, mixing_direction="column is output"))[2]
     assert torch.equal(turned, plain.transpose(1, 2))
