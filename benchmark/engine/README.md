@@ -1,7 +1,8 @@
 # Engine measurements: campaign A
 
 These scripts find out how fast two DGX Sparks can run the engine's work. Everything uses random numbers. No model, no
-weights and no clip is involved. The result is a table of our own numbers that replaces the estimates in the engine plan.
+weights and no clip is involved, except in A17, which reads a real text encoder. The result is a table of our own numbers
+that replaces the estimates in the engine plan.
 
 ## What every script does for safety
 
@@ -129,6 +130,7 @@ changes its speed. Each script names its largest need and its time limit with `-
 | 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
+| any | A17 | How long does the text stage take, and how near is it to features made elsewhere? | under 5 minutes |
 | 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
@@ -218,6 +220,14 @@ DOUBT when the CPU did not stay ahead of the GPU. The goal of 270 ms is judged o
 three sessions, today's form included. It comes with a second figure that has the plan's allowance for a real router.
 `--groups` and `--buffers` also work for A5 and A6, with the forms that have a separate unpacking, and for the expert
 kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.
+
+A17 needs the published folder of the text encoder and a folder of test clips: `clips.json` with a caption for each name,
+and `text-NAME.safetensors` with the stored features. It reads each text once. Its bounds and their reason stand at the
+top of the script, and were written there before the first comparison:
+
+```bash
+run a17_text --encoder text_encoder --clips test-clips
+```
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
@@ -348,7 +358,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a12_expert_groups.py` | One script for each experiment |
+| `a01_drive.py` to `a12_expert_groups.py`, `a17_text.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `group_table.py` | The table of A12 and its verdicts |

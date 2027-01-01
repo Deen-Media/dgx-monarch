@@ -138,6 +138,9 @@ NOT_REFUSAL_CLASSES = frozenset({
     # another number of ranks, a saved step does not fit its clip, or a clip was cancelled
     # between layers. Nothing asks for consent, and no render path raises them yet.
     "LinkError", "WorldSizeError", "SavedStepError", "Cancelled",
+    # engine/models/magi2/encoder_files.py: it carries the finished refusal record of the text
+    # stage, which has its class already, up to the code that answers the client.
+    "TextRefused",
     # engine/unbuilt.py: a part of the engine that has its signature and no code yet. No node,
     # command or page reaches one, and the text names the work that brings it.
     "NotBuiltYet",
