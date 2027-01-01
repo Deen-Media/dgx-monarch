@@ -44,7 +44,7 @@ def _ci() -> dict:
 
 
 def _steps() -> list[dict]:
-    return _ci()["jobs"]["lint-and-unit"]["steps"]
+    return _ci()["jobs"]["lint"]["steps"]
 
 
 def _load(name: str):

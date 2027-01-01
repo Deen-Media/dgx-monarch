@@ -35,7 +35,9 @@ notices are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt). Apart from
 that bundle, the repository includes one vendored source file, the
 MIT-licensed INT8 GEMM kernel under
 [Vendored INT8 GEMM kernel](#vendored-int8-gemm-kernel), and it includes no
-font binaries. Redistributions under
+font binaries. The reader of FITQ weights follows a published format text under
+CC BY 4.0 and contains no code of that project; its credit is in
+`THIRD-PARTY-NOTICES.txt`. Redistributions under
 Apache-2.0 section 4(d)
 keep `NOTICE` with the source. Packaging or redistributing dgx-monarch together
 with other software may create additional obligations; redistributors are
@@ -75,6 +77,15 @@ it in full, and `NOTICE` names it. It is admitted under
 [DESIGN.md section 3.1](docs/DESIGN.md#31-the-rules) because a dated record
 proves its output identical to the kernel it replaces. A change to the file
 keeps its header notice and updates the header's list of changes.
+
+## Published model data in the engine
+
+DGX Monarch Engine is under construction and in no release. Its folder
+`src/dgx_monarch/engine/parts/` holds a few numbers, names and one text pattern
+from published model files: Wan 2.2, Qwen3.5-27B with the transformers library,
+and EAR-VAE, all Apache-2.0. `THIRD-PARTY-NOTICES.txt` lists each with its
+source. No program text and no weights of these projects are included. Weights
+are downloaded by the user under their publisher's terms.
 
 ## Source boundary
 

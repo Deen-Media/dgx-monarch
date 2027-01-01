@@ -135,6 +135,58 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
+FITQ 2.0 format text
+====================
+
+The code table and the decoding formulas in
+src/dgx_monarch/engine/formats/fitq.py follow "FORMAT.md" of FITQ 2.0 by
+Morrowmake (https://github.com/Morrowmake/fitq, commit
+3ab5ff9a4115d7f5e3aee12c203d33595b6a4a5c). That text is under the Creative
+Commons Attribution 4.0 International license
+(https://creativecommons.org/licenses/by/4.0/), and its decoder statements are
+under the Apache License 2.0. The reader was written for dgx-monarch, and the
+text was changed into code. No endorsement by its author is implied.
+
+Includes or derived from FITQ by Morrowmake
+(https://github.com/Morrowmake/fitq), Apache-2.0 / CC-BY-4.0.
+
+Published model data in DGX Monarch Engine
+==========================================
+
+src/dgx_monarch/engine/parts/ computes with the formats of four published
+models. It was written from a description of their arithmetic. It contains no
+program text and no weights of these projects, apart from the short pieces of
+data named here, which are changed in form only:
+
+- picture/published.py: 48 means and 48 deviations of the latent channels, and
+  the sizes of the picture coder, from vae/config.json of
+  Wan-AI/Wan2.2-TI2V-5B-Diffusers, revision
+  b8fff7315c768468a5333511427288870b2e9635.
+  https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers
+  Apache License, Version 2.0.
+- qwen/published.py: the pattern that cuts text into words
+  (LIBRARY_PATTERN), as the Qwen2 tokenizer of the transformers library has
+  it. https://github.com/huggingface/transformers
+  Apache License, Version 2.0. The names of the tensors and settings are those
+  of Qwen/Qwen3.5-27B, revision 81a287ca484a5e71148f5beb7f367bb5286d70f9,
+  https://huggingface.co/Qwen/Qwen3.5-27B
+  Apache License, Version 2.0.
+- sound/published.py: the sizes of the sound coder, from
+  config/model_config.json of earlab/EAR_VAE, revision
+  5950873f1bca6d105fb873af8b68f43b05380093.
+  https://huggingface.co/earlab/EAR_VAE
+  Apache License, Version 2.0. Parts of that project's program come from MIT
+  projects; none of its program is here.
+
+The text of the Apache License, Version 2.0 is in LICENSE.
+
+The TurboVAED decoder's settings are read at run time from the user's own copy
+of its configuration file. Its weights, published as sand-ai/MAGI-2-TurboVAED,
+are under the MAGI Model Community License v1.0 and are not part of this
+project. Whoever downloads weights of any of these models takes them under the
+terms of their publisher.
+
+
 Bundled Studio browser runtime notices
 ======================================
 

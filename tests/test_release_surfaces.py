@@ -32,6 +32,20 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/expert_layer.py",
     "benchmark/engine/expert_probes.py",
     "benchmark/engine/expert_runs.py",
+    "benchmark/engine/formats/README.md",
+    "benchmark/engine/formats/fetch.py",
+    "benchmark/engine/formats/ledger.py",
+    "benchmark/engine/formats/prove_coded.py",
+    "benchmark/engine/formats/prove_fitq.py",
+    "benchmark/engine/formats/prove_groups.py",
+    "benchmark/engine/formats/prove_nested.py",
+    "benchmark/engine/formats/prove_plain.py",
+    "benchmark/engine/formats/prove_rows.py",
+    "benchmark/engine/formats/prove_sn.py",
+    "benchmark/engine/formats/report.py",
+    "benchmark/engine/formats/samples.py",
+    "benchmark/engine/formats/transport.py",
+    "benchmark/engine/formats/write_again.py",
     "benchmark/engine/gathered_rows.py",
     "benchmark/engine/group_table.py",
     "benchmark/engine/guard.py",
@@ -393,7 +407,7 @@ def test_ci_requires_exact_sdist_and_python_module_membership():
     assert '"LICENSE"' in workflow
 
     parsed = yaml.safe_load(workflow)
-    steps = parsed["jobs"]["lint-and-unit"]["steps"]
+    steps = parsed["jobs"]["lint"]["steps"]
     run = next(
         step["run"]
         for step in steps
@@ -446,17 +460,19 @@ def test_ci_uses_production_torch_build_for_fake_cuda_contracts():
     setup = (REPO / "scripts" / "setup_env.sh").read_text()
     requirement = "torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132"
 
-    # Setup and both unit jobs request torch 2.15.0 from the cu132 index.
-    # The unit jobs also verify the loaded torch build and CUDA version.
-    assert workflow.count(f"pip install --no-cache-dir {requirement}") == 2
+    # Setup and the one install step the lint job and both unit jobs share request
+    # torch 2.15.0 from the cu132 index. The step also verifies the loaded torch
+    # build and CUDA version.
+    assert workflow.count(f"pip install --no-cache-dir {requirement}") == 1
     assert 'TORCH_PIN="2.15.0"' in setup
     assert '"torch==$TORCH_PIN" --index-url https://download.pytorch.org/whl/cu132' in setup
-    assert workflow.count('("2.15.0+cu132", "13.2", False)') == 2
+    assert workflow.count('("2.15.0+cu132", "13.2", False)') == 1
     jobs = yaml.safe_load(workflow)["jobs"]
-    for name in ("lint-and-unit", "lint-and-unit-arm64"):
+    for name in ("unit", "unit-arm64"):
         steps = jobs[name]["steps"]
         install, = [step for step in steps if step.get("name") == "Install (pinned CUDA-linked torch + pinned monarch)"]
         suite, = [step for step in steps if step.get("name") == "pytest (no-GPU unit suite)"]
+        assert install == next(step for step in jobs["lint"]["steps"] if step.get("name") == install["name"])
         assert "if" not in install and "if" not in suite
         assert steps.index(install) < steps.index(suite)
         commands = install["run"].splitlines()
@@ -466,7 +482,7 @@ def test_ci_uses_production_torch_build_for_fake_cuda_contracts():
             'assert actual == ("2.15.0+cu132", "13.2", False), actual\''
         )
         assert install_at < commands.index("python tools/check_dependencies.py") < verify_at
-        assert suite["run"].strip() == "bash scripts/test_cpu.sh"
+        assert suite["run"].strip() == "bash scripts/test_cpu.sh ${{ matrix.part }}"
     assert not re.search(r"torch==(?!2\.15\.0\b)\d", workflow + setup)
     assert "2.12" not in workflow
     assert "python tools/check_dependencies.py" in workflow
@@ -477,20 +493,27 @@ def test_ci_uses_production_torch_build_for_fake_cuda_contracts():
 
 
 
-def test_arm64_ci_preserves_installs_and_runs_one_cpu_cell():
+def test_arm64_ci_preserves_installs_and_runs_the_suite_on_one_python():
     workflow = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text())
-    hosted = workflow["jobs"]["lint-and-unit"]
-    arm = workflow["jobs"]["lint-and-unit-arm64"]
+    lint = workflow["jobs"]["lint"]
+    hosted = workflow["jobs"]["unit"]
+    arm = workflow["jobs"]["unit-arm64"]
     assert hosted["runs-on"] == "ubuntu-24.04"
+    assert lint["strategy"]["matrix"] == {"python": ["3.11", "3.12"]}
     assert hosted["strategy"]["matrix"]["python"] == ["3.11", "3.12"]
     assert arm["runs-on"] == "ubuntu-24.04-arm"
-    assert arm["strategy"]["matrix"] == {"python": ["3.12"]}
+    assert arm["strategy"]["matrix"] == {"python": ["3.12"], "part": hosted["strategy"]["matrix"]["part"]}
     assert "if" not in arm and "permissions" not in arm
     assert arm["timeout-minutes"] == hosted["timeout-minutes"]
-    assert arm["env"] == hosted["env"]
-    install_end = next(i for i, step in enumerate(hosted["steps"]) if step.get("name") == "ruff")
-    assert arm["steps"][:-1] == hosted["steps"][:install_end]
-    assert arm["steps"][-1] == {"name": "pytest (no-GPU unit suite)", "run": "bash scripts/test_cpu.sh"}
+    assert arm["env"] == hosted["env"] == lint["env"]
+    assert arm["steps"] == hosted["steps"]
+    assert arm["steps"][-1] == {"name": "pytest (no-GPU unit suite)", "run": "bash scripts/test_cpu.sh ${{ matrix.part }}"}
+    # The lint job sets up the same way, and only it scans the tree and installs shellcheck.
+    install_end = next(i for i, step in enumerate(lint["steps"]) if step.get("name") == "ruff")
+    lint_only = ("Leak assertion (tracked working tree)", "Install shellcheck")
+    setup = [step for step in lint["steps"][:install_end] if step.get("name") not in lint_only]
+    assert len(setup) == install_end - len(lint_only)
+    assert arm["steps"][:-1] == setup
     assert all("--no-deps" not in step.get("run", "") for step in arm["steps"])
     assert all("python -m build" not in step.get("run", "") for step in arm["steps"])
 
@@ -570,7 +593,7 @@ def test_public_source_has_no_hardware_route():
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict) and jobs, workflow_path
         for name, job in jobs.items():
-            expected = "ubuntu-24.04-arm" if workflow_path.name == "ci.yml" and name == "lint-and-unit-arm64" else "ubuntu-24.04"
+            expected = "ubuntu-24.04-arm" if workflow_path.name == "ci.yml" and name == "unit-arm64" else "ubuntu-24.04"
             assert job.get("runs-on") == expected
             assert "uses" not in job
         workflow_text = workflow_path.read_text()

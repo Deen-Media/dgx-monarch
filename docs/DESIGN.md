@@ -7273,6 +7273,8 @@ dgx-monarch/
 ├── tools/gen_dgxm_top_image.py # renders docs/media/dgxm-top.svg from a
 │                              #   synthetic recording
 ├── tools/gen_demo_inputs.py   # draws example_workflows/input from code
+├── tools/suite_parts.py       # which test files each part of the CPU suite
+│                              #   runs; scripts/test_cpu.sh and CI use it
 ├── example_workflows/artifacts.toml # the model files each template needs
 │                              #   staged: models subfolder, source, size, sha256
 ├── example_workflows/input/   # the demo images, clips and music the templates'
@@ -7283,7 +7285,8 @@ dgx-monarch/
 ├── docs/                      # DESIGN.md (this), INSTALL, CLUSTER, MODELS,
 │                              #   TROUBLESHOOTING, VALIDATION, ADAPTERS
 ├── skills/                    # §6.2
-└── .github/workflows/         # lint+unit (x86 CPU), daily comfy canary on
+└── .github/workflows/         # lint, and the CPU suite in parts on x86 and
+                               #   ARM64; daily comfy canary on
                                #   master and the newest release tag, weekly
                                #   torchmonarch canary
 ```
@@ -7497,7 +7500,8 @@ ComfyUI path, and the engine is no replacement for it.
 ### 12.2 Five rules
 
 1. **The core knows no model.** Model names, sizes and step counts stay in the
-   engine's `models/` folder.
+   engine's `models/` folder. The parts around a network (§12.6) keep theirs in
+   one module each, `published.py`, which only a model folder may import.
 2. **Model code knows no machine.** A forward pass works on the rows it is
    given. It sees no rank, no cable and no disk.
 3. **The plan is data.** What stays in memory, what is read and when, and what
@@ -7571,21 +7575,55 @@ engine it means that every result is complete.
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
 that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
-weights on the drive exist as parts that the core does not use yet (§12.7).
-There is no real model. No node, command or Studio page uses
+weights on the drive exist as parts that the core does not use yet (§12.7), and
+so do plain readers for the published weight formats (§12.8). The parts around a
+video model's network exist too: text encoder, picture coders and sound coder.
+There is no network of a real model and no common reader of weight files by
+name, so no job can use these parts yet. No node, command or Studio page uses
 the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
-| 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
-| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py` |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet. The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
 
-**Without torch.** `engine/api/`, `engine/planner/` and the `planning.py` of a
-model folder load no torch, so a process that only describes or plans stays
-light. A test runs that import and looks.
+**The parts around a network.** A part is plain functions over named tensors. It
+asks for its weights by name, layer by layer, each once per pass, so it never has
+to be in memory as a whole. Its `costs.py` gives peak memory and work as formulas.
+
+| Folder in `engine/parts/` | What is there | Number formats |
+|---|---|---|
+| `qwen` | The text encoder of Qwen3.5-27B: tokenizer, chat form, pictures and clips, and the text layers in one pass or in pieces | Computed in BF16 or FP32 |
+| `picture` | The picture coder of Wan 2.2, both directions, and the TurboVAED decoder, whose windows two machines can share out | The caller chooses. FP32 is meant for the encoder and for the slow decoder as a reference, BF16 for TurboVAED |
+| `sound` | The sound coder of EAR-VAE 44k, both directions, WAV files, 16-bit samples and resampling | Always computed in FP32 |
+
+The published weights of both picture coders and of the sound coder gave the
+stored results of the makers' programs within rounding. The text encoder did so
+with small random weights; its published weights have run from the first layer to
+the last that is used, but have not been compared with another program. All of
+this was on a CPU (2027-01-01). Nothing has run on a GPU, and no real recording
+or clip has been used. The repository's own tests need no weight file: they
+compare each part with a second calculation on small random weights.
+
+**No pickle.** Nothing in the engine unpickles a file, with or without a
+restricted loader. The sound coder is published as a torch file with a pickle as
+its list of contents. `parts/sound/opcodes.py` reads that list as text, knows 24
+opcodes and refuses the rest. Before first use the caller compares the file's
+SHA-256 with the published one and calls `checks.check_file`.
+
+**A fault to know about.** torch 2.15.0 on this ARM CPU returns wrong numbers,
+without an error, from a dilated one-dimensional convolution when channels x
+kernel x samples x 4 bytes passes 2^32 for one clip. The sound coder refuses such
+a piece and works in short pieces by default. A reference program that runs there
+in one piece can be wrong.
+
+**Without torch.** `engine/api/`, `engine/planner/`, the `planning.py` of a model
+folder, and the sizes, published numbers and costs of each part load no torch, so
+a process that only describes or plans stays light. A test runs that import and
+looks.
 
 **Between ranks.** Before the first step all ranks compare what they were given,
 and different weights, text, parts or starting steps are refused. A rank lost in
@@ -7642,6 +7680,38 @@ On a CPU the tests compile the kernels for the Spark's chip and run their code
 in Triton's interpreter against the plain twins. That proves indices, masks and
 sums. It says nothing about speed, about the rounding order of the GPU, or about
 equal bytes on one and two Sparks. Those need a record from a GPU.
+
+### 12.8 Weight formats
+
+`src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
+way a published file stores a matrix. The readers are the slow, simple side: a
+fast path for a format is compared with its reader. Nothing loads a model
+through them yet.
+
+- **The bytes decide.** `registry.py` asks every reader, and exactly one must
+  say yes from markers, names, types and shapes. The name of a file or a
+  repository is never looked at.
+- **A reading has to be proven.** A card says `REAL_BYTES` only with the date
+  and the numbers of a run that compared the reading with the original weights.
+  A format without that is refused, and so are an unknown one, an unclear one
+  and a damaged file. There is no similar reader to fall back to and no setting
+  that forces one; only the proof scripts may ask for an unproven reader.
+- **The proof is of the format, not of every part.** At the fewest bits some
+  sampled parts did not pass the acceptance rule. Their cards name them, and
+  the readers still read them.
+- **Every refusal is class P** (§5.9), raised in `formats/refusals.py`. The
+  reader cannot tell the right weights from such a file, so no consent could
+  make the result right. The text names what to use instead. Three of the
+  seven have no caller yet: another version of a set, a missing file beside the
+  weights, and a closed format. They wait for the code that loads a whole set.
+- **Which sets exist is knowledge of a model.** The cards of the published
+  MAGI-2 sets are in `engine/models/magi2/weight_sets.py`, each pinned to one
+  revision.
+
+`benchmark/engine/formats/` fetches small pieces of published files and proves a
+reading on them; its [README](../benchmark/engine/formats/README.md) is the
+guide for a new format. A rule number such as S-FMT-6 in a card or a comment
+names a rule of the project's own format notes, which are not in the repository.
 
 ---
 
