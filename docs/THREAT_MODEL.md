@@ -10,10 +10,10 @@ reads cluster configuration and manages local or SSH Worker services. The
 optional Studio companion serves a browser workspace on loopback and drives
 that same driver and CLI on the operator's behalf.
 
-The project's own engine is under construction and not in any release, so this
+DGX Monarch Engine is under construction and not in any release, so this
 document does not cover it. Before a release contains it, its local interface,
 credentials and file access need a trust boundary of their own here
-([DESIGN.md](DESIGN.md#12-the-projects-own-engine)).
+([DESIGN.md](DESIGN.md#12-dgx-monarch-engine)).
 
 Assets to protect include:
 

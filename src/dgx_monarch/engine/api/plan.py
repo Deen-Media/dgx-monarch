@@ -1,0 +1,298 @@
+"""The run plan: one clip written down before its first step, or a refusal.
+
+Memory is in bytes and time in seconds. Steps count from 1, layers from 0.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from ...refusal import RefusalClass
+from .checks import need_at_least, need_rising, need_text, need_unique
+
+
+class Basis(StrEnum):
+    """Where a number comes from."""
+
+    MEASURED = "measured"
+    ESTIMATED = "estimated"
+    ASSUMED = "assumed"
+
+
+class ExchangeKind(StrEnum):
+    """What a machine receives: rows of all, rows for its parts, or its own rows back from all parts."""
+
+    GATHER_ROWS = "gather_rows"
+    SWAP_PARTS = "swap_parts"
+    SWAP_BACK = "swap_back"
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryLine:
+    """One named amount of one machine's memory."""
+
+    name: str
+    bytes: int
+    basis: Basis
+
+    def __post_init__(self) -> None:
+        need_text(name=self.name)
+        need_at_least(0, bytes=self.bytes)
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """One layer read into one slot.
+
+    It may start when layer ``after_layer`` of step ``after_step`` is computed,
+    because that frees the slot. Both are None for a read before the first step.
+    """
+
+    step: int
+    layer: int
+    slot: int
+    after_step: int | None
+    after_layer: int | None
+
+    def __post_init__(self) -> None:
+        need_at_least(1, step=self.step, after_step=self.after_step)
+        need_at_least(0, layer=self.layer, slot=self.slot, after_layer=self.after_layer)
+        if (self.after_step is None) != (self.after_layer is None):
+            raise ValueError("after_step and after_layer go together")
+        if (self.after_step is not None and self.after_layer is not None
+                and (self.after_step, self.after_layer) >= (self.step, self.layer)):
+            raise ValueError("a read must be able to start before its layer is due")
+
+
+@dataclass(frozen=True, slots=True)
+class Exchange:
+    """What one machine receives over the cable at one layer of every step.
+
+    ``layer`` None is the exchange after the last layer.
+    """
+
+    layer: int | None
+    name: str
+    kind: ExchangeKind
+    receive_bytes: int
+
+    def __post_init__(self) -> None:
+        need_text(name=self.name)
+        need_at_least(0, layer=self.layer, receive_bytes=self.receive_bytes)
+
+
+@dataclass(frozen=True, slots=True)
+class StagePlan:
+    """Work before or after the steps. ``bytes`` and ``basis`` None were never measured.
+
+    ``lent_layers`` are resident layers that make room and are read back later.
+    """
+
+    name: str
+    bytes: int | None
+    basis: Basis | None
+    lent_layers: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        need_text(name=self.name)
+        need_at_least(0, bytes=self.bytes)
+        need_rising("lent_layers", self.lent_layers)
+        if (self.bytes is None) != (self.basis is None):
+            raise ValueError("a stage has an amount and its basis, or neither")
+
+
+@dataclass(frozen=True, slots=True)
+class MachinePlan:
+    """One machine's part of the clip: its rows, memory, reads and exchanges."""
+
+    machine: str
+    first_row: int
+    rows: int
+    first_part: int
+    parts: int
+    limit_bytes: int
+    memory: tuple[MemoryLine, ...]
+    resident_layers: tuple[int, ...]
+    streamed_layers: tuple[int, ...]
+    layer_bytes: int
+    slots: int
+    reads: tuple[Read, ...]
+    exchanges: tuple[Exchange, ...]
+    stages: tuple[StagePlan, ...]
+
+    def __post_init__(self) -> None:
+        need_text(machine=self.machine)
+        need_at_least(0, first_row=self.first_row, first_part=self.first_part, slots=self.slots,
+                      layer_bytes=self.layer_bytes)
+        need_at_least(1, rows=self.rows, parts=self.parts, limit_bytes=self.limit_bytes)
+        need_unique("memory", (line.name for line in self.memory))
+        need_rising("resident_layers", self.resident_layers)
+        need_rising("streamed_layers", self.streamed_layers)
+        need_unique("layers", self.resident_layers + self.streamed_layers)
+        if self.total_bytes > self.limit_bytes:
+            raise ValueError(f"the plan of {self.machine} is over its memory limit")
+        if any(read.slot >= self.slots or read.layer not in self.streamed_layers for read in self.reads):
+            raise ValueError("a read names a slot or a layer that the plan does not have")
+
+    @property
+    def total_bytes(self) -> int:
+        """The sum of every memory line."""
+        return sum(line.bytes for line in self.memory)
+
+    @property
+    def read_bytes_per_step(self) -> int:
+        """What one step takes from the drive."""
+        return self.layer_bytes * len(self.streamed_layers)
+
+
+@dataclass(frozen=True, slots=True)
+class SecondsRange:
+    """A time with both ends. ``planned`` lies midway between the ends of the work."""
+
+    quick: float
+    planned: float
+    slow: float
+
+    def __post_init__(self) -> None:
+        need_at_least(0, quick=self.quick)
+        if not self.quick <= self.planned <= self.slow < float("inf"):
+            raise ValueError("a time range must rise from quick to planned to slow")
+
+
+@dataclass(frozen=True, slots=True)
+class LaneSeconds:
+    """One lane of one machine in one step. Reading runs beside the other lanes."""
+
+    machine: str
+    lane: str
+    seconds: SecondsRange
+
+    def __post_init__(self) -> None:
+        need_text(machine=self.machine, lane=self.lane)
+
+
+@dataclass(frozen=True, slots=True)
+class StepForecast:
+    """A run of steps that cost the same. The slowest machine sets the pace."""
+
+    name: str
+    steps: int
+    lanes: tuple[LaneSeconds, ...]
+    step: SecondsRange
+    slowest_machine: str
+    waits_for_reading: bool
+
+    def __post_init__(self) -> None:
+        need_text(name=self.name, slowest_machine=self.slowest_machine)
+        need_at_least(1, steps=self.steps)
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    """The expected time of a clip.
+
+    ``clip`` runs from a ready model, with its read slots full, to the finished
+    file. ``whole`` adds the stages before the first step and the reads that
+    follow them, and is None while one of those stages has no time.
+    """
+
+    steps: tuple[StepForecast, ...]
+    clip: SecondsRange
+    whole: SecondsRange | None
+
+
+@dataclass(frozen=True, slots=True)
+class KernelChoice:
+    """Which kernel computes one operation, and how many parts it takes at once."""
+
+    operation: str
+    kernel: str
+    parts_at_once: int | None = None
+
+    def __post_init__(self) -> None:
+        need_text(operation=self.operation, kernel=self.kernel)
+        need_at_least(1, parts_at_once=self.parts_at_once)
+
+
+@dataclass(frozen=True, slots=True)
+class Count:
+    """How often something happens in a whole clip, on all machines together."""
+
+    name: str
+    number: int
+
+    def __post_init__(self) -> None:
+        need_text(name=self.name)
+        need_at_least(0, number=self.number)
+
+
+@dataclass(frozen=True, slots=True)
+class RunPlan:
+    """One clip on a given set of machines.
+
+    ``no_time`` says why there is no forecast yet. ``unmeasured`` names stages
+    whose memory nobody has measured: until it is empty the plan is no promise.
+    """
+
+    model: str
+    level: str
+    size: str
+    tokens: int
+    steps: int
+    machines: tuple[MachinePlan, ...]
+    kernels: tuple[KernelChoice, ...]
+    counts: tuple[Count, ...]
+    unmeasured: tuple[str, ...]
+    forecast: Forecast | None
+    no_time: str | None
+
+    def __post_init__(self) -> None:
+        need_text(model=self.model, level=self.level, size=self.size)
+        need_at_least(1, tokens=self.tokens, steps=self.steps)
+        need_unique("machines", (row.machine for row in self.machines))
+        need_unique("kernels", (row.operation for row in self.kernels))
+        need_unique("counts", (row.name for row in self.counts))
+        if sum(row.rows for row in self.machines) != self.tokens:
+            raise ValueError("the machines together do not hold every token exactly once")
+        if (self.forecast is None) == (self.no_time is None):
+            raise ValueError("a plan has either a forecast or the reason why there is none")
+        if self.forecast is not None and sum(row.steps for row in self.forecast.steps) != self.steps:
+            raise ValueError("the forecast covers another number of steps")
+
+
+@dataclass(frozen=True, slots=True)
+class Alternative:
+    """A level and size of the same model that fits by everything that was measured.
+
+    ``unmeasured`` names its stages whose memory nobody has measured. Until it
+    is empty the offer is no promise.
+    """
+
+    level: str
+    size: str
+    unmeasured: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        need_text(level=self.level, size=self.size)
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """Why a job cannot run. The classes are those of ``dgx_monarch.refusal``.
+
+    A capacity refusal names the machine, what it needs, what it may use, and
+    what would fit instead.
+    """
+
+    refusal_class: RefusalClass
+    code: str
+    reason: str
+    machine: str | None = None
+    needed_bytes: int | None = None
+    allowed_bytes: int | None = None
+    memory: tuple[MemoryLine, ...] = ()
+    alternatives: tuple[Alternative, ...] = ()
+
+    def __post_init__(self) -> None:
+        need_text(code=self.code, reason=self.reason)
+        need_at_least(0, needed_bytes=self.needed_bytes, allowed_bytes=self.allowed_bytes)

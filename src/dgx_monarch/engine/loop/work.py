@@ -1,0 +1,98 @@
+"""The services behind a forward: my rows, the exchange, expert pieces and the cancel check."""
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+import torch
+
+from .. import ops
+from ..link import Link, any_rank, check_parts, part_range
+from .contract import ExpertHead
+
+# Keys, values, expert inputs and expert results are rounded to this dtype before
+# they cross between ranks, also when one process holds them all. These are the
+# only rounding points of the exchange. The prediction crosses in FP32, unrounded.
+CARRIED = torch.bfloat16
+
+
+class Cancelled(Exception):
+    """The clip was cancelled between two layers."""
+
+    def __init__(self, finished_steps: int, layer: int) -> None:
+        super().__init__(f"cancelled before layer {layer} of step {finished_steps + 1}")
+        self.finished_steps = finished_steps
+        self.layer = layer
+
+
+class Work:
+    """Implements ``RowWork`` for one rank."""
+
+    def __init__(
+        self,
+        link: Link,
+        rows: Sequence[int],
+        heads: Sequence[int],
+        piece_heads: int,
+        cancelled: Callable[[], bool],
+    ) -> None:
+        """Hold the parts: ``rows`` and ``heads`` name what each rank gets, in rank order."""
+        link.check_world(rows)
+        link.check_world(heads)
+        check_parts(rows, sum(rows), ops.BLOCK_ROWS)
+        check_parts(heads, sum(heads), piece_heads)
+        self._link = link
+        self._rows = tuple(rows)
+        self._heads = tuple(heads)
+        self._piece_heads = piece_heads
+        self._cancelled = cancelled
+        self._finished_steps = 0
+        self._layer = 0
+        self.routed_rows = 0  # rows my experts worked on in this step, counted while running
+
+    def begin_step(self, finished_steps: int) -> None:
+        """Start a step: the layer count and the row count begin again."""
+        self._finished_steps = finished_steps
+        self._layer = 0
+        self.routed_rows = 0
+
+    def mine(self, whole: torch.Tensor) -> torch.Tensor:
+        """Return my rows of a tensor that holds all rows."""
+        if whole.shape[0] != sum(self._rows):
+            raise ValueError(f"{whole.shape[0]} rows given, the parts hold {sum(self._rows)}")
+        return whole[part_range(self._rows, self._link.rank)]
+
+    def next_layer(self) -> None:
+        """End the clip on every rank at the same layer when any rank was told to cancel."""
+        if any_rank(self._link, self._cancelled()):
+            raise Cancelled(self._finished_steps, self._layer)
+        self._layer += 1
+
+    def attention(
+        self,
+        queries: torch.Tensor,
+        keys: torch.Tensor,
+        values: torch.Tensor,
+        sink_key: torch.Tensor,
+        sink_value: torch.Tensor,
+    ) -> torch.Tensor:
+        """Gather the keys and values of all ranks, then answer my queries."""
+        all_keys = self._link.gather_rows(keys.to(CARRIED), self._rows)
+        all_values = self._link.gather_rows(values.to(CARRIED), self._rows)
+        return ops.attention(queries, all_keys, all_values, sink_key, sink_value)
+
+    def experts(
+        self, rows: torch.Tensor, bank: Callable[[int], ExpertHead], k: int, limit: float
+    ) -> torch.Tensor:
+        """Swap to all rows of my heads, run my experts piece by piece, and swap back."""
+        here = self._link.swap_heads(rows.to(CARRIED), self._rows, self._heads)
+        mine = part_range(self._heads, self._link.rank)
+        answers = [here[:, :0]]
+        for first in range(mine.start, mine.stop, self._piece_heads):
+            heads = range(first, min(first + self._piece_heads, mine.stop))
+            weights = ExpertHead(*(torch.stack(part) for part in zip(*(bank(head) for head in heads), strict=True)))
+            piece = here[:, first - mine.start : heads.stop - mine.start]
+            experts, shares = ops.route(piece, weights.router, k)
+            done = ops.grouped_experts(piece, experts, shares, weights.gate, weights.up, weights.down, limit)
+            self.routed_rows += int(done.loads.sum())
+            answers.append(done.rows.to(CARRIED))
+        return self._link.swap_heads(torch.cat(answers, dim=1), self._rows, self._heads, back=True).float()
