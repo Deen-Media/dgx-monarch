@@ -123,10 +123,13 @@ def test_4_bit_weights_widened_inside_are_summed_in_other_groups_than_after_a_pa
 @pytest.mark.parametrize("order", ("nvfp4_tiled", "nvfp4_plain", "nvfp4_parts"))
 def test_a_published_file_is_read_by_kernels_that_fit_from_every_start(
         order: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Neighbouring words take more room than the loads of an aligned plane. The sums stay in the same groups."""
+    """Neighbouring words take more room than the loads of an aligned plane. The sums stay in the same groups.
+
+    The planes of a real file begin at words that are no multiples of 16, and Triton makes other kernels for those.
+    """
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
     builds = compile_kernels.builds(f" {order} from byte ")
-    assert len(builds) == (24 if order == "nvfp4_tiled" else 8)
+    assert len(builds) == (48 if order == "nvfp4_tiled" else 8)
     for build in builds:
         done = compile_kernels.compile_one(build)
         assert done.shared_bytes <= SHARED_MEMORY_BYTES and not done.flushes_small_numbers, done

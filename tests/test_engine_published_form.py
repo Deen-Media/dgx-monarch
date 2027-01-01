@@ -19,7 +19,7 @@ from dgx_monarch.engine.formats import nvfp4
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing, plain, unpack
 from dgx_monarch.engine.kernels.bank_views import weights_of
 from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping, GroupRoom
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape
+from dgx_monarch.engine.kernels.expert_layout import DOWN_HALF_STEP, GATE_UP_HALF_STEP, ExpertShape
 from dgx_monarch.engine.kernels.packing import BYTE_ORDERS, words_around
 from engine_interpreter_helpers import interpreted  # noqa: F401 (every test here runs in it)
 
@@ -83,8 +83,21 @@ def test_an_expert_that_is_read_alone_finds_its_own_scales(start: int) -> None:
         assert same_bytes(out, wanted[expert])
 
 
+@pytest.mark.parametrize(("name", "first_row", "seen"), (("gate_up", 0, False), ("gate_up", 256, False), ("down", 0, True)))
+def test_a_scale_byte_that_is_no_number_can_go_unseen_in_gate_and_up(name: str, first_row: int, seen: bool) -> None:
+    """Why the bytes must be looked at before a kernel gets them: the clamps turn what is no number into their limit."""
+    bank, shape = small_bank(), replace(SMALL, heads=1)
+    place = nvfp4.place(*bank.planes[f"{name}_scale"].shape[1:])[first_row, 0]
+    bank.planes[f"{name}_scale"][0].view(-1)[place] = 0x7F
+    inputs, choice = cases.expert_inputs(shape, 1, TOKENS, 0, "cpu"), torch.zeros(1, TOKENS, 1, dtype=torch.int64)
+    out, buffers = torch.empty(1, TOKENS, shape.width), experts_bf16.PieceBuffers.allocate(shape, TOKENS, 128, "cpu")
+    experts_bf16.run_piece(inputs, choice, torch.ones(1, TOKENS, 1), weights_of("nvfp4_tiled", bank.planes, bank.factors, 0),
+                           buffers, out, shape=shape, setting=cases.GATE)
+    assert bool(out.isnan().any()) == seen
+
+
 def test_a_scale_byte_that_is_no_number_gives_no_number() -> None:
-    """The slow reader refuses such a file. A kernel cannot, so the fault must stay visible in what it writes."""
+    """The slow reader refuses such a file. A kernel cannot, so the unpacked weights must show the fault."""
     codes, scales = made_up(1, 128, 256, 3)
     scales[0, 5, 2], scales[0, 77, 9] = 0x7F, 0xFF
     found = unpack.widen("nvfp4_tiled", codes, scales, torch.empty(1, 128, 256, dtype=torch.bfloat16))
@@ -139,11 +152,12 @@ def decibels(bank: Bank, way: str = "groups", form: str = "nvfp4_tiled") -> floa
             whole = experts_int8.Int8Buffers.allocate(shape, tokens, 1, 128, tiles[0].cols, "cpu")
             experts_int8.run_piece(*given, GroupedWeights(weights, room), whole, out, shape=shape, setting=cases.GATE)
         else:
+            tiles = (GATE_UP_HALF_STEP, DOWN_HALF_STEP) if way == "inside by 32" else (None, None)
             if way == "groups":
                 room = GroupRoom.allocate(Grouping(2, 4, 2), shape, shape.experts_per_head, torch.bfloat16, "cpu")
                 weights = GroupedWeights(weights, room)
             buffers = experts_bf16.PieceBuffers.allocate(shape, tokens, 128, "cpu")
-            experts_bf16.run_piece(*given, weights, buffers, out, shape=shape, setting=cases.GATE)
+            experts_bf16.run_piece(*given, weights, buffers, out, *tiles, shape=shape, setting=cases.GATE)
         own = slice(head * shape.experts_per_head, (head + 1) * shape.experts_per_head)
         truth = plain.piece_plain(*given, bank.truth["gate_up"][own], bank.truth["down"][own], cases.GATE)
         for expert in range(shape.experts_per_head):
@@ -152,7 +166,7 @@ def decibels(bank: Bank, way: str = "groups", form: str = "nvfp4_tiled") -> floa
     return worst
 
 
-@pytest.mark.parametrize(("way", "least"), (("groups", 42), ("inside", 42), ("rounded", 25)))
+@pytest.mark.parametrize(("way", "least"), (("groups", 42), ("inside", 42), ("inside by 32", 42), ("rounded", 25)))
 def test_the_experts_of_a_bank_give_the_numbers_of_the_slow_reader_and_plain_maths(way: str, least: float) -> None:
     assert decibels(small_bank(), way) > least
 
@@ -242,8 +256,12 @@ def test_a_plane_with_a_word_outside_its_memory_is_refused() -> None:
         assert (found.numel(), shift) == (words, start) and found.data_ptr() == memory.data_ptr() + first - start
     with pytest.raises(ValueError, match="slot of whole blocks"):
         words_around(torch.zeros(4095, dtype=torch.uint8)[3:])
-    with pytest.raises(ValueError, match="multiple of 4"):
-        words_around(memory[:4095])
+    for odd in (memory[:4095], memory[:64].view(8, 8).T, memory[:4].expand(2, 4)):
+        with pytest.raises(ValueError, match="one run of bytes, a multiple of 4"):
+            words_around(odd)
+    # Memory that begins at an odd address itself has no words that torch can count from its start.
+    with pytest.raises(ValueError, match="slot of whole blocks"):
+        words_around(torch.frombuffer(bytearray(64), dtype=torch.uint8, offset=1, count=60)[4:12])
 
 
 def test_a_bank_is_viewed_and_never_copied() -> None:
@@ -288,6 +306,30 @@ def test_scales_in_half_a_tile_are_refused() -> None:
     with pytest.raises(ValueError, match="whole tiles of 128 rows"):
         unpack.widen("nvfp4_tiled", codes, scales, torch.empty(1, 64, 512, dtype=torch.bfloat16))
     unpack.widen("nvfp4_plain", codes, scales, torch.empty(1, 64, 512, dtype=torch.bfloat16))
+
+
+@pytest.mark.parametrize("form", ("nvfp4_tiled", "nvfp4_parts"))
+def test_experts_of_half_a_tile_are_refused_even_if_two_of_them_fill_one(form: str) -> None:
+    """Each expert is tiled alone. Taken together, the second would get the scales of the first."""
+    codes, scales = made_up(2, 64, 512, 1)
+    for start in (lambda: unpack.widen(form, codes, scales, torch.empty(2, 64, 512, dtype=torch.bfloat16)),
+                  lambda: unpack.round_fp4(form, codes, scales, torch.ones(128), torch.empty(2, 64, 512, dtype=torch.int8),
+                                           torch.empty(128))):
+        with pytest.raises(ValueError, match="whole tiles of 128 rows"):
+            start()
+    factors = {"gate_up": torch.ones(1, 2), "down": torch.ones(1, 2)}
+    whole = made_up(2, 256, 512, 2)
+    for gate_up, down in (((codes, scales), whole), (whole, (codes, scales)), (whole, made_up(2, 2048, 32, 3))):
+        planes = {"gate_up": gate_up[0], "gate_up_scale": gate_up[1], "down": down[0], "down_scale": down[1]}
+        with pytest.raises(ValueError, match="whole tiles of 128 rows"):
+            weights_of(form, planes, factors, 0)
+
+
+def test_codes_of_another_width_are_refused() -> None:
+    """As many bytes as the output asks for, but cut into other rows."""
+    codes, scales = made_up(1, 256, 256, 1)
+    with pytest.raises(ValueError, match="for 512 columns do not fit"):
+        unpack.widen("nvfp4_tiled", codes, scales.view(1, 128, 32), torch.empty(1, 128, 512, dtype=torch.bfloat16))
 
 
 def test_the_bench_turns_made_up_weights_into_a_published_file_and_back() -> None:

@@ -81,10 +81,24 @@ def words_around(plane: Tensor) -> tuple[Tensor, int]:
         raise ValueError("a published plane is one run of bytes, a multiple of 4 of them")
     memory, shift = plane.untyped_storage(), plane.data_ptr() % WORD
     first, count = plane.storage_offset() - shift, -(-(shift + plane.numel()) // WORD)
-    if first % WORD or first < 0 or first + count * WORD > memory.nbytes():
+    if first % WORD or first + count * WORD > memory.nbytes():
         raise ValueError("the kernels load whole words of 4 bytes, and one at the end of this plane is not inside its "
                          "memory. Cut the plane from a slot of whole blocks, or copy it to an aligned buffer")
     return torch.empty(0, dtype=torch.uint32, device=plane.device).set_(memory, first // WORD, (count,), (1,)), shift
+
+
+def check_tiles(form: str, codes: Tensor, width: int) -> None:
+    """Refuse published codes ``[.., rows, bytes]`` whose block scales have no place of their own.
+
+    Every expert is tiled alone, so the rows of one must fill whole tiles. Two experts of half a tile would fill one
+    together, and the second would then get the scales of the first without an error.
+    """
+    rows = codes.shape[-2] if codes.ndim > 1 else 0
+    if 2 * codes.shape[-1] != width or width % TILE_COLUMNS or (BYTE_ORDERS[form][1] == "tiled" and (
+            not rows or rows % TILE_ROWS)):
+        raise ValueError(f"an expert in the form {form} comes in whole tiles of {TILE_ROWS} rows and {TILE_COLUMNS} "
+                         f"columns, two columns to a byte, and {tuple(codes.shape)} bytes for {width} columns do not fit. "
+                         "Give every expert whole, with its own scales")
 
 
 def for_kernel(form: str, codes: Tensor, blocks: Tensor | None) -> tuple[str | ByteOrder, Tensor, Tensor | None]:

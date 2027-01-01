@@ -129,7 +129,9 @@ def parts() -> Any:
     def published_tile(words, scale_words, row, k, HALF_FIRST: tl.constexpr, SCALE_PLACE: tl.constexpr,
                        SHIFT: tl.constexpr, SCALE_SHIFT: tl.constexpr, WIDTH: tl.constexpr, BN: tl.constexpr,
                        BK: tl.constexpr):
-        """FP32 values [BN, BK], all exact in BF16, with the sign of a scale. A scale byte that is no number gives none."""
+        """FP32 values [BN, BK], all exact in BF16, with the sign of a scale. A scale byte that is no number gives none.
+
+        In gate and up the clamps behind the product turn that into a finite number, so it can go unseen there."""
         word = load_words(words, row[:, None] * (WIDTH // 8) + k // 8 + tl.arange(0, BK // 8)[None, :], SHIFT)
         # Eight codes a word. With the high half first the two codes of a byte change places.
         column = tl.arange(0, 8)

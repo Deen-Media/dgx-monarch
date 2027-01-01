@@ -53,7 +53,17 @@ from . import expert_layout as layout
 from .card import KernelCard
 from .expert_groups import GroupedWeights
 from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
-from .packing import FILE_TURN, LEVELS, SCALE_GROUP, SCALED_CODES, TURNS, ByteOrder, for_kernel
+from .packing import (
+    BYTE_ORDERS,
+    FILE_TURN,
+    LEVELS,
+    SCALE_GROUP,
+    SCALED_CODES,
+    TURNS,
+    ByteOrder,
+    check_tiles,
+    for_kernel,
+)
 from .plain import ClampedGate
 from .triton_parts import FORMS, FUSE_ROUNDING, launch, parts
 
@@ -228,6 +238,8 @@ class Weights:
         coded = levelled or self.form in SCALED_CODES
         if [part is not None for part in extra] != [coded, coded, levelled, levelled]:
             raise ValueError("4-bit forms need block scales, w4a8 also level tables, and no other form has any")
+        for codes in (self.gate_up, self.down) if self.form in BYTE_ORDERS else ():
+            check_tiles(self.form, codes, 2 * codes.shape[-1])
         check_turn(self.turn, self.form, self.gate_up, extra[2:])
         if self.turn != "none" and self.form not in ("int8", "w4a8"):
             raise ValueError("only whole-number weights may stay turned")

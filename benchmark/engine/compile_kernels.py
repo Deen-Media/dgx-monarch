@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +36,10 @@ PACKED = {form: {"weights": kind, "block_scales": kind, "levels": "*fp32" if for
 
 @dataclass(frozen=True)
 class Build:
-    """One kernel with its compile-time values."""
+    """One kernel with its compile-time values.
+
+    ``loose``: the pointers that are only multiples of 4, not of 16. Triton compiles another kernel for these.
+    """
 
     name: str
     kernel: Any
@@ -44,6 +47,7 @@ class Build:
     values: dict[str, int | bool | None]
     warps: int
     stages: int = 3
+    loose: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -158,6 +162,14 @@ def _unpack_builds() -> Iterator[Build]:
 
 
 def _published_builds() -> Iterator[Build]:
+    """The kernels for published files, from words at multiples of 16 and, as in a real file, of 4 only."""
+    for build in _published_orders():
+        yield build
+        if "nvfp4_tiled" in build.name:
+            yield replace(build, name=f"{build.name} at any word", loose=("weights", "packed", "block_scales", "levels"))
+
+
+def _published_orders() -> Iterator[Build]:
     """Published 4-bit files as they lie: every order and start for the pass, and the usual order for the others."""
     from dgx_monarch.engine.kernels import unpack
     from dgx_monarch.engine.kernels.experts_bf16 import kernels
@@ -209,14 +221,14 @@ def builds(only: str = "") -> list[Build]:
             for build in source() if only in build.name]
 
 
-def aligned(names: list[str], types: dict[str, str]) -> dict[tuple[int], list[tuple[str, int]]]:
-    """Say that every pointer is a multiple of 16 bytes, as Triton finds out by itself for a real tensor.
+def aligned(names: list[str], types: dict[str, str], loose: tuple[str, ...] = ()) -> dict[tuple[int], list[tuple[str, int]]]:
+    """Say that every pointer but the ``loose`` ones is a multiple of 16 bytes, as Triton finds out for a real tensor.
 
     Without this the compiler loads byte by byte, never reads ahead, and its
     figures say nothing about the kernel that will run.
     """
     return {(number,): [("tt.divisibility", 16)] for number, name in enumerate(names)
-            if types.get(name, "").startswith("*")}
+            if types.get(name, "").startswith("*") and name not in loose}
 
 
 def compile_one(build: Build) -> Compiled:
@@ -229,7 +241,7 @@ def compile_one(build: Build) -> Compiled:
 
     names = build.kernel.arg_names
     signature = {name: "constexpr" if name in build.values else build.types[name] for name in names}
-    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types))
+    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types, build.loose))
     said = io.StringIO()
     before = os.environ.get("TRITON_DUMP_PTXAS_LOG")
     os.environ["TRITON_DUMP_PTXAS_LOG"] = "1"  # the assembler then says what it used

@@ -25,12 +25,11 @@ from .packing import (
     LEVELS,
     SCALE_GROUP,
     SCALED_CODES,
-    TILE_COLUMNS,
-    TILE_ROWS,
     TURN_FACTOR,
     TURN_GROUP,
     TURNS,
     ByteOrder,
+    check_tiles,
     for_kernel,
 )
 from .triton_parts import Bound, launch, parts
@@ -147,23 +146,22 @@ def _check_sizes(**parts: tuple[Tensor | None, int]) -> None:
                              f"{'none' if tensor is None else tuple(tensor.shape)}")
 
 
-def _check_form(form: str, block_scales: Tensor | None, levels: Tensor | None, rows: int, width: int) -> None:
+def _check_form(form: str, weights: Tensor, block_scales: Tensor | None, levels: Tensor | None, width: int) -> None:
     """Refuse a name that does not fit the tensors, and a bank without whole tiles of block scales."""
     if form not in (*SCALED_CODES, "int8", "w4a8"):
         raise ValueError(f"no pass unpacks {form!r} weights")
     if (block_scales is not None, levels is not None) != (form != "int8", form == "w4a8"):
         raise ValueError(f"{form} weights {'have no' if form == 'int8' else 'need'} block scales and "
                          f"{'need' if form == 'w4a8' else 'have no'} level tables")
-    if form in BYTE_ORDERS and (width % TILE_COLUMNS or (BYTE_ORDERS[form][1] == "tiled" and rows % TILE_ROWS)):
-        raise ValueError(f"{form} weights come in whole tiles of {TILE_ROWS} rows and {TILE_COLUMNS} columns, not "
-                         f"{rows} x {width}")
+    if form in BYTE_ORDERS:
+        check_tiles(form, weights, width)
 
 
 # Each of the next three takes ``rows``, the rows of the packed weights. The output may hold fewer:
 # then a pass is started several times, each time at another row.
 def _widening(form: str, weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Tensor | None,
               rows: int) -> Pass:
-    _check_form(form, block_scales, levels, rows, out.shape[-1])
+    _check_form(form, weights, block_scales, levels, out.shape[-1])
     if out.dtype not in {"w4a8": (torch.int8,), "int8": (torch.int8, torch.bfloat16)}.get(form, (torch.bfloat16,)):
         raise ValueError(f"{form} weights cannot be written as {out.dtype}")
     width = out.shape[-1]
@@ -197,7 +195,7 @@ def _turning_back(weights: Tensor, out: Tensor, table: str, rows: int) -> Pass:
 def _rounding(form: str, packed: Tensor, block_scales: Tensor | None, factor: Tensor, out: Tensor, out_scale: Tensor,
               rows: int) -> Pass:
     width = out.shape[-1]
-    _check_form(form, block_scales, None, rows, width)
+    _check_form(form, packed, block_scales, None, width)
     if width % SCALE_GROUP:
         raise ValueError(f"{width} columns are not a multiple of {SCALE_GROUP}")
     tile, cells = 32 if width <= NARROW_ROW else 8, rows * width

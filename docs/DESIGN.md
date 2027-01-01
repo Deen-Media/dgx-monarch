@@ -7723,7 +7723,7 @@ core does not use them yet.
   the multiple of 4 at or below the first byte, and shifts neighbours together.
   Each word it loads holds at least one byte of the plane. A slot is made of
   whole blocks, so none of them lies outside, and a plane for which that does
-  not hold is refused.
+  not hold is refused. So is an expert that does not fill whole tiles of scales.
 - **The factor of an expert goes to the results.** The published files have one
   FP32 number for each expert. It multiplies the output rows and never the BF16
   weights, which could not hold the product exactly. When weights are rounded
@@ -7768,9 +7768,12 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 way a published file stores a matrix. The readers are the slow, simple side: a
 fast path for a format is compared with its reader. Nothing loads a model
 through them yet. The kernels have fast paths for the three layouts of 4-bit
-numbers with FP8 block scales (§12.7). Their tests and A14 compare every bit with
-`nvfp4.py`. A fast path cannot refuse a scale byte that is no number, as the
-reader does. It writes no number there.
+numbers with FP8 block scales (§12.7). Their tests compare every bit with
+`nvfp4.py`, and A14 does so on a real file with scales in tiles. A fast path
+cannot refuse a scale byte that is no number, as the reader does. It writes no
+number there, but the clamps behind gate and up turn that into their limit, and
+the clip is then wrong without an error. So whoever fills the slots must look
+for the bytes 7F and FF. Nothing does that yet.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a
