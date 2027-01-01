@@ -6,6 +6,7 @@ import socket
 import sys
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -90,8 +91,7 @@ def test_two_ranks_exchange_unequal_parts(route, dtype):
 def _stores(port):
     """A store and two clients, as the two ranks would have them."""
     listener = nccl.listen_on("127.0.0.1", port)
-    holder = torch.distributed.TCPStore("127.0.0.1", port, None, True, wait_for_workers=False,
-                                        master_listen_fd=listener.detach())
+    holder = nccl.serve_store(listener, "127.0.0.1", port, None, timedelta(seconds=60))
     return holder, [torch.distributed.TCPStore("127.0.0.1", port, None, False, wait_for_workers=False) for _ in "ab"]
 
 
@@ -208,6 +208,49 @@ def test_the_port_is_open_on_the_given_address_only():
     with pytest.raises(CableError, match="cannot open port"):
         nccl.listen_on("127.0.0.1", port)
     del holder
+
+
+def _is(number, opened):
+    """Whether a number still stands for the file it stood for."""
+    try:
+        return os.path.samestat(os.fstat(number), opened)
+    except OSError:
+        return False
+
+
+def test_a_store_that_refuses_the_open_port_leaves_no_socket_behind():
+    """torch itself refuses here, because the socket has another port than it is told."""
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        listener = nccl.listen_on("127.0.0.1", 0)
+        number, opened = listener.fileno(), os.fstat(listener.fileno())
+        with pytest.raises(torch.distributed.DistError, match="expected to be bound"):
+            nccl.serve_store(listener, "127.0.0.1", other.getsockname()[1], None, timedelta(seconds=5))
+        assert not _is(number, opened)
+
+
+@pytest.mark.parametrize("closed_by_the_store", (False, True))
+def test_the_socket_of_a_link_that_cannot_start_is_closed_exactly_once(monkeypatch, closed_by_the_store):
+    seen, listen = {}, nccl.listen_on
+
+    def watched_listen(*given):
+        listener = listen(*given)
+        seen["number"], seen["opened"] = listener.fileno(), os.fstat(listener.fileno())
+        return listener
+
+    def failing_store(*given, master_listen_fd, **named):
+        if closed_by_the_store:  # and another part of the process gets the number at once
+            os.dup2(other.fileno(), master_listen_fd)
+        raise torch.distributed.DistStoreError("no store today")
+
+    monkeypatch.setattr(nccl, "listen_on", watched_listen)
+    monkeypatch.setattr(nccl.dist, "TCPStore", failing_store)
+    with open(os.devnull, "rb") as other:
+        with pytest.raises(CableError, match="rank 0 did not answer"):
+            NcclLink(0, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+        assert not _is(seen["number"], seen["opened"])
+        if closed_by_the_store:
+            assert _is(seen["number"], os.fstat(other.fileno()))
+            os.close(seen["number"])
 
 
 def test_an_address_off_the_cable_is_refused_before_anything_is_opened():
