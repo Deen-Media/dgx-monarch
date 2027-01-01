@@ -1,4 +1,4 @@
-"""scripts/test_cpu.sh runs every gate CI's lint-and-unit job runs that can run off CI.
+"""scripts/test_cpu.sh runs every gate CI's lint job runs that can run off CI.
 
 A local green run used to leave CI's gates unchecked: the protected test
 inventory, the refusal ledger, the TRUST citations, the leak check, ruff, mypy
@@ -61,25 +61,24 @@ CI_ONLY = {
 }
 
 
-def _steps(job: str = "lint-and-unit") -> dict[str, str]:
+def _steps(job: str = "lint") -> dict[str, str]:
     return {step["name"]: step.get("run", "") for step in CI["jobs"][job]["steps"]
             if "name" in step}
 
 
 def test_every_ci_step_is_a_local_gate_or_named_ci_only():
-    steps = _steps()
+    steps = {**_steps("unit"), **_steps()}
     assert set(steps) == set(LOCAL) | set(CI_ONLY), {
         "unclassified": sorted(set(steps) - set(LOCAL) - set(CI_ONLY)),
         "gone": sorted((set(LOCAL) | set(CI_ONLY)) - set(steps)),
     }
-    arm_steps = _steps("lint-and-unit-arm64")
-    assert set(arm_steps) <= set(LOCAL) | set(CI_ONLY), sorted(set(arm_steps) - set(LOCAL) - set(CI_ONLY))
-    for name, run in arm_steps.items():
-        assert run == steps[name], (name, run, steps[name])
+    for job in ("unit", "unit-arm64"):
+        for name, run in _steps(job).items():
+            assert run == steps[name], (job, name, run, steps[name])
 
 
-def test_both_ci_unit_jobs_check_out_full_history_for_baseline_verification():
-    for job in ("lint-and-unit", "lint-and-unit-arm64"):
+def test_the_ci_jobs_check_out_full_history_for_baseline_verification():
+    for job in ("lint", "unit", "unit-arm64"):
         checkouts = [step for step in CI["jobs"][job]["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
         assert len(checkouts) == 1, (job, checkouts)
         assert checkouts[0].get("with", {}).get("fetch-depth") == 0, (job, checkouts[0])
