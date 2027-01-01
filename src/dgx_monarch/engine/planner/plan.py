@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from fractions import Fraction
+from math import ceil
 
 from ...refusal import RefusalClass
 from ..api.checks import need_unique
@@ -21,7 +23,7 @@ from .facts import JobSize, MachineFacts
 from .forecast import find_card, forecast, useful_layers, whole_work
 from .memory import Fit, Share, Shortage, fit_memory
 from .reading import read_order
-from .shares import share_out, split, split_rows
+from .shares import Work, share_out
 from .sheet import Level, ModelSheet, Size, TimeCard
 
 GIB = 1024**3
@@ -70,23 +72,18 @@ def _card(sheet: ModelSheet, level: str, job: JobSize, machines: int) -> TimeCar
 def _shares(machines: Sequence[MachineFacts], sheet: ModelSheet, level: str, job: JobSize) -> list[Share] | None:
     """Rows and parts of each machine, or None when one would have no work.
 
-    With measured times both together take equally long on every machine. Without
-    them nobody knows how rows and parts weigh against each other, so each is cut
-    by pace alone.
+    With measured times every machine has its own for rows and for parts. Without
+    them both follow its pace alone.
     """
     card = _card(sheet, level, job, len(machines))
     work = None if card is None else whole_work(machines, sheet, card, job)
-    if work is not None:
-        cut = share_out(job.tokens, sheet.rows_per_call, sheet.parts, work)
-        if cut is None:
-            return None
-        rows, parts = cut
-    else:
-        paces = [machine.pace for machine in machines]
-        by_pace = split_rows(job.tokens, sheet.rows_per_call, paces), split(sheet.parts, paces)
-        if by_pace[0] is None or by_pace[1] is None:
-            return None
-        rows, parts = by_pace[0], by_pace[1]
+    if work is None:
+        by_pace = [1 / Fraction(machine.pace) for machine in machines]
+        work = [Work(Fraction(0), each, each) for each in by_pace]
+    cut = share_out(job.tokens, sheet.rows_per_call, sheet.parts, work)
+    if cut is None:
+        return None
+    rows, parts = cut
     return [Share(machine, at, len(machines), sum(rows[:at]), rows[at], sum(parts[:at]), parts[at])
             for at, machine in enumerate(machines)]
 
@@ -138,15 +135,16 @@ def _alternatives(machines: Sequence[MachineFacts], sheet: ModelSheet, level: st
                   ) -> tuple[Alternative, ...]:
     """What fits instead: the same clip on two machines, every other level and size, and else a shorter clip.
 
-    A second machine is offered as if it was like the first one. Of the
-    shorter clips of a size only the longest is named, and none when the whole one fits.
+    A second machine is offered as if it was like the first one. The level that was
+    asked for comes first, because its files are there. Of the shorter clips of a
+    size only the longest is named, and none when the whole one fits.
     """
     found = []
     asked = next(row for row in sheet.levels if row.name == level)
     if len(machines) == 1 and _all_fit([machines[0], replace(machines[0], name=f"{machines[0].name}, again")],
                                        sheet, asked, size, job.tokens):
         found.append(Alternative(level, size.name, _unmeasured(size), machines=2))
-    for other in sheet.levels:
+    for other in sorted(sheet.levels, key=lambda row: row.name != level):
         for offer in (row for row in sheet.sizes if row.shorter_of is None):
             own = (other.name, offer.name) == (level, size.name)
             if not own and _all_fit(machines, sheet, other, offer, offer.tokens):
@@ -174,14 +172,32 @@ def _over_limit(share: Share, fault: Shortage, others: tuple[Alternative, ...]) 
     machine, limit = share.machine, share.machine.allowed_bytes
     what = f"stage {fault.stage}" if fault.stage else "the steps"
     free = f", because {machine.keep_free_bytes / GIB:.2f} GiB are to stay free" if machine.keep_free_bytes else ""
-    held = ", ".join(f"{row.name} {row.bytes / GIB:.2f}"
+    held = "; ".join(f"{row.name} {row.bytes / GIB:.2f}"
                      for row in sorted(fault.lines, key=lambda row: -row.bytes) if row.bytes)
+    missing = fault.needed - limit
+    said = f"{missing / GIB:.2f} GiB are missing" if missing >= GIB // 100 else "Less than 0.01 GiB is missing"
     return Refusal(
         RefusalClass.CAPACITY, "stage_memory" if fault.stage else "memory",
         f"{machine.name} needs {fault.needed / GIB:.2f} GiB for {what} and may use {limit / GIB:.2f} GiB{free}, "
-        f"even with no layer kept in memory. {(fault.needed - limit) / GIB:.2f} GiB are missing. The memory goes to, "
-        f"in GiB: {held}. {_offer(others)}",
+        f"even with no layer kept in memory. {said}. The memory goes to, in GiB: {held}. {_offer(others)} "
+        f"{_room(machine, missing)}",
         machine=machine.name, needed_bytes=fault.needed, allowed_bytes=limit, memory=fault.lines, alternatives=others)
+
+
+def _room(machine: MachineFacts, missing: int) -> str:
+    """Say what would give this machine the memory that is missing, and only what would be enough."""
+    amount = f"{ceil(missing * 100 / GIB) / 100:.2f} GiB"  # never rounded down: who follows it has enough
+    ways = []
+    if missing <= machine.keep_free_bytes:
+        ways.append(f"let {amount} less stay free")
+    if missing <= machine.used_bytes:
+        ways.append(f"close other programs that hold {amount}")
+    if ways:
+        return f"To make room for this clip on {machine.name}, {' or '.join(ways)}."
+    if missing <= machine.keep_free_bytes + machine.used_bytes:
+        return (f"To make room for this clip on {machine.name}, close other programs and let less stay free, {amount} "
+                "together.")
+    return f"Closing other programs on {machine.name} cannot make enough room for this clip."
 
 
 def _offer(others: tuple[Alternative, ...]) -> str:
@@ -193,8 +209,7 @@ def _offer(others: tuple[Alternative, ...]) -> str:
         said.append(f"These fit: {'; '.join(sure)}.")
     if unsure:
         said.append(f"These may fit, but the memory of the stage in brackets was never measured: {'; '.join(unsure)}.")
-    return " ".join(said) or ("No other level, size or length of this model fits either. Close other programs, or let "
-                              "less memory stay free.")
+    return " ".join(said) or "No other level, size or length of this model fits either."
 
 
 def _named(row: Alternative) -> str:

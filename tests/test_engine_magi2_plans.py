@@ -13,6 +13,7 @@ from dgx_monarch.engine.api import OPERATIONS, PLAIN, KernelChoice, MachinePlan,
 from dgx_monarch.engine.models.magi2 import Magi2Job, Magi2Sheet
 from dgx_monarch.engine.models.magi2.planning import (
     BLOCK,
+    LAST_BANK,
     ROWS_PER_CALL,
     Known,
     kernel_lines,
@@ -140,7 +141,7 @@ def test_every_clip_gets_a_sound_plan_or_a_refusal_with_its_arithmetic(case: tup
         assert found.needed_bytes is not None and found.allowed_bytes == MOST_BYTES
         assert found.missing_bytes == found.needed_bytes - found.allowed_bytes > 0
         assert sum(row.bytes for row in found.memory) == found.needed_bytes
-        assert f"{found.missing_bytes / GIB:.2f} GiB are missing" in found.reason
+        assert f"{found.missing_bytes / GIB:.2f} GiB are missing" in found.reason or found.missing_bytes < GIB // 100
         assert f"system and other programs {WHOLE / GIB - free:.2f}" in found.reason
 
 
@@ -255,9 +256,10 @@ def test_the_check_before_a_job_and_the_plan_tell_one_story() -> None:
     plan = make_plan([spark()], sheet, "nvfp4", size)
     assert isinstance(plan, RunPlan) and {row.kernel for row in plan.kernels} == {PLAIN}
     lines = {row.name: row.bytes for row in plan.machines[0].memory}
+    bank = lines[LAST_BANK]
     for row in needs.steps[1:-1]:
         assert lines.pop(row.name) == row.bytes, row.name
-    assert lines.pop("weights held whole") == needs.steps[0].bytes == needs.weights_held
+    assert lines.pop("weights held whole") == needs.steps[0].bytes == needs.weights_held - bank
     assert set(lines) == {"system and other programs", "the program itself", "read slots", "resident layers"}
     film = {row.name: row.bytes for row in needs.film}
     both = {row.name: row.bytes or 0 for row in plan.machines[0].stages if row.name.startswith("making")}

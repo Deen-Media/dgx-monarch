@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 from itertools import product
+from random import Random
 
 import pytest
 
@@ -38,10 +39,15 @@ def every_way(tokens: int, block: int, parts: int, count: int) -> list[tuple]:
     return list(product(rows, heads))
 
 
+def step(cut: tuple, tokens: int, parts: int, each: list[Work]) -> Fraction:
+    """A step in which parts start when the rows of all machines are there, and rows when all parts are."""
+    made = sums(cut, tokens, parts, each)
+    return max(rows for rows, _ in made) + max(heads for _, heads in made)
+
+
 @pytest.mark.parametrize("tokens", [300, 1_280, 2_000])
 @pytest.mark.parametrize("parts", [2, 5, 8])
-def test_no_cut_between_two_machines_is_better(tokens: int, parts: int) -> None:
-    """Better is a longest sum that is shorter by more than one call of rows, or an equal one with less waiting."""
+def test_no_cut_between_two_machines_gives_a_shorter_step(tokens: int, parts: int) -> None:
     ways = every_way(tokens, 128, parts, 2)
     for pace, other, (rows, heads) in product(PACES, (False, True), ((15.7, 9.9), (3.0, 20.0), (20.0, 1.0))):
         each = [work(1.0, rows, heads, 0.3), work(pace, rows, heads, 0.3)]
@@ -49,32 +55,31 @@ def test_no_cut_between_two_machines_is_better(tokens: int, parts: int) -> None:
             each.reverse()
         found = share_out(tokens, 128, parts, each)
         assert found in ways
-        mine = sums(found, tokens, parts, each)
-        best = min(max(map(sum, sums(way, tokens, parts, each))) for way in ways)
-        call = max(one.rows for one in each) * 128 / tokens
-        longest = max(map(sum, mine))
-        assert longest <= best + call
-        # For these heads no other rows give a shorter sum, not by a hair.
-        same_heads = [way for way in ways if way[1] == found.parts]
-        assert longest == min(max(map(sum, sums(way, tokens, parts, each))) for way in same_heads)
-        # And no other number of heads that is as good lets the machines wait less.
-        waits = max(row[0] for row in mine) + max(row[1] for row in mine) - longest
-        for count in range(1, parts):
-            here = [sums(way, tokens, parts, each) for way in ways if way[1][0] == count]
-            least = min(max(map(sum, row)) for row in here)
-            if least <= best + call:
-                assert waits <= max(max(a for a, _ in row) + max(b for _, b in row) - least
-                                    for row in here if max(map(sum, row)) == least)
+        assert step(found, tokens, parts, each) == min(step(way, tokens, parts, each) for way in ways)
 
 
-def test_no_rows_of_three_machines_are_better() -> None:
+def test_no_cut_is_better_at_any_pace_and_any_cost() -> None:
+    """Also with work that is not the machine's own, such as the cable, and with a machine that is very slow."""
+    chance = Random(7)  # noqa: S311 - only to choose cases
+    for _ in range(150):
+        tokens, parts = chance.randint(256, 3_000), chance.randint(2, 16)
+        rows, heads, fixed, cable = (Fraction(chance.randint(low, 400), 10) for low in (1, 1, 0, 0))
+        each = [Work(fixed / pace, rows / pace + cable, heads / pace)
+                for pace in (Fraction(1), Fraction(chance.randint(5, 100), 100))]
+        chance.shuffle(each)
+        found = share_out(tokens, 128, parts, each)
+        assert found is not None
+        assert step(found, tokens, parts, each) == min(
+            step(way, tokens, parts, each) for way in every_way(tokens, 128, parts, 2))
+
+
+def test_no_cut_between_three_machines_is_better() -> None:
     for paces in ((1.0, 0.9, 0.8), (0.5, 1.0, 0.7), (1.0, 1.0, 1.0)):
         each = [work(pace, 10.0, 6.0) for pace in paces]
         found = share_out(1_500, 128, 7, each)
         assert found is not None and min(found.parts) >= 1 and sum(found.parts) == 7 and sum(found.rows) == 1_500
-        ways = [way for way in every_way(1_500, 128, 7, 3) if way[1] == found.parts]
-        assert max(map(sum, sums(found, 1_500, 7, each))) == min(
-            max(map(sum, sums(way, 1_500, 7, each))) for way in ways)
+        assert step(found, 1_500, 7, each) == min(
+            step(way, 1_500, 7, each) for way in every_way(1_500, 128, 7, 3))
 
 
 @pytest.mark.parametrize("tokens", [30_737, 57_617, 72_547, 226_800 + 450])
@@ -87,18 +92,15 @@ def test_equal_machines_get_equal_halves(tokens: int) -> None:
     assert share_out(30_737, 1_024, 16, [work(1.0, 15.7, 9.9)] * 2) == ((15_360, 15_377), (8, 8))
 
 
-@pytest.mark.parametrize("pace", PACES)
-def test_the_sums_are_equal_on_both_whichever_is_slower(pace: float) -> None:
-    """The plan's own case, 30,737 rows in calls of 1,024. Both sums end within one call of each other."""
-    call = 15.7 * 2 * 1_024 / 30_737 / pace
-    for each in ([work(1.0, 31.4, 19.8), work(pace, 31.4, 19.8)], [work(pace, 31.4, 19.8), work(1.0, 31.4, 19.8)]):
-        found = share_out(30_737, 1_024, 16, each)
-        assert found is not None
-        first, last = (float(sum(row)) for row in sums(found, 30_737, 16, each))
-        assert abs(first - last) <= call
-        assert max(first, last) <= 51.2 / (1 + pace) + call
-        slow = 0 if each[0].rows > each[1].rows else 1
-        assert found.parts[slow] <= 8
+@pytest.mark.parametrize(("pace", "calls", "heads"), [
+    (1.0, 15, 8), (0.99, 15, 8), (0.95, 15, 8), (0.918, 14, 8), (0.9, 14, 8), (0.85, 14, 7), (0.8, 13, 7), (0.5, 10, 5)])
+def test_the_shares_of_the_first_clip(pace: float, calls: int, heads: int) -> None:
+    """30,737 rows in calls of 1,024 for a slower and a faster machine. A count by hand, rows first: at 0.918 the slower
+    one takes 14 / 0.918 = 15.25 calls of time and the other 16.02, and with 15 calls it would take 16.34. Its 8 heads
+    take 8.71, and the 9 of the other would take 9."""
+    for rows, parts in ((31.4, 19.8), (16.0, 19.8)):  # as measured, and with faster kernels for the rows
+        found = share_out(30_737, 1_024, 16, [work(pace, rows, parts), work(1.0, rows, parts)])
+        assert found == ((calls * 1_024, 30_737 - calls * 1_024), (heads, 16 - heads))
 
 
 def test_work_that_cannot_be_shared_is_none() -> None:
@@ -108,7 +110,7 @@ def test_work_that_cannot_be_shared_is_none() -> None:
 
 
 def test_without_measured_times_each_is_cut_by_pace_alone() -> None:
-    """Nobody knows then how rows and parts weigh against each other, and the plan gives no time."""
+    """And the plan gives no time."""
     for times in ((), (time_card("middle", "large"),)):
         plan = make_plan([machine("a", pace=0.8), machine("b")], sheet(times=times), "light", job("small"))
         assert isinstance(plan, RunPlan) and plan.no_time

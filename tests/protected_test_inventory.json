@@ -1587,7 +1587,7 @@
       "test_an_unknown_name_is_refused_with_the_known_ones": "c02af70b445e6a7b",
       "test_an_unmeasured_stage_is_named_as_open": "dac887bd8d2ca76e",
       "test_each_place_runs_its_stage_on_the_right_machines": "ee3853c3e83ba21b",
-      "test_every_lane_follows_its_own_rule": "5ec93187d40e96a8",
+      "test_every_lane_follows_its_own_rule": "4e9a79cff136223f",
       "test_every_line_says_where_its_amount_comes_from": "6541fc60812e9b15",
       "test_every_machine_gets_a_unit_when_there_are_enough": "87cb675c67258bdd",
       "test_exchanges_follow_the_layers_and_cover_what_others_hold": "99c68cff867edea4",

@@ -16,7 +16,17 @@ from ...parts.picture.windows import windows
 from ...parts.sound.costs import decode_cost
 from ...parts.sound.sizes import SoundSizes
 from ..contract import Needs
-from .planning import FULL, HALF, PICTURE_STAGE, SOUND_STAGE, Known, held_bytes, plain_lines, writer_bytes
+from .planning import (
+    FULL,
+    HALF,
+    PICTURE_STAGE,
+    SOUND_STAGE,
+    Known,
+    bank_bytes,
+    held_bytes,
+    plain_lines,
+    writer_bytes,
+)
 from .sheet import Magi2Sheet
 from .sizes import Magi2Job
 
@@ -48,7 +58,7 @@ def count_needs(
         film=(_line("latents and finished sound", 2 * latents + samples * sound.sides * (HALF + FULL)),
               _line("the larger of both decoders", max(row.bytes or 0 for row in stages.values())),
               _line("the program that writes the film", writer_bytes(clip.width * clip.height))),
-        weights_held=weights, saved_step=latents, raw_film=raw)
+        weights_held=weights + bank_bytes(sheet), saved_step=latents, raw_film=raw)
 
 
 def count_stages(

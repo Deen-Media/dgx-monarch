@@ -7,7 +7,8 @@ from ..api.checks import need_above_zero, need_at_least, need_text
 from ..api.plan import Basis
 
 # What one machine may use in all, other programs included. A Spark that is filled further begins to swap.
-MOST_BYTES = 111 * 1024**3
+# A machine with less memory keeps the same share free, one part in so many.
+MOST_BYTES, SHARE_LEFT_FREE = 111 * 1024**3, 12
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +63,7 @@ def facts_as_read(
     programs, so their share is read and never assumed.
     """
     return MachineFacts(
-        name, whole_bytes, min(MOST_BYTES, whole_bytes), max(0, whole_bytes - available_bytes), Basis.MEASURED,
+        name, whole_bytes, min(MOST_BYTES, whole_bytes - whole_bytes // SHARE_LEFT_FREE), max(0, whole_bytes - available_bytes), Basis.MEASURED,
         read_bytes_per_second, pace, keep_free_bytes, program_bytes)
 
 

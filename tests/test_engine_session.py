@@ -95,7 +95,7 @@ def test_a_job_becomes_a_film_and_its_record_says_how(job):
     assert measured["swapped out of memory, whole machine"].planned == 0
     assert {"ffmpeg", "torch", "python"} <= {row.name for row in record.versions}
     if magi2:
-        assert measured["memory of the weights"].planned < measured["memory of the weights"].measured  # one bank is out
+        assert measured["memory of the weights"].planned == measured["memory of the weights"].measured  # with one bank
         (weights,) = StandIn.used()
         assert weights.closed and weights.most_out == SMALL.piece_heads and weights.out == 0
         assert weights.given == 16 * 2 * SMALL.expert_heads
@@ -264,11 +264,11 @@ def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
     needs = count_needs(clip, Magi2Sheet(), CODER, EAR_44K, HELD_NUMBERS, PIECE, "cuda")
     lines = {row.name: row.bytes for row in needs.steps}
     gib = 2**30
-    assert needs.weights_held == lines["weights that every row uses"] and 34.8 < needs.weights_held / gib < 34.9
-    assert lines["one call of experts"] == 4 * 256 * 3 * 2048 * 512 * 2
+    bank = lines["expert bank that the source of the weights keeps"]
+    assert bank == 256 * 3 * 2048 * 512 * 2 and lines["one call of experts"] == 3 * bank
+    assert needs.weights_held == lines["weights that every row uses"] + bank and 36.3 < needs.weights_held / gib < 36.4
     assert lines["matrices of one layer in FP32"] == (3 * 3 + 2) * 16384 * 6144 * 4
-    # A dense layer's gate and up for all classes, unpacked whole, and the bank that the reader still has.
-    reading = 9 * 3 * 2 * 16384 * 6144 * 2 + 256 * 3 * 2048 * 512 * 2
+    reading = 9 * 3 * 2 * 16384 * 6144 * 2  # a dense layer's gate and up for all classes, unpacked whole
     both = lines["one call of experts"] + lines["matrices of one layer in FP32"]
     assert lines["more than both while the widest matrix is read"] == reading - both > 0
     assert lines["queries and their answers"] == 3 * (17 * 16 * 28 + 224 + 77) * 8192 * 4

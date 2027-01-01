@@ -442,9 +442,9 @@ def test_every_lane_follows_its_own_rule():
     """A slower machine and a longer text. The card was timed on 15,238 of 30,470 rows and 8 of 16 parts."""
     plan = planned([machine("a", pace=0.8), machine("b")], sheet(), "light", job("small", tokens=32_320))
     slow = plan.machines[0]
-    assert (slow.rows, slow.parts) == (14_592, 7)
+    assert (slow.rows, slow.parts) == (14_464, 7)
     assert plan.forecast is not None
-    rows, longer = 14_592 / 15_238, 32_320 / 30_470
+    rows, longer = 14_464 / 15_238, 32_320 / 30_470
     lanes_of = {name: {row.lane: row.seconds.quick for row in plan.forecast.steps[0].lanes if row.machine == name}
                 for name in "ab"}
     got = lanes_of["a"]

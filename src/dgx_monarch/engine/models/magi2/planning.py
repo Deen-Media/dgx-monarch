@@ -54,6 +54,7 @@ MODEL = "magi2"
 FIRST_PICTURE = "first picture"
 ROUTED_ROWS = "routed rows"
 HALF, FULL = 2, 4  # bytes of a BF16 and of an FP32 number
+LAST_BANK = "expert bank that the source of the weights keeps"
 TEXT_STAGE, PICTURE_STAGE, SOUND_STAGE = "reading the text", "making the pictures", "making the sound"
 # One window of the fast picture decoder on a GPU, its weights included: 2.7 GiB in BF16, in which a job decodes, at
 # 896 x 512 pixels (measured on 2027-01-01; in FP32 it is 3.5 GiB). It grows with the pixels of a frame.
@@ -79,6 +80,9 @@ NUMBER = 8  # bytes of the number of a row, and of a router key
 COPIES_OF_A_BANK = 4
 # The reader unpacks a matrix whole. Measured in the same way, the widest one, 1.1 GiB in BF16, took up to 9.5 GiB.
 COPIES_OF_A_MATRIX = 9
+# What torch keeps of freed memory for later. The first real step, 448 x 256 pixels on a GPU (2027-01-01), took 2.72 GiB
+# more than all lines together, though what is alive at one time is less than they say: tensors of many sizes come and go.
+KEPT_BY_TORCH = 3 * 2**30
 # The plain pass makes each sum in FP32 from rows in BF16, and holds a few results of a layer at the same time.
 ROOM_FOR_SUMS = 2
 ALL_PLAIN = tuple(KernelChoice(name, PLAIN) for name in OPERATIONS)
@@ -227,17 +231,19 @@ def plain_lines(sheet: Magi2Sheet) -> tuple[BufferLine, ...]:
     The plain attention holds the queries, their turned form and its answers whole, in FP32.
     """
     bank = bank_bytes(sheet)
-    wide = COPIES_OF_A_BANK * bank
+    wide = (COPIES_OF_A_BANK - 1) * bank
     # A sum is made in FP32 from a turned copy of its matrix, and a feed-forward keeps both of its copies to its end. The
     # dense layers have the largest. Their matrices hold one block for each class, and turning one needs it twice.
     both = 3 * sheet.dense_hidden * sheet.width * FULL  # gate and up in one matrix, and the way back
     matrices = sheet.classes * both + 2 * sheet.dense_hidden * sheet.width * FULL
     # A matrix is read when no expert and no matrix in FP32 is at work. The source still has the memory of its bank.
-    reading = opening_bytes(sheet) + bank
+    reading = opening_bytes(sheet)
     return (
+        BufferLine(LAST_BANK, fixed_bytes=bank),
         BufferLine("one call of experts", fixed_bytes=wide),
         BufferLine("matrices of one layer in FP32", fixed_bytes=matrices),
         BufferLine("more than both while the widest matrix is read", fixed_bytes=max(0, reading - wide - matrices)),
+        BufferLine("what torch keeps for later", fixed_bytes=KEPT_BY_TORCH),
         BufferLine("queries and their answers", bytes_per_row=3 * sheet.query_width * FULL),
         BufferLine("state of the rows", bytes_per_row=ROOM_FOR_SUMS * 2 * sheet.state_width * FULL),
         BufferLine("keys and values", bytes_per_token=ROOM_FOR_SUMS * 2 * sheet.key_width * FULL),
@@ -305,8 +311,12 @@ def _sizes(clip: Magi2Job, sheet: Magi2Sheet, plain: bool, known: Mapping[str, K
         _told(StageCost("opening the weights", When.BEFORE, Place.EACH, opening_bytes(sheet), None), known),)
 
     def size(name: str, made: Magi2Job) -> Size:
-        # What a caller counted for this clip's pictures holds for no other size.
-        told = known if made.cells == clip.cells else {key: row for key, row in known.items() if key != PICTURE_STAGE}
+        told = dict(known)
+        if made.cells != clip.cells and PICTURE_STAGE in told:
+            # A decoder grows with the pixels, and its weights do not shrink with them. Its seconds there are unknown.
+            more = max(Fraction(1), Fraction(made.width * made.height, clip.width * clip.height))
+            counted = told.pop(PICTURE_STAGE).bytes
+            told[PICTURE_STAGE] = Known(None if counted is None else ceil(counted * more))
         return Size(name, made.rows(sheet), made.steps, (), (*_before(made, known), *opening, *_after(made, told)))
 
     found = [size(name, made) for name, made in named]

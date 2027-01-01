@@ -24,37 +24,19 @@ class Cut(NamedTuple):
 
 
 def share_out(tokens: int, block: int, parts: int, work: Sequence[Work]) -> Cut | None:
-    """Share rows and parts out so that the work of a step takes equally long on every machine.
+    """Share rows and parts out so that a step is as short as whole parts and the grid of ``block`` rows allow.
 
-    Parts are coarse, so the rows make up for them: for every way to divide the
-    parts, the rows are cut so that the longest sum of both is as short as the
-    grid of ``block`` rows allows. Ways whose sums differ by less than one call
-    of rows are called equal. Of those the one is taken whose machines wait
-    least for each other, because parts can start only when the rows of all
-    are there, and the other way round.
+    In every layer parts can start only when the rows of all machines are there, and
+    rows only when all parts are. So a step takes the longest work with rows plus
+    the longest work with parts, and each of the two is made as short as it can be by
+    itself. More rows cannot make up for fewer parts: the others would wait for them.
 
-    Two machines try every way. More than two get their parts by pace.
     None when a machine would have no work.
     """
-    count = len(work)
-    blocks = -(-tokens // block)
-    if blocks < count or parts < count:
+    if -(-tokens // block) < len(work) or parts < len(work):
         return None
-    ways: list[tuple[int, ...]]
-    if count <= 2:
-        ways = [(parts,)] if count == 1 else [(first, parts - first) for first in range(1, parts)]
-    else:
-        ways = [_split(parts, [1 / row.parts for row in work])]
-    found = []
-    for way in ways:
-        with_parts = [row.parts * held / parts for row, held in zip(work, way, strict=True)]
-        rows = _cut_rows(tokens, block, [row.fixed + spent for row, spent in zip(work, with_parts, strict=True)],
-                         [row.rows / tokens for row in work])
-        with_rows = [row.fixed + row.rows * mine / tokens for row, mine in zip(work, rows, strict=True)]
-        longest = max(a + b for a, b in zip(with_rows, with_parts, strict=True))
-        found.append((max(with_rows) + max(with_parts) - longest, longest, Cut(rows, way)))
-    enough = min(longest for _, longest, _ in found) + max(row.rows for row in work) * block / tokens
-    return min((row for row in found if row[1] <= enough), key=lambda row: row[:2])[2]
+    return Cut(_give_out(tokens, block, [row.fixed for row in work], [row.rows / tokens for row in work]),
+               _give_out(parts, 1, [Fraction(0)] * len(work), [row.parts for row in work]))
 
 
 def split(units: int, paces: Sequence[float]) -> tuple[int, ...] | None:
@@ -90,27 +72,27 @@ def split_rows(tokens: int, block: int, paces: Sequence[float]) -> tuple[int, ..
     """Divide rows by pace in whole blocks. Only the last machine may end in a part of a block."""
     if -(-tokens // block) < len(paces):
         return None
-    return _cut_rows(tokens, block, [Fraction(0)] * len(paces), [1 / Fraction(pace) for pace in paces])
+    return _give_out(tokens, block, [Fraction(0)] * len(paces), [1 / Fraction(pace) for pace in paces])
 
 
-def _cut_rows(tokens: int, block: int, beside: Sequence[Fraction], per_row: Sequence[Fraction]) -> tuple[int, ...]:
-    """Give out whole blocks so that the longest of ``beside`` plus the time of the rows is as short as it can be.
+def _give_out(units: int, block: int, beside: Sequence[Fraction], per_unit: Sequence[Fraction]) -> tuple[int, ...]:
+    """Give out whole blocks so that the longest of ``beside`` plus the time of the units is as short as it can be.
 
     Each block goes to the machine that would be done with it first. That is the
-    best way, because more rows never make a machine quicker. The last machine has
-    the short block at the end of the clip, and every machine gets one at least.
+    best way, because more units never make a machine quicker. The last machine has
+    the short block at the end, and every machine gets one at least.
     """
-    count, blocks = len(beside), -(-tokens // block)
-    short = [0] * (count - 1) + [blocks * block - tokens]
+    count, blocks = len(beside), -(-units // block)
+    short = [0] * (count - 1) + [blocks * block - units]
 
     def done(at: int, held: int) -> Fraction:
-        return beside[at] + (held * block - short[at]) * per_row[at]
+        return beside[at] + (held * block - short[at]) * per_unit[at]
 
     # Without the grid all end at the same moment. What fits whole before it is given out in one go.
-    speed = sum(1 / each for each in per_row)
-    level = (tokens + sum(first / each for first, each in zip(beside, per_row, strict=True))) / speed
+    speed = sum(1 / each for each in per_unit)
+    level = (units + sum(first / each for first, each in zip(beside, per_unit, strict=True))) / speed
     held = [floor(((level - first) / each + less) / block)
-            for first, each, less in zip(beside, per_row, short, strict=True)]
+            for first, each, less in zip(beside, per_unit, short, strict=True)]
     if min(held) < 1:
         held = [1] * count
     waiting = [(done(at, held[at] + 1), at) for at in range(count)]
