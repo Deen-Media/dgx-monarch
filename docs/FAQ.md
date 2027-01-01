@@ -24,6 +24,12 @@ No. Separate ComfyUI instances run independent jobs. dgx-monarch can split
 one job across both hosts (cfg2, Ulysses, or ring), or run one full job per GPU
 (Fleet).
 
+**Can I use it without ComfyUI?**
+Not today. The project is building its own engine, which will run without
+ComfyUI beside the node pack. It is under construction and not in any release,
+so there is nothing to install or switch on. ComfyUI users need to do nothing:
+the node pack stays ([DESIGN.md](DESIGN.md#12-the-projects-own-engine)).
+
 **Did you write a faster sampler?**
 No. The split uses stock xDiT / xfuser over stock NCCL. This project provides
 the ComfyUI integration, [PyTorch Monarch](https://github.com/meta-pytorch/monarch)

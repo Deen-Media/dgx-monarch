@@ -5,6 +5,13 @@ The companion uses the existing ComfyUI queue and Monarch nodes. It does not
 load models, own a mesh, schedule GPU work, or change ComfyUI source. The CLI,
 TUI and ComfyUI panel remain available independently.
 
+ComfyUI is the only backend Studio has. The project is also building its own
+engine, which will run without ComfyUI and become a second backend for Studio
+([design](DESIGN.md#12-the-projects-own-engine)). It is under construction and
+not in any release, so every render in this guide runs in ComfyUI, and nothing
+changes for your ComfyUI jobs today. Studio itself also starts without ComfyUI
+([When the driver is not running](#when-the-driver-is-not-running)).
+
 From v1.5 on, Studio is a supported interface of DGX Monarch, beside the CLI,
 the TUI and the ComfyUI panel. It has shipped with DGX Monarch since v1.3.0,
 and this guide describes it as it stands in this tree. The full agreed product

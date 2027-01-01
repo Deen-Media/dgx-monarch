@@ -13,6 +13,8 @@ Generate images and video across two DGX Sparks from one ComfyUI window. Split a
 
 DGX Monarch provides model loaders, samplers, memory controls, and 77 example workflows. Text encoding, VAE decode, saving, and the rest of your graph stay in ComfyUI; an opt-in setting lets the Workers share a long video decode.
 
+DGX Monarch is one project with two front ends. The ComfyUI pack described here is the one you can use. The other is an engine of our own that will run without ComfyUI. It is under construction and not in any release, and nothing changes for ComfyUI users today ([design](docs/DESIGN.md#12-the-projects-own-engine)).
+
 [Get started](docs/QUICKSTART.md) · [Installation](docs/INSTALL.md) · [Model support](docs/MODELS.md) · [Benchmarks](docs/BENCHMARKS.md)
 
 <a id="what-this-is"></a>
