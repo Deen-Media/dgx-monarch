@@ -31,16 +31,14 @@ def clamped_gate(gate: torch.Tensor, up: torch.Tensor, numbers: Activation) -> t
 def split_fused(product: torch.Tensor, layout: str) -> tuple[torch.Tensor, torch.Tensor]:
     """Return gate and up from the last dimension of a fused matrix's product.
 
-    ``layout`` is "gate half first", "up half first", "even rows gate" or "even rows up".
+    ``layout`` is "gate half first" or "up half first".
     """
     if product.shape[-1] % 2:
         raise ValueError(f"{product.shape[-1]} values do not split into gate and up")
     first, second = product.chunk(2, dim=-1)
-    if layout.startswith("even rows"):
-        first, second = product[..., 0::2], product[..., 1::2]
-    if layout in ("gate half first", "even rows gate"):
+    if layout == "gate half first":
         return first, second
-    if layout in ("up half first", "even rows up"):
+    if layout == "up half first":
         return second, first
     raise ValueError(f"unknown layout of gate and up: {layout!r}")
 

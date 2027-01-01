@@ -7637,8 +7637,10 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 
 `src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
 way a published file stores a matrix. The readers are the slow, simple side: a
-fast path for a format is compared with its reader. Nothing loads a model
-through them yet.
+fast path for a format is compared with its reader. One thing loads a model
+through them: `PublishedWeights` in `engine/models/magi2/published.py`. It
+checks a whole set from its headers, then reads and unpacks each tensor when it
+is asked for, and keeps none.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a

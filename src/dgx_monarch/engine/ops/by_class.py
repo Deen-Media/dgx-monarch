@@ -78,10 +78,9 @@ def rms_linear_by_class(
     weights: torch.Tensor,
     classes: torch.Tensor,
     bias: torch.Tensor | None,
-    factor: float,
     eps: float | None,
 ) -> torch.Tensor:
-    """Return ``factor * (weight x') + bias`` in FP32, where x' is the row divided by its root mean square.
+    """Return ``weight x' + bias`` in FP32, where x' is the row divided by its root mean square.
 
     The division has no learned scale. With ``eps`` None the row stays as it is.
     ``weights`` are [classes, width out, width in]; all classes share the bias.
@@ -92,7 +91,7 @@ def rms_linear_by_class(
 
         def run(block: torch.Tensor) -> torch.Tensor:
             wide = block.float()
-            answer = times(wide if eps is None else unit_rms(wide, eps)) * factor
+            answer = times(wide if eps is None else unit_rms(wide, eps))
             return answer if bias is None else answer + bias.float()
 
         return run

@@ -1,11 +1,13 @@
 """Attention with a learned sink and grouped queries."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import torch
 
-from .blocks import in_blocks
+from .blocks import BLOCK_ROWS, in_blocks
+
+SCORES_AT_ONCE = 2**27  # the largest table of scores in one call, 512 MiB, unless one head alone needs more
 
 
 def attention(
@@ -53,41 +55,59 @@ def _one_head(keys: torch.Tensor, values: torch.Tensor) -> Callable[[torch.Tenso
 
 
 def scored_sink_attention(
-    queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor, sinks: torch.Tensor, key_heads: Sequence[int]
+    queries: torch.Tensor,
+    keys: torch.Tensor,
+    values: torch.Tensor,
+    sinks: torch.Tensor,
+    scores_at_once: int = SCORES_AT_ONCE,
 ) -> torch.Tensor:
     """Let my query rows look at every key and value row, and at one empty row with a learned score.
 
     Shapes: queries [my rows, query heads, width], keys and values [all rows,
     key heads, width], sinks [query heads]. Query head ``h`` uses key head
-    ``key_heads[h]``. The sink's score is ``sinks[h]`` itself, for every row and
-    without the division by the root of the width. It takes a share of the
-    softmax and adds nothing to the sum, because its value is zero. All
-    arithmetic and the result are FP32.
+    ``h // group``, as in ``attention``. The sink's score is ``sinks[h]``
+    itself, for every row and without the division by the root of the width. It
+    takes a share of the softmax and adds nothing to the sum, because its value
+    is zero. All arithmetic and the result are FP32.
+
+    The table of scores never exists as a whole. One call holds BLOCK_ROWS query
+    rows, and as many heads as ``scores_at_once`` allows, at least one. Each head
+    is a product of its own inside the call, so that number changes the speed and
+    the memory. The bytes stay the same on a CPU, which a test holds.
     """
     if keys.shape != values.shape or keys.shape[2] != queries.shape[2]:
         raise ValueError(f"queries {tuple(queries.shape)}, keys {tuple(keys.shape)} and values "
                          f"{tuple(values.shape)} do not fit together")
-    if not len(key_heads) == len(sinks) == queries.shape[1] or not set(key_heads) <= set(range(keys.shape[1])):
-        raise ValueError(f"{queries.shape[1]} query heads need as many sinks and key heads below {keys.shape[1]}, "
-                         f"not {len(sinks)} and {tuple(key_heads)}")
+    heads, key_heads = queries.shape[1], keys.shape[1]
+    if key_heads == 0 or heads % key_heads or len(sinks) != heads:
+        raise ValueError(f"{heads} query heads do not group over {key_heads} key heads with {len(sinks)} sinks")
+    together = max(1, scores_at_once // (BLOCK_ROWS * (len(keys) + 1)))
+    source = torch.arange(heads, device=keys.device) // (heads // key_heads)
     results = []
-    for head, source in enumerate(key_heads):
-        run = _one_scored_head(keys[:, source].float().contiguous(), values[:, source].float().contiguous(),
-                               sinks[head].float())
-        results.append(in_blocks(run, queries[:, head]))
-    return torch.stack(results, dim=1)
+    for first in range(0, heads, together):
+        piece = slice(first, first + together)
+        run = _scored_heads(_behind_zeros(keys, source[piece]), _behind_zeros(values, source[piece]), sinks[piece].float())
+        results.append(in_blocks(run, queries[:, piece]))
+    return torch.cat(results, dim=1)
 
 
-def _one_scored_head(
-    keys: torch.Tensor, values: torch.Tensor, sink: torch.Tensor
+def _behind_zeros(rows: torch.Tensor, heads: torch.Tensor) -> torch.Tensor:
+    """Return [heads, 1 + rows, width] in FP32 from [rows, all heads, width]. Row 0 is the sink's and holds zeros."""
+    table = torch.zeros((len(heads), len(rows) + 1, rows.shape[2]), dtype=torch.float32, device=rows.device)
+    table[:, 1:] = rows[:, heads].transpose(0, 1)
+    return table
+
+
+def _scored_heads(
+    keys: torch.Tensor, values: torch.Tensor, sinks: torch.Tensor
 ) -> Callable[[torch.Tensor], torch.Tensor]:
-    """The attention of one query head, with the sink's score in front of the real ones."""
-    scale = keys.shape[1] ** -0.5
+    """The attention of some query heads, each with its own keys and values [heads, rows, width]."""
+    scale, turned = keys.shape[2] ** -0.5, keys.transpose(1, 2).contiguous()
 
     def run(queries: torch.Tensor) -> torch.Tensor:
-        scores = (queries.float() @ keys.T) * scale
-        shares = torch.softmax(torch.cat([sink.expand(len(scores), 1), scores], dim=-1), dim=-1)
-        return shares[:, 1:].contiguous() @ values
+        scores = torch.bmm(queries.float().transpose(0, 1).contiguous(), turned).mul_(scale)
+        scores[:, :, 0] = sinks[:, None]
+        return torch.bmm(torch.softmax(scores, dim=-1), values).transpose(0, 1).contiguous()
 
     return run
 

@@ -242,15 +242,34 @@ def test_rows_cut_on_block_edges_give_equal_bytes(edges: tuple[int, ...]) -> Non
 
 def _engine_imports(path: Path) -> set[str]:
     """The engine parts that a file imports, such as ``ops`` or ``loop.contract``."""
+    return _imports_of(path.read_text(encoding="utf-8"), path.relative_to(ENGINE).parts[:-1])
+
+
+def _imports_of(text: str, home: tuple[str, ...]) -> set[str]:
+    """The same for the text of a file in the folder ``home``. A whole file taken from its folder counts as that file."""
     found = set()
-    home = path.relative_to(ENGINE).parts[:-1]
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
             found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level > len(home) + 1:  # out of the engine, into the package
+            found |= {f"dgx_monarch.{node.module or alias.name}" for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             base = ".".join([*home[: len(home) - node.level + 1], *filter(None, [node.module])]) if node.level else ""
-            found |= {base or node.module or ""} if base or not node.level else {alias.name for alias in node.names}
+            names, folder = {alias.name for alias in node.names}, ENGINE.joinpath(*base.split("."))
+            files = {name for name in names if base and (folder / f"{name}.py").is_file()}
+            found |= {f"{base}.{name}" for name in files}
+            if names - files:
+                found |= {base or node.module or ""} if base or not node.level else names
     return found
+
+
+def test_a_weight_source_is_seen_however_it_is_imported() -> None:
+    """The rule below rests on this: a file of a model must not reach the drive by another way of writing the import."""
+    home = ("models", "magi2")
+    for line in ("from .published import PublishedWeights", "from . import published", "from ..magi2 import published as p"):
+        assert "models.magi2.published" in _imports_of(line, home), line
+    assert _imports_of("from ... import ops\nfrom .sheet import Magi2Sheet", home) == {"ops", "models.magi2.sheet"}
+    assert _imports_of("from ....transport import send", home) == {"dgx_monarch.transport"}
 
 
 def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
@@ -258,15 +277,27 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
 
     A model's planning.py is no forward: it may use the records and the planner, and no operations. Nor are
     prompt.py and given.py, which may answer with a refusal. latents.py takes safetensors apart, but opens no file.
+    The two files of the published weights are a weight source, which a forward gets through the contract. They open
+    files, so no other file of a model may import them.
     """
     allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
-    apart = {"planning.py": {"api", "planner"}, "prompt.py": {"api"}, "given.py": {"api"},
+    refusal = "dgx_monarch.refusal"  # the class of a refusal, which the whole package shares
+    apart = {"planning.py": {"api", "planner", refusal}, "prompt.py": {"api", refusal}, "given.py": {"api", refusal},
              "latents.py": {"safetensors.torch"}}
+    sources = {"published.py", "published_set.py"}
+    for_sources = {"bisect", "os", "pathlib", "threading", "types", "dgx_monarch.safetensors_header", "loop.contract", "weights.buffers",
+                   "weights.reader", *(f"formats.{part}" for part in ("checks", "reader", "refusals", "shapes", "registry"))}
     for folder, more in (("ops", {"rows"}), ("models", {"ops", "loop.contract"})):
         files = sorted((ENGINE / folder).rglob("*.py"))
         assert files
         for path in files:
-            others = {name for name in _engine_imports(path) if not name.startswith(folder)}
+            imports = _engine_imports(path)
+            if path.name in sources:
+                others = {name for name in imports if not name.startswith(folder)}
+                assert others <= allowed | for_sources, f"{path.name}: {sorted(others - allowed - for_sources)}"
+                continue
+            assert not any(name.rpartition(".")[2] + ".py" in sources for name in imports), path.name
+            others = {name for name in imports if not name.startswith(folder)}
             wanted = apart.get(path.name, more) if folder == "models" else more
             assert others <= allowed | wanted, f"{path.name}: {sorted(others - allowed - wanted)}"

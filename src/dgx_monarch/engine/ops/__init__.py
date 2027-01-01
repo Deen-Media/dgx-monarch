@@ -20,6 +20,8 @@ from .streams import (
     logistic,
     read_streams,
     read_streams_by_row,
+    row_logs,
+    row_shares,
     write_streams,
     write_streams_by_row,
 )
@@ -61,6 +63,8 @@ __all__ = [
     "rotate_pairs",
     "route",
     "route_by_logistic",
+    "row_logs",
+    "row_shares",
     "scored_sink_attention",
     "share_weights",
     "split_fused",

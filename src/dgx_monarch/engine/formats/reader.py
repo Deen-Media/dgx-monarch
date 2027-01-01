@@ -74,15 +74,15 @@ class Stored:
 
 @lru_cache(maxsize=8)
 def turn_table(kind: str, size: int) -> torch.Tensor:
-    """The table of a turn, plus and minus 1 (S-FMT-5, S-I8-5).
+    """The table of a turn, plus and minus 1 (S-FMT-5, S-I8-5). It is kept, so it always lies in host memory.
 
     ``regular``: minus where an odd number of base 4 digit pairs add up to 3.
     ``sylvester``: minus where the two numbers share an odd number of 1 bits.
     """
-    row = torch.arange(size)[:, None]
-    col = torch.arange(size)[None, :]
+    row = torch.arange(size, device="cpu")[:, None]
+    col = torch.arange(size, device="cpu")[None, :]
     step = {"regular": 4, "sylvester": 2}[kind]
-    minus = torch.zeros(size, size, dtype=torch.int64)
+    minus = torch.zeros(size, size, dtype=torch.int64, device="cpu")
     place = 1
     while place < size:
         a, b = row // place % step, col // place % step
@@ -98,7 +98,7 @@ def turn(values: torch.Tensor, kind: str, size: int) -> torch.Tensor:
     if values.shape[-1] % size:
         raise ValueError(f"an axis of {values.shape[-1]} has no whole groups of {size}")
     groups = values.to(torch.float32).unflatten(-1, (-1, size))
-    return (groups @ turn_table(kind, size) / math.sqrt(size)).flatten(-2)
+    return (groups @ turn_table(kind, size).to(groups.device) / math.sqrt(size)).flatten(-2)
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,8 @@ class Landing:
 
     def turned(self) -> torch.Tensor:
         """Numbers times scales in FP32, still turned. Compare group edges here."""
-        wide = self.scale.repeat_interleave(self.numbers.shape[2] // self.scale.shape[2], dim=2)
+        groups = self.scale.shape[2]
+        wide = self.scale if groups == 1 else self.scale.repeat_interleave(self.numbers.shape[2] // groups, dim=2)
         return self.numbers.to(torch.float32) * wide
 
     def weight(self) -> torch.Tensor:
