@@ -176,8 +176,9 @@ few very large channels or a matrix that follows the rows gave up to 6.2e-6 for 
 
 The mixing tables have three forms, named by `mixing` in the recipe: `rounds` (the exponentials, then the rounds over
 columns and rows), `softmax` (the softmax of each row and nothing more) and `softmax-rounds` (the rounds on those shares).
-A13 and the rig take the recipe at the top of `stream_cases.py`, so `mixing="..."` there is the one place to change for
-both. All tables of a pass take under 0.1 ms, so the form does not change the times. The rounds alone and the rounds after
+Tests with the real weights chose `softmax-rounds` for MAGI-2 (2027-01-01). A13 and the rig take the recipe at the top of
+`stream_cases.py`, so `mixing="..."` there is the one place to change for both. The times above were taken with `rounds`.
+All tables of a pass take under 0.1 ms, so the form does not change the times. The rounds alone and the rounds after
 a softmax run towards the same table, because a softmax only divides each row by a number. What is left between them is
 what 20 rounds have not evened out.
 

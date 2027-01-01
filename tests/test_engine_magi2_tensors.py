@@ -148,7 +148,7 @@ def test_a_sheet_that_does_not_fit_together_is_refused() -> None:
 OTHERS = {
     "O2": 5, "O4": 1, "O5": 1, "O6": 1, "O7": 2, "O8": 1, "O9": 1, "O10": 1, "O12": 1, "O13": 1, "O15": 1, "O16": 1,
     "O18": 23, "O19": 11, "O20": 3, "O21": 1, "O23": 1, "O24": 1, "O25": 2, "O26": 7, "O27": 4, "O28": 4, "O29": 3,
-    "O30": 1, "O37": 1, "O40": 1, "O42": 1, "O43": 1, "O56": 1,
+    "O30": 1, "O37": 1, "O40": 1, "O42": 1, "O43": 1, "O56": 1, "O60": 2,
 }
 # Lines that are made of several choices: how many fields, and how many combinations of each.
 SEVERAL = {"O1": (4, 2**4), "O3": (4, 4**4), "O11": (2, 2**2), "O14": (4, 16), "O17": (2, 6), "O41": (5, 32), "O55": (3, 18)}

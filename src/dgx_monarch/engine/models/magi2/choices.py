@@ -2,7 +2,9 @@
 
 Each field is one open convention of chapter 28 of the specification, or one
 part of it. Its first option is the specification's first candidate and the
-default. The other options are the ones that the specification names.
+default. The other options are the ones that the specification names. One field
+is settled: tests with the real weights chose the first option of
+``mixing_form`` (2027-01-01).
 
 Only tests and a later measuring tool may pass another choice. It is never a
 setting for a user, and no command, page or job names it. The measurements
@@ -81,6 +83,9 @@ class Choices(_Table):
     coefficient_order: str = _open("O7", "S-HC-2", "read write mix", "write read mix", "mix read write")
     stream_layout: str = _open("O10", "S-HC-0", "stream after stream", "channel by channel")
     mixing_direction: str = _open("O24", "S-HC-5", "row is output", "column is output")
+    # By the names of ``kernels/streams_plain.py``: the softmax of each row and then the rounds, the rounds alone, the
+    # softmax alone.
+    mixing_form: str = _open("O60", "S-HC-4", "softmax-rounds", "rounds", "softmax")
     mixing_small: float = _open("O55", "S-HC-4", 1e-12, 0.0, 1e-8)
     mixing_first: str = _open("O55", "S-HC-4", "columns", "rows")
     coefficient_type: str = _open("O56", "S-HC-6", "FP32", "BF16")

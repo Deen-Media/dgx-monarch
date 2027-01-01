@@ -18,6 +18,7 @@ from typing import NamedTuple, Protocol, TypeAlias
 
 import torch
 
+from ..kernels.streams_plain import StreamRecipe, Wanted
 from ..ops import Activation, GroupedRows
 from ..rows import BLOCK_ROWS
 
@@ -26,32 +27,11 @@ from ..rows import BLOCK_ROWS
 Weight: TypeAlias = torch.Tensor
 
 
-class StreamRecipe(Protocol):
-    """How the streams of a row are read and written around a sublayer.
-
-    The record itself comes with the stream kernels, as ``kernels/streams_plain.py``.
-    That merge puts its name here in place of this one. Until then nothing can be read from it.
-    """
-
-
-class Wanted(Protocol):
-    """What ``Walk`` needs for one sublayer: its weights and the norm behind the read. It comes with ``StreamRecipe``."""
-
-
 class FusedExpertHead(NamedTuple):
     """The expert weights of one head when gate and up lie in one matrix. Its router is a tensor of its own."""
 
     gate_up: torch.Tensor  # [experts, 2 hidden, width]
     down: torch.Tensor  # [experts, width, hidden]
-
-
-@dataclass(frozen=True)
-class Mixing:
-    """How a row's raw table of numbers becomes its mixing table."""
-
-    rounds: int  # 0 takes the softmax of each row of the table instead
-    small: float  # added to each sum before the division
-    rows_first: bool  # which of the two divisions a round begins with
 
 
 class Row(NamedTuple):
@@ -158,9 +138,12 @@ class Maths(Protocol):
     """
 
     def walk(
-        self, recipe: StreamRecipe, mixing: Mixing, state: torch.Tensor, classes: torch.Tensor, keep_source: bool
+        self, recipe: StreamRecipe, state: torch.Tensor, classes: torch.Tensor, keep_source: bool
     ) -> Walk:
-        """Begin a forward pass on the state [rows, state width]."""
+        """Begin a forward pass on the state [rows, state width].
+
+        The recipe also says how a row's raw table becomes its mixing table.
+        """
         ...
 
     def linear(self, rows: torch.Tensor, weight: Weight, classes: torch.Tensor) -> torch.Tensor:

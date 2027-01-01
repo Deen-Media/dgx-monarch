@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 import torch
 
+from dgx_monarch.engine import ops
 from dgx_monarch.engine.models.magi2 import Magi2Sheet, network, sublayers
 from dgx_monarch.engine.models.magi2.choices import FIRST, Choices, open_choices
 from dgx_monarch.engine.models.magi2.positions import (
@@ -291,6 +292,12 @@ def test_the_parts_of_the_24_coefficients() -> None:
     assert int(mix[0].argmax()) == 4 * 2 + 1
     turned = sublayers.split_coefficients(REAL, Choices(mixing_direction="column is output"), numbers)[2]
     assert torch.equal(turned, mix.transpose(1, 2))
+    raw = numbers[:, 8:].view(1, 4, 4)
+    forms = {"rounds": ops.balanced(raw, 20, 1e-12, False), "softmax": ops.row_shares(raw),
+             "softmax-rounds": ops.evened(ops.row_shares(raw), 20, 1e-12, False)}
+    for form, table in forms.items():
+        assert torch.equal(sublayers.split_coefficients(REAL, Choices(mixing_form=form), numbers)[2], table), form
+    assert torch.equal(mix, forms["softmax-rounds"]) and not torch.equal(mix, forms["softmax"])
     other = torch.cat([numbers[:, 8:], numbers[:, :8]], dim=1)
     again = sublayers.split_coefficients(REAL, Choices(coefficient_order="mix read write"), other)
     assert all(torch.equal(a, b) for a, b in zip(again, (read, write, mix), strict=True))

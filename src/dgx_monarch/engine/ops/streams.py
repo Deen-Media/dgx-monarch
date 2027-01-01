@@ -22,20 +22,20 @@ def read_streams(state: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
     return in_blocks(lambda block: _weighted_sum(block, factors), state.float())
 
 
-def write_streams(state: torch.Tensor, answer: torch.Tensor, mix: torch.Tensor, write: torch.Tensor) -> torch.Tensor:
+def write_streams(state: torch.Tensor, answer: torch.Tensor, mix: torch.Tensor, gains: torch.Tensor) -> torch.Tensor:
     """Mix the streams with each other, then add the answer to each.
 
     New stream ``i`` is the sum over ``j`` of ``mix[i, j] * stream j``, plus
-    ``write[i] * answer``. Shapes: answer [rows, width], mix [streams,
-    streams], write [streams].
+    ``gains[i] * answer``. Shapes: answer [rows, width], mix [streams,
+    streams], gains [streams].
     """
     _check(state, mix, 2)
-    _check(state, write, 1)
-    factors, gains = mix.float(), write.float()
+    _check(state, gains, 1)
+    factors, wide_gains = mix.float(), gains.float()
 
     def run(block: torch.Tensor, added: torch.Tensor) -> torch.Tensor:
         return torch.stack(
-            [_weighted_sum(block, factors[i]) + gains[i] * added for i in range(len(gains))], dim=1
+            [_weighted_sum(block, factors[i]) + wide_gains[i] * added for i in range(len(gains))], dim=1
         )
 
     return in_blocks(run, state.float(), answer.float())
@@ -95,27 +95,27 @@ def read_streams_by_row(state: torch.Tensor, weights: torch.Tensor, rounded: tor
 
 
 def write_streams_by_row(
-    state: torch.Tensor, answer: torch.Tensor, mix: torch.Tensor, write: torch.Tensor, rounded: torch.dtype
+    state: torch.Tensor, answer: torch.Tensor, mix: torch.Tensor, gains: torch.Tensor, rounded: torch.dtype
 ) -> torch.Tensor:
     """Mix each row's streams with its own table, then add the answer to each.
 
-    As ``write_streams``, with mix [rows, streams, streams] and write [rows,
+    As ``write_streams``, with mix [rows, streams, streams] and gains [rows,
     streams]. The sum is FP32, then ``rounded`` to that dtype.
     """
     _check_by_row(state, mix, 2)
-    _check_by_row(state, write, 1)
+    _check_by_row(state, gains, 1)
 
-    def run(block: torch.Tensor, added: torch.Tensor, factors: torch.Tensor, gains: torch.Tensor) -> torch.Tensor:
+    def run(block: torch.Tensor, added: torch.Tensor, factors: torch.Tensor, own: torch.Tensor) -> torch.Tensor:
         wide, extra = block.float(), added.float()
         return torch.stack(
             [
-                (_sum_by_row(wide, factors[:, i].float()) + gains[:, i, None].float() * extra).to(rounded)
-                for i in range(gains.shape[1])
+                (_sum_by_row(wide, factors[:, i].float()) + own[:, i, None].float() * extra).to(rounded)
+                for i in range(own.shape[1])
             ],
             dim=1,
         )
 
-    return in_blocks(run, state, answer, mix, write)
+    return in_blocks(run, state, answer, mix, gains)
 
 
 def _sum_by_row(block: torch.Tensor, factors: torch.Tensor) -> torch.Tensor:

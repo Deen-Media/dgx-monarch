@@ -28,9 +28,10 @@ from dgx_monarch.engine.kernels.streams_plain import (
 from .kernel_bench import same_bytes
 
 CLASSES = 3
-# The pass that is measured. The kernels have no sizes of their own. ``mixing`` is one of ``streams_plain.MIXINGS``.
+# The pass that is measured. The kernels have no sizes of their own. ``mixing`` is one of ``streams_plain.MIXINGS``,
+# and the one here is what tests with real weights chose.
 RECIPE = StreamRecipe(streams=4, width=6144, read_at=0, write_at=4, mix_at=8, write_gain=2.0, factor=1.0,
-                      small=1e-6, rounded=False, turned=False, mixing="rounds", rounds=20, round_small=1e-12,
+                      small=1e-6, rounded=False, turned=False, mixing="softmax-rounds", rounds=20, round_small=1e-12,
                       rows_first=False)
 STAND_IN_ROWS = 512  # rows in each call of the stand-in
 # The share of each class in a clip, about: pictures, sound, text. They lie mixed here, which is the hardest order.

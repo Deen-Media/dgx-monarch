@@ -28,7 +28,7 @@ def recipe_of(choices: Choices) -> StreamRecipe:
     factor = 1.0 if choices.projection_factor == "inside the matrix" else SMALL.state_width**-0.5
     return StreamRecipe(streams=SMALL.streams, width=SMALL.width, **places, write_gain=SMALL.write_gain,
                         factor=factor, small=choices.norm_small, rounded=choices.coefficient_type == "BF16",
-                        turned=choices.mixing_direction == "column is output", mixing="rounds",
+                        turned=choices.mixing_direction == "column is output", mixing=choices.mixing_form,
                         rounds=SMALL.mixing_rounds, round_small=choices.mixing_small,
                         rows_first=choices.mixing_first == "rows")
 

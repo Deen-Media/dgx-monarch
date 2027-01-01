@@ -72,12 +72,19 @@ def split_coefficients(
     sizes = {"read": count, "write": count, "mix": count * count}
     order = choices.coefficient_order.split()
     parts = dict(zip(order, numbers.split([sizes[name] for name in order], dim=1), strict=True))
-    mix = ops.balanced(
-        parts["mix"].unflatten(1, (count, count)), sheet.mixing_rounds, choices.mixing_small,
-        choices.mixing_first == "rows")
+    mix = mixing_table(sheet, choices, parts["mix"].unflatten(1, (count, count)))
     if choices.mixing_direction == "column is output":
         mix = mix.transpose(1, 2)
     return ops.logistic(parts["read"], 1.0), ops.logistic(parts["write"], sheet.write_gain), mix
+
+
+def mixing_table(sheet: Magi2Sheet, choices: Choices, raw: torch.Tensor) -> torch.Tensor:
+    """Turn each row's raw table [rows, n, n] into shares, S-HC-4 and O60."""
+    rounds = sheet.mixing_rounds, choices.mixing_small, choices.mixing_first == "rows"
+    if choices.mixing_form == "rounds":
+        return ops.balanced(raw, *rounds)
+    shares = ops.row_shares(raw)
+    return shares if choices.mixing_form == "softmax" else ops.evened(shares, *rounds)
 
 
 def to_streams(sheet: Magi2Sheet, choices: Choices, state: torch.Tensor) -> torch.Tensor:

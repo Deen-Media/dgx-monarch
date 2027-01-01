@@ -4,8 +4,8 @@ With X the four streams of a row, Y the sublayer's answer and K the row's 24 num
 
 * new X_i = the sum over n of M_(i, n) X_n, plus g_i Y;
 * K = P (x / sqrt(mean of x squared + small)) + b, where x is the whole new row and P the matrix of its class;
-* read weight s = logistic(K_s), gain s = 2 logistic(K_(4 + s)), and M comes from exp of the other 16 numbers
-  less their largest, by 20 rounds that divide the columns and then the rows by their sums;
+* read weight s = logistic(K_s), gain s = 2 logistic(K_(4 + s)), and M comes from the softmax of each row of
+  the other 16 numbers, by 20 rounds that divide the columns and then the rows by their sums;
 * read row = the sum over s of read weight s times new X_s, normed like x and multiplied by the scale of its class.
 
 The state, the read row and the normed row are BF16, so each is rounded where it is stored.
@@ -30,7 +30,9 @@ def logistic(values: Row) -> Row:
 
 def parts(numbers: Row) -> tuple[Row, Row, Row]:
     """Read weights, gains and the table [new stream, old stream]."""
-    table = np.exp(numbers[8:].reshape(4, 4) - numbers[8:].max())
+    raw = numbers[8:].reshape(4, 4)
+    table = np.exp(raw - raw.max(1, keepdims=True))
+    table = table / table.sum(1, keepdims=True)
     for _ in range(20):
         table = table / (table.sum(0, keepdims=True) + 1e-12)
         table = table / (table.sum(1, keepdims=True) + 1e-12)

@@ -154,8 +154,8 @@ def test_a_variant_on_rewritten_weights_is_the_first_candidate(name: str, monkey
     assert gap(run_fine(monkeypatch, clip, choices), wanted) > 1e-3
 
 
-# Small by nature: a number far below the others, an order that twenty rounds even out, a rounding.
-QUIET = {"norm_small", "mixing_first", "coefficient_type"}
+# Small by nature: a number far below the others, an order and a start that twenty rounds even out, a rounding.
+QUIET = {"norm_small", "mixing_first", "coefficient_type", "mixing_form rounds"}
 
 
 @pytest.mark.parametrize("name", sorted(set(open_choices()) - {"mixing_small"}))
@@ -167,7 +167,7 @@ def test_every_variant_changes_the_result(name: str, rich: Clip, monkeypatch: py
         clip = make_clip(RICH, REFERENCES, choices)
         got = run_fine(monkeypatch, clip, choices)[clip.rows.heads < 2]
         assert torch.isfinite(got).all()
-        assert gap(got, first) > (0 if name in QUIET else 1e-3), option
+        assert gap(got, first) > (0 if {name, f"{name} {option}"} & QUIET else 1e-3), option
 
 
 def test_the_routed_experts_keep_the_settled_activation(rich: Clip, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -109,9 +109,9 @@ def _around(get: _Layer, part: str, state: torch.Tensor, classes: list[int], sub
 
 
 def _mixing(table: torch.Tensor) -> torch.Tensor:
-    """Twenty rounds as row and column factors, instead of dividing the table itself."""
+    """The softmax of each row and twenty rounds, as row and column factors instead of dividing the table itself."""
     start = torch.exp(table - table.max())
-    left, right = torch.ones(4, dtype=torch.float64), torch.ones(4, dtype=torch.float64)
+    left = 1 / start.sum(1)  # the softmax; the rounds begin with the columns
     for _ in range(20):
         right = 1 / (start.T @ left)
         left = 1 / (start @ right)

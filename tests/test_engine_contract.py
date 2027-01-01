@@ -13,6 +13,7 @@ import torch
 
 from dgx_monarch.engine.api import Count, Job, JobState, KernelChoice, NamedText, from_json, to_json
 from dgx_monarch.engine.api.plan import OPERATIONS, PLAIN
+from dgx_monarch.engine.kernels import streams_plain
 from dgx_monarch.engine.kernels.bank_views import weights_of
 from dgx_monarch.engine.link import CpuLink, Link, NoLink
 from dgx_monarch.engine.loop import Work, run_steps
@@ -21,7 +22,7 @@ from dgx_monarch.engine.maths import contract
 from dgx_monarch.engine.maths.choose import maths_of
 from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Sheet
-from dgx_monarch.engine.models.magi2.choices import Choices
+from dgx_monarch.engine.models.magi2.choices import Choices, open_choices
 from dgx_monarch.engine.models.magi2.decoding import decode_picture, decode_sound
 from dgx_monarch.engine.models.magi2.sublayers import channel_pairs
 from dgx_monarch.engine.models.tiny import TinyClip, TinyJob
@@ -55,7 +56,18 @@ def test_the_loop_hands_on_the_names_that_model_code_needs() -> None:
         assert getattr(loop_contract, name) is getattr(contract, name)
 
 
+def test_the_records_of_the_streams_are_those_of_their_kernels_and_choose_nothing_themselves() -> None:
+    """A model names the form of its mixing table. A form that nobody named would be a wrong clip without an error."""
+    for name in ("StreamRecipe", "Wanted"):
+        kind = getattr(contract, name)
+        assert kind is getattr(streams_plain, name)
+        assert all(each.default is each.default_factory is dataclasses.MISSING for each in dataclasses.fields(kind))
+    forms = open_choices()["mixing_form"]
+    assert set(forms.options) == set(streams_plain.MIXINGS) and Choices().mixing_form == "softmax-rounds"
+
+
 @pytest.mark.parametrize(("call", "names"), [
+    (contract.Maths.walk, "self recipe state classes keep_source"),
     (plain_maths, "sizes"),
     (maths_of, "kernels sizes device measuring"),
     (weights_of, "form planes factors head"),

@@ -7548,8 +7548,8 @@ holds the table.
 | `planner` | `api` |
 | `parts` | `ops`; a part never another part (§12.6) |
 | `link` | Itself and the started exchange in `pending.py` |
-| `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the coming stream kernels, only `ops`. Never `maths` |
-| `maths` | `contract.py`: `ops`, and the records of the stream kernels when they come. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
+| `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the stream kernels, only `ops`. Never `maths` |
+| `maths` | `contract.py`: `ops`, and the records of the stream kernels in `kernels/streams_plain.py`. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
 | `loop` | `link`, `ops` and `maths/contract.py` |
 | `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
 | `output` | The writer of sound tracks in `parts/sound/wav.py` |
@@ -7622,7 +7622,7 @@ Studio page uses the engine.
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet. The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`; `tests/test_engine_part_qwen_text.py` both ways |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py` and `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams has a dated comparison with its twin on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
 
 **The contracts for the first clip.** Three packages have their interfaces and
@@ -7743,7 +7743,9 @@ use them yet.
   starts its own sum in the tensor cores and FP32 adds the tiles. The rounding
   inside the tensor cores leans one way, and one sum for a whole row was up to
   1.8e-4 off. The form of the mixing table (`rounds`, `softmax` or
-  `softmax-rounds`) is a named setting of the recipe.
+  `softmax-rounds`) is a named setting of the recipe and has no default there,
+  so each model has to name its own. For MAGI-2 tests with the real weights chose
+  `softmax-rounds` (2027-01-01): the softmax of each row, then 20 rounds.
 - **`engine/weights/`** reads from the drive with direct reads only and fills a
   fixed set of slots. A slot becomes free in one place, when the GPU events of
   every stream that used it have passed. Slots are registered memory unless
@@ -7785,8 +7787,11 @@ numbers with FP8 block scales (§12.7). Their tests compare every bit with
 `nvfp4.py`, and A14 does so on a real file with scales in tiles. A fast path
 cannot refuse a scale byte that is no number, as the reader does. It writes no
 number there, but the clamps behind gate and up turn that into their limit, and
-the clip is then wrong without an error. So whoever fills the slots must look
-for the bytes 7F and FF. Nothing does that yet.
+the clip is then wrong without an error. So the code that fills the slots must
+look for the bytes 7F and FF: `weights/fill_stream.py`, as soon as a fill has
+arrived and before a kernel may read it. It must refuse the file by name. Which
+bytes of a fill are scales it has to learn from the weight source that made the
+fill. This check does not exist yet.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a
