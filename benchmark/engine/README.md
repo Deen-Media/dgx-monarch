@@ -167,7 +167,7 @@ read only with its own table, and the wrong one gives noise without an error.
 The kernels read the low half of a byte first, in both 4-bit forms. NVFP4 files have the high half first, so a loader must
 swap the halves of their bytes before the form `fp4` can read them. Nothing here does that, because all weights are made up.
 
-A5 and A6 time what the engine runs: the tiles measured to be quickest for each form, and rows that gate and up read
+A5 and A6 time what the engine runs: the tiles fixed for each form, and rows that gate and up read
 from the inputs by their number. `--tiles first` takes the tiles that were timed first, `--tiles half-step` those with
 half the inputs at each step, `--gathered` makes the sorted copy of the rows that the engine no longer makes, and
 `--every-tile` times every candidate. With the 16-bit kernels none of them may change a byte of the result, and the
@@ -177,9 +177,10 @@ applies that scale at every step and adds in FP32, so a down tile with another s
 half-step` therefore gives other bytes there than the engine's tiles. Compare digests of 8-bit forms only between records
 that name the same two tiles.
 
-4-bit weights with block scales give other bytes with `fp4-inside` than with `fp4-pass`, with equal tiles too. The values
-of the weights are the same, but the compiler deals the input columns to the tensor cores in other groups, so the sums
-round in another order. `compile_kernels` prints this as `k widths`. A clip must use one of the two forms from start to end.
+4-bit weights with block scales give other bytes with `fp4-inside` than with `fp4-pass`, with equal tiles too. The
+values of the weights are the same, but the compiler deals the input columns to the tensor cores in other groups, so the
+sums round in another order. `compile_kernels` prints this as `k widths`. A clip must use one of the two forms from
+start to end, on both Sparks. DESIGN.md section 12.7 has the rule.
 
 A11 takes the experts of A5 apart. Some of its cases compute wrong numbers on purpose, so that a part of the memory
 traffic goes away. Their records say so, their names contain `PROBE`, and they have no mark and no digest. Never quote
@@ -227,10 +228,10 @@ BEST=threads-8
 If two backends are equally quick, take the one whose slowest layer is better.
 
 The slots are made of registered memory: ordinary memory in large pages that CUDA was told about. `--memory` changes
-that for A1, A2 and A8. The drive fills registered, pinned and ordinary memory equally fast, but the GPU's cache does
-not keep what it reads from pinned memory. An expert kernel reads packed weights again for every tile of rows, so those
-that read them in the slot (`experts-bf16-inside`, `experts-int8-turned`) refuse `--memory pinned`. `experts-bf16-pass`
-and the kernels that end in `-groups` read each slot once and take any kind.
+that for A1, A2 and A8. The GPU's cache does not keep what it reads from pinned memory. An expert kernel reads packed
+weights again for every tile of rows, so those that read them in the slot (`experts-bf16-inside`, `experts-int8-turned`)
+refuse `--memory pinned`. `experts-bf16-pass` and the kernels that end in `-groups` read each slot once and take any
+kind.
 
 The drive under load, and the rig without the cable, also run on one Spark:
 
