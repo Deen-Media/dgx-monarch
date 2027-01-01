@@ -13,9 +13,10 @@ from typing import Any
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import need, only_parts
 from .packing import fields, marker_of
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 GATE_UP, DOWN = "sn_lm_gate_up", "sn_lm_down"
 # First entry of the table for a code of so many bits.
@@ -61,19 +62,22 @@ def matches(stored: Stored) -> bool:
     if named not in (GATE_UP, DOWN):
         return False
     gate_up = named == GATE_UP
+    only_parts(stored, ("weight", "weight_luts", "weight_scale"))
+    weight, luts, scale = (need(stored, name, (kind,)).shape for name, kind in (
+        ("weight", "U8"), ("weight_luts", "I8"), ("weight_scale", "F16")))
     widths, bits = marker["tier_widths"], marker["tier_bits"]
     rows = marker["k_dim" if gate_up else "n_dim"]
     known = all(tuple(b) in PAIRS if gate_up else b in (5, 4, 3) for b in bits)
     size = _count(widths, bits, rows, gate_up) if known else -1
-    weight, scale, luts = (stored.parts.get(n) for n in ("weight", "weight_scale", "weight_luts"))
     count = marker["num_experts"]
     want_scale = (count, 2 * sum(widths)) if gate_up else (count, len(widths), rows)
-    good = (weight and scale and luts and weight.shape == (count, size) and size == marker["bytes_per_expert"]
-            and scale.shape == want_scale and luts.shape == (64,) and sum(widths) == marker["f_active"]
+    whole = rows % 256 == 0 if gate_up else not any(width % 512 for width in widths)
+    good = (weight == (count, size) and size == marker["bytes_per_expert"] and whole
+            and scale == want_scale and luts == (64,) and sum(widths) == marker["f_active"]
             and marker.get("convrot") and marker.get("convrot_groupsize") == 256)
     if not good:
-        raise damaged(stored.name, f"{size} bytes an expert and scales {list(want_scale)}",
-                      f"{ {n: p.shape for n, p in stored.parts.items()} }, {dict(marker)}", file=stored.file)
+        refuse_damaged(stored.name, f"{size} bytes an expert, scales {list(want_scale)} and whole turns of 256",
+                       f"{ {n: p.shape for n, p in stored.parts.items()} }, {dict(marker)}", file=stored.file)
     return True
 
 
@@ -135,14 +139,14 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
                              for width, bits in zip(widths, marker["tier_bits"], strict=True)], dim=2)
         form, scale = Form.INT8_GROUP, tier_scales(scale, widths)
     if cursor.at != raw.shape[1]:
-        raise damaged("weight", f"{cursor.at} bytes an expert", f"{raw.shape[1]}")
+        refuse_damaged("weight", f"{cursor.at} bytes an expert", f"{raw.shape[1]}")
     return Landing(form, numbers, scale, turn_in=("regular", 256))
 
 
 def tier_scales(scale: torch.Tensor, widths: Sequence[int]) -> torch.Tensor:
     """[experts, tiers, OUT] to [experts, OUT, groups of 512 inputs]. A wide tier repeats its scale."""
     if any(width % 512 for width in widths):
-        raise damaged("weight_scale", "tiers of whole groups of 512", f"{list(widths)}")
+        refuse_damaged("weight_scale", "tiers of whole groups of 512", f"{list(widths)}")
     return scale.mT.repeat_interleave(torch.tensor([width // 512 for width in widths]), dim=2)
 
 

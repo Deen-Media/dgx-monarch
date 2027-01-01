@@ -124,6 +124,10 @@ REFUSAL_CLASSES = frozenset({
     # same header and wrappers. Its own type so the store keeps the resident
     # (store_bake.lazy_swap_transition) where a plain UnbakeError reloads.
     "UnbakeRefused",
+    # A weight file that the engine's format readers do not read: unknown, unclear, not proven,
+    # damaged, incomplete or closed (engine/formats/refusals.py). Class P: no consent
+    # could make the numbers right, and each text names what to use.
+    "FormatRefusalError",
 })
 
 # Declared exceptions that are not user-facing model/capacity refusals: control

@@ -24,6 +24,7 @@ from report import Report, band_for, close_rivals  # noqa: E402
 
 from dgx_monarch.engine.formats import fitq  # noqa: E402
 from dgx_monarch.engine.formats.reader import Landing, Stored  # noqa: E402
+from dgx_monarch.engine.models.magi2.weight_sets import FORMAT_WORD  # noqa: E402
 
 FOLDER = {"Q26a": "2.25bpw", "Q26b": "1.35bpw"}
 PER_HEAD = samples.PER_HEAD
@@ -96,7 +97,8 @@ def one_slot(store: Store, layer: int, expert: int, which: str) -> Case:
     """An expert of the set that chooses the code for each expert."""
     key, file = "Q27", f"experts/layer_{layer:02d}.safetensors"
     header = store.header(key, file)
-    if not fitq.matches_per_expert(Stored.collect(which, header.tensors, metadata=header.metadata, file=file)):
+    if not fitq.matches_per_expert(
+            Stored.collect(which, header.tensors, metadata=header.metadata, file=file, model=FORMAT_WORD)):
         raise ValueError(f"the reader does not know {which}")
     code, slot = fitq.slot_of(store.tensor(key, file, f"{which}.code"), expert)
     return Case(f"{key} layer {layer} expert {expert} slot {slot}", code, fitq.CODES[code].unit,

@@ -21,7 +21,7 @@ from .checks import (
 )
 from .number_types import e4m3
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 MARK = "quip_e8p_2bit"
 GROUP = 64
@@ -63,7 +63,7 @@ def matches(stored: Stored) -> bool:
     marker_keys(stored, ("group_size", "convrot", "convrot_groupsize"))
     must_turn(stored)
     if marker.get("group_size") != GROUP:
-        raise damaged(stored.name, f"groups of {GROUP}", f"group_size {marker.get('group_size')}", file=stored.file)
+        refuse_damaged(stored.name, f"groups of {GROUP}", f"group_size {marker.get('group_size')}", file=stored.file)
     shape = matrix_shape(stored, "weight_idx", ("U8",))
     whole_groups(stored, shape[-1] * POINT, TURN[1])
     need(stored, "weight_signs", ("U8",), shape)
@@ -78,17 +78,17 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     index, sign = pick(planes, "weight_idx", experts), pick(planes, "weight_signs", experts)
     table = planes["weight_codebook_e8p"]
     if index.dtype != torch.uint8 or sign.dtype != torch.uint8 or index.ndim != 3 or sign.shape != index.shape:
-        raise damaged("weight_idx", "two planes of bytes [experts, OUT, IN / 8]",
-                      f"{list(index.shape)}, {list(sign.shape)}")
+        refuse_damaged("weight_idx", "two planes of bytes [experts, OUT, IN / 8]",
+                       f"{list(index.shape)}, {list(sign.shape)}")
     if table.dtype != torch.float32 or table.shape != (256, POINT):
-        raise damaged("weight_codebook_e8p", f"FP32 [256, {POINT}]", f"{table.dtype} {list(table.shape)}")
+        refuse_damaged("weight_codebook_e8p", f"FP32 [256, {POINT}]", f"{table.dtype} {list(table.shape)}")
     count_of(~(torch.isfinite(table) & (table >= 0)), "weight_codebook_e8p", "finite numbers from 0 up", "others")
     size = table[index.long()]
     minus = torch.stack([sign // 2**place % 2 for place in range(POINT)], dim=-1)
     value = torch.where(minus == 1, -size, size).flatten(-2)
     relative = e4m3(pick(planes, "weight_s_rel", experts), "weight_s_rel")
     if relative.shape != (*value.shape[:2], value.shape[2] // GROUP):
-        raise damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
+        refuse_damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
     numbers = value * relative[..., torch.arange(value.shape[2]) // GROUP]
     return Landing(Form.BF16_ROW, numbers, row_scale(planes, "weight_s_channel", experts, value.shape[1]), turn_in=TURN)
 

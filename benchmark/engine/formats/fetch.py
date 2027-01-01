@@ -37,7 +37,7 @@ if HERE not in sys.path:
 from ledger import LIMIT_BYTES, Ledger, file_lock, write_whole  # noqa: E402
 from transport import Answer, WrongAnswerError, get  # noqa: E402
 
-from dgx_monarch.engine.formats.weight_sets import WEIGHT_SETS, WeightSetCard  # noqa: E402
+from dgx_monarch.engine.models.magi2.weight_sets import WEIGHT_SETS, WeightSetCard  # noqa: E402
 
 READABLE = (".safetensors", ".json", ".md", ".txt", ".gguf", ".bin", ".jsonl")
 # A weight file that its maker cut into numbered parts.

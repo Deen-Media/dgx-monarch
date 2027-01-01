@@ -12,12 +12,14 @@ from typing import Any
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import need, only_parts
 from .packing import fields, marker_of, windows
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 from .sn_lm import tier_scales
 
 BLOCK, WINDOW = 256, 12
+TYPES = {"weight": "U8", "weight_lut_v1": "I8", "weight_lut_v2": "I8", "weight_scale": "F32"}
 
 CARD = FormatCard(
     name="sn_qtip",
@@ -54,11 +56,14 @@ def matches(stored: Stored) -> bool:
     marker = stored.marker or {}
     if marker.get("format") != "sn_qtip_l12":
         return False
+    only_parts(stored, TYPES)
+    for name, kind in TYPES.items():
+        need(stored, name, (kind,))
     fixed = {"L": WINDOW, "block_size": BLOCK, "tail_biting": True, "convrot": True, "convrot_groupsize": 256}
     wrong = {key: marker.get(key) for key, value in fixed.items() if marker.get(key) != value}
     count, widths, role = marker["num_experts"], marker["tier_widths"], marker.get("role")
     if role not in ("gate_up", "down"):
-        raise damaged(stored.name, "role gate_up or down", f"{role}", file=stored.file)
+        refuse_damaged(stored.name, "role gate_up or down", f"{role}", file=stored.file)
     size, at = 0, []
     for part, tiers in _parts(marker):
         at += [(part, offset) for offset, *_ in tiers]
@@ -66,13 +71,15 @@ def matches(stored: Stored) -> bool:
             inner, rows = (marker["k_dim"], width) if role == "gate_up" else (width, marker["n_dim"])
             if offset != size or row_bytes * 8 != inner * rate:
                 wrong[f"{part} at {offset}"] = (size, inner * rate / 8)
+            if inner % (BLOCK if role == "gate_up" else 2 * BLOCK):  # down has one scale for 512 inputs
+                wrong[f"inputs of {part} at {offset}"] = inner
             size += rows * row_bytes
     shape = {name: part.shape for name, part in stored.parts.items()}
     want = {"weight": (count, marker["bytes_per_expert"]), "weight_lut_v1": (4096,), "weight_lut_v2": (4096, 2),
             "weight_scale": (count, 2 * sum(widths)) if role == "gate_up" else (count, len(widths), marker["n_dim"])}
     wrong.update({name: shape.get(name) for name, value in want.items() if shape.get(name) != value})
     if wrong or size != marker["bytes_per_expert"] or sum(widths) != marker["f_active"]:
-        raise damaged(stored.name, f"{want} and a marker that adds up", f"{wrong}, {size} bytes", file=stored.file)
+        refuse_damaged(stored.name, f"{want} and a marker that adds up", f"{wrong}, {size} bytes", file=stored.file)
     return True
 
 

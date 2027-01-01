@@ -6,6 +6,7 @@ slow decoder in this file that walks value by value over whole Python numbers.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import random
@@ -17,6 +18,7 @@ from dgx_monarch.engine.formats import fitq, nested_trellis, packing, sn_lm, sn_
 from dgx_monarch.engine.formats.reader import Part, Stored, turn
 from dgx_monarch.engine.formats.refusals import FormatRefusalError
 from dgx_monarch.engine.formats.registry import identify
+from dgx_monarch.engine.models.magi2.weight_sets import FORMAT_WORD
 
 
 def _marker(**entries: object) -> torch.Tensor:
@@ -28,7 +30,7 @@ def _stored(planes: dict[str, torch.Tensor], metadata: dict[str, str] | None = N
              torch.int16: "I16"}
     marker = packing.marker_of(planes) if "comfy_quant" in planes else None
     return Stored("bank", {n: Part(names[p.dtype], tuple(p.shape)) for n, p in planes.items()}, marker=marker,
-                  metadata=metadata or {})
+                  metadata=metadata or {}, model=FORMAT_WORD)
 
 
 def _random_bytes(*shape: int) -> torch.Tensor:
@@ -381,3 +383,65 @@ def test_fitq_per_expert_slots() -> None:
     assert identify(_stored(planes, listed)).card.name == "fitq_per_expert"
     with pytest.raises(FormatRefusalError, match="one slot"):
         fitq.matches_per_expert(_stored({**planes, "fq2": planes["fq2"][:2]}, listed))
+    assert not fitq.matches_per_expert(dataclasses.replace(_stored(planes, listed), model=""))
+
+
+def test_fitq_per_expert_counts_every_block() -> None:
+    """A block that is one expert short gave no row for the last one, and a code above 7 has no name."""
+    code = torch.zeros(4096, dtype=torch.uint8)
+    code[[3, 700]] = 2
+    planes = {"code": code, "fq2": torch.zeros(2, 1, 512, dtype=torch.int32), "fq1": torch.zeros(4094, 1, 256, dtype=torch.int32),
+              "s_row": torch.ones(4096, 16), "sign_in": torch.zeros(16, 16, dtype=torch.int32)}
+    assert fitq.slow_per_expert(planes, [700]).numbers.shape == (1, 16, 512)
+    for value in (0, 1, 9):  # the block of fq2 holds one too many, fq2p5 has no block, no such code
+        other = code.clone()
+        other[700] = value
+        # Expert 5 is not touched by the fault, but a rank that reads only it must stop as well.
+        for experts in ([5], [700]):
+            with pytest.raises(FormatRefusalError, match="as many experts of each code"):
+                fitq.slow_per_expert({**planes, "code": other}, experts)
+
+
+def _fitq_bank(**change: Part | None) -> Stored:
+    parts = {"streams": Part("I32", (256, 32, 2048)), "s_row": Part("F32", (256, 512)), "sign_in": Part("I32", (64,)),
+             **change}
+    marker = {"format": "fitq2", "version": "2.0", "code": "fq2", "unit": 0.125, "rot_in": 1024, "rot_out": 1,
+              "num_experts": 256}
+    return Stored("bank", {name: part for name, part in parts.items() if part}, marker=marker)
+
+
+@pytest.mark.parametrize("change", [
+    {"s_row": Part("F32", (128, 512))}, {"s_row": Part("F16", (256, 512))}, {"streams": Part("F32", (256, 32, 2048))},
+    {"streams": Part("I32", (128, 32, 2048)), "s_row": Part("F32", (128, 512))}, {"sign_in": Part("I32", (2, 64))},
+    {"sign_in": None}, {"gain": Part("F32", (256,))},
+    {"s_row": Part("F32", (256, 520))},
+])
+def test_fitq_refuses_types_counts_and_parts_that_do_not_fit(change: dict[str, Part | None]) -> None:
+    """Fewer scales than experts, another type, an unknown part, and rows that leave a part of a tile."""
+    assert fitq.matches(_fitq_bank())
+    with pytest.raises(FormatRefusalError) as caught:
+        fitq.matches(_fitq_bank(**change))
+    assert caught.value.code == "damaged_weight_file"
+
+
+def test_an_unknown_part_or_type_is_refused_by_the_formats_with_tiers_and_tables() -> None:
+    """A part that the rule does not explain could change the result. The same bytes in another type would."""
+    files = [*_swiglu(), _sn_lm(True, [1024, 512, 512], [5, 4, 3]), _sn_lm(False, [512] * 2, [[5, 4], [4, 3]]),
+             _sn_qtip("down", [1024, 512], [3.0, 2.5]), _sn_qtip("gate_up", [512], [3.0])]
+    for planes in files:
+        good = _stored(planes)
+        identify(good)
+        for name, part in {"gain": Part("F32", (1,)), "weight": Part("I8", good.parts["weight"].shape),
+                           "weight_scale": Part("I32", good.parts["weight_scale"].shape)}.items():
+            with pytest.raises(FormatRefusalError) as caught:
+                identify(dataclasses.replace(good, parts={**good.parts, name: part}))
+            assert caught.value.code == "damaged_weight_file"
+
+
+@pytest.mark.parametrize(("level", "name"), [
+    ("1", "codes_1bit"), ("2", "table_2bit"), ("4", "codes_4bit"), ("4", "table_4bit"), ("4", "mix_4bit")])
+def test_nested_planes_of_another_size_or_type_are_refused(level: str, name: str) -> None:
+    planes = _nested(level, True)
+    for other in (planes[name][..., :-1], planes[name].to(torch.int32)):
+        with pytest.raises(FormatRefusalError, match=name):
+            nested_trellis.slow({**planes, name: other}, [0])

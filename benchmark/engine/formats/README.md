@@ -19,7 +19,7 @@ python benchmark/engine/formats/fetch.py header Q7 model-00004-of-00041.safetens
 python benchmark/engine/formats/fetch.py text Q30 reference.json
 ```
 
-The keys (`ORIG`, `A`, `B`, `C`, `Q1` to `Q38`, `M1` to `M3`, and `Q19a-first`, `Q30-first`, `Q33-first`) are in `src/dgx_monarch/engine/formats/weight_sets.py`. Q10d and Q10e carry their bits: `Q10d-3.4`, `Q10e-2.2`. From Python:
+The keys (`ORIG`, `A`, `B`, `C`, `Q1` to `Q38`, `M1` to `M3`, and `Q19a-first`, `Q30-first`, `Q33-first`) are in `src/dgx_monarch/engine/models/magi2/weight_sets.py`. Q10d and Q10e carry their bits: `Q10d-3.4`, `Q10e-2.2`. From Python:
 
 ```python
 from fetch import Store
@@ -47,9 +47,9 @@ Some sets cut, sort or drop experts (S-FMT-2, 8, 9). Find the place of experts 1
 
 ## 3. Write the reader
 
-A format is one new file in `src/dgx_monarch/engine/formats/` that ends with `READERS = (Reader(CARD, matches, slow), ...)`. The registry finds it, so nothing else is edited. `bf16.py` is the shortest example.
+A format is one new file in `src/dgx_monarch/engine/formats/` that ends with `READERS = (Reader(CARD, matches, slow), ...)`. Add its name to `MODULES` in `registry.py`; a test fails if it is missing there. `bf16.py` is the shortest example.
 
-- `matches(stored)`: True, False, or `damaged(...)` when the file names this format and breaks its rule. Look at marker, metadata, manifest, names, types and shapes, never at a repository name. `Stored.collect` gathers the parts of a matrix.
+- `matches(stored)`: True or False, or it calls `refuse_damaged(...)` when the file names this format and breaks its rule. Look at marker, metadata, manifest, names, types and shapes, never at a repository name. `Stored.collect` gathers the parts of a matrix.
 - `slow(planes, experts)`: tensors by part name with the experts on the first axis. Returns a `Landing` with numbers, scales and turns. Write it from the rule text, value by value.
 - Shared already: `turn` and `turn_table` (`regular`, `sylvester`), `Landing.weight()` and `.bf16()`, and in `number_types.py` `e4m3`, `e2m1`, `e8m0` and `nibbles(raw, "low" or "high")`.
 - Tests use made up data and no network: `tests/test_engine_formats_<name>.py`.

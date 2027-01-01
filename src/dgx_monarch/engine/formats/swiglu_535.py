@@ -11,11 +11,13 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import matrix_shape, need, only_parts
 from .packing import fields
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 GATE_UP, DOWN = "swiglu_53_convrot", "lm5_bp_convrot"
+TYPES = {"weight": "U8", "weight_hi": "U8", "weight_lut5": "I8", "weight_lut3": "I8", "weight_scale": "F32"}
 
 CARD = FormatCard(
     name="swiglu_535",
@@ -52,15 +54,15 @@ def matches(stored: Stored) -> bool:
     named = marker.get("format")
     if named not in (GATE_UP, DOWN):
         return False
-    shape = {name: part.shape for name, part in stored.parts.items()}
-    weight = shape.get("weight", ())
-    lead, last = weight[:-2], weight[-2:]
-    want = ({"weight_scale": (*lead, 2 * last[0]), "weight_lut5": (32,), "weight_lut3": (8,)} if named == GATE_UP else
-            {"weight_scale": (*lead, last[0]), "weight_lut5": (32,), "weight_hi": (*lead, last[0], last[1] // 4)}
-            ) if len(last) == 2 else {"weight": "[.., rows, bytes]"}
-    wrong = {name: shape.get(name) for name, size in want.items() if shape.get(name) != size}
-    if wrong or not marker.get("convrot") or marker.get("convrot_groupsize") != 256:
-        raise damaged(stored.name, f"{want} and a turn of 256", f"{wrong}, {dict(marker)}", file=stored.file)
+    only_parts(stored, set(TYPES) - {"weight_hi" if named == GATE_UP else "weight_lut3"})
+    *lead, rows, size = matrix_shape(stored, "weight", ("U8",))
+    inputs = size if named == GATE_UP else 2 * size
+    want = ({"weight_scale": (*lead, 2 * rows), "weight_lut5": (32,), "weight_lut3": (8,)} if named == GATE_UP else
+            {"weight_scale": (*lead, rows), "weight_lut5": (32,), "weight_hi": (*lead, rows, inputs // 8)})
+    for name, shape in want.items():
+        need(stored, name, (TYPES[name],), shape)
+    if inputs % 256 or not marker.get("convrot") or marker.get("convrot_groupsize") != 256:
+        refuse_damaged(stored.name, "inputs in whole turns of 256", f"{inputs} inputs, {dict(marker)}", file=stored.file)
     return True
 
 

@@ -14,10 +14,10 @@ from .cards import Form, FormatCard, Plane, Proof
 from .checks import count_of, need, only_parts, pick, whole_groups
 from .number_types import e2m1, e4m3, e8m0, nibbles
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 TURN32 = ("sylvester", 32)
-MX_FORMAT, NV_FORMAT = "magi2-mxfp4-h32-g32-v1", "magi2-nvfp4-h32-g16-v1"
+MX_FORMAT, NV_FORMAT = "mxfp4-h32-g32-v1", "nvfp4-h32-g16-v1"
 # The entries of the manifest that the rule explains, with the one value it was proven for.
 SAYS = {"hadamard": 32, "smooth_gu": "head025", "smooth_dn": "none"}
 RECORD = {
@@ -60,7 +60,7 @@ def _card(name: str, signs: str, planes: dict[str, Plane], scales: str, grain: s
 
 MX = _card(
     "mxfp4_turn32",
-    signs=f"manifest format {MX_FORMAT}, and the parts qw and sw",
+    signs=f"manifest format {MX_FORMAT} after the word of the model, and the parts qw and sw",
     planes={"qw": Plane("U8", "[experts, IN, OUT / 2]", "input before row, even row in the low four bits"),
             "sw": Plane("U8", "[experts, IN / 64, OUT, 2]", "the last axis holds the first and second 32 inputs")},
     scales="E8M0, a power of two per row and 32 inputs, multiplied",
@@ -71,7 +71,7 @@ MX = _card(
 
 NV = _card(
     "nvfp4_turn32",
-    signs=f"manifest format {NV_FORMAT}, and the parts q, scale and global_scale",
+    signs=f"manifest format {NV_FORMAT} after the word of the model, and the parts q, scale and global_scale",
     planes={"q": Plane("U8", "[experts, OUT, IN / 2]", "even column in the low four bits"),
             "scale": Plane("U8", "[experts, OUT, IN / 16]", "plain row order, FP8 E4M3 although typed U8"),
             "global_scale": Plane("F32", "[experts]")},
@@ -85,16 +85,16 @@ NV = _card(
 def _matches(stored: Stored, form: str, block: int, parts: tuple[str, ...]) -> tuple[int, ...] | None:
     """Manifest and parts. Returns the shape of the codes, or None for another format."""
     manifest = stored.manifest or {}
-    if manifest.get("format") != form:
+    if stored.own_format(manifest.get("format")) != form:
         return None
     says = {**SAYS, "block_size": block}
     found = {key: value for key, value in manifest.items() if key not in ("format", "banks")}
     if found != says:
-        raise damaged(stored.name, f"a manifest with {says}", f"{found}", file=stored.file)
+        refuse_damaged(stored.name, f"a manifest with {says}", f"{found}", file=stored.file)
     only_parts(stored, (*parts, "inv") if "inv" in stored.parts else parts)
     shape = need(stored, parts[0], ("U8",)).shape
     if len(shape) != 3 or 0 in shape:
-        raise damaged(f"{stored.name}.{parts[0]}", "codes on three axes", f"{list(shape)}", file=stored.file)
+        refuse_damaged(f"{stored.name}.{parts[0]}", "codes on three axes", f"{list(shape)}", file=stored.file)
     return shape
 
 
@@ -102,9 +102,9 @@ def _needs_factor(stored: Stored, outputs: int, inputs: int) -> None:
     """Gate and up, the bank with more rows than inputs, has the factor. Down has none."""
     whole_groups(stored, inputs, TURN32[1])
     if ("inv" in stored.parts) != (outputs > inputs):
-        raise damaged(stored.name, "input factors in the gate and up bank and only there",
-                      f"{'some' if 'inv' in stored.parts else 'none'} with {outputs} rows and {inputs} inputs",
-                      file=stored.file)
+        refuse_damaged(stored.name, "input factors in the gate and up bank and only there",
+                       f"{'some' if 'inv' in stored.parts else 'none'} with {outputs} rows and {inputs} inputs",
+                       file=stored.file)
     if "inv" in stored.parts:
         need(stored, "inv", ("BF16",), (1, inputs))
 
@@ -137,9 +137,11 @@ def _landing(planes: Planes, code: torch.Tensor, scale: torch.Tensor) -> Landing
     if "inv" in planes:
         factor = planes["inv"]
         if factor.dtype != torch.bfloat16 or factor.shape != (1, code.shape[2]):
-            raise damaged("inv", f"BF16 [1, {code.shape[2]}]", f"{factor.dtype} {list(factor.shape)}")
+            refuse_damaged("inv", f"BF16 [1, {code.shape[2]}]", f"{factor.dtype} {list(factor.shape)}")
         count_of(~torch.isfinite(factor) | (factor == 0), "inv", "finite factors other than 0", "others")
         factor = factor.to(torch.float32)
+    elif code.shape[1] > code.shape[2]:
+        refuse_damaged("inv", "the input factors of the gate and up bank", "nothing")
     whole = (2 * e2m1(code)).to(torch.int8)
     return Landing(Form.INT8_GROUP, whole, scale / 2, turn_in=TURN32, input_factor=factor)
 
@@ -148,10 +150,10 @@ def slow_mx(planes: Planes, experts: Sequence[int]) -> Landing:
     """Byte [input, r] holds rows 2 r (low) and 2 r + 1 (high). Scale [pair, row, half] covers 32 inputs."""
     raw, small = pick(planes, "qw", experts), pick(planes, "sw", experts)
     if raw.dtype != torch.uint8 or raw.ndim != 3:
-        raise damaged("qw", "bytes [experts, IN, OUT / 2]", f"{raw.dtype} {list(raw.shape)}")
+        refuse_damaged("qw", "bytes [experts, IN, OUT / 2]", f"{raw.dtype} {list(raw.shape)}")
     count, inputs, outputs = raw.shape[0], raw.shape[1], 2 * raw.shape[2]
     if small.shape != (count, inputs // 64, outputs, 2):
-        raise damaged("sw", f"{[count, inputs // 64, outputs, 2]}", f"{list(small.shape)}")
+        refuse_damaged("sw", f"{[count, inputs // 64, outputs, 2]}", f"{list(small.shape)}")
     code = nibbles(raw, "low").transpose(1, 2)
     scale = e8m0(small, "sw").transpose(1, 2).flatten(2)
     return _landing(planes, code, scale)
@@ -162,11 +164,11 @@ def slow_nv(planes: Planes, experts: Sequence[int]) -> Landing:
     raw, small = pick(planes, "q", experts), pick(planes, "scale", experts)
     whole = pick(planes, "global_scale", experts)
     if raw.dtype != torch.uint8 or raw.ndim != 3:
-        raise damaged("q", "bytes [experts, OUT, IN / 2]", f"{raw.dtype} {list(raw.shape)}")
+        refuse_damaged("q", "bytes [experts, OUT, IN / 2]", f"{raw.dtype} {list(raw.shape)}")
     if small.shape != (*raw.shape[:2], raw.shape[2] // 8):
-        raise damaged("scale", "one for 16 inputs", f"{list(small.shape)}")
+        refuse_damaged("scale", "one for 16 inputs", f"{list(small.shape)}")
     if whole.dtype != torch.float32 or whole.shape != raw.shape[:1] or not bool(torch.isfinite(whole).all()):
-        raise damaged("global_scale", "one finite FP32 number per expert", f"{whole.dtype} {list(whole.shape)}")
+        refuse_damaged("global_scale", "one finite FP32 number per expert", f"{whole.dtype} {list(whole.shape)}")
     return _landing(planes, nibbles(raw, "low"), e4m3(small, "scale") * whole[:, None, None])
 
 

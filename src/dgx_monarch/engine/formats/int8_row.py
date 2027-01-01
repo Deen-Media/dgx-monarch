@@ -10,7 +10,7 @@ import torch
 from .cards import Form, FormatCard, Plane, Proof
 from .checks import TURN, count_of, marker_keys, matrix_shape, need, only_parts, pick, row_scale, turn_of_marker
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import unclear_format
+from .refusals import refuse_unclear
 
 MARK = "int8_tensorwise"
 # One publisher writes no marker and says this in the file's own text.
@@ -70,8 +70,8 @@ def _turned(stored: Stored) -> bool | None:
     if says is None and not marked and any(SAYS_TURNED in text for text in stored.metadata.values()):
         says = True
     if says is None:
-        raise unclear_format(stored.name, [f"`{CARD.name}` (turned in groups of 256)", f"`{FLAT.name}` (not turned)"],
-                             "A marker with `convrot` true or false would decide.", file=stored.file)
+        refuse_unclear(stored.name, [f"`{CARD.name}` (turned in groups of 256)", f"`{FLAT.name}` (not turned)"],
+                       "A marker with `convrot` true or false would decide.", file=stored.file)
     return says
 
 

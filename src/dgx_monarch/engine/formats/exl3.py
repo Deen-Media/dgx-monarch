@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NoReturn
 
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged, not_proven
+from .reader import Landing, Part, Planes, Reader, Stored
+from .refusals import refuse_damaged, refuse_unproven
 
 SIDE = 16
 TILE = SIDE * SIDE
@@ -88,13 +89,15 @@ def matches(stored: Stored) -> bool:
     if trellis is None or trellis.dtype != "I16" or "suh" not in stored.parts or "svh" not in stored.parts:
         return False
 
-    def refuse(expected: str, found: str) -> None:
-        raise damaged(stored.name, expected, found, file=stored.file)
+    def refuse(expected: str, found: str) -> NoReturn:
+        refuse_damaged(stored.name, expected, found, file=stored.file)
 
     if set(stored.parts) - {"trellis", "suh", "svh", "mcg", "mul1"} or {"mcg", "mul1"} <= set(stored.parts):
         refuse("trellis, suh, svh and at most one marker", str(sorted(stored.parts)))
     if "mul1" in stored.parts:
-        raise not_proven(CARD.name, "No sample with the third formula (mul1) was ever compared.")
+        refuse_unproven(CARD.name, "No sample with the third formula (mul1) was ever compared.")
+    if stored.parts.get("mcg", Part("I32", ())) != Part("I32", ()):
+        refuse("mcg as one I32 number", str(stored.parts["mcg"]))
     if len(trellis.shape) != 4 or 0 in trellis.shape or trellis.shape[3] % SIDE:
         refuse("a trellis [experts, IN / 16, OUT / 16, 16 K]", str(list(trellis.shape)))
     experts, rows, columns, size = trellis.shape
@@ -123,7 +126,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     if "mcg" in planes:
         kind, marker = "mcg", int(planes["mcg"]) % WORD
         if marker != MCG:
-            raise damaged("mcg", hex(MCG), hex(marker))
+            refuse_damaged("mcg", hex(MCG), hex(marker))
     trellis = planes["trellis"][chosen]
     count, rows, columns, _ = trellis.shape
     numbers = value(windows(trellis), kind).to(torch.float16).to(torch.float32)
@@ -135,7 +138,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     factors = {name: planes[name][chosen].to(torch.float32) for name in ("suh", "svh")}
     for name, factor in factors.items():
         if not bool(torch.isfinite(factor).all()):
-            raise damaged(name, "finite numbers", "others")
+            refuse_damaged(name, "finite numbers", "others")
     return Landing(Form.BF16_ROW, matrix.mT, torch.ones(count, columns * SIDE, 1),
                    TURN, factors["suh"], TURN, factors["svh"])
 

@@ -11,11 +11,12 @@ import torch
 from dgx_monarch.engine.formats import turn32 as fmt
 from dgx_monarch.engine.formats.reader import Part, Stored
 from dgx_monarch.engine.formats.refusals import FormatRefusalError
+from dgx_monarch.engine.models.magi2.weight_sets import FORMAT_WORD
 
 ROOT = math.sqrt(32)
-MX = {"format": fmt.MX_FORMAT, "banks": {}, "block_size": 32, "hadamard": 32, "smooth_dn": "none",
+MX = {"format": "magi2-mxfp4-h32-g32-v1", "banks": {}, "block_size": 32, "hadamard": 32, "smooth_dn": "none",
       "smooth_gu": "head025"}
-NV = {**MX, "format": fmt.NV_FORMAT, "block_size": 16}
+NV = {**MX, "format": "magi2-nvfp4-h32-g16-v1", "block_size": 16}
 
 
 def test_mx_golden() -> None:
@@ -54,13 +55,13 @@ def _mx(gate_up: bool = True, **manifest: object) -> Stored:
     parts = {"qw": Part("U8", (256, inputs, outputs // 2)), "sw": Part("U8", (256, inputs // 64, outputs, 2))}
     if gate_up:
         parts["inv"] = Part("BF16", (1, inputs))
-    return Stored("X", parts, manifest={**MX, **manifest})
+    return Stored("X", parts, manifest={**MX, **manifest}, model=FORMAT_WORD)
 
 
 def _nv(**change: Part) -> Stored:
     parts = {"q": Part("U8", (256, 512, 1024)), "scale": Part("U8", (256, 512, 128)),
              "global_scale": Part("F32", (256,))}
-    return Stored("X", {**parts, **change}, manifest=NV)
+    return Stored("X", {**parts, **change}, manifest=NV, model=FORMAT_WORD)
 
 
 def test_the_manifest_names_the_format() -> None:
@@ -76,10 +77,19 @@ def test_other_settings_are_refused(change: dict[str, Any]) -> None:
         fmt.matches_mx(_mx(**change))
 
 
+def test_planes_of_gate_and_up_without_their_factor_are_refused() -> None:
+    """Left out, the weights would look right and be wrong in every column."""
+    planes = {"q": torch.zeros(1, 64, 16, dtype=torch.uint8), "scale": torch.full((1, 64, 2), 0x38, dtype=torch.uint8),
+              "global_scale": torch.ones(1)}
+    with pytest.raises(FormatRefusalError, match="inv"):
+        fmt.slow_nv(planes, [0])
+    assert fmt.slow_nv({**planes, "inv": torch.ones(1, 32, dtype=torch.bfloat16)}, [0]).numbers.shape == (1, 64, 32)
+
+
 def test_a_missing_or_surplus_factor_is_refused() -> None:
     """Only the gate and up bank has input factors, and it must have them."""
     stored = _mx()
-    lacking = Stored("X", {k: v for k, v in stored.parts.items() if k != "inv"}, manifest=stored.manifest)
+    lacking = Stored("X", {k: v for k, v in stored.parts.items() if k != "inv"}, manifest=stored.manifest, model=FORMAT_WORD)
     with pytest.raises(FormatRefusalError, match="input factors"):
         fmt.matches_mx(lacking)
     with pytest.raises(FormatRefusalError, match="input factors"):

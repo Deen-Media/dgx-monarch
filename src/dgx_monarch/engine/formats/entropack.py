@@ -17,13 +17,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any
+from typing import Any, NoReturn
 
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged, unknown_format
+from .refusals import refuse_damaged, refuse_unknown
 
 LANES = 32
 VECTOR = 8
@@ -100,7 +100,7 @@ def decode_tile(words: Sequence[int], states: Sequence[int], vectors: int,
     state, left, mask = list(states), len(words), (1 << bits) - 1
     fields: list[list[int]] = [[] for _ in range(vectors)]
     if len(state) != LANES or min(state) < LOWEST_STATE:
-        raise damaged(tile, f"{LANES} start states of at least {LOWEST_STATE}", f"{len(state)}, least {min(state)}")
+        refuse_damaged(tile, f"{LANES} start states of at least {LOWEST_STATE}", f"{len(state)}, least {min(state)}")
     for group in reversed(range(math.ceil(vectors / LANES))):
         lanes = range(min(LANES, vectors - group * LANES) - 1, -1, -1)
         for step in range(1 + VECTOR):
@@ -114,14 +114,14 @@ def decode_tile(words: Sequence[int], states: Sequence[int], vectors: int,
                 if now < LOWEST_STATE:
                     left -= 1
                     if left < 0:
-                        raise damaged(tile, f"{len(words)} words", "the coder asks for more")
+                        refuse_damaged(tile, f"{len(words)} words", "the coder asks for more")
                     now = now << 16 | words[left]
                 state[lane] = now
                 vector.append(symbol)
     if left:
-        raise damaged(tile, "every word is used", f"{left} of {len(words)} are left")
+        refuse_damaged(tile, "every word is used", f"{left} of {len(words)} are left")
     if set(state) != {LOWEST_STATE}:
-        raise damaged(tile, f"every lane ends at {LOWEST_STATE}", f"states up to {max(state)}")
+        refuse_damaged(tile, f"every lane ends at {LOWEST_STATE}", f"states up to {max(state)}")
     return fields
 
 
@@ -140,7 +140,7 @@ class Slab:
         front = read(0, min(size, FRONT))
         length = int.from_bytes(front[:8], "little")
         if not 2 <= length <= size - 8:
-            raise damaged(name, "a preamble inside the slab", f"a length of {length} in {size} bytes")
+            refuse_damaged(name, "a preamble inside the slab", f"a length of {length} in {size} bytes")
         if 8 + length > len(front):
             front = read(0, 8 + length)
         try:
@@ -150,12 +150,17 @@ class Slab:
             self.method, self.dtype = said["compress_method"], said["dtype"]
             self.rows, self.columns = said["shape"]
         except (ValueError, KeyError, TypeError) as error:
-            raise damaged(name, "a JSON preamble with the seven buffers", str(error)) from error
+            refuse_damaged(name, "a JSON preamble with the seven buffers", str(error))
         if self.method != METHOD:
-            raise unknown_format(name, [CARD.name], named=f"entropack {self.method}")
+            refuse_unknown(name, [CARD.name], named=f"entropack {self.method}")
         wanted = {key: str(kind).removeprefix("torch.") for key, kind in BUFFERS.items()}
         if list(shapes) != list(BUFFERS) or types != wanted or self.dtype != "bfloat16":
-            raise damaged(name, f"the buffers {wanted} for bfloat16", f"{types} for {self.dtype}")
+            refuse_damaged(name, f"the buffers {wanted} for bfloat16", f"{types} for {self.dtype}")
+        sizes = [*(size if isinstance(size, list) else [] for size in shapes.values()), [self.rows, self.columns]]
+        if ([len(size) for size in sizes] != [1, 1, 2, 2, 1, 1, 1, 2] or shapes["layout"] != [3]
+                or any(type(number) is not int or number < 0 for size in sizes for number in size)
+                or not self.rows or not self.columns):
+            refuse_damaged(name, "a shape of whole numbers for each buffer and the slab", f"{sizes}")
         self.places: dict[str, tuple[int, list[int]]] = {}
         at = 8 + length
         for key, shape in shapes.items():
@@ -163,7 +168,7 @@ class Slab:
             self.places[key] = (at, shape)
             at += math.prod(shape) * BUFFERS[key].itemsize
         if not 0 <= size - at < 16:
-            raise damaged(name, f"buffers that fill {size} bytes", f"they end at {at}")
+            refuse_damaged(name, f"buffers that fill {size} bytes", f"they end at {at}")
         self._tables()
 
     def _buffer(self, key: str, first: int = 0, end: int | None = None) -> torch.Tensor:
@@ -172,7 +177,7 @@ class Slab:
         end = shape[0] if end is None else end
         step = math.prod(shape[1:]) * BUFFERS[key].itemsize
         if not 0 <= first <= end <= shape[0]:
-            raise damaged(self.name, f"places inside {key} {shape}", f"{first} to {end}")
+            refuse_damaged(self.name, f"places inside {key} {shape}", f"{first} to {end}")
         if first == end:
             return torch.empty(0, *shape[1:], dtype=BUFFERS[key])
         raw = self.read(at + first * step, at + end * step)
@@ -187,25 +192,25 @@ class Slab:
         if (columns != self.columns or self.columns % VECTOR or not 1 <= self.bits <= 15
                 or shapes["offsets"] != [tiles + 1] or shapes["states"] != [tiles, LANES]
                 or shapes["stream_meta"] != [STREAMS, 4] or shapes["scales"] != [self.rows]):
-            raise damaged(self.name, f"buffers for [{self.rows}, {self.columns}] in {tiles} tiles",
-                          f"{shapes} with layout {columns}, {self.bits}, {tile_size}")
+            refuse_damaged(self.name, f"buffers for [{self.rows}, {self.columns}] in {tiles} tiles",
+                           f"{shapes} with layout {columns}, {self.bits}, {tile_size}")
         self.offsets = [int(x) for x in self._buffer("offsets")]
         if self.offsets[0] != 0 or self.offsets[-1] != shapes["payload"][0] or self.offsets != sorted(self.offsets):
-            raise damaged(self.name, "tile offsets that rise from 0 to the end of the payload", "others")
+            refuse_damaged(self.name, "tile offsets that rise from 0 to the end of the payload", "others")
         counts = [int(x) for x in self._buffer("freq_tables")]
         self.streams: list[Stream] = []
         place = 0
         for length, smallest, start, symbols in self._buffer("stream_meta").tolist():
             stream = Stream(length, smallest, tuple(counts[start:start + symbols]))
             if start != place or len(stream.counts) != symbols or sum(stream.counts) != 1 << self.bits:
-                raise damaged(self.name, f"frequencies that add up to {1 << self.bits} in each stream",
-                              f"{sum(stream.counts)} in stream {len(self.streams)}")
+                refuse_damaged(self.name, f"frequencies that add up to {1 << self.bits} in each stream",
+                               f"{sum(stream.counts)} in stream {len(self.streams)}")
             self.streams.append(stream)
             place += symbols
         pairs = {self.streams[1 + 2 * d].length + self.streams[2 + 2 * d].length for d in range(VECTOR)}
         if (place != len(counts) or pairs != {self.vectors} or self.streams[0].length != self.vectors
                 or self.streams[0].smallest < 0 or self.streams[0].limits()[1] > 1):
-            raise damaged(self.name, f"streams for {self.vectors} vectors", f"{pairs}")
+            refuse_damaged(self.name, f"streams for {self.vectors} vectors", f"{pairs}")
 
     def symbols(self) -> tuple[int, int]:
         """Smallest and largest symbol in the tables of the eight fields."""
@@ -244,7 +249,7 @@ class Slab:
         a_row = self.columns // VECTOR
         scales = self._buffer("scales", first, end)
         if not bool(torch.isfinite(scales).all()):
-            raise damaged(self.name, "finite row scales", "others")
+            refuse_damaged(self.name, "finite row scales", "others")
         return doubled(self.fields(first * a_row, end * a_row)).reshape(end - first, self.columns), scales
 
     def landing(self, out: int, experts: Sequence[int]) -> Landing:
@@ -270,8 +275,8 @@ def matches(stored: Stored) -> bool:
     if not any(numbers):
         return False
 
-    def refuse(expected: str, found: str) -> None:
-        raise damaged(stored.name, expected, found, file=stored.file)
+    def refuse(expected: str, found: str) -> NoReturn:
+        refuse_damaged(stored.name, expected, found, file=stored.file)
 
     try:
         meta = _meta(stored.metadata.get("entropack_meta", "{}"))
@@ -280,7 +285,6 @@ def matches(stored: Stored) -> bool:
     entry = meta.get(stored.name) or meta.get(f"{stored.name}.weight")
     if not isinstance(entry, dict):
         refuse("an entry in the metadata entropack_meta", "none")
-        return False
     if entry.get("kind") not in KINDS:
         return False
     chunks = entry.get("chunks", [])
@@ -308,7 +312,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     count, out, columns = (int(x) for x in planes["orig_shape"])
     slab = Slab(lambda first, end: raw[first:end], len(raw))
     if (slab.rows, slab.columns) != (count * out, columns):
-        raise damaged("ep_slab", f"shape {[count * out, columns]}", f"{[slab.rows, slab.columns]}")
+        refuse_damaged("ep_slab", f"shape {[count * out, columns]}", f"{[slab.rows, slab.columns]}")
     return slab.landing(out, experts)
 
 

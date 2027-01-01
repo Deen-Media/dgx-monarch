@@ -14,7 +14,7 @@ import torch
 from .cards import Form, FormatCard, Plane, Proof
 from .checks import matrix_shape, need, only_parts, pick
 from .reader import Landing, Part, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 NAMES = ("qweight", "weight_scale", "inverse_smooth")
 # The three tensors of each expert bank, by what follows the name of the expert module.
@@ -56,16 +56,18 @@ def gather(name: str, tensors: Mapping[str, Any], which: str, **more: Any) -> St
     return Stored(full[0], parts, **more)
 
 
-def inputs_first(codes: Sequence[int], scale: Sequence[int], smooth: Sequence[int]) -> bool:
+def inputs_first(codes: Sequence[int], scale: Sequence[int], smooth: Sequence[int], name: str = "qweight",
+                 file: str = "") -> bool:
     """Which axis holds the inputs, from the lengths. Equal lengths cannot be told apart."""
     count, first, second = codes
     if tuple(scale) != (count, second) or tuple(smooth) != (count, first):
         if tuple(scale) != (count, first) or tuple(smooth) != (count, second):
-            raise damaged("qweight", "a scale for each output and a factor for each input",
-                          f"codes {list(codes)}, scale {list(scale)}, inverse_smooth {list(smooth)}")
+            refuse_damaged(name, "a scale for each output and a factor for each input",
+                           f"codes {list(codes)}, scale {list(scale)}, inverse_smooth {list(smooth)}", file=file)
         return False
     if first == second:
-        raise damaged("qweight", "two axes of different length", f"{list(codes)}, so the input axis is not clear")
+        refuse_damaged(name, "two axes of different length", f"{list(codes)}, so the input axis is not clear",
+                       file=file)
     return True
 
 
@@ -76,8 +78,9 @@ def matches(stored: Stored) -> bool:
     only_parts(stored, NAMES)
     shape = matrix_shape(stored, "qweight", ("I8",))
     if len(shape) != 3:
-        raise damaged(stored.name, "a bank of matrices", f"{list(shape)}", file=stored.file)
-    inputs_first(shape, need(stored, "weight_scale", ("F32",)).shape, need(stored, "inverse_smooth", ("F32",)).shape)
+        refuse_damaged(stored.name, "a bank of matrices", f"{list(shape)}", file=stored.file)
+    inputs_first(shape, need(stored, "weight_scale", ("F32",)).shape, need(stored, "inverse_smooth", ("F32",)).shape,
+                 stored.name, stored.file)
     return True
 
 
@@ -85,9 +88,9 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """weight(out, in) = code x scale(out) x inverse_smooth(in)."""
     code, scale, smooth = (pick(planes, name, experts) for name in NAMES)
     if code.dtype != torch.int8 or scale.dtype != torch.float32 or smooth.dtype != torch.float32:
-        raise damaged("qweight", "I8 numbers with FP32 factors", f"{code.dtype}, {scale.dtype}, {smooth.dtype}")
+        refuse_damaged("qweight", "I8 numbers with FP32 factors", f"{code.dtype}, {scale.dtype}, {smooth.dtype}")
     if not bool(torch.isfinite(scale).all() and torch.isfinite(smooth).all()):
-        raise damaged("inverse_smooth", "finite factors", "a factor that is not a finite number")
+        refuse_damaged("inverse_smooth", "finite factors", "a factor that is not a finite number")
     if inputs_first(code.shape, scale.shape, smooth.shape):
         code = code.mT
     return Landing(Form.INT8_ROW, code, scale[:, :, None], input_factor=smooth)

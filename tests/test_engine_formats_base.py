@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import pickle
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
@@ -13,8 +16,8 @@ from dgx_monarch.engine.formats import bf16, judge, refusals, registry
 from dgx_monarch.engine.formats.cards import Form, Proof
 from dgx_monarch.engine.formats.number_types import e2m1, e4m3, e8m0, nibbles
 from dgx_monarch.engine.formats.reader import Landing, Part, Reader, Stored, turn, turn_table
-from dgx_monarch.engine.formats.weight_sets import WEIGHT_SETS
-from dgx_monarch.refusal import RefusalClass
+from dgx_monarch.engine.models.magi2.weight_sets import WEIGHT_SETS
+from dgx_monarch.refusal import RefusalClass, parse_leading_refusal_tag
 
 
 class Entry(NamedTuple):
@@ -59,12 +62,27 @@ def test_registry_finds_the_bf16_reader() -> None:
     assert registry.identify(stored(weight=Part("BF16", (4, 8, 16)))).card is bf16.CARD
 
 
+def test_registry_asks_every_module_that_has_readers() -> None:
+    folder = Path(registry.__file__).parent
+    with_readers = {path.stem for path in folder.glob("*.py") if "\nREADERS = " in path.read_text()}
+    assert {module.__name__.rpartition(".")[2] for module in registry.MODULES} == with_readers
+
+
+def test_a_format_of_the_models_makers_needs_the_word_of_the_model() -> None:
+    """The word comes from the model folder. Without it, or with another one, the format is not theirs."""
+    lone = stored(weight=Part("BF16", (4, 8)))
+    for word, text, rest in (("made", "made-up-v1", "up-v1"), ("", "made-up-v1", ""), ("", "-up-v1", ""),
+                             ("made", "other-up-v1", ""), ("made", "madeup-v1", ""), ("made", None, "")):
+        assert dataclasses.replace(lone, model=word).own_format(text) == rest
+
+
 def test_registry_refuses_an_unknown_format_by_its_marker() -> None:
     odd = dataclasses.replace(stored(weight=Part("U8", (4, 8, 16))), marker={"format": "made_up"})
     with pytest.raises(refusals.FormatRefusalError) as caught:
         registry.identify(odd)
     assert caught.value.code == "unknown_weight_format"
-    assert caught.value.refusal_class is RefusalClass.UNPROVEN
+    tag = parse_leading_refusal_tag(str(caught.value))
+    assert tag is not None and tag.refusal_class is RefusalClass.PHYSICS
     for word in ("part.safetensors", "layer.W_down", "made_up", "Nothing was loaded", "bf16"):
         assert word in str(caught.value)
 
@@ -84,20 +102,62 @@ def test_collect_reads_both_ways_of_naming_parts() -> None:
     assert set(Stored.collect("b.W", tensors).parts) == {"weight", "weight_scale"}
 
 
-def test_every_refusal_has_its_class_and_says_nothing_was_loaded() -> None:
-    made = [
-        refusals.unknown_format("t", ["bf16"], dtype="U8", shape=(2, 3)),
-        refusals.unclear_format("t", ["a", "b"], "A marker would decide."),
-        refusals.not_proven("x", "the bit order.", "check x"),
-        refusals.other_version("some/set", ["1", "2"], "3"),
-        refusals.damaged("t", "16 entries", "15"),
-        refusals.missing_companion("gains.json", "a gain for each tier", "pictures look plausible and are wrong"),
-        refusals.closed_format("some/set", "A runtime image.", "other/set"),
-    ]
-    assert {error.code for error in made} == set(refusals.CODES)
-    for error in made:
-        assert refusals.NOTHING in str(error)
-        assert error.refusal_class in (RefusalClass.UNPROVEN, RefusalClass.KNOWN_WRONG)
+def test_collect_refuses_two_tensors_for_one_part() -> None:
+    """Both ways of naming in one header: the later tensor would hide the other."""
+    tensors = {"b.W.weight": Entry("U8", (2, 4)), "b.W.weight_scale": Entry("F32", (2,)), "b.W_scale": Entry("F32", (2, 1))}
+    with pytest.raises(refusals.FormatRefusalError, match=r"b\.W_scale") as caught:
+        Stored.collect("b.W", tensors, file="part.safetensors")
+    assert caught.value.code == "damaged_weight_file" and "part.safetensors" in str(caught.value)
+
+
+@pytest.mark.parametrize("marker", [
+    *({"format": name} for name in ("sn_lm_gate_up", "sn_lm_down", "sn_qtip_l12", "fitq2", "swiglu_53_convrot",
+                                    "lm5_bp_convrot", "nvfp4", "int8_tensorwise")),
+    {"format": "sn_lm_down", "tier_widths": 512, "tier_bits": 5, "n_dim": 512, "num_experts": 4},
+    {"format": "sn_qtip_l12", "role": "down", "tier_widths": [512], "num_experts": 4},
+    {"format": "fitq2", "version": "2.0", "code": ["fq2"]},
+])
+def test_a_marker_that_cannot_be_taken_apart_is_damage_and_no_crash(marker: dict[str, Any]) -> None:
+    """A missing entry or one of another type gets the refusal a user can read, with the name of the file."""
+    for parts in ({"weight": Part("U8", (4, 64))},
+                  {"weight": Part("U8", (4, 64)), "weight_luts": Part("I8", (64,)), "weight_scale": Part("F16", (4, 64))},
+                  {"weight": Part("U8", (4, 64)), "weight_lut_v1": Part("I8", (4096,)),
+                   "weight_lut_v2": Part("I8", (4096, 2)), "weight_scale": Part("F32", (4, 64))},
+                  {"streams": Part("I32", (4, 1, 512)), "s_row": Part("F32", (4, 16)), "sign_in": Part("I32", (16,))}):
+        with pytest.raises(refusals.FormatRefusalError) as caught:
+            registry.identify(dataclasses.replace(stored(**parts), marker=marker))
+        assert caught.value.code == "damaged_weight_file" and "part.safetensors" in str(caught.value)
+
+
+REFUSALS = [
+    ("unknown_weight_format", lambda: refusals.refuse_unknown("t", ["bf16"], dtype="U8", shape=(2, 3))),
+    ("unclear_weight_format", lambda: refusals.refuse_unclear("t", ["a", "b"], "A marker would decide.")),
+    ("format_not_proven", lambda: refusals.refuse_unproven("x", "the bit order.", "check x")),
+    ("other_version", lambda: refusals.refuse_other_version("some/set", ["1", "2"], "3")),
+    ("damaged_weight_file", lambda: refusals.refuse_damaged("t", "16 entries", "15")),
+    ("missing_companion_file", lambda: refusals.refuse_missing_companion(
+        "gains.json", "a gain for each tier", "pictures look plausible and are wrong")),
+    ("closed_weight_format", lambda: refusals.refuse_closed("some/set", "A runtime image.", "other/set")),
+    ("closed_weight_format", lambda: refusals.refuse_closed("some/set", "A runtime image.")),
+]
+
+
+@pytest.mark.parametrize(("code", "refuse"), REFUSALS)
+def test_every_refusal_opens_with_its_class_and_names_what_works(code: str, refuse: Callable[[], None]) -> None:
+    """Class P: no consent makes an unread file right, so the text says what to use."""
+    with pytest.raises(refusals.FormatRefusalError) as caught:
+        refuse()
+    error, again = caught.value, pickle.loads(pickle.dumps(caught.value))  # noqa: S301
+    assert error.code == again.code == code and str(error) == str(again)
+    tag = parse_leading_refusal_tag(str(error))
+    assert tag is not None and (tag.refusal_class, tag.guard, tag.waivable) == (RefusalClass.PHYSICS, None, False)
+    assert refusals.NOTHING in str(error) and "Use " in str(error)
+
+
+def test_every_code_has_a_refusal_and_no_other_code_is_taken() -> None:
+    assert {code for code, _ in REFUSALS} == refusals.CODES
+    with pytest.raises(ValueError, match="made_up"):
+        refusals.FormatRefusalError("text", "made_up")
 
 
 # BF16
@@ -158,6 +218,29 @@ def test_landing_repeats_group_scales_and_refuses_bad_shapes() -> None:
                                  (Form.INT8_ROW, numbers, torch.ones(1, 2, 1))):
         with pytest.raises(ValueError):
             Landing(form, values, scales)
+
+
+def test_landing_refuses_numbers_that_are_not_finite() -> None:
+    """One bad scale or factor would spread over a whole row, or over a whole turn group, without an error."""
+    numbers, good = torch.ones(1, 2, 256, dtype=torch.int8), torch.ones(1, 2, 1)
+    bad = torch.tensor([[[1.0], [math.nan]]])
+    for build in (lambda: Landing(Form.INT8_ROW, numbers, bad),
+                  lambda: Landing(Form.BF16_ROW, numbers * bad, good),
+                  lambda: Landing(Form.INT8_ROW, numbers, good, input_factor=torch.full((1, 256), math.inf)),
+                  lambda: Landing(Form.INT8_ROW, numbers, good, output_factor=bad[:, :, 0]),
+                  lambda: Landing(Form.INT8_ROW, 2 * numbers, good * 3e38).weight()):
+        with pytest.raises(refusals.FormatRefusalError, match=r"finite|FP32 can hold") as caught:
+            build()
+        assert caught.value.code == "damaged_weight_file"
+
+
+def test_landing_refuses_factors_of_another_length() -> None:
+    """A factor for one input, or for other experts, would be spread over all of them."""
+    numbers, scale = torch.ones(2, 4, 256, dtype=torch.int8), torch.ones(2, 4, 1)
+    for more in ({"input_factor": torch.ones(1, 1)}, {"input_factor": torch.ones(3, 256)},
+                 {"output_factor": torch.ones(1, 1)}, {"output_factor": torch.ones(256)}):
+        with pytest.raises(ValueError, match="do not fit"):
+            Landing(Form.INT8_ROW, numbers, scale, **more)
 
 
 def test_rounding_to_bf16_is_ties_to_even() -> None:

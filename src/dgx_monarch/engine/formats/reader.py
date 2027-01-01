@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 import torch
 
 from .cards import Form, FormatCard
+from .refusals import refuse_damaged
 
 Planes = Mapping[str, torch.Tensor]
 
@@ -41,21 +42,32 @@ class Stored:
     metadata: Mapping[str, str] = field(default_factory=dict)
     manifest: Mapping[str, Any] | None = None
     file: str = ""
+    # The word of the model before the name of a format of its makers, from the model's folder.
+    model: str = ""
+
+    def own_format(self, text: object) -> str:
+        """``text`` without the word of the model, or nothing if the format is not one of its makers."""
+        word = f"{self.model}-"
+        return str(text)[len(word):] if self.model and str(text).startswith(word) else ""
 
     @classmethod
     def collect(cls, name: str, tensors: Mapping[str, Any], **more: Any) -> Stored:
         """Gather the parts of ``name`` from a header (entries with ``dtype`` and ``shape``).
 
         Names differ: ``X.weight`` beside ``X.weight_scale``, or ``X`` beside
-        ``X_scale``. Both become ``weight`` and ``weight_scale``.
+        ``X_scale``. Both become ``weight`` and ``weight_scale``, and a header that
+        holds both for one matrix is refused.
         """
-        parts = {}
+        parts: dict[str, Part] = {}
         for full, entry in tensors.items():
             rest = full.removeprefix(name)
             if rest == full and full != name:
                 continue
             if rest == "" or rest[0] in "._":
                 key = rest[1:] if rest.startswith(".") else f"weight{rest}"
+                if key in parts:
+                    refuse_damaged(name, f"one tensor for the part {key}", f"another one, {full}",
+                                   file=str(more.get("file", "")))
                 parts[key] = Part(entry.dtype, tuple(entry.shape))
         return cls(name, parts, **more)
 
@@ -108,7 +120,7 @@ class Landing:
     output_factor: torch.Tensor | None = None  # [experts or 1, out]
 
     def __post_init__(self) -> None:
-        """Refuse a landing that the shared tail could not read."""
+        """Refuse a landing that the shared tail could not read, and stored numbers that are not finite."""
         if self.numbers.ndim != 3 or self.scale.ndim != 3 or self.scale.shape[:2] != self.numbers.shape[:2]:
             raise ValueError(f"numbers {list(self.numbers.shape)} and scale {list(self.scale.shape)} do not fit")
         if self.numbers.shape[2] % self.scale.shape[2] or self.scale.dtype != torch.float32:
@@ -118,6 +130,16 @@ class Landing:
             raise ValueError(f"form {self.form.value} does not hold {self.numbers.dtype}")
         if self.form is not Form.INT8_GROUP and self.scale.shape[2] != 1:
             raise ValueError(f"form {self.form.value} has one scale per row")
+        factors = {"input factors": (self.input_factor, 2), "output factors": (self.output_factor, 1)}
+        for name, (factor, axis) in factors.items():
+            if factor is not None and (factor.ndim != 2 or factor.shape[0] not in (1, self.numbers.shape[0])
+                                       or factor.shape[1] != self.numbers.shape[axis]):
+                raise ValueError(f"{name} {list(factor.shape)} do not fit numbers {list(self.numbers.shape)}")
+        stored = {"weights": None if whole else self.numbers, "scales": self.scale,
+                  **{name: factor for name, (factor, _) in factors.items()}}
+        for name, values in stored.items():
+            if values is not None and not bool(torch.isfinite(values).all()):
+                refuse_damaged(name, "finite numbers", "a number that is not finite")
 
     def turned(self) -> torch.Tensor:
         """Numbers times scales in FP32, still turned. Compare group edges here."""
@@ -125,7 +147,7 @@ class Landing:
         return self.numbers.to(torch.float32) * wide
 
     def weight(self) -> torch.Tensor:
-        """The weights [experts, out, in] in FP32, with every turn undone."""
+        """The weights [experts, out, in] in FP32, with every turn undone. A product too large for FP32 is refused."""
         out = self.turned()
         if self.turn_in:
             out = turn(out, *self.turn_in)
@@ -135,6 +157,8 @@ class Landing:
             out = turn(out.mT, *self.turn_out).mT
         if self.output_factor is not None:
             out = out * self.output_factor[:, :, None]
+        if not bool(torch.isfinite(out).all()):
+            refuse_damaged("weights", "products that FP32 can hold", "a scale or a factor that is too large")
         return out
 
     def bf16(self) -> torch.Tensor:
@@ -149,7 +173,8 @@ class Reader:
     ``matches(stored)`` is True, False, or raises a refusal when the file names
     this format and breaks its rule. ``slow(planes, experts)`` gets the stored
     tensors by part name, each with the experts on its first axis, and the
-    places on that axis to decode.
+    places on that axis to decode. Hand over every part that ``matches`` saw: a
+    part that is left out, such as input factors, can look like a file without it.
     """
 
     card: FormatCard

@@ -8,7 +8,7 @@ import torch
 
 from .cards import Form, FormatCard, Plane, Proof
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 CARD = FormatCard(
     name="bf16",
@@ -36,7 +36,7 @@ def matches(stored: Stored) -> bool:
     if weight is None or weight.dtype != "BF16" or stored.marker is not None or len(stored.parts) != 1:
         return False
     if len(weight.shape) not in (2, 3) or 0 in weight.shape:
-        raise damaged(stored.name, "a matrix, or a bank of matrices", f"shape {list(weight.shape)}", file=stored.file)
+        refuse_damaged(stored.name, "a matrix, or a bank of matrices", f"shape {list(weight.shape)}", file=stored.file)
     return True
 
 
@@ -44,7 +44,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """The stored numbers with a row scale of 1."""
     weight = planes["weight"][list(experts)]
     if weight.dtype != torch.bfloat16 or weight.ndim != 3:
-        raise damaged("weight", "BF16 [experts, OUT, IN]", f"{weight.dtype} {list(weight.shape)}")
+        refuse_damaged("weight", "BF16 [experts, OUT, IN]", f"{weight.dtype} {list(weight.shape)}")
     return Landing(Form.BF16_ROW, weight, torch.ones(*weight.shape[:2], 1))
 
 

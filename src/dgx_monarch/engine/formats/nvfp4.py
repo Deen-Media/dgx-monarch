@@ -15,7 +15,7 @@ from .cards import Form, FormatCard, Plane, Proof
 from .checks import marker_keys, matrix_shape, need, only_parts, pick, whole_groups
 from .number_types import e2m1, e4m3, nibbles
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged, unclear_format
+from .refusals import refuse_damaged, refuse_unclear
 
 GROUP = 16
 LAYOUT, PLAIN_LAYOUT = "tela_nvfp4_layout", "row_major_low_even"
@@ -82,7 +82,7 @@ PARTS = replace(
 def place(outputs: int, blocks: int) -> torch.Tensor:
     """Where the scale of each row and block of 16 inputs stands in the tiled order (S-NV-6)."""
     if outputs % 128 or blocks % 4:
-        raise damaged("weight_scale", "whole tiles of 128 rows x 64 inputs", f"{outputs} rows x {16 * blocks} inputs")
+        refuse_damaged("weight_scale", "whole tiles of 128 rows x 64 inputs", f"{outputs} rows x {16 * blocks} inputs")
     row, block = torch.arange(outputs)[:, None], torch.arange(blocks)[None, :]
     return (512 * (row // 128 * (blocks // 4) + block // 4)
             + 16 * (row % 32) + 4 * (row % 128 // 32) + block % 4)
@@ -103,7 +103,7 @@ def _layout(stored: Stored) -> str:
         return "tiled"
     if signs == (PLAIN_LAYOUT, GROUP):
         return "plain"
-    raise unclear_format(
+    refuse_unclear(
         stored.name, [f"`{TILED.name}` ({TILED.signs_in_file})", f"`{PLAIN.name}` ({PLAIN.signs_in_file})"],
         f"Found {LAYOUT} {signs[0]} and group_size {signs[1]}, which fit neither.", file=stored.file)
 
@@ -113,9 +113,12 @@ def _is_part(stored: Stored) -> bool:
         return False
     found = {key: stored.metadata.get(key) for key in PARTS_SAY}
     if found != PARTS_SAY:
-        raise damaged(stored.name, f"the file text {PARTS_SAY}", f"{found}", file=stored.file)
+        refuse_damaged(stored.name, f"the file text {PARTS_SAY}", f"{found}", file=stored.file)
     only_parts(stored, ("qweight", "scales_swizzled"))
-    experts, outputs, half = matrix_shape(stored, "qweight", ("U8",))
+    shape = matrix_shape(stored, "qweight", ("U8",))
+    if len(shape) != 3:
+        refuse_damaged(stored.name, "a part of a bank [experts, OUT, IN / 2]", f"{list(shape)}", file=stored.file)
+    experts, outputs, half = shape
     whole_groups(stored, 2 * half, GROUP)
     need(stored, "scales_swizzled", ("U8",), (experts, outputs * 2 * half // GROUP))
     return True
@@ -125,14 +128,14 @@ def _land(raw: torch.Tensor, first: str, scales: torch.Tensor, factor: torch.Ten
     """Code x scale is exact in BF16. The factor becomes the scale of every row."""
     numbers = e2m1(nibbles(raw, first), "weight") * scales.repeat_interleave(GROUP, dim=-1)
     if factor.dtype != torch.float32 or factor.shape != raw.shape[:1] or not bool(torch.isfinite(factor).all()):
-        raise damaged("weight_scale_2", "one finite FP32 number per expert", f"{factor.dtype} {list(factor.shape)}")
+        refuse_damaged("weight_scale_2", "one finite FP32 number per expert", f"{factor.dtype} {list(factor.shape)}")
     return Landing(Form.BF16_ROW, numbers.to(torch.bfloat16), factor[:, None, None].repeat(1, raw.shape[1], 1))
 
 
 def _untiled(flat: torch.Tensor, raw: torch.Tensor) -> torch.Tensor:
     blocks = 2 * raw.shape[-1] // GROUP
     if flat.shape != (raw.shape[0], raw.shape[1] * blocks):
-        raise damaged("weight_scale", f"{raw.shape[1] * blocks} scales an expert", f"{list(flat.shape)}")
+        refuse_damaged("weight_scale", f"{raw.shape[1] * blocks} scales an expert", f"{list(flat.shape)}")
     return flat[:, place(raw.shape[1], blocks)]
 
 

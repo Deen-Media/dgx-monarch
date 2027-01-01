@@ -19,7 +19,7 @@ from .cards import Form, FormatCard, Plane, Proof
 from .checks import TURN, count_of, marker_keys, matrix_shape, must_turn, need, only_parts, pick, whole_groups
 from .number_types import e4m3
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 GROUP = 64
 WINDOW = 1024
@@ -49,7 +49,7 @@ def symbols(raw: torch.Tensor, bits: int) -> torch.Tensor:
     bit of a symbol is its highest.
     """
     if raw.dtype != torch.uint8 or raw.shape[-1] * 8 % bits:
-        raise damaged("weight", f"bytes that hold whole symbols of {bits} bits", f"{raw.dtype} {list(raw.shape)}")
+        refuse_damaged("weight", f"bytes that hold whole symbols of {bits} bits", f"{raw.dtype} {list(raw.shape)}")
     byte = raw.to(torch.int64)
     if bits == 4:
         return torch.stack([byte % 16, byte // 16], dim=-1).flatten(-2)
@@ -79,7 +79,7 @@ def matches(stored: Stored, name: str) -> bool:
     marker_keys(stored, (*says, "convrot", "convrot_groupsize"))
     found = {key: marker.get(key) for key in says}
     if found != says:
-        raise damaged(stored.name, f"a marker with {says}", f"{found}", file=stored.file)
+        refuse_damaged(stored.name, f"a marker with {says}", f"{found}", file=stored.file)
     must_turn(stored)
     shape = matrix_shape(stored, "weight", ("U8",))
     whole_groups(stored, shape[-1] * 8, bits * GROUP // 2)
@@ -95,17 +95,17 @@ def slow(planes: Planes, experts: Sequence[int], name: str) -> Landing:
     """Table value x FP8 scale of its 64 inputs, with the scale of the row left to the tail."""
     raw, table = pick(planes, "weight", experts), planes["weight_codebook_qtip"]
     if table.dtype != torch.float32 or table.shape != (WINDOW, 2):
-        raise damaged("weight_codebook_qtip", f"FP32 [{WINDOW}, 2]", f"{table.dtype} {list(table.shape)}")
+        refuse_damaged("weight_codebook_qtip", f"FP32 [{WINDOW}, 2]", f"{table.dtype} {list(table.shape)}")
     count_of(~torch.isfinite(table), "weight_codebook_qtip", "finite numbers", "others")
     step = windows(symbols(raw, SYMBOL[name]), SYMBOL[name])
     value = table[step].flatten(-2)
     relative = e4m3(pick(planes, "weight_s_rel", experts), "weight_s_rel")
     if relative.shape != (*value.shape[:2], value.shape[2] // GROUP):
-        raise damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
+        refuse_damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
     channel = pick(planes, "weight_s_channel", experts)
     if channel.dtype not in (torch.float32, torch.float16) or channel.shape != value.shape[:2]:
-        raise damaged("weight_s_channel", f"FP32 or FP16 {list(value.shape[:2])}",
-                      f"{channel.dtype} {list(channel.shape)}")
+        refuse_damaged("weight_s_channel", f"FP32 or FP16 {list(value.shape[:2])}",
+                       f"{channel.dtype} {list(channel.shape)}")
     count_of(~torch.isfinite(channel), "weight_s_channel", "finite scales", "others")
     numbers = value * relative[..., torch.arange(value.shape[2]) // GROUP]
     return Landing(Form.BF16_ROW, numbers, channel.to(torch.float32)[..., None], turn_in=TURN)

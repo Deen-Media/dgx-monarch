@@ -12,14 +12,20 @@ from typing import Any
 
 import torch
 
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 
 def marker_of(planes: Mapping[str, torch.Tensor], part: str = "comfy_quant") -> dict[str, Any]:
     """The JSON marker, stored as a row of bytes beside the planes."""
     if part not in planes:
-        raise damaged(part, "the marker beside the planes", "none")
-    return json.loads(bytes(planes[part].to(torch.uint8).tolist()).rstrip(b"\0"))
+        refuse_damaged(part, "the marker beside the planes", "none")
+    try:
+        said = json.loads(bytes(planes[part].to(torch.uint8).tolist()).rstrip(b"\0"))
+    except ValueError as error:
+        refuse_damaged(part, "a marker in JSON", str(error))
+    if not isinstance(said, dict):
+        refuse_damaged(part, "a marker with named entries", type(said).__name__)
+    return said
 
 
 def fields(raw: torch.Tensor, width: int) -> torch.Tensor:

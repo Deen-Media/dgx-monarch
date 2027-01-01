@@ -29,6 +29,7 @@ from dgx_monarch.engine.formats import int4_groups, registry  # noqa: E402
 from dgx_monarch.engine.formats.number_types import e4m3  # noqa: E402
 from dgx_monarch.engine.formats.nvfp4 import place  # noqa: E402
 from dgx_monarch.engine.formats.reader import Landing, Part, Planes, Stored, turn, turn_table  # noqa: E402
+from dgx_monarch.engine.models.magi2.weight_sets import FORMAT_WORD  # noqa: E402
 
 PARTS = {"gate_up": ("gate", "up"), "down": ("down",)}
 # Folder and manifest of each set of the two writers with a manifest, and the experts in a file.
@@ -44,7 +45,7 @@ def with_manifest(store: Store, key: str, layer: int, bank: str, expert: int) ->
     file = folder + next(part[2] for part in manifest["banks"][full]["parts"] if part[0] == first)
     header = store.header(key, file)
     stored = Stored(full, {part: Part(t.dtype, t.shape) for part, t in header.tensors.items()},
-                    metadata=header.metadata, manifest=manifest, file=file)
+                    metadata=header.metadata, manifest=manifest, file=file, model=FORMAT_WORD)
     return stored, {part: store.tensor(key, file, part, expert - first) if t.shape[0] == count
                     else store.tensor(key, file, part) for part, t in header.tensors.items()}
 

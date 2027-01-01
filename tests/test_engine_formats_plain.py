@@ -107,6 +107,7 @@ def test_an_unknown_part_is_refused(name: str) -> None:
     with_part(level_file(3), "weight_codebook", "F32", (16,)),
     with_part(level_file(6), "weight", "I8", (4, 128, 128)),
     dataclasses.replace(PARTS, metadata={**PARTS.metadata, "gain": "512.0"}),
+    with_part(with_part(PARTS, "qweight", "U8", (128, 128)), "scales_swizzled", "U8", (2048,)),
     dataclasses.replace(MXFP4, metadata={**MXFP4.metadata, "quant_group_size": "64"}),
     with_part(SMOOTH, "inverse_smooth", "F32", (4, 64)),
     stored({"qweight": ("I8", (4, 128, 128)), "weight_scale": ("F32", (4, 128)), "inverse_smooth": ("F32", (4, 128))}),
@@ -262,6 +263,19 @@ def test_a_file_that_was_not_made_for_int8_is_refused() -> None:
         level_codes.slow(planes, [0], 4)
     planes["weight"] = planes_of(4, {0: 0x11})
     assert level_codes.slow(planes, [0], 4).numbers[0, 0, :3].tolist() == [127, 127, 100]
+
+
+def test_the_limit_is_asked_of_each_expert_alone() -> None:
+    """One bad expert among many good ones is refused, also when it is a small share of what was asked for."""
+    table = torch.full((16,), 100.0)
+    table[1] = 128
+    raw = torch.cat([planes_of(4, {0: 0x11, 1: 0x11, 2: 0x11}), *[planes_of(4, {})] * 9])
+    planes = {"weight": raw, "weight_codebook": table, "weight_s_rel": torch.full((10, 1, 16), 0x38, dtype=torch.uint8),
+              "weight_s_channel": torch.ones(10, 1)}
+    for experts in ([0], range(10)):
+        with pytest.raises(FormatRefusalError, match=r"2\.3%, so the file was not made for INT8"):
+            level_codes.slow(planes, experts, 4)
+    assert level_codes.slow(planes, range(1, 10), 4).numbers.shape == (9, 1, 256)
 
 
 def test_a_missing_or_wrong_table_is_refused() -> None:

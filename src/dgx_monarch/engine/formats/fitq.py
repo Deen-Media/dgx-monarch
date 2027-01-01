@@ -10,6 +10,7 @@ with its decoder statements under Apache-2.0.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import NamedTuple
@@ -17,11 +18,15 @@ from typing import NamedTuple
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import need, only_parts
 from .packing import marker_of, windows, word_bits
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 TILE, VALUES = 16, 256
+# Codes, row scales and signs of an expert bank, and of a dense matrix, with their types.
+PARTS = (("streams", "s_row", "sign_in"), ("weight", "weight_scale", "weight_sign_in"))
+TYPES = ("I32", "F32", "I32")
 K0 = (0xA4B0A0D3, 0x56A38BFB, 0x67BC822D, 0xED744423)
 K1 = (0xCA260199, 0xE0A3BAE7, 0x30541CA5, 0x6764AA37)
 
@@ -67,6 +72,8 @@ CODES = {
     "fq5p5": Code(4, 24, 6, 4, 3, 4, 97.5, "Q3", 0.03854005),
     "fq6": Code(4, 32, 8, 4, 3, 4, 120.0, "Q4", 0.0354977548122406),
 }
+# The signs are stored once for a head of so many experts.
+PER_HEAD = 256
 # The number in the byte code of an expert is the place in this list. The metadata repeats it.
 PER_EXPERT = ("fq1", "fq1p75", "fq2", "fq2p5", "fq3", "fq3p5", "fq4", "fq4p5")
 
@@ -179,7 +186,7 @@ CARD = FormatCard(
 CARD_PER_EXPERT = replace(
     CARD,
     name="fitq_per_expert",
-    signs_in_file="metadata format magi2-expert-bits-v1 with the list of codes",
+    signs_in_file="metadata format expert-bits-v1 after the word of the model, with the list of codes",
     planes={
         "code": Plane("U8", "[4096]", "place in the list of codes"),
         "fq..": Plane("I32", "[n, OUT / 16, IN / 16 x W]", "one block a code for the layer, by rising expert number"),
@@ -199,22 +206,28 @@ CARD_PER_EXPERT = replace(
 
 
 def matches(stored: Stored) -> bool:
-    """The marker names format, code and turn. The shapes must fit."""
+    """The marker names format, code and turn. Parts, types and shapes must fit."""
     marker = stored.marker or {}
     if marker.get("format") != "fitq2":
         return False
-    parts = {name.removeprefix("weight_") if name != "weight" else "streams": p for name, p in stored.parts.items()}
-    name, streams, sign = marker.get("code"), parts.get("streams"), parts.get("sign_in")
-    scale = parts.get("s_row") or parts.get("scale")
-    if name not in CODES or streams is None or sign is None or scale is None or marker.get("version") != "2.0":
-        raise damaged(stored.name, "a known code, streams, scales, sign_in and version 2.0", f"{dict(marker)}",
-                      file=stored.file)
-    inputs, rows = 32 * sign.shape[-1], scale.shape[-1]
-    want = (rows // TILE, inputs // TILE * CODES[name].words)
+    names = PARTS[1] if "weight" in stored.parts else PARTS[0]
+    only_parts(stored, names)
+    streams, scale, sign = (need(stored, name, (kind,)).shape for name, kind in zip(names, TYPES, strict=True))
+    code, unit, count = marker.get("code"), marker.get("unit"), marker.get("num_experts")
+    if code not in CODES or marker.get("version") != "2.0":
+        refuse_damaged(stored.name, "a known code and version 2.0", f"{dict(marker)}", file=stored.file)
+    lead, rows, inputs = scale[:-1], scale[-1], 32 * sign[-1]
     turn = 512 if inputs == 512 else 1024
-    if streams.shape[-2:] != want or marker.get("rot_out") != 1 or marker.get("rot_in") != turn or "unit" not in marker:
-        raise damaged(stored.name, f"streams {list(want)}, a turn of {turn} over inputs only and a unit",
-                      f"{list(streams.shape)}, {dict(marker)}", file=stored.file)
+    want = (*lead, rows // TILE, inputs // TILE * CODES[code].words)
+    if (streams != want or len(sign) != 1 or len(lead) > 1 or 0 in want or rows % TILE or inputs % turn
+            or (count is not None and lead != (count,))):
+        refuse_damaged(stored.name, f"streams {list(want)} with whole tiles and whole turns of {turn}",
+                       f"streams {list(streams)}, scales {list(scale)}, signs {list(sign)}, {count} experts",
+                       file=stored.file)
+    if (marker.get("rot_out") != 1 or marker.get("rot_in") != turn or not isinstance(unit, (int, float))
+            or not math.isfinite(unit)):
+        refuse_damaged(stored.name, f"a turn of {turn} over inputs only and a finite unit", f"{dict(marker)}",
+                       file=stored.file)
     return True
 
 
@@ -228,18 +241,21 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
 
 def matches_per_expert(stored: Stored) -> bool:
     """The metadata names the form, and its list of codes must be the one we know."""
-    if stored.metadata.get("format") != "magi2-expert-bits-v1" or "code" not in stored.parts:
+    if stored.own_format(stored.metadata.get("format")) != "expert-bits-v1" or "code" not in stored.parts:
         return False
     listed = tuple(json.loads(stored.metadata.get("codes", "[]")))
-    shape = {name: part.shape for name, part in stored.parts.items()}
-    (count,), rows, (heads, sign_words) = shape["code"], shape["s_row"][1], shape["sign_in"]
-    blocks = {name: size for name, size in shape.items() if name.startswith("fq")}
-    good = (listed == PER_EXPERT and set(blocks) <= set(listed) and heads * 256 == count
+    blocks = {name: part.shape for name, part in stored.parts.items() if name.startswith("fq")}
+    only_parts(stored, ("code", "s_row", "sign_in", *blocks))
+    (count,), (scales, rows) = need(stored, "code", ("U8",)).shape, need(stored, "s_row", ("F32",)).shape
+    heads, sign_words = need(stored, "sign_in", ("I32",)).shape
+    good = (listed == PER_EXPERT and set(blocks) <= set(listed) and heads * PER_HEAD == count == scales
             and sum(size[0] for size in blocks.values()) == count
             and all(size[1:] == (rows // TILE, 2 * sign_words * CODES[name].words) for name, size in blocks.items()))
     if not good:
-        raise damaged(stored.name, f"codes {', '.join(PER_EXPERT)} and one slot an expert", f"{shape}",
-                      file=stored.file)
+        refuse_damaged(stored.name, f"codes {', '.join(PER_EXPERT)} and one slot an expert",
+                       f"{ {name: part.shape for name, part in stored.parts.items()} }", file=stored.file)
+    for name in blocks:
+        need(stored, name, ("I32",))
     return True
 
 
@@ -248,13 +264,25 @@ def slot_of(code: torch.Tensor, expert: int) -> tuple[str, int]:
     return PER_EXPERT[int(code[expert])], int((code[:expert] == code[expert]).sum())
 
 
+def check_slots(planes: Planes) -> None:
+    """The block of each code must hold exactly the experts with that code, or a slot is another expert or none.
+
+    The whole table is counted, whatever experts are asked for, so every rank finds the same fault.
+    """
+    counted = torch.bincount(planes["code"].long(), minlength=len(PER_EXPERT)).tolist()
+    found = [len(planes[name]) if name in planes else 0 for name in PER_EXPERT]
+    if counted != found:
+        refuse_damaged("code", f"as many experts of each code as its block holds, {found}", f"{counted}")
+
+
 def slow_per_expert(planes: Planes, experts: Sequence[int]) -> Landing:
     """Each expert from the block of its own code, with the signs of its head and the default unit."""
+    check_slots(planes)
     landings = []
     for expert in experts:
         name, slot = slot_of(planes["code"], expert)
         landings.append(land(planes[name][slot:slot + 1], name, CODES[name].unit, planes["s_row"][[expert]],
-                             planes["sign_in"][[expert // 256]]))
+                             planes["sign_in"][[expert // PER_HEAD]]))
     first = landings[0]
     return Landing(first.form, torch.cat([x.numbers for x in landings]), torch.cat([x.scale for x in landings]),
                    turn_in=first.turn_in,

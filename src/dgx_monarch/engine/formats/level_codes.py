@@ -27,10 +27,10 @@ from .checks import (
 )
 from .number_types import e4m3
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 GROUP = 16
-# Largest share of numbers that the limit may cut. Good files: 0.3 percent at most. The bad one: 7 or more. Ours.
+# Largest share of the numbers of one expert that the limit may cut. Good files: 0.3 percent at most. The bad one: 7 or more. Ours.
 BEYOND = 0.02
 MARKS = {3: "w3a8_int8", 4: "asym_w4a8_int8", 5: "w5a8_int8", 6: "w6a8_int8"}
 # Widths of the planes of a row, lowest bits of the code first (S-FMT-16).
@@ -54,7 +54,7 @@ PROOFS = {
                  "Numbers one step higher 3.5, a group edge one column off 8.6, scales in tiles 36. No other bit "
                  "order is free of code 0. No expert bank with 6 bits is known.",
 }
-OPEN = {5: "No published MAGI-2 file with 5 bits is known, so the marker name and the reading were never met."}
+OPEN = {5: "No published file with 5 bits is known, so the marker name and the reading were never met."}
 
 
 def field(plane: torch.Tensor, column: torch.Tensor, width: int) -> torch.Tensor:
@@ -67,7 +67,7 @@ def field(plane: torch.Tensor, column: torch.Tensor, width: int) -> torch.Tensor
 def codes(raw: torch.Tensor, bits: int) -> torch.Tensor:
     """The codes of each row from its one or two planes, 0 to 2^bits - 1."""
     if raw.dtype not in (torch.int8, torch.uint8) or raw.shape[-1] * 8 % bits:
-        raise damaged("weight", f"bytes with {bits} bits a weight", f"{raw.dtype} {list(raw.shape)}")
+        refuse_damaged("weight", f"bytes with {bits} bits a weight", f"{raw.dtype} {list(raw.shape)}")
     column = torch.arange(raw.shape[-1] * 8 // bits)
     out, start, place = torch.zeros(*raw.shape[:-1], len(column), dtype=torch.int32), 0, 1
     for width in WIDTHS[bits]:
@@ -83,9 +83,9 @@ def levels(code: torch.Tensor, bits: int, table: torch.Tensor | None) -> torch.T
         count_of(code == 0, "weight", "no code 0", "codes of 0")
         return (code - 2 ** (bits - 1)).to(torch.float32)
     if table is None:
-        raise damaged("weight_codebook", f"a table of {2**bits} levels", "nothing")
+        refuse_damaged("weight_codebook", f"a table of {2**bits} levels", "nothing")
     if table.dtype != torch.float32 or table.shape != (2**bits,) or not bool(torch.isfinite(table).all()):
-        raise damaged("weight_codebook", f"{2**bits} finite FP32 levels", f"{table.dtype} {list(table.shape)}")
+        refuse_damaged("weight_codebook", f"{2**bits} finite FP32 levels", f"{table.dtype} {list(table.shape)}")
     return table[code.long()]
 
 
@@ -95,7 +95,7 @@ def products(planes: Planes, experts: Sequence[int], bits: int) -> torch.Tensor:
     code = codes(raw, bits)
     relative = e4m3(pick(planes, "weight_s_rel", experts), "weight_s_rel")
     if relative.shape != (*code.shape[:2], code.shape[2] // GROUP):
-        raise damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
+        refuse_damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
     column = torch.arange(code.shape[2])
     return levels(code, bits, planes.get("weight_codebook")) * relative[..., column // GROUP]
 
@@ -104,13 +104,14 @@ def slow(planes: Planes, experts: Sequence[int], bits: int) -> Landing:
     """The products rounded to the nearest whole number, ties to even, -127 to 127 (S-FMT-18).
 
     One published set has this marker but was made without the limit. Read here,
-    its largest weights would be cut, so it is refused.
+    its largest weights would be cut, so it is refused. Each expert is asked
+    alone, so the answer does not depend on which experts a rank reads together.
     """
     whole = products(planes, experts, bits).round()
-    beyond = float((whole.abs() > 127).float().mean())
+    beyond = float((whole.abs() > 127).float().mean(dim=(1, 2)).max())
     if beyond > BEYOND:
-        raise damaged("weight", f"at most {BEYOND:.0%} of the numbers beyond 127", f"{beyond:.1%}, so the file was "
-                      "not made for INT8 numbers")
+        refuse_damaged("weight", f"at most {BEYOND:.0%} of the numbers beyond 127", f"{beyond:.1%}, so the file was "
+                       "not made for INT8 numbers")
     return Landing(Form.INT8_ROW, whole.clamp(-127, 127).to(torch.int8),
                    row_scale(planes, "weight_s_channel", experts, whole.shape[1]), turn_in=TURN)
 
@@ -125,7 +126,7 @@ def matches(stored: Stored, bits: int) -> bool:
     marker_keys(stored, ("convrot", "convrot_groupsize", "group_size"))
     must_turn(stored)
     if marker.get("group_size") != GROUP:
-        raise damaged(stored.name, f"groups of {GROUP}", f"group_size {marker.get('group_size')}", file=stored.file)
+        refuse_damaged(stored.name, f"groups of {GROUP}", f"group_size {marker.get('group_size')}", file=stored.file)
     shape = matrix_shape(stored, "weight", ("I8", "U8"))
     whole_groups(stored, shape[-1] * 8, bits)
     inputs = shape[-1] * 8 // bits

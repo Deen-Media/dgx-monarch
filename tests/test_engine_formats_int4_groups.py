@@ -8,8 +8,9 @@ import torch
 from dgx_monarch.engine.formats import int4_groups as fmt
 from dgx_monarch.engine.formats.reader import Part, Stored
 from dgx_monarch.engine.formats.refusals import FormatRefusalError
+from dgx_monarch.engine.models.magi2.weight_sets import FORMAT_WORD
 
-MANIFEST = {"format": fmt.SMOOTH_FORMAT, "banks": {}, "rank": 0, "smooth": True, "smooth_alpha": 0.5, "mse_fit": True}
+MANIFEST = {"format": "magi2-int4.s4-g64-v1", "banks": {}, "rank": 0, "smooth": True, "smooth_alpha": 0.5, "mse_fit": True}
 
 
 def _zero_planes(outputs: int, inputs: int, experts: int = 1) -> dict[str, torch.Tensor]:
@@ -95,13 +96,13 @@ def test_smooth_golden() -> None:
 
 def _smooth_stored(manifest: dict[str, object], inv: bool = True) -> Stored:
     parts = {"q": Part("U8", (256, 32, 512, 32)), "scale": Part("BF16", (256, 32, 512))}
-    return Stored("X", {**parts, **({"inv": Part("BF16", (256, 2048))} if inv else {})}, manifest=manifest)
+    return Stored("X", {**parts, **({"inv": Part("BF16", (256, 2048))} if inv else {})}, manifest=manifest, model=FORMAT_WORD)
 
 
 def test_smooth_follows_the_manifest() -> None:
     """Both versions of the set are read. A file that lacks its factors is not."""
     assert fmt.matches_smooth(_smooth_stored(MANIFEST))
-    assert fmt.matches_smooth(_smooth_stored({"format": fmt.SMOOTH_FORMAT, "rank": 0, "smooth": False}, inv=False))
+    assert fmt.matches_smooth(_smooth_stored({"format": "magi2-int4.s4-g64-v1", "rank": 0, "smooth": False}, inv=False))
     assert not fmt.matches_smooth(_smooth_stored({"format": "other"}))
     with pytest.raises(FormatRefusalError, match="inv"):
         fmt.matches_smooth(_smooth_stored(MANIFEST, inv=False))

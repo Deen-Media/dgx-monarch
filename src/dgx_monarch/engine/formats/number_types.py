@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import torch
 
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 E2M1_SIZES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
@@ -24,7 +24,7 @@ def e4m3(raw: torch.Tensor, tensor: str = "FP8 scale") -> torch.Tensor:
     byte = _bytes(raw)
     bad = int((byte & 127 == 127).sum())
     if bad:
-        raise damaged(tensor, "no FP8 byte 7F or FF", f"{bad} of them")
+        refuse_damaged(tensor, "no FP8 byte 7F or FF", f"{bad} of them")
     exponent, fraction = byte >> 3 & 15, (byte & 7).to(torch.float32)
     normal = torch.ldexp(1 + fraction / 8, exponent - 7)
     size = torch.where(exponent > 0, normal, fraction / 8 * 2.0**-6)
@@ -35,7 +35,7 @@ def e2m1(codes: torch.Tensor, tensor: str = "4-bit codes") -> torch.Tensor:
     """The 4-bit floating number: bit 3 is the sign, bits 2 to 0 choose the size."""
     code = _bytes(codes)
     if int((code > 15).sum()):
-        raise damaged(tensor, "codes from 0 to 15", f"{int(code.max())}")
+        refuse_damaged(tensor, "codes from 0 to 15", f"{int(code.max())}")
     size = torch.tensor(E2M1_SIZES)[(code & 7).long()]
     return torch.where(code >= 8, -size, size)
 
@@ -45,7 +45,7 @@ def e8m0(raw: torch.Tensor, tensor: str = "power of two scale") -> torch.Tensor:
     byte = _bytes(raw)
     bad = int((byte == 255).sum())
     if bad:
-        raise damaged(tensor, "no scale byte 255", f"{bad} of them")
+        refuse_damaged(tensor, "no scale byte 255", f"{bad} of them")
     return torch.ldexp(torch.ones(byte.shape), byte - 127)
 
 

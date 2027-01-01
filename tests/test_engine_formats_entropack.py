@@ -180,6 +180,26 @@ def test_damaged_slabs_are_refused() -> None:
     assert caught.value.code == "unknown_weight_format"
 
 
+@pytest.mark.parametrize("change", [
+    {"shape": [4, "64"]}, {"shape": [0, 64]}, {"shape": [-4, 64]}, {"layout": [2]}, {"payload": ["x"]},
+    {"states": [32]}, {"payload": 7}, {"stream_meta": [17, 4.0]},
+])
+def test_a_preamble_with_impossible_sizes_is_refused(change: dict[str, Any]) -> None:
+    """Sizes come from the file, so each is checked before anything is read by it."""
+    good = write(*made(4, 64)[:1], 64, 288, made(4, 64)[1])
+    length = int.from_bytes(good[:8], "little")
+    said = json.loads(good[8:8 + length])
+    for key, size in change.items():
+        if key == "shape":
+            said["shape"] = size
+        else:
+            said["buffer_shapes"][said["buffer_names"].index(key)] = size
+    text = json.dumps(said).encode()
+    with pytest.raises(FormatRefusalError) as caught:
+        reader_of(len(text).to_bytes(8, "little") + text + good[8 + length:])
+    assert caught.value.code == "damaged_weight_file" and "whole numbers" in str(caught.value)
+
+
 def bank(**change: Any) -> Stored:
     chunks = [{"shape": [128, 64], "dtype": "bfloat16", "bytes": 500 + n, "experts": [2 * n, 2 * n + 2]}
               for n in range(3)]

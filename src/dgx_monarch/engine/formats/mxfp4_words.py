@@ -10,7 +10,7 @@ from .cards import Form, FormatCard, Plane, Proof
 from .checks import matrix_shape, need, only_parts, pick, whole_groups
 from .number_types import e2m1, e8m0
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import damaged
+from .refusals import refuse_damaged
 
 GROUP = 32
 SAYS = {"quant_mode": "mxfp4", "quant_bits": "4", "quant_group_size": str(GROUP)}
@@ -46,7 +46,7 @@ def matches(stored: Stored) -> bool:
     only_parts(stored, ("weight", "scales"))
     found = {key: stored.metadata.get(key) for key in SAYS}
     if found != SAYS:
-        raise damaged(stored.name, f"the file text {SAYS}", f"{found}", file=stored.file)
+        refuse_damaged(stored.name, f"the file text {SAYS}", f"{found}", file=stored.file)
     shape = matrix_shape(stored, "weight", ("U32",))
     whole_groups(stored, 8 * shape[-1], GROUP)
     need(stored, "scales", ("U8",), (*shape[:-1], 8 * shape[-1] // GROUP))
@@ -58,12 +58,12 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     words, scales = pick(planes, "weight", experts).to(torch.int64), pick(planes, "scales", experts)
     column = torch.arange(8 * words.shape[-1])
     if scales.shape != (*words.shape[:2], len(column) // GROUP):
-        raise damaged("scales", f"one for {GROUP} inputs", f"{list(scales.shape)}")
+        refuse_damaged("scales", f"one for {GROUP} inputs", f"{list(scales.shape)}")
     code = words[..., column // 8] // 16 ** (column % 8) % 16
     exact = e2m1(code.to(torch.uint8), "weight") * e8m0(scales, "scales")[..., column // GROUP]
     numbers = exact.to(torch.bfloat16)
     if not torch.equal(numbers.to(torch.float32), exact) or not bool(torch.isfinite(exact).all()):
-        raise damaged("scales", "products that BF16 can hold", "a scale that is too large or too small")
+        refuse_damaged("scales", "products that BF16 can hold", "a scale that is too large or too small")
     return Landing(Form.BF16_ROW, numbers, torch.ones(*numbers.shape[:2], 1))
 
 
