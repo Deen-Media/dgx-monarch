@@ -1,13 +1,14 @@
 """Experts in BF16: gate, up and the clamped activation in one kernel, then down, then the sum.
 
 A piece is a fixed number of whole routing heads (``expert_layout.py``). Weights
-come in four forms, all with BF16 inputs and FP32 sums:
+come in these forms, all with BF16 inputs and FP32 sums:
 
 * ``bf16``: as they are, or written by the separate pass in ``unpack.py``.
 * ``fp4``: 4-bit codes with FP8 block scales, widened inside the kernel. The
   widened values are exact, but the bytes are not those of the separate pass: the
   compiler then deals the input columns to the tensor cores in other groups of 16
   than for weights that come from memory as BF16, and a sum rounds after each group.
+  The names in ``packing.BYTE_ORDERS`` are the same for published files as they lie.
 * ``int8`` from a turned file. Its weights are widened inside the kernel, which
   is exact, and the turn is moved to the inputs: x times (W H) transposed equals
   (x H) times W transposed. Gate and up get inputs turned once per token; the
@@ -52,7 +53,17 @@ from . import expert_layout as layout
 from .card import KernelCard
 from .expert_groups import GroupedWeights
 from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
-from .packing import FILE_TURN, LEVELS, SCALE_GROUP, TURNS
+from .packing import (
+    BYTE_ORDERS,
+    FILE_TURN,
+    LEVELS,
+    SCALE_GROUP,
+    SCALED_CODES,
+    TURNS,
+    ByteOrder,
+    check_tiles,
+    for_kernel,
+)
 from .plain import ClampedGate
 from .triton_parts import FORMS, FUSE_ROUNDING, launch, parts
 
@@ -61,7 +72,7 @@ NUMBER_BYTES = 8  # of one row number
 
 
 @functools.cache
-def kernels(form: str) -> Any:
+def kernels(form: str | ByteOrder) -> Any:
     """The Triton kernels ``gate_up`` and ``down`` for one weight form, and ``add_up``, the same for all."""
     import triton
     import triton.language as tl
@@ -198,7 +209,7 @@ def kernels(form: str) -> Any:
 
 @dataclass(frozen=True)
 class Weights:
-    """The experts of one piece, in one of the four forms.
+    """The experts of one piece, in one of the forms.
 
     ``gate_up [E, 2 * hidden, width]`` has the gate rows first and ``down`` is
     ``[E, width, hidden]``; 4-bit tensors have half as many bytes in the last
@@ -223,9 +234,12 @@ class Weights:
         if self.form not in FORMS:
             raise ValueError(f"unknown weight form {self.form!r}")
         extra = (self.gate_up_blocks, self.down_blocks, self.gate_up_levels, self.down_levels)
-        coded, levelled = self.form in ("fp4", "w4a8"), self.form == "w4a8"
+        levelled = self.form == "w4a8"
+        coded = levelled or self.form in SCALED_CODES
         if [part is not None for part in extra] != [coded, coded, levelled, levelled]:
-            raise ValueError("both 4-bit forms need block scales, w4a8 also level tables, and no other form has any")
+            raise ValueError("4-bit forms need block scales, w4a8 also level tables, and no other form has any")
+        for codes in (self.gate_up, self.down) if self.form in BYTE_ORDERS else ():
+            check_tiles(self.form, codes, 2 * codes.shape[-1])
         check_turn(self.turn, self.form, self.gate_up, extra[2:])
         if self.turn != "none" and self.form not in ("int8", "w4a8"):
             raise ValueError("only whole-number weights may stay turned")
@@ -255,7 +269,7 @@ def check_piece(inputs: Tensor, choice: Tensor, share: Tensor, out: Tensor, weig
     if isinstance(weights, GroupedWeights):
         weights.check_room(shape, experts)
         weights = weights.packed
-    packed = 2 if weights.form in ("fp4", "w4a8") else 1
+    packed = 2 if weights.form in (*SCALED_CODES, "w4a8") else 1
     gate_rows, down_rows = (experts, 2 * shape.hidden), (experts, shape.width)
     kind = {"bf16": torch.bfloat16, "int8": torch.int8}.get(weights.form)  # codes may be signed or not
     wanted = [("inputs", inputs, (heads, tokens, shape.width), torch.bfloat16),
@@ -329,10 +343,9 @@ def run_gate_up(buffers: PieceBuffers, table: TileTable, weights: Weights | Grou
             "limit": setting.limit, "WIDTH": shape.width, "HIDDEN": shape.hidden, "TURN": TURNS[weights.turn]})
         return
     blocks = table.expert.numel() * (shape.hidden // tile.cols)
-    packed = weights.gate_up
-    launch(kernels(weights.form).gate_up, blocks, rows_in, numbers, packed,
-           given(weights.gate_up_blocks, packed), given(weights.gate_up_levels, packed), weights.gate_up_scale,
-           buffers.middle, table.expert, table.first, table.count, setting.slope, setting.limit,
+    key, packed, scales = for_kernel(weights.form, weights.gate_up, weights.gate_up_blocks)
+    launch(kernels(key).gate_up, blocks, rows_in, numbers, packed, given(scales, packed),
+           given(weights.gate_up_levels, packed), weights.gate_up_scale, buffers.middle, table.expert, table.first, table.count, setting.slope, setting.limit,
            WIDTH=shape.width, HIDDEN=shape.hidden, TURN=TURNS[weights.turn],
            BM=tile.rows, BN=tile.cols, BK=tile.inner, num_warps=tile.warps, num_stages=tile.stages)
 
@@ -346,8 +359,8 @@ def run_down(buffers: PieceBuffers, table: TileTable, weights: Weights | Grouped
             "middle": buffers.middle, "rows_out": buffers.results, "WIDTH": shape.width, "HIDDEN": shape.hidden})
         return
     blocks = table.expert.numel() * (shape.width // tile.cols)
-    packed = weights.down
-    launch(kernels(weights.form).down, blocks, buffers.middle, packed, given(weights.down_blocks, packed),
+    key, packed, scales = for_kernel(weights.form, weights.down, weights.down_blocks)
+    launch(kernels(key).down, blocks, buffers.middle, packed, given(scales, packed),
            given(weights.down_levels, packed), weights.down_scale, buffers.results,
            table.expert, table.first, table.count,
            WIDTH=shape.width, HIDDEN=shape.hidden,

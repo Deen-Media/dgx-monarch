@@ -120,6 +120,24 @@ def test_4_bit_weights_widened_inside_are_summed_in_other_groups_than_after_a_pa
         assert set(inside) == {4} and set(after_a_pass) == {2}
 
 
+@pytest.mark.parametrize("order", ("nvfp4_tiled", "nvfp4_plain", "nvfp4_parts"))
+def test_a_published_file_is_read_by_kernels_that_fit_from_every_start(
+        order: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neighbouring words take more room than the loads of an aligned plane. The sums stay in the same groups.
+
+    The planes of a real file begin at words that are no multiples of 16, and Triton makes other kernels for those.
+    """
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    builds = compile_kernels.builds(f" {order} from byte ")
+    assert len(builds) == (48 if order == "nvfp4_tiled" else 8)
+    for build in builds:
+        done = compile_kernels.compile_one(build)
+        assert done.shared_bytes <= SHARED_MEMORY_BYTES and not done.flushes_small_numbers, done
+        assert done.spilled_bytes <= (64 if " round " in build.name else 0), done
+        if build.name.startswith("experts"):
+            assert done.reads_ahead and done.sums_chain and set(done.k_widths) == {2}, done
+
+
 @pytest.mark.parametrize("name", FIRST)
 def test_the_kernel_compiles_fits_and_keeps_small_numbers(name: str, tmp_path_factory: pytest.TempPathFactory,
                                                           monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,3 +160,14 @@ def test_the_kernels_of_two_forms_never_share_a_compiled_file() -> None:
         for part in ("gate_up", "down"):
             assert len({getattr(made(form), part).cache_key for form in forms}) == len(forms)
     assert len({unpack._widen_kernel(form).cache_key for form in ("int8", "fp4", "w4a8")}) == 3
+
+
+def test_the_kernels_of_two_byte_orders_never_share_a_compiled_file() -> None:
+    """Here even the tile functions share one source text, and only the constants tell them apart."""
+    from dgx_monarch.engine.kernels import experts_bf16, unpack
+    from dgx_monarch.engine.kernels.packing import BYTE_ORDERS, ByteOrder
+
+    orders = [ByteOrder(*order, start, scale) for order in BYTE_ORDERS.values() for start in range(4) for scale in (0, 1)]
+    for build in (unpack._widen_kernel, unpack._round_kernel, lambda order: experts_bf16.kernels(order).gate_up,
+                  lambda order: experts_bf16.kernels(order).down):
+        assert len({build(order).cache_key for order in orders}) == len(orders)

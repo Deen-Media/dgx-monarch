@@ -53,8 +53,8 @@ def unpack_alone(bench: kb.Bench, seed: int) -> None:
                 if turning:
                     wide.fill(part)
                 else:
-                    unpack.widen(part.gate_up, None, wide.gate_up)
-                    unpack.widen(part.down, None, wide.down)
+                    unpack.widen("int8", part.gate_up, None, wide.gate_up)
+                    unpack.widen("int8", part.down, None, wide.down)
         timing = bench.timed(layer)
         found[name] = timing.spread["median"]
         bench.result(f"alone {name}", {"heads": shape.heads, "experts": shape.heads * shape.experts_per_head}, [],

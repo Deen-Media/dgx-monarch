@@ -14,7 +14,7 @@ from benchmark.engine.shapes import SHAPES
 from triton.runtime.errors import InterpreterError
 
 from dgx_monarch.engine.kernels import expert_layout as layout
-from dgx_monarch.engine.kernels import experts_bf16, experts_int8
+from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape
 from dgx_monarch.engine.weights import buffers as memory
 from engine_interpreter_helpers import interpreted, only_inside  # noqa: F401 (every test here runs in the first)
@@ -133,12 +133,14 @@ def test_the_measured_tiles_are_fixed_for_each_form_of_the_weights() -> None:
     labels = {form: tuple(tile.label() for tile in layout.tiles_bf16(form)) for form in layout.TILES_BF16}
     down = "128x128x64s4w8"
     assert labels == {"bf16": ("128x64x32s4w8", down), "fp4": ("128x64x64s4w8", down),
-                      "int8": ("64x256x32s3w16", down), "w4a8": ("64x256x32s3w16", down)}
+                      "int8": ("64x256x32s3w16", down), "w4a8": ("64x256x32s3w16", down),
+                      **dict.fromkeys(packing.BYTE_ORDERS, ("128x64x64s4w8", down))}
     assert [tile.label() for tile in layout.tiles_int8("none")] == ["128x64x64s4w8", down]
     for turn in ("regular", "sylvester"):
         assert [tile.label() for tile in layout.tiles_int8(turn)] == ["64x256x32s3w16", down]
     used = {form: expert_layer.LayerCase(form, 1, 1, "even", 0).tiles[0].label() for form in FORMS}
-    assert {form for form, label in used.items() if label == "128x64x32s4w8"} == {"bf16", "fp4-pass", "int8-pass"}
+    assert {form for form, label in used.items() if label == "128x64x32s4w8"} == {
+        "bf16", "fp4-pass", "nvfp4-pass", "int8-pass"}
 
 
 @pytest.mark.parametrize(("name", "weights"), (("experts-bf16-pass", "fp4"), ("experts-bf16-pass", "int8"),

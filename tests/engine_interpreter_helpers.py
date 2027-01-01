@@ -13,7 +13,7 @@ from benchmark.engine import probe_kernels
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, triton_parts, unpack
 
-BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, experts_bf16.kernels, experts_int8.kernels,
+BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, unpack._round_kernel, experts_bf16.kernels, experts_int8.kernels,
          probe_kernels.kernels)
 
 

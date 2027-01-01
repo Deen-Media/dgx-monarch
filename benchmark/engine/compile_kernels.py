@@ -11,18 +11,19 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
 import tempfile
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels.expert_layout import SHARED_MEMORY_BYTES, Tile
-from dgx_monarch.engine.kernels.packing import FILE_TURN, TURNS
+from dgx_monarch.engine.kernels.packing import BYTE_ORDERS, FILE_TURN, TURNS, WORD, ByteOrder
 
 CAPABILITY = 121
 TABLE = {"tile_expert": "*i32", "tile_first": "*i64", "tile_count": "*i32"}
@@ -35,7 +36,10 @@ PACKED = {form: {"weights": kind, "block_scales": kind, "levels": "*fp32" if for
 
 @dataclass(frozen=True)
 class Build:
-    """One kernel with its compile-time values."""
+    """One kernel with its compile-time values.
+
+    ``loose``: the pointers that are only multiples of 4, not of 16. Triton compiles another kernel for these.
+    """
 
     name: str
     kernel: Any
@@ -43,6 +47,7 @@ class Build:
     values: dict[str, int | bool | None]
     warps: int
     stages: int = 3
+    loose: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,7 @@ def _walk_builds() -> Iterator[Build]:
 def _unpack_builds() -> Iterator[Build]:
     from dgx_monarch.engine.kernels import unpack
     built = unpack._kernels()
+    round_fp4 = unpack._round_kernel("fp4")
     for width in (512, 2048):
         for name, form, kind in (("fp4", "fp4", "*bf16"), ("int8", "int8", "*bf16"), ("w4a8", "w4a8", "*i8"),
                                  ("int8 copied", "int8", "*i8")):
@@ -147,11 +153,46 @@ def _unpack_builds() -> Iterator[Build]:
                         {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": unpack.WIDE_TILE}, 4)
         yield Build(f"unpack turn_back {width}", built.turn_back, {"weights": "*i8", "wide": "*bf16", "start": "i32"},
                     {"WIDTH": width, "TURN": TURN, "BN": unpack.ROW_TILE}, 8)
-        yield Build(f"unpack round_fp4 {width}", built.round_fp4,
-                    {"packed": "*u8", "block_scales": "*u8", "whole": "*i8", "row_scale": "*fp32", "start": "i32"},
+        yield Build(f"unpack round_fp4 {width}", round_fp4,
+                    {"packed": "*u8", "block_scales": "*u8", "factor": "*fp32", "whole": "*i8", "row_scale": "*fp32",
+                     "start": "i32"},
                     {"WIDTH": width, "BN": 32 if width <= unpack.NARROW_ROW else 8}, 4)
     yield Build("unpack turn_inputs 512", built.turn_inputs, {"values": "*bf16", "turned": "*bf16", "rows": "i32"},
                 {"WIDTH": 512, "TURN": TURN, "BN": 16}, 4)
+
+
+def _published_builds() -> Iterator[Build]:
+    """The kernels for published files, from words at multiples of 16 and, as in a real file, of 4 only."""
+    for build in _published_orders():
+        yield build
+        if "nvfp4_tiled" in build.name:
+            yield replace(build, name=f"{build.name} at any word", loose=("weights", "packed", "block_scales", "levels"))
+
+
+def _published_orders() -> Iterator[Build]:
+    """Published 4-bit files as they lie: every order and start for the pass, and the usual order for the others."""
+    from dgx_monarch.engine.kernels import unpack
+    from dgx_monarch.engine.kernels.experts_bf16 import kernels
+    words = {"weights": "*u32", "block_scales": "*u32", "levels": "*u32"}
+    half = {"out_scale": "*fp32", "middle": "*bf16", **words, **TABLE}
+    for form, start in itertools.product(BYTE_ORDERS, range(WORD)):
+        name, key = f"{form} from byte {start}", ByteOrder(*BYTE_ORDERS[form], start, 0)
+        for width in (512, 2048):
+            yield Build(f"unpack widen {name} {width}", unpack._widen_kernel(key), {**words, "wide": "*bf16", "start": "i32"},
+                        {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": unpack.WIDE_TILE}, 4)
+        if form != "nvfp4_tiled":
+            continue
+        for width in (512, 2048):
+            yield Build(f"unpack round {name} {width}", unpack._round_kernel(key),
+                        {"packed": "*u32", "block_scales": "*u32", "factor": "*fp32", "whole": "*i8",
+                         "row_scale": "*fp32", "start": "i32"},
+                        {"WIDTH": width, "BN": 32 if width <= unpack.NARROW_ROW else 8}, 4)
+        gate_up, down = layout.tiles_bf16(form)
+        yield Build(f"experts-bf16 gate_up {name} {gate_up.label()}", kernels(key).gate_up,
+                    {**half, "rows_in": "*bf16", "numbers": "*i64", "slope": "fp32", "limit": "fp32"},
+                    {**SIZES, "TURN": 0, **_tiled(gate_up)}, gate_up.warps, gate_up.stages)
+        yield Build(f"experts-bf16 down {name} {down.label()}", kernels(key).down, {**half, "rows_out": "*bf16"},
+                    {**SIZES, **_tiled(down)}, down.warps, down.stages)
 
 
 def _probe_builds() -> Iterator[Build]:
@@ -175,18 +216,19 @@ def _probe_builds() -> Iterator[Build]:
 
 def builds(only: str = "") -> list[Build]:
     """Every kernel in every size that the experiments offer, filtered by a part of the name."""
-    return [build for source in (_bf16_builds, _int8_builds, _walk_builds, _unpack_builds, _probe_builds)
+    return [build for source in (_bf16_builds, _int8_builds, _walk_builds, _unpack_builds, _published_builds,
+                                   _probe_builds)
             for build in source() if only in build.name]
 
 
-def aligned(names: list[str], types: dict[str, str]) -> dict[tuple[int], list[tuple[str, int]]]:
-    """Say that every pointer is a multiple of 16 bytes, as Triton finds out by itself for a real tensor.
+def aligned(names: list[str], types: dict[str, str], loose: tuple[str, ...] = ()) -> dict[tuple[int], list[tuple[str, int]]]:
+    """Say that every pointer but the ``loose`` ones is a multiple of 16 bytes, as Triton finds out for a real tensor.
 
     Without this the compiler loads byte by byte, never reads ahead, and its
     figures say nothing about the kernel that will run.
     """
     return {(number,): [("tt.divisibility", 16)] for number, name in enumerate(names)
-            if types.get(name, "").startswith("*")}
+            if types.get(name, "").startswith("*") and name not in loose}
 
 
 def compile_one(build: Build) -> Compiled:
@@ -199,7 +241,7 @@ def compile_one(build: Build) -> Compiled:
 
     names = build.kernel.arg_names
     signature = {name: "constexpr" if name in build.values else build.types[name] for name in names}
-    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types))
+    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types, build.loose))
     said = io.StringIO()
     before = os.environ.get("TRITON_DUMP_PTXAS_LOG")
     os.environ["TRITON_DUMP_PTXAS_LOG"] = "1"  # the assembler then says what it used

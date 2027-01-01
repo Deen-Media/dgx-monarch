@@ -18,7 +18,7 @@ from benchmark.engine import guard  # noqa: E402
 FOLDER = REPO / "benchmark/engine"
 TEXT = (FOLDER / "README.md").read_text(encoding="utf-8")
 BLOCKS = re.findall(r"^ *```bash\n(.*?)^ *```", TEXT, flags=re.MULTILINE | re.DOTALL)
-WORDS = {"FILE": "test.bin", "BEST": "threads-8", "PAIR": "--world 2 --rank 1 --address 192.0.2.1"}
+WORDS = {"NVFP4_FILE": "layer.safetensors", "FILE": "test.bin", "BEST": "threads-8", "PAIR": "--world 2 --rank 1 --address 192.0.2.1"}
 RUNS = [line.strip() for block in BLOCKS for line in block.splitlines() if line.strip().startswith("run ")]
 
 
@@ -45,7 +45,7 @@ def test_a_run_of_the_guide_is_accepted_and_fits_on_a_spark(line, monkeypatch):
 
 def test_every_experiment_has_a_command_and_every_file_a_line():
     scripts = {path.stem for path in FOLDER.glob("a[0-9][0-9]_*.py")}
-    assert len(scripts) == 12 and scripts == {_arguments(line)[0] for line in RUNS}
+    assert len(scripts) == 13 and scripts == {_arguments(line)[0] for line in RUNS}
     files = TEXT[TEXT.index("## The files"):]
     for path in FOLDER.glob("*.py"):
         assert path.name in files or path.stem in scripts | {"__init__"}, path.name
