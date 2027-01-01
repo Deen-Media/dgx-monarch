@@ -12,8 +12,8 @@ from dataclasses import replace
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import marker_keys, matrix_shape, need, only_parts, pick, whole_groups
-from .number_types import e2m1, e4m3, nibbles
+from .checks import check_planes, marker_keys, matrix_shape, need, only_parts, pick, same, whole_groups
+from .number_types import e2m1, e4m3, nibbles, to_bf16
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged, refuse_unclear
 
@@ -88,6 +88,13 @@ def place(outputs: int, blocks: int) -> torch.Tensor:
             + 16 * (row % 32) + 4 * (row % 128 // 32) + block % 4)
 
 
+def whole_tiles(stored: Stored, outputs: int, inputs: int) -> None:
+    """The tiled order has a place only for the scales of whole tiles."""
+    if outputs % 128 or inputs % 64:
+        refuse_damaged(stored.name, "whole tiles of 128 rows x 64 inputs", f"{outputs} rows x {inputs} inputs",
+                       file=stored.file)
+
+
 def _layout(stored: Stored) -> str:
     """The layout of a matrix with the marker format nvfp4, or nothing for another format."""
     if (stored.marker or {}).get("format") != "nvfp4":
@@ -100,8 +107,9 @@ def _layout(stored: Stored) -> str:
     need(stored, "weight_scale_2", ("F32",), shape[:-2])
     signs = (stored.metadata.get(LAYOUT), (stored.marker or {}).get("group_size"))
     if signs == (None, None):
+        whole_tiles(stored, shape[-2], 2 * shape[-1])
         return "tiled"
-    if signs == (PLAIN_LAYOUT, GROUP):
+    if same(signs, (PLAIN_LAYOUT, GROUP)):
         return "plain"
     refuse_unclear(
         stored.name, [f"`{TILED.name}` ({TILED.signs_in_file})", f"`{PLAIN.name}` ({PLAIN.signs_in_file})"],
@@ -114,12 +122,12 @@ def _is_part(stored: Stored) -> bool:
     found = {key: stored.metadata.get(key) for key in PARTS_SAY}
     if found != PARTS_SAY:
         refuse_damaged(stored.name, f"the file text {PARTS_SAY}", f"{found}", file=stored.file)
-    only_parts(stored, ("qweight", "scales_swizzled"))
+    only_parts(stored, ("qweight", "scales_swizzled"), marked=False)
     shape = matrix_shape(stored, "qweight", ("U8",))
     if len(shape) != 3:
         refuse_damaged(stored.name, "a part of a bank [experts, OUT, IN / 2]", f"{list(shape)}", file=stored.file)
     experts, outputs, half = shape
-    whole_groups(stored, 2 * half, GROUP)
+    whole_tiles(stored, outputs, 2 * half)
     need(stored, "scales_swizzled", ("U8",), (experts, outputs * 2 * half // GROUP))
     return True
 
@@ -127,20 +135,26 @@ def _is_part(stored: Stored) -> bool:
 def _land(raw: torch.Tensor, first: str, scales: torch.Tensor, factor: torch.Tensor) -> Landing:
     """Code x scale is exact in BF16. The factor becomes the scale of every row."""
     numbers = e2m1(nibbles(raw, first), "weight") * scales.repeat_interleave(GROUP, dim=-1)
-    if factor.dtype != torch.float32 or factor.shape != raw.shape[:1] or not bool(torch.isfinite(factor).all()):
-        refuse_damaged("weight_scale_2", "one finite FP32 number per expert", f"{factor.dtype} {list(factor.shape)}")
-    return Landing(Form.BF16_ROW, numbers.to(torch.bfloat16), factor[:, None, None].repeat(1, raw.shape[1], 1))
+    return Landing(Form.BF16_ROW, to_bf16(numbers), factor[:, None, None].repeat(1, raw.shape[1], 1))
 
 
 def _untiled(flat: torch.Tensor, raw: torch.Tensor) -> torch.Tensor:
-    blocks = 2 * raw.shape[-1] // GROUP
-    if flat.shape != (raw.shape[0], raw.shape[1] * blocks):
-        refuse_damaged("weight_scale", f"{raw.shape[1] * blocks} scales an expert", f"{list(flat.shape)}")
-    return flat[:, place(raw.shape[1], blocks)]
+    return flat[:, place(raw.shape[1], 2 * raw.shape[-1] // GROUP)]
+
+
+def matches_tiled(stored: Stored) -> bool:
+    """The marker alone."""
+    return _layout(stored) == "tiled"
+
+
+def matches_plain(stored: Stored) -> bool:
+    """The marker with a group size, and the file text that names the plain order."""
+    return _layout(stored) == "plain"
 
 
 def slow_tiled(planes: Planes, experts: Sequence[int]) -> Landing:
     """High half first, scales in tiles."""
+    check_planes(planes, experts, matches_tiled, "weight", fp8=("weight_scale",), marker={"format": "nvfp4"})
     raw, scales = pick(planes, "weight", experts), pick(planes, "weight_scale", experts)
     return _land(raw, "high", _untiled(e4m3(scales, "weight_scale").flatten(1), raw),
                  pick(planes, "weight_scale_2", experts))
@@ -148,16 +162,19 @@ def slow_tiled(planes: Planes, experts: Sequence[int]) -> Landing:
 
 def slow_plain(planes: Planes, experts: Sequence[int]) -> Landing:
     """Low half first, scales in row order."""
+    check_planes(planes, experts, matches_plain, "weight", fp8=("weight_scale",),
+                 marker={"format": "nvfp4", "group_size": GROUP}, metadata={LAYOUT: PLAIN_LAYOUT})
     raw, scales = pick(planes, "weight", experts), pick(planes, "weight_scale", experts)
     return _land(raw, "low", e4m3(scales, "weight_scale"), pick(planes, "weight_scale_2", experts))
 
 
 def slow_parts(planes: Planes, experts: Sequence[int]) -> Landing:
     """Low half first, scales in tiles, and a fixed factor. ``experts`` count inside the part of 512."""
+    check_planes(planes, experts, _is_part, "qweight", metadata=PARTS_SAY)
     raw, scales = pick(planes, "qweight", experts), pick(planes, "scales_swizzled", experts)
     return _land(raw, "low", _untiled(e4m3(scales, "scales_swizzled"), raw), torch.full((len(raw),), 1 / GAIN))
 
 
-READERS = (Reader(TILED, lambda stored: _layout(stored) == "tiled", slow_tiled),
-           Reader(PLAIN, lambda stored: _layout(stored) == "plain", slow_plain),
+READERS = (Reader(TILED, matches_tiled, slow_tiled),
+           Reader(PLAIN, matches_plain, slow_plain),
            Reader(PARTS, _is_part, slow_parts))

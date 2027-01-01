@@ -11,7 +11,7 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import count_of, need, only_parts, pick, whole_groups
+from .checks import OWN, as_stored, check_planes, count_of, need, only_parts, pick, same, whole_groups
 from .number_types import nibbles
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
@@ -72,10 +72,8 @@ SMOOTH = FormatCard(
 )
 
 
-def _scales(raw: torch.Tensor, name: str, shape: tuple[int, ...]) -> torch.Tensor:
+def _scales(raw: torch.Tensor, name: str) -> torch.Tensor:
     """BF16 numbers [experts, groups, OUT] in FP32, as [experts, OUT, groups]."""
-    if raw.dtype != torch.bfloat16 or raw.shape != shape:
-        refuse_damaged(name, f"BF16 {list(shape)}", f"{raw.dtype} {list(raw.shape)}")
     count_of(~torch.isfinite(raw), name, "finite scales", "that are not finite numbers")
     return raw.to(torch.float32).transpose(1, 2)
 
@@ -86,6 +84,10 @@ def by_expert(planes: Planes) -> dict[str, torch.Tensor]:
     Row number = expert x OUT + out inside a head, so expert ``e`` of head ``h``
     comes to place 256 x h + e.
     """
+    for name, axis in (("weight_q", 1), ("weight_s", 2), ("weight_z", 2)):
+        if name not in planes or planes[name].ndim != 3 or planes[name].shape[axis] % PER_HEAD:
+            refuse_damaged(name, f"three axes, with rows for {PER_HEAD} experts a head",
+                           f"{list(planes[name].shape) if name in planes else 'nothing'}")
     return {
         "weight_q": planes["weight_q"].unflatten(1, (PER_HEAD, -1)).flatten(0, 1),
         **{name: planes[name].unflatten(2, (PER_HEAD, -1)).transpose(1, 2).flatten(0, 1)
@@ -93,33 +95,44 @@ def by_expert(planes: Planes) -> dict[str, torch.Tensor]:
     }
 
 
-def matches_zero_point(stored: Stored) -> bool:
-    """Nothing names this format, so the three parts and all their shapes must fit."""
-    if stored.marker is not None or not {"weight_q", "weight_s", "weight_z"} <= set(stored.parts):
-        return False
-    only_parts(stored, ("weight_q", "weight_s", "weight_z"))
+def _fit_zero_point(stored: Stored) -> int:
+    """Types and shapes [heads or experts, rows, IN / 2] and [.., IN / 64, rows]. Returns the rows."""
+    only_parts(stored, ("weight_q", "weight_s", "weight_z"), marked=False)
     shape = need(stored, "weight_q", ("U8",)).shape
-    if len(shape) != 3 or 0 in shape or shape[1] % PER_HEAD:
-        refuse_damaged(stored.name, "codes [heads, 256 x OUT, IN / 2]", f"{list(shape)}", file=stored.file)
+    if len(shape) != 3 or 0 in shape:
+        refuse_damaged(f"{stored.name}.weight_q", "codes on three axes", f"{list(shape)}", file=stored.file)
     whole_groups(stored, 2 * shape[2], GROUP)
     groups = (shape[0], 2 * shape[2] // GROUP, shape[1])
     need(stored, "weight_s", ("BF16",), groups)
     need(stored, "weight_z", ("U8",), groups)
+    return shape[1]
+
+
+def _even_rows(stored: Stored, outputs: int) -> None:
+    """Gate and up rows alternate, so the bank with more rows than inputs has as many of both."""
+    if outputs > 2 * stored.parts["weight_q"].shape[2] and outputs % 2:
+        refuse_damaged(stored.name, "as many gate rows as up rows", f"{outputs} rows", file=stored.file)
+
+
+def matches_zero_point(stored: Stored) -> bool:
+    """Nothing names this format, so the three parts and all their shapes must fit."""
+    if stored.marker is not None or not {"weight_q", "weight_s", "weight_z"} <= set(stored.parts):
+        return False
+    rows = _fit_zero_point(stored)
+    if rows % PER_HEAD:
+        refuse_damaged(stored.name, "codes [heads, 256 x OUT, IN / 2]", f"{rows} rows a head", file=stored.file)
+    _even_rows(stored, rows // PER_HEAD)
     return True
 
 
 def slow_zero_point(planes: Planes, experts: Sequence[int]) -> Landing:
     """(code - zero point) x scale. Takes the planes of ``by_expert``. Gate rows come out first."""
-    raw = pick(planes, "weight_q", experts)
-    if raw.dtype != torch.uint8 or raw.ndim != 3 or raw.shape[2] * 2 % GROUP:
-        refuse_damaged("weight_q", "bytes [experts, OUT, IN / 2]", f"{raw.dtype} {list(raw.shape)}")
-    count, outputs, inputs = raw.shape[0], raw.shape[1], 2 * raw.shape[2]
-    shape = (count, inputs // GROUP, outputs)
-    zero = pick(planes, "weight_z", experts)
-    if zero.dtype != torch.uint8 or zero.shape != shape:
-        refuse_damaged("weight_z", f"bytes {list(shape)}", f"{zero.dtype} {list(zero.shape)}")
+    stored = as_stored(planes)
+    _even_rows(stored, _fit_zero_point(stored))
+    raw, zero = pick(planes, "weight_q", experts), pick(planes, "weight_z", experts)
+    outputs, inputs = raw.shape[1], 2 * raw.shape[2]
     count_of(zero > 15, "weight_z", "zero points from 0 to 15", "above 15")
-    scale = _scales(pick(planes, "weight_s", experts), "weight_s", shape)
+    scale = _scales(pick(planes, "weight_s", experts), "weight_s")
     group = torch.arange(inputs) // GROUP
     code = nibbles(raw, "low").to(torch.int8) - zero.transpose(1, 2).to(torch.int8)[:, :, group]
     if outputs > inputs:
@@ -135,11 +148,11 @@ def matches_smooth(stored: Stored) -> bool:
     if stored.own_format(manifest.get("format")) != SMOOTH_FORMAT:
         return False
     extra = sorted(set(manifest) - SMOOTH_KEYS)
-    if extra or manifest.get("rank") != 0 or not isinstance(manifest.get("smooth"), bool):
+    if extra or not same(manifest.get("rank"), 0) or not isinstance(manifest.get("smooth"), bool):
         refuse_damaged(stored.name, "a manifest with rank 0, smooth true or false, and known entries only",
                        f"rank {manifest.get('rank')}, smooth {manifest.get('smooth')}, unknown {extra}",
                        file=stored.file)
-    only_parts(stored, ("q", "scale", "inv") if manifest["smooth"] else ("q", "scale"))
+    only_parts(stored, ("q", "scale", "inv") if manifest["smooth"] else ("q", "scale"), marked=False)
     shape = need(stored, "q", ("U8",)).shape
     if len(shape) != 4 or 0 in shape or shape[3] * 2 != GROUP:
         refuse_damaged(stored.name, "codes [experts, IN / 64, OUT, 32]", f"{list(shape)}", file=stored.file)
@@ -151,20 +164,17 @@ def matches_smooth(stored: Stored) -> bool:
 
 def slow_smooth(planes: Planes, experts: Sequence[int]) -> Landing:
     """Signed code x scale of its group x factor of its input. Without ``inv`` there is no factor."""
+    check_planes(planes, experts, matches_smooth, "q", axes=4, model=OWN,
+                 manifest={"format": f"{OWN}-{SMOOTH_FORMAT}", "rank": 0, "smooth": "inv" in planes})
     raw = pick(planes, "q", experts)
-    if raw.dtype != torch.uint8 or raw.ndim != 4 or raw.shape[3] * 2 != GROUP:
-        refuse_damaged("q", "bytes [experts, IN / 64, OUT, 32]", f"{raw.dtype} {list(raw.shape)}")
     code = nibbles(raw, "low").to(torch.int8)
     signed = torch.where(code >= 8, code - 16, code).transpose(1, 2).flatten(2)
     factor = None
     if "inv" in planes:
         factor = pick(planes, "inv", experts)
-        if factor.dtype != torch.bfloat16 or factor.shape != (raw.shape[0], raw.shape[1] * GROUP):
-            refuse_damaged("inv", f"BF16 {[raw.shape[0], raw.shape[1] * GROUP]}",
-                           f"{factor.dtype} {list(factor.shape)}")
         count_of(~torch.isfinite(factor) | (factor == 0), "inv", "finite factors other than 0", "others")
         factor = factor.to(torch.float32)
-    scale = _scales(pick(planes, "scale", experts), "scale", tuple(raw.shape[:3]))
+    scale = _scales(pick(planes, "scale", experts), "scale")
     return Landing(Form.INT8_GROUP, signed.contiguous(), scale.contiguous(), input_factor=factor)
 
 

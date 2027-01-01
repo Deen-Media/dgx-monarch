@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import torch
-
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import matrix_shape, need, only_parts, pick, row_scale
-from .number_types import e4m3
+from .checks import check_planes, matrix_shape, need, only_parts, pick, row_scale
+from .number_types import e4m3, to_bf16
 from .reader import Landing, Planes, Reader, Stored
 
 CARD = FormatCard(
@@ -38,7 +36,7 @@ def matches(stored: Stored) -> bool:
     weight = stored.parts.get("weight")
     if weight is None or weight.dtype != "F8_E4M3" or stored.marker is not None:
         return False
-    only_parts(stored, ("weight", "weight_scale"))
+    only_parts(stored, ("weight", "weight_scale"), marked=False)
     shape = matrix_shape(stored, "weight", ("F8_E4M3",))
     need(stored, "weight_scale", ("F32",), (*shape[:-1], 1))
     return True
@@ -46,8 +44,9 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Each byte as its FP8 number. BF16 holds all of them exactly."""
+    check_planes(planes, experts, matches, "weight", fp8=("weight",))
     raw = pick(planes, "weight", experts)
-    numbers = e4m3(raw, "weight").to(torch.bfloat16)
+    numbers = to_bf16(e4m3(raw, "weight"))
     return Landing(Form.BF16_ROW, numbers, row_scale(planes, "weight_scale", experts, raw.shape[1]))
 
 

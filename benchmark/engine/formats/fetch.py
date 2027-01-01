@@ -37,6 +37,7 @@ if HERE not in sys.path:
 from ledger import LIMIT_BYTES, Ledger, file_lock, write_whole  # noqa: E402
 from transport import Answer, WrongAnswerError, get  # noqa: E402
 
+from dgx_monarch.engine.formats.packing import marker_of  # noqa: E402
 from dgx_monarch.engine.models.magi2.weight_sets import WEIGHT_SETS, WeightSetCard  # noqa: E402
 
 READABLE = (".safetensors", ".json", ".md", ".txt", ".gguf", ".bin", ".jsonl")
@@ -222,7 +223,7 @@ class Store:
 
     def marker(self, key: str, file: str, name: str) -> dict[str, Any]:
         """A JSON marker that is stored as a row of bytes."""
-        return json.loads(bytes(self.tensor(key, file, name).numpy().tobytes()).rstrip(b"\0"))
+        return marker_of({name: self.tensor(key, file, name)}, name)
 
     def listing(self, key: str, folder: str = "") -> list[dict[str, Any]]:
         """Path, size and whole-file SHA-256 of the files at the pinned revision."""

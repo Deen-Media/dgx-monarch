@@ -12,6 +12,9 @@
 # skips them under GitHub Actions, and DGXM_SKIP_GATES=1 skips them here.
 # No gate writes a tracked file: each compares in memory or works in its
 # run's own scratch folder, so two runs side by side cannot cross.
+# A part such as 1/3 as the first argument runs that share of the test files;
+# tools/suite_parts.py decides the parts, and CI runs each as its own job.
+# Without one the whole suite runs. Further arguments go to pytest.
 # The gate helper calls the check functions below by name. ShellCheck 0.9.0,
 # which CI's runner carries, reports that as SC2317; 0.11 reports it as SC2329.
 # shellcheck disable=SC2317,SC2329
@@ -23,6 +26,18 @@ test_python=${DGXM_TEST_PYTHON:-python}
 export PYTHONPATH="$repo_root/src${PYTHONPATH:+:$PYTHONPATH}"
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1}
+
+# An argument that only looks like a part, such as 4/3, stops here with the tool's reason.
+part=""
+part_options=()
+if [[ "${1:-}" =~ ^[0-9]+/[0-9]+$ ]]; then
+  part=$1
+  shift
+  listed=$("$test_python" tools/suite_parts.py "$part")
+  if [ -n "$listed" ]; then
+    mapfile -t part_options <<< "$listed"
+  fi
+fi
 
 gates_ok=0
 gates_failed=()
@@ -162,11 +177,11 @@ fi
 
 started=$(date +%s)
 set +e
-HYPOTHESIS_PROFILE=ci "$test_python" -m pytest tests/ -q --durations=25 "$@"
+HYPOTHESIS_PROFILE=ci "$test_python" -m pytest tests/ -q --durations=25 "${part_options[@]}" "$@"
 status=$?
 set -e
 elapsed=$(( $(date +%s) - started ))
-printf 'CPU battery completed in %ss\n' "$elapsed"
+printf 'CPU battery%s completed in %ss\n' "${part:+ part $part}" "$elapsed"
 if [ "$elapsed" -gt 120 ]; then
   warning='CPU battery exceeded the 120s target; inspect the duration report.'
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then

@@ -13,13 +13,14 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Any, NamedTuple
 
 import torch
 
 from .cards import Form, FormatCard
-from .refusals import refuse_damaged
+from .number_types import to_bf16
+from .refusals import FormatRefusalError, refuse_damaged
 
 Planes = Mapping[str, torch.Tensor]
 
@@ -29,6 +30,11 @@ class Part(NamedTuple):
 
     dtype: str
     shape: tuple[int, ...]
+
+
+def part_of(entry: Any) -> Part:
+    """Type and shape of a header entry. A shape that is no list stays as it is, and ``Stored`` refuses it."""
+    return Part(entry.dtype, tuple(entry.shape) if isinstance(entry.shape, (list, tuple)) else entry.shape)
 
 
 @dataclass(frozen=True)
@@ -44,6 +50,13 @@ class Stored:
     file: str = ""
     # The word of the model before the name of a format of its makers, from the model's folder.
     model: str = ""
+
+    def __post_init__(self) -> None:
+        """Sizes are whole numbers. In JSON they could also be 4.0 or true, which Python counts as equal to 4 and 1."""
+        for part, (dtype, shape) in self.parts.items():
+            if (not isinstance(dtype, str) or not isinstance(shape, tuple)
+                    or any(type(size) is not int or size < 0 for size in shape)):
+                refuse_damaged(f"{self.name}.{part}", "a type and a shape of whole numbers", f"{dtype} {shape}", file=self.file)
 
     def own_format(self, text: object) -> str:
         """``text`` without the word of the model, or nothing if the format is not one of its makers."""
@@ -68,7 +81,7 @@ class Stored:
                 if key in parts:
                     refuse_damaged(name, f"one tensor for the part {key}", f"another one, {full}",
                                    file=str(more.get("file", "")))
-                parts[key] = Part(entry.dtype, tuple(entry.shape))
+                parts[key] = part_of(entry)
         return cls(name, parts, **more)
 
 
@@ -140,6 +153,10 @@ class Landing:
         for name, values in stored.items():
             if values is not None and not bool(torch.isfinite(values).all()):
                 refuse_damaged(name, "finite numbers", "a number that is not finite")
+        for what, turned, length in (("inputs", self.turn_in, self.numbers.shape[2]),
+                                     ("outputs", self.turn_out, self.numbers.shape[1])):
+            if turned and length % turned[1]:
+                refuse_damaged("weights", f"{what} in whole turns of {turned[1]}", f"{length} {what}")
 
     def turned(self) -> torch.Tensor:
         """Numbers times scales in FP32, still turned. Compare group edges here."""
@@ -162,8 +179,27 @@ class Landing:
         return out
 
     def bf16(self) -> torch.Tensor:
-        """The weights rounded once to BF16, nearest, ties to even (S-FMT-11)."""
-        return self.weight().to(torch.bfloat16)
+        """The weights rounded once to BF16, nearest, ties to even (S-FMT-11). One that is too large is refused."""
+        return to_bf16(self.weight())
+
+
+# What damaged entries or planes raise in Python where no check of the format came first.
+BROKEN = (LookupError, TypeError, ValueError, AttributeError, ArithmeticError)
+
+
+def _refusing(step: Callable[..., Any], name: str) -> Callable[..., Any]:
+    """A step of a reader that never crashes on a file it cannot take apart: that is damage, with the words for it."""
+    @wraps(step)
+    def run(first: Any, *rest: Any) -> Any:
+        try:
+            return step(first, *rest)
+        except FormatRefusalError:
+            raise
+        except BROKEN as error:
+            tensor, file = (first.name, first.file) if isinstance(first, Stored) else (name, "")
+            refuse_damaged(tensor, f"the entries and shapes of `{name}`",
+                           f"a file that the reader cannot take apart ({type(error).__name__}: {error})", file=file)
+    return run
 
 
 @dataclass(frozen=True)
@@ -180,3 +216,8 @@ class Reader:
     card: FormatCard
     matches: Callable[[Stored], bool]
     slow: Callable[[Planes, Sequence[int]], Landing]
+
+    def __post_init__(self) -> None:
+        """Both steps refuse what they cannot take apart."""
+        for step in ("matches", "slow"):
+            object.__setattr__(self, step, _refusing(getattr(self, step), self.card.name))

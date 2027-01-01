@@ -16,7 +16,20 @@ from functools import partial
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import TURN, count_of, marker_keys, matrix_shape, must_turn, need, only_parts, pick, whole_groups
+from .checks import (
+    TURN,
+    TURNED,
+    check_planes,
+    count_of,
+    marker_keys,
+    matrix_shape,
+    must_turn,
+    need,
+    only_parts,
+    pick,
+    same,
+    whole_groups,
+)
 from .number_types import e4m3
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
@@ -68,17 +81,22 @@ def windows(symbol: torch.Tensor, bits: int) -> torch.Tensor:
     return torch.stack(steps, dim=-1)
 
 
+def _says(name: str) -> dict[str, int | float]:
+    """The numbers of the marker that the rule explains, with the one value each has for this format."""
+    bits = SYMBOL[name]
+    return {"group_size": GROUP, "trellis_l": 10, "trellis_s": WINDOW // 2**bits, "trellis_v": 2, "trellis_r": bits / 2}
+
+
 def matches(stored: Stored, name: str) -> bool:
     """The marker names the format. Its numbers, the parts and the shapes must agree."""
     marker, bits = stored.marker or {}, SYMBOL[name]
     if marker.get("format") != MARKS[name]:
         return False
     only_parts(stored, PARTS)
-    says = {"group_size": GROUP, "trellis_l": 10, "trellis_s": WINDOW // 2**bits, "trellis_v": 2,
-            "trellis_r": bits / 2}
+    says = _says(name)
     marker_keys(stored, (*says, "convrot", "convrot_groupsize"))
     found = {key: marker.get(key) for key in says}
-    if found != says:
+    if not same(found, says):
         refuse_damaged(stored.name, f"a marker with {says}", f"{found}", file=stored.file)
     must_turn(stored)
     shape = matrix_shape(stored, "weight", ("U8",))
@@ -93,19 +111,14 @@ def matches(stored: Stored, name: str) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int], name: str) -> Landing:
     """Table value x FP8 scale of its 64 inputs, with the scale of the row left to the tail."""
+    check_planes(planes, experts, partial(matches, name=name), "weight", fp8=("weight_s_rel",),
+                 marker={"format": MARKS[name], **_says(name), **TURNED})
     raw, table = pick(planes, "weight", experts), planes["weight_codebook_qtip"]
-    if table.dtype != torch.float32 or table.shape != (WINDOW, 2):
-        refuse_damaged("weight_codebook_qtip", f"FP32 [{WINDOW}, 2]", f"{table.dtype} {list(table.shape)}")
     count_of(~torch.isfinite(table), "weight_codebook_qtip", "finite numbers", "others")
     step = windows(symbols(raw, SYMBOL[name]), SYMBOL[name])
     value = table[step].flatten(-2)
     relative = e4m3(pick(planes, "weight_s_rel", experts), "weight_s_rel")
-    if relative.shape != (*value.shape[:2], value.shape[2] // GROUP):
-        refuse_damaged("weight_s_rel", f"one for {GROUP} inputs", f"{list(relative.shape)}")
     channel = pick(planes, "weight_s_channel", experts)
-    if channel.dtype not in (torch.float32, torch.float16) or channel.shape != value.shape[:2]:
-        refuse_damaged("weight_s_channel", f"FP32 or FP16 {list(value.shape[:2])}",
-                       f"{channel.dtype} {list(channel.shape)}")
     count_of(~torch.isfinite(channel), "weight_s_channel", "finite scales", "others")
     numbers = value * relative[..., torch.arange(value.shape[2]) // GROUP]
     return Landing(Form.BF16_ROW, numbers, channel.to(torch.float32)[..., None], turn_in=TURN)

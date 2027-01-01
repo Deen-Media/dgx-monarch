@@ -304,7 +304,7 @@ def prove(store: Store, key: str) -> bool:
                 raise
             print(f"{key:9} {matrix.label}: the reader {name} refuses it. {error}")
             scale = matrix.planes["weight_s_channel"][..., None]
-            empty = Landing(Form.BF16_ROW, torch.zeros_like(scale), scale, turn_in=level_codes.TURN)
+            empty = Landing(Form.BF16_ROW, torch.zeros(*scale.shape[:2], level_codes.TURN[1]), scale, turn_in=level_codes.TURN)
             other_landings = without_int8(matrix.planes, empty, int(name[1]))
             rule, landing, accepted = "neither rounded nor limited", other_landings.pop("neither"), False
             whole = other_landings["no limit at 127"]

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import as_stored, check_experts, need, only_parts
+from .number_types import to_int8
 from .packing import windows, word_bits
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
@@ -63,15 +65,25 @@ CARD = FormatCard(
 )
 
 
-# Type and shape of the planes of a level, without the experts. Codes hold gate and up, then down.
-STORED = {
-    "codes_1bit": (torch.uint8, (393216,)), "codes_2bit": (torch.uint8, (786432,)), "codes_4bit": (torch.uint8, (786432,)),
-    "table_1bit": (torch.int8, (4096,)), "table_2bit": (torch.int8, (4096,)), "table_4bit": (torch.int16, (2, 4096)),
-}
+# Bytes of an expert in each stream: gate and up, then down.
+BYTES = {"codes_1bit": 393216, "codes_2bit": 786432, "codes_4bit": 786432}
+TABLES = {"table_1bit": ("I8", (4096,)), "table_2bit": ("I8", (4096,)), "table_4bit": ("I16", (2, 4096))}
+NEEDS = {"1": ("codes_1bit", "table_1bit"), "2": ("codes_2bit", "table_2bit"),
+         "4": ("codes_2bit", "codes_4bit", "table_4bit", "mix_4bit")}
 
 
 def _level(names: Sequence[str]) -> list[str]:
     return [level for level in ("1", "2", "4") if f"scale_{level}bit" in names]
+
+
+def _scale_fits(stored: Stored, level: str) -> tuple[int, int]:
+    """A scale for each row of one of the two matrices, and at 4 bits a mix beside it. Returns experts and rows."""
+    scale = need(stored, f"scale_{level}bit", ("F32",)).shape
+    if len(scale) != 2 or scale[0] < 1 or scale[1] not in SHAPES:
+        refuse_damaged(stored.name, "a scale [EXPERTS, 4096 or 512]", f"{list(scale)}", file=stored.file)
+    if level == "4":
+        need(stored, "mix_4bit", ("U8",), scale)
+    return scale[0], scale[1]
 
 
 def matches(stored: Stored) -> bool:
@@ -87,9 +99,10 @@ def matches(stored: Stored) -> bool:
         if found not in RULES[level]:
             refuse_damaged(stored.name, f"the known rule text for {level} bit", f"another text, {found[:12]}",
                            file=stored.file)
-        scale = stored.parts[f"scale_{level}bit"]
-        if scale.dtype != "F32" or len(scale.shape) != 2 or scale.shape[1] not in SHAPES:
-            refuse_damaged(stored.name, "a scale [EXPERTS, 4096 or 512]", f"{list(scale.shape)}", file=stored.file)
+    only_parts(stored, (*(f"scale_{level}bit" for level in levels), *(["mix_4bit"] if "4" in levels else [])), marked=False)
+    sizes = {_scale_fits(stored, level) for level in levels}
+    if len(sizes) != 1:
+        refuse_damaged(stored.name, "the same experts and rows in every level", f"{sorted(sizes)}", file=stored.file)
     return True
 
 
@@ -107,26 +120,23 @@ def column_windows(raw: torch.Tensor, rows: int, columns: int, bits: int) -> tor
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """One level of gate and up, or of down. The length of the scale tells which matrix it is."""
-    levels, chosen = _level(list(planes)), list(experts)
+    levels, chosen, stored = _level(list(planes)), list(experts), as_stored(planes)
     if len(levels) != 1:
         raise ValueError(f"give the planes of one level, not of {levels or 'none'}")
-    level = levels[0]
-    needed = {"1": ("codes_1bit", "table_1bit"), "2": ("codes_2bit", "table_2bit"),
-              "4": ("codes_2bit", "codes_4bit", "table_4bit", "mix_4bit")}[level]
+    level, needed = levels[0], NEEDS[levels[0]]
     missing = [name for name in needed if name not in planes]
     if missing:
         refuse_damaged(f"{level} bit experts", ", ".join(needed), f"without {', '.join(missing)}")
+    only_parts(stored, (f"scale_{level}bit", *needed), marked=False)
+    count, outputs = _scale_fits(stored, level)
     for name in needed:
-        if name in STORED:
-            kind, size = STORED[name]
-            shape = planes[name].shape[1:] if name.startswith("codes") else planes[name].shape
-            if planes[name].dtype != kind or shape != size:
-                refuse_damaged(name, f"{kind} {list(size)}", f"{planes[name].dtype} {list(shape)}")
+        if name in BYTES:
+            need(stored, name, ("U8",), (count, BYTES[name]))
+        elif name in TABLES:
+            need(stored, name, TABLES[name][:1], TABLES[name][1])
+    check_experts(chosen, count)
     scale = planes[f"scale_{level}bit"][chosen]
-    if level == "4" and (planes["mix_4bit"].dtype != torch.uint8 or planes["mix_4bit"][chosen].shape != scale.shape):
-        refuse_damaged("mix_4bit", f"bytes {list(scale.shape)}",
-                       f"{planes['mix_4bit'].dtype} {list(planes['mix_4bit'][chosen].shape)}")
-    first, rows, columns = SHAPES[scale.shape[1]]
+    first, rows, columns = SHAPES[outputs]
 
     def seen(name: str, bits: int) -> torch.Tensor:
         start = first * bits // 8
@@ -136,7 +146,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
         table = planes["table_4bit"].to(torch.int64)
         base, extra = table[0][seen("codes_2bit", 2)], table[1][seen("codes_4bit", 2)]
         mix = planes["mix_4bit"][chosen].to(torch.int64)[..., None]
-        numbers = ((base * 128 + extra * mix + 4096) >> 13).clamp(-127, 127).to(torch.int8)
+        numbers = to_int8((base * 128 + extra * mix + 4096) >> 13, "table_4bit")
     else:
         numbers = planes[f"table_{level}bit"][seen(f"codes_{level}bit", int(level))]
     return Landing(Form.INT8_ROW, numbers, scale[..., None], turn_in=("regular", 256))

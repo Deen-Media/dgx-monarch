@@ -8,7 +8,20 @@ from dataclasses import replace
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import TURN, count_of, marker_keys, matrix_shape, need, only_parts, pick, row_scale, turn_of_marker
+from .checks import (
+    TURN,
+    TURNED,
+    check_planes,
+    count_of,
+    marker_keys,
+    matrix_shape,
+    need,
+    only_parts,
+    pick,
+    row_scale,
+    turn_of_marker,
+    whole_groups,
+)
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_unclear
 
@@ -72,7 +85,19 @@ def _turned(stored: Stored) -> bool | None:
     if says is None:
         refuse_unclear(stored.name, [f"`{CARD.name}` (turned in groups of 256)", f"`{FLAT.name}` (not turned)"],
                        "A marker with `convrot` true or false would decide.", file=stored.file)
+    if says:
+        whole_groups(stored, shape[-1], TURN[1])
     return says
+
+
+def matches(stored: Stored) -> bool:
+    """Turned, by the marker or by the text of the file."""
+    return _turned(stored) is True
+
+
+def matches_flat(stored: Stored) -> bool:
+    """Not turned, by the marker."""
+    return _turned(stored) is False
 
 
 def _read(planes: Planes, experts: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -83,14 +108,15 @@ def _read(planes: Planes, experts: Sequence[int]) -> tuple[torch.Tensor, torch.T
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """The stored numbers and scales, and the turn that is still to be undone."""
+    check_planes(planes, experts, matches, "weight", marker={"format": MARK, **TURNED})
     codes, scale = _read(planes, experts)
     return Landing(Form.INT8_ROW, codes, scale, turn_in=TURN)
 
 
 def slow_flat(planes: Planes, experts: Sequence[int]) -> Landing:
     """The same without a turn."""
+    check_planes(planes, experts, matches_flat, "weight", marker={"format": MARK, "convrot": False})
     return Landing(Form.INT8_ROW, *_read(planes, experts))
 
 
-READERS = (Reader(CARD, lambda stored: _turned(stored) is True, slow),
-           Reader(FLAT, lambda stored: _turned(stored) is False, slow_flat))
+READERS = (Reader(CARD, matches, slow), Reader(FLAT, matches_flat, slow_flat))

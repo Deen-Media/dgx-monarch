@@ -32,24 +32,24 @@ LOCAL = {"w13": "gate_up", "w2": "down"}
 
 
 class Case:
-    """The stored parts of one matrix, and its name in the report."""
+    """The planes of one matrix as its reader takes them, with the names of the two that are rearranged."""
 
-    def __init__(self, title: str, code: str, unit: float, streams: torch.Tensor, s_row: torch.Tensor,
-                 sign: torch.Tensor) -> None:
-        self.title, self.code, self.unit = title, code, unit
-        self.streams, self.s_row, self.sign = streams, s_row, sign.reshape(1, -1)
+    def __init__(self, title: str, code: str, planes: dict[str, torch.Tensor], streams: str, sign: str) -> None:
+        self.title, self.code, self.planes, self.names = title, code, planes, (streams, sign)
+        self.streams, self.sign = planes[streams], planes[sign]
+        self.slow = fitq.slow_per_expert if "code" in planes else fitq.slow
 
     def landing(self, streams: torch.Tensor | None = None, sign: torch.Tensor | None = None) -> Landing:
         """The plain reader, perhaps on rearranged words."""
-        return fitq.land(self.streams if streams is None else streams, self.code, self.unit, self.s_row,
-                         self.sign if sign is None else sign)
+        changed = dict(zip(self.names, (streams, sign), strict=True))
+        return self.slow({**self.planes, **{name: words for name, words in changed.items() if words is not None}}, [0])
 
     def readings(self) -> dict[str, Landing]:
         """The rule and its rivals (S-FMT-47 and the marks that the text leaves to the container)."""
         words, (count, out, last) = fitq.CODES[self.code].words, self.streams.shape
         tiles = self.streams.unflatten(2, (-1, words))
         wide = self.sign.to(torch.int64) & 0xFFFFFFFF
-        mirrored = torch.stack([(wide >> n & 1) << 31 - n for n in range(32)]).sum(0)
+        mirrored = torch.stack([(wide >> n & 1) << 31 - n for n in range(32)]).sum(0).to(torch.int32)
         return {
             "rule": self.landing(),
             "word number before tile": self.landing(
@@ -88,22 +88,30 @@ def one_bank(store: Store, key: str, layer: int, expert: int, which: str) -> Cas
     header, marker = store.header(key, file), store.marker(key, file, f"{name}.comfy_quant")
     if not fitq.matches(Stored.collect(name, header.tensors, marker=marker, metadata=header.metadata, file=file)):
         raise ValueError(f"the reader does not know {name}")
-    return Case(f"{key} layer {layer} expert {expert}", marker["code"], marker["unit"],
-                store.tensor(key, file, f"{name}.streams", local), store.tensor(key, file, f"{name}.s_row", local),
-                store.tensor(key, file, f"{name}.sign_in"))
+    planes = {"streams": store.tensor(key, file, f"{name}.streams", local),
+              "s_row": store.tensor(key, file, f"{name}.s_row", local),
+              "sign_in": store.tensor(key, file, f"{name}.sign_in"),
+              "comfy_quant": store.tensor(key, file, f"{name}.comfy_quant")}
+    return Case(f"{key} layer {layer} expert {expert}", marker["code"], planes, "streams", "sign_in")
 
 
 def one_slot(store: Store, layer: int, expert: int, which: str) -> Case:
-    """An expert of the set that chooses the code for each expert."""
+    """An expert of the set that chooses the code for each expert.
+
+    Its slot is found in the whole list of codes. The reader then gets it as a
+    small file of one expert, with the signs of its head.
+    """
     key, file = "Q27", f"experts/layer_{layer:02d}.safetensors"
     header = store.header(key, file)
     if not fitq.matches_per_expert(
             Stored.collect(which, header.tensors, metadata=header.metadata, file=file, model=FORMAT_WORD)):
         raise ValueError(f"the reader does not know {which}")
-    code, slot = fitq.slot_of(store.tensor(key, file, f"{which}.code"), expert)
-    return Case(f"{key} layer {layer} expert {expert} slot {slot}", code, fitq.CODES[code].unit,
-                store.tensor(key, file, f"{which}.{code}", slot), store.tensor(key, file, f"{which}.s_row", expert),
-                store.tensor(key, file, f"{which}.sign_in", expert // PER_HEAD))
+    codes = store.tensor(key, file, f"{which}.code")
+    code, slot = fitq.slot_of(codes, expert)
+    planes = {"code": codes[[expert]], code: store.tensor(key, file, f"{which}.{code}", slot),
+              "s_row": store.tensor(key, file, f"{which}.s_row", expert),
+              "sign_in": store.tensor(key, file, f"{which}.sign_in", expert // PER_HEAD)}
+    return Case(f"{key} layer {layer} expert {expert} slot {slot}", code, planes, code, "sign_in")
 
 
 def dense(store: Store, key: str, name: str, rows: int) -> tuple[Case, torch.Tensor]:
@@ -112,10 +120,11 @@ def dense(store: Store, key: str, name: str, rows: int) -> tuple[Case, torch.Ten
     header, marker = store.header(key, file), store.marker(key, file, f"{name}.comfy_quant")
     if not fitq.matches(Stored.collect(name, header.tensors, marker=marker, metadata=header.metadata, file=file)):
         raise ValueError(f"the reader does not know {name}")
-    case = Case(f"{key} {name} first {rows}", marker["code"], marker["unit"],
-                store.tensor(key, file, f"{name}.weight", (0, rows // 16))[None],
-                store.tensor(key, file, f"{name}.weight_scale", (0, rows))[None],
-                store.tensor(key, file, f"{name}.weight_sign_in"))
+    planes = {"weight": store.tensor(key, file, f"{name}.weight", (0, rows // 16))[None],
+              "weight_scale": store.tensor(key, file, f"{name}.weight_scale", (0, rows))[None],
+              "weight_sign_in": store.tensor(key, file, f"{name}.weight_sign_in"),
+              "comfy_quant": store.tensor(key, file, f"{name}.comfy_quant")}
+    case = Case(f"{key} {name} first {rows}", marker["code"], planes, "weight", "weight_sign_in")
     return case, store.tensor("ORIG", samples.original_file(layer), f"{name}.weight", (0, rows)).float()
 
 

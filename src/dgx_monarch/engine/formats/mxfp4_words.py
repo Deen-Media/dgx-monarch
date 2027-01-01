@@ -7,8 +7,8 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import matrix_shape, need, only_parts, pick, whole_groups
-from .number_types import e2m1, e8m0
+from .checks import check_planes, matrix_shape, need, only_parts, pick, whole_groups
+from .number_types import e2m1, e8m0, to_bf16
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
 
@@ -43,7 +43,7 @@ def matches(stored: Stored) -> bool:
     """The file text names the mode. Unquantized matrices of the same file have other parts."""
     if stored.metadata.get("quant_mode") != SAYS["quant_mode"] or "scales" not in stored.parts:
         return False
-    only_parts(stored, ("weight", "scales"))
+    only_parts(stored, ("weight", "scales"), marked=False)
     found = {key: stored.metadata.get(key) for key in SAYS}
     if found != SAYS:
         refuse_damaged(stored.name, f"the file text {SAYS}", f"{found}", file=stored.file)
@@ -55,15 +55,14 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Column c is in word floor(c / 8), at 4 x (c mod 8) bits from the bottom. Its scale is floor(c / 32)."""
+    check_planes(planes, experts, matches, "weight", metadata=SAYS)
     words, scales = pick(planes, "weight", experts).to(torch.int64), pick(planes, "scales", experts)
     column = torch.arange(8 * words.shape[-1])
-    if scales.shape != (*words.shape[:2], len(column) // GROUP):
-        refuse_damaged("scales", f"one for {GROUP} inputs", f"{list(scales.shape)}")
     code = words[..., column // 8] // 16 ** (column % 8) % 16
     exact = e2m1(code.to(torch.uint8), "weight") * e8m0(scales, "scales")[..., column // GROUP]
-    numbers = exact.to(torch.bfloat16)
-    if not torch.equal(numbers.to(torch.float32), exact) or not bool(torch.isfinite(exact).all()):
-        refuse_damaged("scales", "products that BF16 can hold", "a scale that is too large or too small")
+    numbers = to_bf16(exact, "scales")
+    if not torch.equal(numbers.to(torch.float32), exact):
+        refuse_damaged("scales", "products that BF16 can hold", "a scale that is too small")
     return Landing(Form.BF16_ROW, numbers, torch.ones(*numbers.shape[:2], 1))
 
 

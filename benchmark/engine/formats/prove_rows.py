@@ -33,6 +33,7 @@ from report import Report, band_for, close_rivals  # noqa: E402
 
 from dgx_monarch.engine.formats import qtip_rows, registry  # noqa: E402
 from dgx_monarch.engine.formats.number_types import e4m3  # noqa: E402
+from dgx_monarch.engine.formats.packing import marker_of  # noqa: E402
 from dgx_monarch.engine.formats.reader import Landing, Planes, Stored  # noqa: E402
 
 PARTS = {"gate_up": ("gate", "up"), "down": ("down",)}
@@ -89,7 +90,7 @@ def load(store: Store, key: str, layer: int, bank: str, row: int) -> tuple[Store
     name = samples.bank(layer, bank)
     if key == "Q32":
         file, get = CUT_FILE.format(1), partial(cut_tensor, store)
-        marker = json.loads(get(f"{name}.comfy_quant").numpy().tobytes().rstrip(b"\0"))
+        marker = marker_of({"comfy_quant": get(f"{name}.comfy_quant")})
     else:
         file = FOLDER[key] + index(store, key)[f"{name}.weight"]
         get, marker = partial(store.tensor, key, file), store.marker(key, file, f"{name}.comfy_quant")

@@ -13,8 +13,20 @@ from typing import Any
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import need, only_parts
-from .packing import fields, marker_of
+from .checks import (
+    TURN,
+    check_planes,
+    count_in,
+    counts_in,
+    marker_keys,
+    must_turn,
+    need,
+    only_parts,
+    own_marker,
+    pick,
+    same,
+)
+from .packing import fields
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
 
@@ -22,6 +34,9 @@ GATE_UP, DOWN = "sn_lm_gate_up", "sn_lm_down"
 # First entry of the table for a code of so many bits.
 TABLE = {5: 0, 4: 32, 3: 48, 2: 56}
 PAIRS = ((5, 4), (4, 3), (3, 2), (5, 3))
+# Entries of the marker. ``cluster`` and ``f_full`` say how the maker chose the tiers and change nothing.
+ENTRIES = ("convrot", "convrot_groupsize", "tier_widths", "tier_bits", "k_dim", "n_dim", "f_active", "f_full",
+           "bytes_per_expert", "cluster", "interleave_block")
 
 CARD = FormatCard(
     name="sn_lm",
@@ -50,6 +65,13 @@ CARD = FormatCard(
 )
 
 
+def check_interleave(stored: Stored, name: str) -> None:
+    """The order of the neurons inside a tier was proven for steps of one turn only."""
+    found = (stored.marker or {}).get(name, TURN[1])
+    if not same(found, TURN[1]):
+        refuse_damaged(stored.name, f"{name} {TURN[1]}", f"{found!r}", file=stored.file)
+
+
 def _count(widths: Sequence[int], bits: Sequence[Any], rows: int, gate_up: bool) -> int:
     """Bytes of one expert. ``rows`` is the inputs of gate and up, or the outputs of down."""
     return sum(width * rows * (sum(b) if gate_up else b) // 8 for width, b in zip(widths, bits, strict=True))
@@ -65,16 +87,21 @@ def matches(stored: Stored) -> bool:
     only_parts(stored, ("weight", "weight_luts", "weight_scale"))
     weight, luts, scale = (need(stored, name, (kind,)).shape for name, kind in (
         ("weight", "U8"), ("weight_luts", "I8"), ("weight_scale", "F16")))
-    widths, bits = marker["tier_widths"], marker["tier_bits"]
-    rows = marker["k_dim" if gate_up else "n_dim"]
-    known = all(tuple(b) in PAIRS if gate_up else b in (5, 4, 3) for b in bits)
-    size = _count(widths, bits, rows, gate_up) if known else -1
-    count = marker["num_experts"]
+    must_turn(stored, said=True)
+    marker_keys(stored, ENTRIES)
+    check_interleave(stored, "interleave_block")
+    widths, bits = counts_in(stored, "tier_widths"), marker.get("tier_bits")
+    rows, count = count_in(stored, "k_dim" if gate_up else "n_dim"), count_in(stored, "num_experts")
+    choices = PAIRS if gate_up else (5, 4, 3)
+    if (not isinstance(bits, list) or len(bits) != len(widths)
+            or not all(any(same(own, choice) for choice in choices) for own in bits)):
+        refuse_damaged(stored.name, f"bits for each of {len(widths)} tiers, from {list(choices)}", f"{bits!r}",
+                       file=stored.file)
+    size = _count(widths, bits, rows, gate_up)
     want_scale = (count, 2 * sum(widths)) if gate_up else (count, len(widths), rows)
     whole = rows % 256 == 0 if gate_up else not any(width % 512 for width in widths)
-    good = (weight == (count, size) and size == marker["bytes_per_expert"] and whole
-            and scale == want_scale and luts == (64,) and sum(widths) == marker["f_active"]
-            and marker.get("convrot") and marker.get("convrot_groupsize") == 256)
+    good = (weight == (count, size) and size == count_in(stored, "bytes_per_expert") and whole
+            and scale == want_scale and luts == (64,) and sum(widths) == count_in(stored, "f_active"))
     if not good:
         refuse_damaged(stored.name, f"{size} bytes an expert, scales {list(want_scale)} and whole turns of 256",
                        f"{ {n: p.shape for n, p in stored.parts.items()} }, {dict(marker)}", file=stored.file)
@@ -119,9 +146,10 @@ def _down_tier(cursor: _Cursor, rows: int, width: int, bits: int) -> torch.Tenso
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Codes to table values, tier by tier, in the order of the file."""
-    marker, chosen = marker_of(planes), list(experts)
-    raw, luts = planes["weight"][chosen], planes["weight_luts"]
-    scale = planes["weight_scale"][chosen].to(torch.float32)
+    marker = own_marker(planes, "weight")
+    check_planes(planes, experts, matches, "weight", axes=2, marker=marker)
+    raw, luts = pick(planes, "weight", experts), planes["weight_luts"]
+    scale = pick(planes, "weight_scale", experts).to(torch.float32)
     widths, cursor = marker["tier_widths"], _Cursor(raw)
 
     def level(code: torch.Tensor, bits: int) -> torch.Tensor:
@@ -140,7 +168,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
         form, scale = Form.INT8_GROUP, tier_scales(scale, widths)
     if cursor.at != raw.shape[1]:
         refuse_damaged("weight", f"{cursor.at} bytes an expert", f"{raw.shape[1]}")
-    return Landing(form, numbers, scale, turn_in=("regular", 256))
+    return Landing(form, numbers, scale, turn_in=TURN)
 
 
 def tier_scales(scale: torch.Tensor, widths: Sequence[int]) -> torch.Tensor:
