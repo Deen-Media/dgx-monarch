@@ -6,10 +6,10 @@ each name, and text-NAME.safetensors with the features of that caption.
 
     python -m benchmark.engine.a17_text --role head --encoder FOLDER --clips FOLDER --out DIR
 
-The bounds were set on 1 January 2027, before any features of this stage were
-compared with the stored ones. The stored features were calculated in BF16 on a
-CPU. The distance between them and our own FP32 calculation on a CPU is the size
-of BF16's rounding in this encoder:
+The bounds were set on 1 January 2027, before any BF16 features of this stage
+were compared with the stored ones. The stored features were calculated in BF16
+on a CPU. The distance between them and an FP32 calculation of this stage on a
+CPU is the size of BF16's rounding in this encoder:
 
     text      over all rows   largest of a single row
     motion         0.0109            0.0275
@@ -17,11 +17,21 @@ of BF16's rounding in this encoder:
     music          0.0115            0.0503
     pottery        0.0107            0.0248
 
-Another BF16 calculation has another rounding of the same size. Each is at most
-that far from FP32, so the two are at most twice as far from each other: 0.023
-over all rows and 0.10 for a single row. A distance is the norm of the difference
-over the norm of the stored rows. A result outside is a fault to be found, and no
-reason for a wider bound.
+Another BF16 calculation is expected to have another rounding of the same size. If
+each is that far from FP32, the two are at most twice as far from each other:
+0.023 over all rows and 0.10 for a single row. A distance is the norm of the
+difference over the norm of the stored rows. A result outside is a fault to be
+found, and no reason for a wider bound. The bounds are narrow enough to find a
+wrong choice: for the text "speech" the output of the layer before the right one
+lies 0.24 from the stored rows, and that of the layer behind it 0.37.
+
+Measured later: the GPU's rows lie 0.0096 to 0.0122 from FP32 over all rows, as
+expected, and at most 0.0605 for a single row, which is more than the table has.
+The largest errors are often in the first row or in a row with a small norm.
+
+The stored features come from the same layer code as this stage, so they say
+nothing about that code. That was compared with the public library apart from
+this script, on small random weights only.
 """
 from __future__ import annotations
 

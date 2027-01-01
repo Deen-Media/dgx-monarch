@@ -22,9 +22,10 @@ from dgx_monarch.engine.models.magi2.encoder_files import EncoderFiles, TextRefu
 from dgx_monarch.engine.models.magi2.prompt import MOST_PROMPT_TOKENS, TextSlot
 from dgx_monarch.engine.models.magi2.text_features import MANNER, Shown, TextAsk, read_text
 from dgx_monarch.engine.parts.qwen.prompt import Features
+from dgx_monarch.engine.parts.qwen.sizes import FULL, LINEAR
 from dgx_monarch.engine.parts.qwen.text import run_layers, token_rows
 from dgx_monarch.engine.parts.weights import HeldTensors
-from dgx_monarch.engine.weights.buffers import HostBuffer
+from dgx_monarch.engine.weights.buffers import BufferMemoryError, HostBuffer
 from dgx_monarch.engine.weights.reader import DirectFile, ReadError
 from dgx_monarch.refusal import RefusalClass
 from engine_text_helpers import CPU, LAYERS, SIZES, TABLE, config, in_threads, opened, tensors, write_encoder
@@ -132,6 +133,18 @@ def test_memory_changes_the_slots_and_no_byte_and_every_slot_goes_back(folder: P
     assert sum(line.bytes for line in said.refusal.memory) == least
 
 
+@pytest.mark.parametrize(("rows", "took"), ((102, 1.97), (1_002, 3.70), (4_002, 4.53), (8_002, 5.40), (16_386, 8.42)))
+def test_the_forecast_covers_what_a_gpu_run_took(folder: Path, rows: int, took: float) -> None:
+    """GiB that the machine lost in a run with the published encoder and one slot, CUDA's own start included."""
+    real = opened(folder)
+    real.layers, real.slot_bytes, real.copies = 62, 767_557_632, False
+    real.sizes = replace(SIZES, width=5120, inner=17_408, kinds=(LINEAR, LINEAR, LINEAR, FULL) * 16, query_heads=24,
+                         key_heads=4, head_width=256, turned=64, sections=(11, 11, 10), linear_key_heads=16,
+                         linear_value_heads=48, linear_key_width=128, linear_value_width=128)
+    lines = stage.memory_lines(real, rows, MANNER, 1, torch.device("cuda"))
+    assert took <= sum(line.bytes for line in lines) / 2**30 <= took + 2
+
+
 @pytest.mark.parametrize("cut", (None, (1, 2), (2, 1)))
 def test_two_ranks_give_the_bytes_of_one(folder: Path, buffers: dict[str, int], cut) -> None:
     alone = read_text(ASK, opened(folder), CPU, ROOM)[0]
@@ -224,16 +237,16 @@ def test_the_longest_prompt_is_taken(folder: Path) -> None:
     assert len(layout.kept) == MOST_PROMPT_TOKENS + 2
 
 
-def _change(folder: Path, name: str = "model-2.safetensors") -> None:
-    """Flip one bit in the middle of the largest matrix that a file has for a layer."""
+def _change(folder: Path, name: str = "model-2.safetensors", beside: int = 0, bit: int = 0) -> None:
+    """Flip one bit of the largest matrix that a file has for a layer, so many bytes behind its middle."""
     encoder = opened(folder)
     what = max((encoder.tensor(each) for names in encoder.names for each in names if encoder._files[each] == name),
                key=lambda each: each.nbytes)
     with (folder / name).open("r+b") as file:
-        file.seek(what.start + what.nbytes // 2)
+        file.seek(what.start + what.nbytes // 2 + beside)
         byte = file.read(1)[0]
         file.seek(-1, os.SEEK_CUR)
-        file.write(bytes([byte ^ 1]))
+        file.write(bytes([byte ^ 1 << bit]))
 
 
 @pytest.mark.parametrize("name", ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json",
@@ -276,6 +289,29 @@ def test_other_weights_under_the_same_list_have_another_digest(folder: Path, cop
     _change(copy)
     after = opened(copy)
     assert after.index_sha256 == before.index_sha256 and after.files_sha256 != before.files_sha256
+
+
+def test_damage_beside_the_samples_changes_the_features_and_no_fact(folder: Path, copy: Path) -> None:
+    """The limit of the digest, as its text says: a copy is proved by the digest of whole files, and not here."""
+    _change(copy, beside=encoder_files.SAMPLE // 2 + 1, bit=6)  # the high byte of a BF16 number
+    (before, _), (after, _) = (read_text(ASK, opened(each), CPU, ROOM) for each in (folder, copy))
+    assert after.digest != before.digest and after.record == before.record
+
+
+def test_a_token_table_that_changes_is_refused(copy: Path) -> None:
+    encoder = opened(copy)
+    os.utime(copy / encoder._files[TABLE])
+    _refused("encoder_file_changed", lambda: encoder.rows(torch.tensor([7])), encoder._files[TABLE], "start the job again")
+
+
+def test_no_memory_for_a_slot_is_a_matter_of_memory(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def none(nbytes: int, memory: str) -> HostBuffer:
+        raise BufferMemoryError(f"{nbytes} bytes of {memory} memory cannot be had")
+
+    monkeypatch.setattr(encoder_files, "HostBuffer", none)
+    encoder = opened(folder)
+    said = _refused("text_memory_short", lambda: read_text(ASK, encoder, CPU, ROOM), "cannot be had", "End other programs")
+    assert said.refusal.refusal_class is RefusalClass.CAPACITY and said.refusal.needed_bytes == encoder.slot_bytes
 
 
 def test_a_file_that_changes_or_goes_during_the_stage_is_refused(copy: Path, buffers: dict[str, int]) -> None:

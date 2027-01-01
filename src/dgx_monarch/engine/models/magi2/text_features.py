@@ -41,8 +41,9 @@ MANNER = Manner(block=published.MEMORY_BLOCK, at_once=published.ROWS_AT_ONCE)
 READING = "B (library pattern)"  # S-TEXT-3 and O58
 WIDE = 4  # bytes of an FP32 number
 AHEAD = 2  # slots of a rank that works while it reads: one in use, one filling
-# What CUDA, its kernels and its allocator take beside the tensors.
-LIBRARIES = 2 << 30
+# What CUDA, its kernels and its allocator take beside the tensors. In five GPU runs of 100 to 16,384 tokens, each
+# in a fresh process, the machine lost 1.24 to 2.83 GiB more than the slot and the work of a layer.
+LIBRARIES = 3 << 30
 
 
 class Shown(NamedTuple):
@@ -195,7 +196,11 @@ def check_ask(ask: TextAsk) -> Refusal | None:
 
 
 def facts_of(ask: TextAsk, encoder: EncoderFiles, manner: Manner = MANNER) -> dict[str, str]:
-    """Return everything that decides the features. Two readings with the same facts may differ in rounding only."""
+    """Return everything that decides the features, as far as it is known before a layer is read.
+
+    The encoder's numbers are in it by samples. Two readings with the same facts
+    differ in rounding only, unless a copy of the files is damaged beside the samples.
+    """
     return {
         "caption_sha256": hashlib.sha256(ask.prompt.encode("utf-8", "surrogatepass")).hexdigest(),
         "reading_of_the_prompt": features_name(ask.around), "slot_sha256": ask.slot.sha256,
@@ -216,7 +221,7 @@ def memory_lines(
     if wide or encoder.copies:  # otherwise a layer works with the numbers where they lie in the slot
         lines.append(("a copy of one text layer", peak.weights, Basis.ESTIMATED))
     if device.type == "cuda":
-        lines.append(("CUDA and its kernels", LIBRARIES, Basis.ASSUMED))
+        lines.append(("CUDA and its kernels", LIBRARIES, Basis.MEASURED))
     return tuple(MemoryLine(*line) for line in lines)
 
 

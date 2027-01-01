@@ -143,6 +143,7 @@ class EncoderFiles:
         try:
             for at, number in enumerate(wanted.tolist()):
                 found[at * size : (at + 1) * size] = _pread(fd, file, what.start + number * size, size)
+            self.check_same(file, fd)  # after the read, so that a change during it is seen
         finally:
             os.close(fd)
         return torch.frombuffer(found, dtype=_TYPES[what.dtype]).view(len(wanted), -1)[places]
@@ -342,8 +343,10 @@ class LayersAhead:
                     self._fill(reader, files[cut.file], cut, buffer)
                 self._counts.read_s += time.perf_counter() - before
                 self._ready.put((layer, buffer))
-        except (ReadError, BufferMemoryError) as error:
+        except ReadError as error:
             self._ready.put(_reading_failed(error))
+        except BufferMemoryError as error:
+            self._ready.put(_no_memory(error, self._encoder.slot_bytes))
         except BaseException as error:
             self._ready.put(error)
         finally:
@@ -388,6 +391,14 @@ def _reading_failed(error: Exception) -> TextRefused:
         RefusalClass.PHYSICS, "encoder_unreadable",
         f"A layer of the text encoder could not be read: {error}. Keep the folder on a local drive that takes direct "
         "reads, and copy it again if the file is damaged."))
+
+
+def _no_memory(error: Exception, needed: int) -> TextRefused:
+    return TextRefused(Refusal(
+        RefusalClass.CAPACITY, "text_memory_short",
+        f"This machine gave no memory for a layer of the text encoder, {needed / 2**30:.2f} GiB: {error}. End other "
+        "programs on this machine, or let the text stage take less, so that it holds fewer layers at once.",
+        None, needed))
 
 
 def _pread(fd: int, file: str, start: int, size: int) -> bytes:

@@ -102,6 +102,20 @@ def test_the_rows_of_every_form() -> None:
         assert [rows.ids[place] for place in rows.kept] == [*words, END, LINE]
 
 
+def test_a_turn_has_no_white_space_at_its_ends() -> None:
+    """S-QCHAT-1 for the content as a whole, both fields included. The bare forms read the prompt as it is."""
+    def content(form: str, before: str = "", after: str = "") -> tuple[str, str]:
+        rows = _rows("\n ab \n", TextSlot(before, after), prompt_form=form, closing_rows=0)
+        text = "".join("|" if each in (START, END) else chr(each) for each in rows.ids)
+        return text, "".join(chr(rows.ids[place]) for place in rows.kept)
+
+    for form, behind in (("user turn", ""), ("user turn, opened", "|assistant\n")):
+        assert content(form) == (f"|user\nab|\n{behind}", "ab")
+        assert content(form, " x ", " ") == (f"|user\nx \n ab|\n{behind}", "\n ab")
+        assert content(form, " ", "\tz\n") == (f"|user\nab \n\tz|\n{behind}", "ab \n")
+    assert content("bare, closed") == ("\n ab \n|\n", "\n ab \n") and content("bare")[1] == "\n ab \n"
+
+
 def test_the_number_of_closing_rows() -> None:
     """S-TEXT-5, O32."""
     for count, last in ((2, [END, LINE]), (1, [END]), (0, [])):
