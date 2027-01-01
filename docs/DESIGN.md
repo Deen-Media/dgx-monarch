@@ -7505,7 +7505,9 @@ ComfyUI path, and the engine is no replacement for it.
    diagnosis.
 5. **One job, one record.** Each job, also a failed one, keeps its plan, the
    measured values, the software versions, the identity of the weights and the
-   digests of its results.
+   digests of its results. What was submitted is fixed before the job starts and
+   has its own digest; what was measured is added when the job ends and never
+   changes the submitted part.
 
 ### 12.3 What it may import
 
