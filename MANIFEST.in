@@ -26,6 +26,20 @@ prune .claude/worktrees
 recursive-include .github *.md *.yml
 include .github/renovate.json
 include benchmark/chroma_numerics_probe.py
+include benchmark/engine/formats/README.md
+include benchmark/engine/formats/fetch.py
+include benchmark/engine/formats/ledger.py
+include benchmark/engine/formats/prove_coded.py
+include benchmark/engine/formats/prove_fitq.py
+include benchmark/engine/formats/prove_groups.py
+include benchmark/engine/formats/prove_nested.py
+include benchmark/engine/formats/prove_plain.py
+include benchmark/engine/formats/prove_rows.py
+include benchmark/engine/formats/prove_sn.py
+include benchmark/engine/formats/report.py
+include benchmark/engine/formats/samples.py
+include benchmark/engine/formats/transport.py
+include benchmark/engine/formats/write_again.py
 include benchmark/flux2_cross_topology_matrix.toml
 include benchmark/gates.py
 include benchmark/matrix.example.toml
