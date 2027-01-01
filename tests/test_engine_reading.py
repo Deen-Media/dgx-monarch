@@ -1,6 +1,7 @@
 """The order of a clip's reads when a layer fills several slots, for one machine and for two."""
 from __future__ import annotations
 
+from dataclasses import replace
 from itertools import islice, pairwise
 
 import pytest
@@ -69,3 +70,22 @@ def test_no_read_goes_into_a_slot_that_still_waits_for_its_turn(reads_per_layer)
     for read in read_order((0, 2, 3, 7), 4, SLOTS, reads_per_layer):
         assert (read.after_step, read.after_layer, read.after_part) == held.get(read.slot, (None, None, 0))
         held[read.slot] = (read.step, read.layer, read.part)
+
+
+def test_the_orders_of_three_steps_are_those_written_by_hand():
+    """Five layers of two parts, layer 2 stays, three slots. Step, layer, part, slot, and what must be computed before."""
+    step = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1), (4, 0), (4, 1)]
+    by_hand = [
+        (1, 0, 0, 0, None, None, 0), (1, 0, 1, 1, None, None, 0), (1, 1, 0, 2, None, None, 0),
+        (1, 1, 1, 0, 1, 0, 0), (1, 3, 0, 1, 1, 0, 1), (1, 3, 1, 2, 1, 1, 0), (1, 4, 0, 0, 1, 1, 1), (1, 4, 1, 1, 1, 3, 0),
+        (2, 0, 0, 2, 1, 3, 1), (2, 0, 1, 0, 1, 4, 0), (2, 1, 0, 1, 1, 4, 1), (2, 1, 1, 2, 2, 0, 0),
+        (2, 3, 0, 0, 2, 0, 1), (2, 3, 1, 1, 2, 1, 0), (2, 4, 0, 2, 2, 1, 1), (2, 4, 1, 0, 2, 3, 0),
+        (3, 0, 0, 1, 2, 3, 1), (3, 0, 1, 2, 2, 4, 0), (3, 1, 0, 0, 2, 4, 1), (3, 1, 1, 1, 3, 0, 0),
+        (3, 3, 0, 2, 3, 0, 1), (3, 3, 1, 0, 3, 1, 0), (3, 4, 0, 1, 3, 1, 1), (3, 4, 1, 2, 3, 3, 0),
+    ]
+    plan = machine(0, 16, 1, 3, layers=tuple(range(5)))
+    assert plan.resident_layers == (4,)  # the last one of five; the list by hand is about one in the middle
+    plan = replace(plan, resident_layers=(2,), streamed_layers=(0, 1, 3, 4), reads=read_order((0, 1, 3, 4), 3, 3, 2))
+    assert [(r.step, r.layer, r.part, r.slot, r.after_step, r.after_layer, r.after_part) for r in plan.reads] == by_hand
+    assert list(fill_order(plan, 3)) == step + step + step
+    assert kept_fills(plan) == {(2, 0), (2, 1)}

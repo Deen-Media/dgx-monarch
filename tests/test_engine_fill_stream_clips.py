@@ -1,11 +1,13 @@
 """One clip after the other on one stream of fills: what stays, what is dropped, and the end. Then a published file."""
 from __future__ import annotations
 
+import gc
 import os
 import pwd
 import random
 import threading
 import time
+import weakref
 from itertools import repeat
 from pathlib import Path
 
@@ -150,6 +152,111 @@ def test_many_clips_cancelled_anywhere_never_give_a_wrong_byte(weights, rigs):
     rig.stream.stop()
     gpu.finish()
     assert gpu.wrong == []
+
+
+def test_a_slot_that_is_claimed_while_the_clip_is_cancelled_is_not_lost(weights, rigs):
+    rig = rigs(1)
+    claim, claimed = rig.pool.begin_read, threading.Event()
+
+    def claim_and_wait_for_the_cancel(key, stopped):
+        lease = claim(key, stopped=stopped)
+        claimed.set()
+        rig.until(stopped)
+        return lease
+
+    rig.pool.begin_read = claim_and_wait_for_the_cancel
+    rig.stream.start(iter([weights.one(0)]), NOTHING)
+    assert claimed.wait(20)
+    rig.stream.start(iter(()), NOTHING)
+    assert rig.pool.states() == (SlotState.FREE,)
+
+
+def test_a_stop_in_the_middle_of_a_start_wins(weights, rigs):
+    rig = rigs(1)
+    end_clip = rig.stream._end_clip
+
+    def end_clip_then_let_the_other_thread_stop():
+        rig.stream._end_clip = end_clip
+        end_clip()
+        other = threading.Thread(target=rig.stream.stop)
+        other.start()
+        other.join(20)
+
+    rig.stream._end_clip = end_clip_then_let_the_other_thread_stop
+    with pytest.raises(SlotError, match="stopped for good"):
+        rig.stream.start(iter([weights.one(0)]), NOTHING)
+    assert not [thread for thread in threading.enumerate() if thread.name.startswith("engine-")]
+
+
+def test_two_threads_that_stop_together_close_the_drive_one_after_the_other(rigs):
+    """A queue of the kernel that two threads give back at once is an error in one of them."""
+    rig, inside, together = rigs(1), threading.Event(), []
+    close, other = rig.drive.close, threading.Thread(target=rig.stream.stop)
+
+    def slow_close():
+        if threading.current_thread() is other:
+            inside.set()
+        else:
+            other.start()
+            together.append(inside.wait(0.3))
+        close()
+
+    rig.drive.close = slow_close
+    rig.stream.stop()
+    other.join(20)
+    rig.drive.close = close
+    assert together == [False] and inside.is_set()
+
+
+def test_a_kept_fill_cannot_be_released_more_often_than_it_was_taken(weights, rigs):
+    """Otherwise the second release of one use would hide that another use has none, and the slot would be filled under it."""
+    rig = rigs(1)
+    rig.stream.start(repeat(weights.one(0), 2), frozenset({(0, 0)}))
+    lease = rig.stream.take(0, 0)
+    rig.stream.release(lease, "maths")
+    with pytest.raises(SlotError, match="layer 0 part 0 was released more often than it was taken"):
+        rig.stream.release(lease, "maths")
+    assert rig.stream.take(0, 0) == lease
+    with pytest.raises(SlotError, match="taken and not released"):
+        rig.stream.start(iter([weights.one(1)]), NOTHING)
+
+
+def test_a_caller_that_fails_between_take_and_release_can_go_on_with_the_next_clip(weights, rigs):
+    rig, kept = rigs(3), frozenset({(1, 0)})
+    for failing in (0, 1, 2):
+        rig.stream.start((weights.one(layer) for layer in range(4)), kept)
+        with pytest.raises(ZeroDivisionError):
+            for layer in range(4):
+                lease = rig.stream.take(layer, 0)
+                try:
+                    weights.check(weights.one(layer), rig.pool.buffer(lease).view())
+                    1 // (layer - failing)
+                finally:
+                    rig.stream.release(lease, "stream")
+                    for event in rig.events:
+                        event.passed = True
+    rig.stream.start(iter(()), NOTHING)
+    for event in rig.events:
+        event.passed = True
+    assert rig.pool.states() == (SlotState.FREE,) * 3
+
+
+def test_a_clip_that_failed_does_not_hold_what_its_caller_had(weights, rigs):
+    """An error holds the frames that it went through, and those of a caller hold tensors."""
+    class Tensor:
+        pass
+
+    def caller():
+        mine = Tensor()
+        with pytest.raises(SlotError, match="is next in the order"):
+            rig.stream.take(1, 0)
+        return weakref.ref(mine)
+
+    rig = rigs(1)
+    rig.stream.start(iter([weights.one(0)]), NOTHING)
+    gone = caller()
+    gc.collect()
+    assert gone() is None
 
 
 # A published file

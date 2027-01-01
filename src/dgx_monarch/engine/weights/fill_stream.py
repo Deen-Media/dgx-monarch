@@ -27,6 +27,7 @@ from .reader import Backend, DirectFile, ReadError
 from .slots import Lease, SlotError, SlotPool
 
 WAIT_LIMIT_S = 120.0  # far above any read that still goes on; a longer wait means that something stands still
+_FILE_CLOCK = 5  # CLOCK_REALTIME_COARSE of Linux, which stamps files and moves every few milliseconds only
 
 _Key = tuple[int, int]  # layer, part
 
@@ -38,6 +39,15 @@ _AT_DRIVE = "the drive has not delivered it. Look at the drive and at what else 
 
 def _name(*keys: _Key) -> str:
     return ", ".join(f"layer {layer} part {part}" for layer, part in keys)
+
+
+def _next_tick_ns() -> int:
+    """Wait until the clock of the files has passed now. Files changed so far are older than the answer, later ones not."""
+    called = time.time_ns()
+    while (tick := time.clock_gettime_ns(_FILE_CLOCK)) <= called:
+        time.sleep(0.0002)
+        called = min(called, time.time_ns())  # somebody may set the clock back
+    return tick
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,7 @@ class _Source:
         self.file = DirectFile(path)
         found = os.fstat(self.file.fd)
         self._stamp = self._stamp_of(found)
-        if found.st_ctime_ns > began_ns:
+        if found.st_ctime_ns >= began_ns:
             self.file.close()
             self._refuse()
 
@@ -183,7 +193,7 @@ class FillStream:
                 raise SlotError(f"{len(kept)} fills cannot stay in {len(self._pool)} slots; keep fewer layers")
             for key in sorted(self._kept.keys() - kept):
                 self._give_back(key)
-            self._began_ns = self._began_ns or time.time_ns()
+            self._began_ns = self._began_ns or _next_tick_ns()
             clip = _Clip(order, kept, len(self._pool) - len(kept))
             clip.thread = threading.Thread(target=self._run, args=(clip,), name="engine-fills", daemon=True)
             clip.thread.start()
@@ -229,7 +239,10 @@ class FillStream:
                 return
             if not streams:
                 raise SlotError("name the streams that used the slot, also for a fill that stays")
-            kept.open = max(0, kept.open - 1)
+            if not kept.open:
+                name = _name(*(key for key, each in self._kept.items() if each is kept))
+                raise SlotError(f"{name} was released more often than it was taken; release each use once")
+            kept.open -= 1
             kept.streams.extend(stream for stream in streams if stream not in kept.streams)
 
     def stop(self) -> None:
@@ -242,9 +255,9 @@ class FillStream:
         with self._turn:
             self._stopped = True
         self._end_clip()
-        self._pool.close()
-        self._backend.close()
-        with self._turn:
+        with self._turn:  # a second thread that stops waits here until everything is closed
+            self._pool.close()
+            self._backend.close()
             for source in self._sources.values():
                 source.file.close()
             self._sources.clear()
@@ -303,7 +316,7 @@ class FillStream:
 
     def _fail(self, clip: _Clip, error: BaseException) -> NoReturn:
         """End the clip with ``error``, here in the caller's thread."""
-        clip.error = error
+        clip.error = type(error)(str(error))  # a copy: what is raised holds the caller's frames, and those hold tensors
         clip.over.set()
         self._turn.notify_all()
         self._pool.wake()

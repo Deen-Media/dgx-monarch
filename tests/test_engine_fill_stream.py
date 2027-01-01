@@ -284,6 +284,39 @@ def test_a_file_that_changes_before_its_first_read_ends_the_clip(weights, rigs):
         rig.stream.take(1, 0)
 
 
+def test_a_file_that_changes_right_after_the_start_ends_the_clip(weights, tmp_path):
+    """The clock that stamps files moves every few milliseconds only, so a stamp can be older than the change."""
+    for number in range(20):
+        path, go_on = tmp_path / f"new-{number}.bin", threading.Event()
+        path.write_bytes(weights.data[0])
+        fill = weights.one(0)
+        fill = fill._replace(cuts=tuple(cut._replace(file=path) for cut in fill.cuts))
+        rig = Rig(1, fill.slot_bytes)
+        try:
+            time.sleep(0.005)
+            rig.stream.start((fill for _ in range(1) if go_on.wait(20)), NOTHING)
+            with path.open("r+b") as file:  # without a cut to nothing first, which would stamp it twice
+                file.write(weights.data[1])
+            go_on.set()
+            with pytest.raises(ReadError, match=r"bin was changed"):
+                rig.stream.take(0, 0)
+                pytest.fail(f"start {number} took the changed file for the one that it began with")
+        finally:
+            go_on.set()
+            rig.close()
+
+
+def test_a_file_that_is_written_right_before_the_start_is_good(weights):
+    for _ in range(20):
+        rewrite(weights.files[0])
+        rig = Rig(1, weights.one(0).slot_bytes)
+        try:
+            rig.stream.start(iter([weights.one(0)]), NOTHING)
+            rig.use(weights.one(0), weights)
+        finally:
+            rig.close()
+
+
 def test_a_kept_fill_of_a_file_that_changed_since_is_not_used_again(weights, rigs):
     rig = rigs(2)
     for clip in range(2):
