@@ -684,34 +684,28 @@ class _HostScans:
     """
 
     def __init__(self, tmp_path):
+        # Loaded here: the first load takes longer than a scaled-down stop waits for its proof.
+        import test_actor_reaper
+        from dgx_monarch.cli import actor_reaper
+
+        self.reaper, self.fakes = actor_reaper, test_actor_reaper
         self.tmp_path, self.asked = tmp_path, []
         self.loops: dict[str, list[tuple[int, int, str]]] = {}
         self.zombie_leaders: dict[str, str] = {}
 
     def __call__(self, _config, host, _script, timeout=None):
-        from dgx_monarch.cli import actor_reaper
-        from test_actor_reaper import (
-            LOOP_ARGV,
-            SELF_PID,
-            SPAWNER_ENV,
-            UID,
-            _zombie_leader,
-            make_proc,
-            make_proc_root,
-            write_ledger,
-        )
-
+        fakes = self.fakes
         self.asked.append(host.address)
         base, boot = self.tmp_path / f"{host.address}-{len(self.asked)}", f"boot-{host.address}"
-        root = make_proc_root(base, boot=boot)
+        root = fakes.make_proc_root(base, boot=boot)
         for pid, starttime, state in self.loops.get(host.address, ()):
-            make_proc(root, pid, starttime=starttime, state=state, argv=LOOP_ARGV, env=SPAWNER_ENV)
+            fakes.make_proc(root, pid, starttime=starttime, state=state, argv=fakes.LOOP_ARGV, env=fakes.SPAWNER_ENV)
         rows = []
         if host.address in self.zombie_leaders:
-            _zombie_leader(root, 5100, threads=self.zombie_leaders[host.address], argv=(), env=())
+            fakes._zombie_leader(root, 5100, threads=self.zombie_leaders[host.address], argv=(), env=())
             rows = [{"pid": 5100, "starttime": 1000}]
-        line = actor_reaper.liveness(proc_root=str(root), uid=UID, self_pid=SELF_PID,
-                                     ledger_file=write_ledger(base, rows, boot=boot))
+        line = self.reaper.liveness(proc_root=str(root), uid=fakes.UID, self_pid=fakes.SELF_PID,
+                                    ledger_file=fakes.write_ledger(base, rows, boot=boot))
         return SimpleNamespace(returncode=0, stdout=json.dumps(line), stderr="")
 
 

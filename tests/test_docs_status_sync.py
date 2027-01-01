@@ -1456,7 +1456,7 @@ def test_documented_dev_loop_matches_ci() -> None:
     tells a contributor what to run."""
     ci = _file_text(CI_WORKFLOW)
     assert f"run: {_CI_RUFF}" in ci
-    assert f"run: {_CI_PYTEST}" in ci
+    assert f"run: {_CI_PYTEST} ${{{{ matrix.part }}}}\n" in ci
     for path in (CONTRIBUTING, DEV_SKILL, PR_TEMPLATE):
         text = _file_text(path)
         assert _CI_RUFF in text, path

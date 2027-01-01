@@ -48,6 +48,10 @@ suite runs identically whether `PYTHONDONTWRITEBYTECODE` is unset or `1`.
 `HYPOTHESIS_PROFILE=ci` uses deterministic generation without deadlines or an
 example database. Bare pytest has different defaults.
 
+CI runs the suite in three parts side by side, because one run of it takes most
+of an hour there. `bash scripts/test_cpu.sh 1/3` runs the first part here
+([scripts/README.md](scripts/README.md#cpu-test-wrapper)).
+
 Choose additional checks based on the files and behavior you changed:
 
 | Change | Validation |
@@ -101,9 +105,11 @@ node tools/check_dgx_monarch_segments.mjs
 Run `python tools/check_dependencies.py` in the test environment. CI runs
 the same tool; see the [verified upstream exception](docs/TROUBLESHOOTING.md#109-pip-check-reports-cusparselt-is-not-supported-on-this-platform)
 if it prints a known platform-tag failure. CI also checks the refusal ledger
-and builds and inspects both package artifacts on x64. The hosted ARM64 job
-`lint-and-unit-arm64` uses Ubuntu 24.04 and Python 3.12 for dependency,
-Torch/CUDA-build and full CPU checks; x64 covers the wheel build. To check the ledger locally, run
+and builds and inspects both package artifacts on x64. Its jobs are `lint`,
+every check but the suite, once for each Python version; `unit`, the suite on
+x64, one job for each Python version and part; `unit-arm64`, the suite on
+Ubuntu 24.04 ARM64 with Python 3.12, also in parts; and `lint-and-unit`, which
+passes only when `lint` and every `unit` job passed. To check the ledger locally, run
 `PYTHONPATH=src python tests/test_refusal_classes.py --check`, the command CI
 and `scripts/test_cpu.sh` run: it prints any difference and writes nothing.
 After a reviewed change, regenerate the ledger with `--write` in place of
