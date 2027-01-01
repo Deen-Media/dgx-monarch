@@ -15,6 +15,7 @@ moves, the speed that follows, and what 80 passes cost in a step.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 from typing import Any
 
 import torch
@@ -56,9 +57,14 @@ def chosen_tiles(args: Any) -> list[StreamTile]:
     return [tile for design in args.designs for tile in streams.TILES[design]]
 
 
-def about(tile: StreamTile, rows: int) -> dict[str, Any]:
-    """What a record says of a tile: its own sizes, and the card of its design."""
-    return {"rows": rows, "tile": tile.label(), "card": streams.CARDS[tile.design].to_json()}
+def case_of(recipe: StreamRecipe, rows: int) -> dict[str, Any]:
+    """What every record says of its pass. The recipe names all that changes the bytes, also the form of the tables."""
+    return {"rows": rows, "recipe": asdict(recipe)}
+
+
+def about(recipe: StreamRecipe, tile: StreamTile, rows: int) -> dict[str, Any]:
+    """What a record says of a tile: its pass, its own sizes, and the card of its design."""
+    return {**case_of(recipe, rows), "tile": tile.label(), "card": streams.CARDS[tile.design].to_json()}
 
 
 def check_numbers(bench: kb.Bench, recipe: StreamRecipe, tiles: Sequence[StreamTile], seed: int) -> None:
@@ -82,7 +88,7 @@ def check_numbers(bench: kb.Bench, recipe: StreamRecipe, tiles: Sequence[StreamT
                      kb.Mark("numbers from FP64", NUMBERS_ALLOWED, apart, ""),
                      kb.Mark("values finite in one only", 0.0, usual["not finite in one only"]
                              + rest["not finite in one only"], "values")]
-            bench.result(f"numbers {tile.label()} {blocks} matrices", {**about(tile, NUMBER_ROWS), "matrices": blocks},
+            bench.result(f"numbers {tile.label()} {blocks} matrices", {**about(recipe, tile, NUMBER_ROWS), "matrices": blocks},
                          marks, notes={"usual_rows": usual, "hard_rows": rest, "hard_row_names": cases.HARD_ROWS})
         del case, beside, wanted
         bench.clean()
@@ -102,7 +108,7 @@ def check_bytes(bench: kb.Bench, shape: str, case: cases.StreamCase, tiles: Sequ
         mixed = all_equal(cases.run_case(case.rows(order), run, False), whole, order)
         cut = all(all_equal(cases.run_case(case.rows(slice(*share)), run, False), whole, slice(*share))
                   for share in shares)
-        bench.result(f"bytes {shape} {tile.label()}", {**about(tile, rows), "shares": [b - a for a, b in shares]},
+        bench.result(f"bytes {shape} {tile.label()}", {**about(case.recipe, tile, rows), "shares": [b - a for a, b in shares]},
                      [kb.equal_mark("equal bytes in a second run", again),
                       kb.equal_mark("equal bytes for shuffled rows", mixed),
                       kb.equal_mark("equal bytes for uneven shares", cut)],
@@ -126,7 +132,8 @@ def time_shape(bench: kb.Bench, shape: str, case: cases.StreamCase, tiles: Seque
         def work() -> None:
             run(recipe, case.state, case.classes, room, case.written if write else None,
                 (wanted or case.wanted) if read else None)
-        return report(bench, f"time {shape} {name}", about(tile, rows) if tile else {"rows": rows}, work, moved)
+        return report(bench, f"time {shape} {name}", about(recipe, tile, rows) if tile else case_of(recipe, rows),
+                      work, moved)
 
     found = {STAND_IN: timed(STAND_IN, cases.stand_in_pass, None)}
     for tile in tiles:
@@ -140,9 +147,9 @@ def time_shape(bench: kb.Bench, shape: str, case: cases.StreamCase, tiles: Seque
     timed(f"{name}, read half", run, row_bytes(recipe, best.design, best.rows, write=False), best,
           write=False)
     timed("write half", run, row_bytes(recipe, "held", 1, read=False), read=False)
-    report(bench, f"time {shape} tables and gains", {"rows": rows},
+    report(bench, f"time {shape} tables and gains", case_of(recipe, rows),
            lambda: streams.coefficients(recipe, room.numbers, streams.run_balance), None)
-    bench.result(f"choice {shape}", {"rows": rows}, [], notes={
+    bench.result(f"choice {shape}", case_of(recipe, rows), [], notes={
         "median_ms": found, "quickest": name, "times_the_stand_in": found[STAND_IN] / found[name],
         "step_s_with_80_passes": {each: 80 * value / 1000 for each, value in found.items()}},
         remark=f"{name} is {found[STAND_IN] / found[name]:.2f} times as fast as the stand-in")

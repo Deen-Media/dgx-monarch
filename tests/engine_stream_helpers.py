@@ -9,7 +9,7 @@ import torch
 from dgx_monarch.engine.kernels.streams_plain import Crossed, StreamRecipe, Wanted, Written, coefficients_plain
 from dgx_monarch.engine.link import NoLink
 from dgx_monarch.engine.loop import Work
-from dgx_monarch.engine.models.magi2 import network, sublayers
+from dgx_monarch.engine.models.magi2 import Magi2Sheet, network, sublayers
 from dgx_monarch.engine.models.magi2.choices import Choices
 from dgx_monarch.engine.models.magi2.feed_forward import dense, expert_layer
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
@@ -18,18 +18,18 @@ from engine_magi2_helpers import Clip
 Crossing = Callable[[StreamRecipe, torch.Tensor, torch.Tensor, Written | None, Wanted | None], Crossed]
 
 
-def recipe_of(choices: Choices) -> StreamRecipe:
-    """The recipe of the small network."""
-    sizes = {"read": SMALL.streams, "write": SMALL.streams, "mix": SMALL.streams**2}
+def recipe_of(choices: Choices, sheet: Magi2Sheet = SMALL) -> StreamRecipe:
+    """The recipe of a network of this model, the small one if no other is named."""
+    sizes = {"read": sheet.streams, "write": sheet.streams, "mix": sheet.streams**2}
     places, at = {}, 0
     for name in choices.coefficient_order.split():
         places[f"{name}_at"] = at
         at += sizes[name]
-    factor = 1.0 if choices.projection_factor == "inside the matrix" else SMALL.state_width**-0.5
-    return StreamRecipe(streams=SMALL.streams, width=SMALL.width, **places, write_gain=SMALL.write_gain,
+    factor = 1.0 if choices.projection_factor == "inside the matrix" else sheet.state_width**-0.5
+    return StreamRecipe(streams=sheet.streams, width=sheet.width, **places, write_gain=sheet.write_gain,
                         factor=factor, small=choices.norm_small, rounded=choices.coefficient_type == "BF16",
                         turned=choices.mixing_direction == "column is output", mixing=choices.mixing_form,
-                        rounds=SMALL.mixing_rounds, round_small=choices.mixing_small,
+                        rounds=sheet.mixing_rounds, round_small=choices.mixing_small,
                         rows_first=choices.mixing_first == "rows")
 
 

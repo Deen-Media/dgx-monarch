@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +24,15 @@ from dgx_monarch.engine.kernels.streams_plain import (
     Wanted,
     Written,
     balance_plain,
+    coefficients_plain,
     cross_plain,
 )
+from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices
+from dgx_monarch.engine.models.magi2.sublayers import split_coefficients
 from engine_interpreter_helpers import interpret
 from engine_magi2_helpers import REFERENCES, RICH, Clip, gap, make_clip, run
-from engine_stream_helpers import run_joined
+from engine_stream_helpers import recipe_of, run_joined
 
 LITTLE = replace(cases.RECIPE, width=96)
 TILES = {"held 1": StreamTile("held", 1, 0, 4, 1, 0), "held 2": StreamTile("held", 2, 0, 2, 1, 0),
@@ -214,6 +218,32 @@ def test_the_forms_of_the_mixing_table_by_their_formulas() -> None:
     assert float((many["softmax"] - many["rounds"]).abs().max()) > 0.1
 
 
+def test_the_benchmark_measures_the_pass_of_the_model() -> None:
+    """Sizes, places, small numbers and the form of the table: a choice that changes in one place only is found here."""
+    assert recipe_of(Choices(), Magi2Sheet()) == cases.RECIPE
+
+
+@pytest.mark.parametrize("mixing", MIXINGS)
+def test_model_twin_stand_in_and_kernel_make_one_table(interpreted: None, mixing: str) -> None:
+    """One table with rows and columns that differ, against FP64 numbers worked out one by one."""
+    raw = [[0.7, -1.3, 2.1, 0.4], [3.0, 0.2, -0.9, 1.1], [-2.2, 0.5, 0.6, 4.0], [1.5, 1.4, -3.0, 0.0]]
+    table = [[math.exp(value) for value in row] for row in raw]
+    if mixing != "rounds":
+        table = [[value / sum(row) for value in row] for row in table]
+    for _ in range(0 if mixing == "softmax" else 20):
+        sums = [sum(column) for column in zip(*table, strict=True)]
+        table = [[value / total for value, total in zip(row, sums, strict=True)] for row in table]
+        table = [[value / sum(row) for value in row] for row in table]
+    numbers = torch.cat([torch.zeros(1, 8), torch.tensor(raw).view(1, 16)], dim=1)
+    recipe = replace(cases.RECIPE, mixing=mixing)
+    found = {"model": split_coefficients(Magi2Sheet(), Choices(mixing_form=mixing), numbers)[2],
+             "twin": coefficients_plain(recipe, numbers)[0],
+             "stand-in": streams.coefficients(recipe, numbers, cases.balance_torch)[0],
+             "kernel": streams.coefficients(recipe, numbers, streams.run_balance)[0]}
+    for name, got in found.items():
+        assert torch.allclose(got[0].double(), torch.tensor(table, dtype=torch.float64), rtol=0, atol=3e-7), name
+
+
 def test_the_stand_in_does_the_same_work() -> None:
     for blocks in (1, 3):
         case = cases.make_case(LITTLE, 21, blocks, 10, "cpu")
@@ -268,6 +298,8 @@ def test_the_whole_measurement_on_little_sizes(interpreted: None, tmp_path: Path
     records = [json.loads(path.read_text()) for path in sorted((tmp_path / "out").glob("*.json"))]
     assert bench.missed == [] and bench.written == len(records)
     assert len(records) == 2 * 3 + 3 + 1 + 3 + 4 + 1
+    # A digest stands for a pass only together with every setting that changes its bytes.
+    assert all(record["settings"]["recipe"] == asdict(LITTLE) for record in records)
     choice = next(record for record in records if "times_the_stand_in" in json.dumps(record))
     assert "stand-in in plain torch" in json.dumps(choice)
 

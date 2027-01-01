@@ -18,6 +18,7 @@ from torch import Tensor
 from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels import experts_bf16
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape, cut_rows
+from dgx_monarch.engine.kernels.streams_plain import StreamRecipe
 
 from . import kernel_cases as cases
 from . import stream_cases
@@ -55,6 +56,10 @@ class PathCase:
         """What the record says about the path."""
         return {"rows_per_product": self.rows_per_product, "heads": self.heads, "cut": self.edges(2)[0][1],
                 "expert_weights": "one head of random BF16 experts, used for every head"}
+
+    def recipe(self) -> StreamRecipe:
+        """The pass between two sublayers, when the path has several streams."""
+        return replace(stream_cases.RECIPE, width=self.width)
 
     def planned_bytes(self, streamed: bool = False) -> int:
         """Two whole states, queries and results, the products' weights, one head of experts and its piece.
@@ -108,7 +113,7 @@ def _stream_parts(case: PathCase, kernel: stream_cases.StreamKernel, edges: list
                   device: str) -> list[stream_cases.StreamPart]:
     """Several streams for the rows of each Spark, cut from one random state, around the layer's two sublayers."""
     source = torch.Generator(device).manual_seed(case.seed + 2)
-    recipe = replace(stream_cases.RECIPE, width=case.width)
+    recipe = case.recipe()
     wanted = [stream_cases.wanted_by(recipe, blocks, source) for blocks in (1, stream_cases.CLASSES)]
     state = stream_cases.normal(source, case.tokens, recipe.row, dtype=torch.bfloat16)
     classes = stream_cases.mixed_classes(case.tokens, source)

@@ -7745,7 +7745,11 @@ use them yet.
   1.8e-4 off. The form of the mixing table (`rounds`, `softmax` or
   `softmax-rounds`) is a named setting of the recipe and has no default there,
   so each model has to name its own. For MAGI-2 tests with the real weights chose
-  `softmax-rounds` (2027-01-01): the softmax of each row, then 20 rounds.
+  `softmax-rounds` (2027-01-01): the softmax of each row, then 20 rounds. The
+  runs on the GPU above had tables of the form `rounds`. The pass takes a
+  finished table, so the form changes neither its work nor its times. The small
+  kernel that makes the tables was compared with its twin in Triton's
+  interpreter only.
 - **`engine/weights/`** reads from the drive with direct reads only and fills a
   fixed set of slots. A slot becomes free in one place, when the GPU events of
   every stream that used it have passed. Slots are registered memory unless

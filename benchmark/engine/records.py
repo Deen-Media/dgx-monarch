@@ -16,7 +16,8 @@ from . import machine
 
 # Raise this when the same name and settings can give other bytes or a field changes its meaning.
 # 2: turned INT8 uses the sign table "regular" and no longer "sylvester", and ``clock_cap`` was added.
-RECORD_VERSION = 2
+# 3: the streams are mixed in the form "softmax-rounds" and no longer "rounds", and A3 and A13 name their stream recipe.
+RECORD_VERSION = 3
 BUSY_LOAD = 90.0  # percent; from here on the GPU had work all the time
 HELD_BACK_W = 60.0  # a busy GPU that takes less than this is held back: by heat, by its supply or by a fault
 

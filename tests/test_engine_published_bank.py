@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -11,6 +12,7 @@ import torch
 pytest.importorskip("triton")
 from benchmark.engine import a14_published_form as a14
 from benchmark.engine import kernel_cases as cases
+from benchmark.engine import published_bank
 from benchmark.engine.expert_layer import LayerCase
 from benchmark.engine.kernel_bench import same_bytes
 from benchmark.engine.published_bank import Bank, aligned, find_bank, read_bank
@@ -19,7 +21,7 @@ from dgx_monarch.engine.kernels.bank_views import CARD_GROUPS_IN_PLACE, CARD_INS
 from dgx_monarch.engine.kernels.card import card_table
 from dgx_monarch.engine.kernels.expert_groups import Grouping
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape
-from dgx_monarch.engine.weights.buffers import BufferMemoryError
+from dgx_monarch.engine.weights.buffers import BufferMemoryError, HostBuffer
 from dgx_monarch.engine.weights.reader import DirectFile, ReadError, make_backend
 from dgx_monarch.safetensors_header import read_safetensors_header
 from engine_interpreter_helpers import interpreted  # noqa: F401 (every test here runs in it)
@@ -118,6 +120,44 @@ def test_every_way_of_a14_gives_the_same_bytes(tmp_path: Path, monkeypatch: pyte
     assert found["in-place"].isfinite().all() and found["in-place"].count_nonzero()
     for way, out in found.items():
         assert same_bytes(out, found["in-place"]), way
+
+
+@pytest.mark.parametrize("step", ("tensor", "copy", "second copy"))
+def test_a_copy_that_cannot_be_made_leaves_no_slot(tmp_path: Path, step: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller never gets such a bank, so nobody else could free its slot or those of the copies before it."""
+    write_file(tmp_path / "one.safetensors")
+    bank, made, copied = read(tmp_path / "one.safetensors"), [], published_bank._copied
+
+    def slot(nbytes: int, kind: str) -> HostBuffer:
+        made.append(HostBuffer(nbytes, "system"))
+        return made[-1]
+
+    def nothing(*given: object) -> None:
+        raise torch.OutOfMemoryError("no more")
+
+    monkeypatch.setattr(published_bank, "HostBuffer", slot)
+    if step == "tensor":
+        monkeypatch.setattr(HostBuffer, "tensor", nothing)
+    else:
+        monkeypatch.setattr(published_bank, "_copied", lambda *given: (
+            copied(*given) if step == "second copy" and len(made) == 1 else nothing()))
+    try:
+        with pytest.raises(torch.OutOfMemoryError, match="no more"):
+            a14.banks_for(SimpleNamespace(device="cpu"), bank, ("in-place", "usual", "aligned"))  # type: ignore[arg-type]
+        assert len(made) == (2 if step == "second copy" else 1) and not any(one.address for one in made)
+        assert bank.buffer is not None and bank.buffer.address
+    finally:
+        bank.buffer.free()  # type: ignore[union-attr]
+
+
+def test_factors_that_cannot_be_read_leave_no_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, made = tmp_path / "one.safetensors", []
+    write_file(path)
+    monkeypatch.setattr(published_bank, "HostBuffer", lambda nbytes, kind: made.append(HostBuffer(nbytes, kind)) or made[-1])
+    monkeypatch.setattr(torch, "frombuffer", lambda *given, **more: torch.zeros(3))
+    with pytest.raises(RuntimeError, match="invalid for input of size"):
+        read(path)
+    assert len(made) == 1 and made[0].address == 0
 
 
 def test_the_cards_of_files_read_in_place_say_so_and_wait_for_a_record() -> None:

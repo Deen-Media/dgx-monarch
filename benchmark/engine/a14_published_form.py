@@ -117,15 +117,17 @@ def in_turn(bench: kb.Bench, works: dict[str, Callable[[], object]], seconds: fl
 
 
 def banks_for(bench: kb.Bench, bank: Bank, ways: Sequence[str]) -> dict[str, Bank]:
-    """The bank that each way reads."""
-    made = {"in-place": bank, "copied": bank, "inside": bank}
-    if "usual" in ways:
-        made["usual"] = aligned(bank, "fp4", "registered", bench.device)
-    if "usual-gpu" in ways:
-        made["usual-gpu"] = aligned(bank, "fp4", None, bench.device)
-    if "aligned" in ways:
-        made["aligned"] = aligned(bank, bank.form, "registered", bench.device)
-    return {way: made[way] for way in ways}
+    """The bank that each way reads. If one copy cannot be made, the slots of those before it are freed here."""
+    copies = {"usual": ("fp4", "registered"), "usual-gpu": ("fp4", None), "aligned": (bank.form, "registered")}
+    made: dict[str, Bank] = {}
+    try:
+        for way in ways:
+            made[way] = aligned(bank, *copies[way], bench.device) if way in copies else bank
+    except BaseException:
+        cases.free_unfinished([one.buffer for one in made.values() if one is not bank and one.buffer is not None],
+                              bench.device)
+        raise
+    return made
 
 
 def time_layers(bench: kb.Bench, banks: dict[str, Bank], clip: cases.Clip, groups: Grouping, seed: int,

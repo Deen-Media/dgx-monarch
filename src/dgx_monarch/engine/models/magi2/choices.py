@@ -3,8 +3,9 @@
 Each field is one open convention of chapter 28 of the specification, or one
 part of it. Its first option is the specification's first candidate and the
 default. The other options are the ones that the specification names. One field
-is settled: tests with the real weights chose the first option of
-``mixing_form`` (2027-01-01).
+is different: for ``mixing_form`` the specification names only the rounds and
+the softmax. Tests with the real weights chose both, one after the other
+(2027-01-01), so that stands first.
 
 Only tests and a later measuring tool may pass another choice. It is never a
 setting for a user, and no command, page or job names it. The measurements

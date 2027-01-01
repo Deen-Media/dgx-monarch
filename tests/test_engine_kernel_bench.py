@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -334,6 +334,21 @@ def test_one_and_two_sparks_give_equal_bytes_on_the_path(streams: str | None) ->
     assert case.edges(2) == [(0, 128), (128, 300)]
     assert one.shape == (300, 512 if streams else 128) and torch.isfinite(one).all()
     assert kernel_bench.same_bytes(one, two)
+
+
+@pytest.mark.parametrize("streams", (None, "plain-streams"))
+def test_the_record_of_the_path_names_the_pass_behind_its_digest(streams: str | None, tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another form of the mixing table gives other bytes, so the settings beside the digest must tell it."""
+    bench = make_bench(tmp_path)
+    vars(bench.run.args).update(bits=["16-bit"], clips=[], tokens=[], no_path=False, path_tokens=300, streams=streams)
+    monkeypatch.setattr(a03_attention_cut, "accuracy_case", lambda *given: None)
+    monkeypatch.setattr(a03_attention_cut.cases, "chosen_clips", lambda args: [])
+    monkeypatch.setattr(a03_attention_cut, "run_path", lambda *given, **more: torch.zeros(2))
+    a03_attention_cut.body(bench)
+    (written,) = [json.loads(path.read_text()) for path in (tmp_path / "out").glob("*.json")]
+    wanted = asdict(layer_path.PathCase(300, 0).recipe()) if streams else None
+    assert written["settings"]["recipe"] == wanted and written["record_version"] >= 3
 
 
 def test_garbage_is_finite_in_every_type() -> None:

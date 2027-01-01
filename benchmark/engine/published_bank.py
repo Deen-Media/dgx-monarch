@@ -1,7 +1,7 @@
 """Experts of a real published 4-bit file for A14: direct reads into a slot, and the other ways to hand them to a kernel."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,7 @@ from dgx_monarch.engine.weights.buffers import ALIGN, HostBuffer, round_up
 from dgx_monarch.engine.weights.reader import Backend, DirectFile
 from dgx_monarch.safetensors_header import TensorDescriptor, read_safetensors_header
 
-from .kernel_cases import PUBLISHED, from_published
+from .kernel_cases import PUBLISHED, free_unfinished, from_published
 
 BANKS = {"gate_up": ".W_gate_up", "down": ".W_down"}
 PARTS = {"": (".weight", "U8"), "_scale": (".weight_scale", "F8_E4M3")}
@@ -101,15 +101,15 @@ def read_bank(path: Path, first_head: int, heads: int, experts: int, backend: Ba
                                      "does not reach; take other heads")
                 backend.read(file, block, buffer.address + at, end)
                 planes[name] = buffer.tensor(device)[at + before:at + before + length].view(shape)
+        factors = {}
+        with open(path, "rb") as plain:
+            for name in BANKS:
+                plain.seek(found[name + FACTOR].start)
+                every = torch.frombuffer(bytearray(plain.read(found[name + FACTOR].nbytes)), dtype=torch.float32)
+                factors[name] = every.view(-1, experts)[first_head:first_head + heads].to(device)
     except BaseException:
         buffer.free()
         raise
-    factors = {}
-    with open(path, "rb") as plain:
-        for name in BANKS:
-            plain.seek(found[name + FACTOR].start)
-            every = torch.frombuffer(bytearray(plain.read(found[name + FACTOR].nbytes)), dtype=torch.float32)
-            factors[name] = every.view(-1, experts)[first_head:first_head + heads].to(device)
     return Bank(PUBLISHED, planes, factors, buffer)
 
 
@@ -117,12 +117,22 @@ def aligned(bank: Bank, form: str, memory: str | None, device: str) -> Bank:
     """A copy whose planes begin at multiples of 4096: in a slot, or in the GPU's own memory without ``memory``.
 
     In the form ``fp4`` the numbers are put in the order that the kernels read before they knew published files.
+    A slot that cannot be filled is freed here, because the caller never gets it.
     """
     sizes = [round_up(plane.numel()) for plane in bank.planes.values()]
     buffer = None if memory is None else HostBuffer(sum(sizes), memory)
-    room = torch.empty(sum(sizes) + ALIGN, dtype=torch.uint8, device=device) if buffer is None else buffer.tensor(device)
-    at = -room.data_ptr() % ALIGN
-    planes = {}
+    try:
+        room = (torch.empty(sum(sizes) + ALIGN, dtype=torch.uint8, device=device) if buffer is None else
+                buffer.tensor(device))
+        return Bank(form, _copied(bank, form, room, sizes), bank.factors, buffer)
+    except BaseException:
+        free_unfinished([] if buffer is None else [buffer], device)
+        raise
+
+
+def _copied(bank: Bank, form: str, room: Tensor, sizes: Sequence[int]) -> dict[str, Tensor]:
+    """The planes of ``bank`` in ``room``, one after the other, each at a multiple of 4096 bytes."""
+    at, planes = -room.data_ptr() % ALIGN, {}
     for (name, plane), size in zip(bank.planes.items(), sizes, strict=True):
         planes[name] = room[at:at + plane.numel()].view(plane.shape)
         at += size
@@ -133,7 +143,7 @@ def aligned(bank: Bank, form: str, memory: str | None, device: str) -> Bank:
             codes, scales = pair if form == bank.form else from_published(*pair)
             planes[name][part].copy_(codes)
             planes[f"{name}_scale"][part].copy_(scales)
-    return Bank(form, planes, bank.factors, buffer)
+    return planes
 
 
 @dataclass(frozen=True)

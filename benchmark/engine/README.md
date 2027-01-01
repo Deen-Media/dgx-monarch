@@ -56,7 +56,9 @@ the settings, and the memory, temperatures and clock during the measurement. It 
 
 Compare digests only between records with the same `record_version`. Up to version 1 turned INT8 weights used the sign
 table `sylvester`, since version 2 they use `regular`, so the forms `int8-pass`, `int8-inside` and `fast-turned` give other
-bytes. The records of A5 and A6 also name the table, as `sign_table`.
+bytes. The records of A5 and A6 also name the table, as `sign_table`. Up to version 2 the streams were mixed in the form
+`rounds`, since version 3 in the form `softmax-rounds`, so A13 and the whole path of A3 with `--streams` give other bytes.
+Their records also name all settings of the pass, as `recipe`.
 
 `PASS` and `MISS` are about a mark of the plan. `INFO` has no mark. `NO VERDICT` means that the run could not show what it
 was meant to show, and says why; it does not count as passed.

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from dataclasses import asdict
 
 import torch
 from torch import Tensor
@@ -102,6 +103,7 @@ def body(bench: kb.Bench) -> None:
             kernel = stream_cases.KERNELS[args.streams] if args.streams else None
             one, two = (run_path(case, PATHS[bits], sparks, bench.device, streams=kernel) for sparks in (1, 2))
             bench.result(f"whole path {bits}", {"tokens": case.tokens, "bits": bits, "streams": args.streams or "one stream",
+                                                  "recipe": asdict(case.recipe()) if args.streams else None,
                                                   **case.settings()},
                          [kb.equal_mark("equal bytes", kb.same_bytes(one, two))], notes={"digest": kb.digest(one)})
             del one, two
