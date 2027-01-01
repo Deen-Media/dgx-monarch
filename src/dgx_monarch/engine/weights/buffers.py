@@ -106,14 +106,16 @@ class HostBuffer:
             self._map.madvise(mmap.MADV_HUGEPAGE)
         except OSError:
             pass  # large pages are a help, not a need
-        # A child process must not get these pages. If one is started during a direct read, private memory
-        # may otherwise be damaged in both (open(2), O_DIRECT).
-        self._map.madvise(mmap.MADV_DONTFORK)
+        failed = "could not be kept from child processes"
         try:
+            # A child process must not get these pages. If one is started during a direct read, private memory
+            # may otherwise be damaged in both (open(2), O_DIRECT).
+            self._map.madvise(mmap.MADV_DONTFORK)
+            failed = "could not be backed by memory"
             self._map.madvise(_MADV_POPULATE_WRITE)
         except OSError as error:
             self.free()
-            raise BufferMemoryError(f"{size} bytes could not be backed by memory: {error}") from error
+            raise BufferMemoryError(f"{size} bytes {failed}: {error}") from error
 
     def _allocate_pinned(self) -> None:
         import torch

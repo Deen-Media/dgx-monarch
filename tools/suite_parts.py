@@ -29,10 +29,14 @@ PATTERNS = ("test_*.py", "*_test.py")
 # with --durations=0 or --junitxml and add up each file's times.
 SECONDS: dict[str, int] = {
     "tests/test_worker_proc_id_integration.py": 288,
+    "tests/test_engine_expert_rows.py": 137,
     "tests/test_engine_kernels_interpreted.py": 128,
+    "tests/test_engine_expert_probes.py": 103,
     "tests/test_setup_services_scripts.py": 82,
+    "tests/test_engine_group_table.py": 74,
     "tests/test_setup_services_undo.py": 66,
     "tests/test_cleanup_running_wording.py": 58,
+    "tests/test_engine_expert_groups.py": 52,
     "tests/test_setup_env_xfuser.py": 51,
     "tests/test_leak_check.py": 46,
     "tests/test_rank_failure.py": 38,

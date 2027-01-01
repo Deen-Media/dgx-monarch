@@ -133,6 +133,25 @@ def test_no_verdict_when_todays_form_drifted_or_is_missing(fault: str) -> None:
     assert group_table.best_sizes(rows) is None
 
 
+@pytest.mark.parametrize("same", (None, False))
+def test_a_rerun_that_stopped_early_changes_no_verdict(same: bool | None) -> None:
+    """Its new start was not timed around the cases at hand, so no figure may be held against it."""
+    whole = [today("today-start", 300.0, 0), case((2, 4, 1), 280.0, 150.0, 80.0, 1), today("today-end", 300.0, 2)]
+    start = today("today-start", 270.0, 3, same=same)
+    start.extra["queueing"].update(cpu_ms_a_layer=1.0, kept_ahead=False)
+    again = [*whole, start]
+    assert "540p groups-2-4-x1 WINS" in words(whole) and words(again) == words(whole)
+    assert "missed by 10.0 ms, with 280.0 ms by 540p groups-2-4-x1" in goal(*whole) and goal(*again) == goal(*whole)
+    assert group_table.best_sizes(again) == group_table.best_sizes(whole) == (2, 4, 1)
+    assert group_table.start_us(again, whole[1]) == group_table.start_us(whole, whole[1])
+    # Nor may a slow new start hide a goal that today's form met, or a case of other bytes the runs around it.
+    wrong = [today("today-start", 265.0, 0), case((1, 2, 1), 200.0, 90.0, 40.0, 1, same=False),
+             today("today-end", 266.0, 2)]
+    assert "MET, with 266.0 ms" in goal(*wrong) and goal(*wrong, today("today-start", 300.0, 3)) == goal(*wrong)
+    # A new case without an end after it still leaves the set without a verdict.
+    assert "NO VERDICT" in words([*again, case((2, 4, 1), 200.0, 90.0, 40.0, 4)])
+
+
 def test_a_case_with_other_bytes_cannot_win() -> None:
     rows = session(case((1, 2, 1), 200.0, 90.0, 40.0, 1, same=False), case((2, 4, 1), 305.0, 165.0, 80.0, 2))
     said = words(rows)

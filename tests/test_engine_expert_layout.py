@@ -197,14 +197,15 @@ def test_a_piece_of_other_sizes_never_reaches_a_kernel(fast: bool, monkeypatch: 
     weights = packed.whole("none") if fast else replace(packed.inside(), turn="none")
     tiles = expert_layer.LayerCase("fast" if fast else "bf16", 1, 1, "even", 0).tiles
 
-    def run(tokens: int = 10, room: layout.ExpertShape = shape, held: object = weights, **changed: torch.Tensor) -> None:
+    def run(tokens: int = 10, room: layout.ExpertShape = shape, held: object = weights, spare: int = 128,
+            **changed: torch.Tensor) -> None:
         given = {**good, **changed}
         if fast:
-            whole = experts_int8.Int8Buffers.allocate(room, tokens, 2, 128, tiles[0].cols, "cpu")
+            whole = experts_int8.Int8Buffers.allocate(room, tokens, 2, spare, tiles[0].cols, "cpu")
             experts_int8.run_piece(given["inputs"], given["choice"], given["share"], held, whole, given["out"], *tiles,
                                    shape=shape, setting=cases.GATE)
         else:
-            piece = PieceBuffers.allocate(room, 2 * tokens, 128, "cpu")
+            piece = PieceBuffers.allocate(room, 2 * tokens, spare, "cpu")
             experts_bf16.run_piece(given["inputs"], given["choice"], given["share"], held, piece, given["out"], *tiles,
                                    shape=shape, setting=cases.GATE)
 
@@ -220,6 +221,9 @@ def test_a_piece_of_other_sizes_never_reaches_a_kernel(fast: bool, monkeypatch: 
             run(held=replace(weights, **{name: getattr(weights, name)[:3]}))
     with pytest.raises(ValueError, match="too small"):
         run(tokens=9)
+    if fast:  # the routed rows fit, and the rounded inputs do not
+        with pytest.raises(ValueError, match="too small for these tokens"):
+            run(tokens=9, spare=130)
     with pytest.raises(ValueError, match="another size"):
         run(room=replace(shape, width=512))
 

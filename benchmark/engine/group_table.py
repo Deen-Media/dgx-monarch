@@ -2,14 +2,15 @@
 
 It is made from the records alone. Cases are compared within a ``set``: the same clip size,
 weights and kind of numbers, with today's form run first and last. If those two times differ by
-more than 2 percent, or one is missing, the set has no verdict. The goal is judged once, over all sets
-that time the layer it was set for.
+more than 2 percent, or one is missing, the set has no verdict. Only the runs of today's form around the
+cases count, for every check and every figure: a rerun that stopped before its first case changes nothing.
+The goal is judged once, over all sets that time the layer it was set for.
 """
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from .probe_table import DRIFT_LIMIT, Row, doubt, gain, newest
+from .probe_table import DRIFT_LIMIT, NOT_AROUND, Row, around, drift_doubt, gain, newest
 
 START, END = "today-start", "today-end"
 # The whole layer at 540p with 4-bit weights on one Spark, and the sets that time it, one from each session.
@@ -47,7 +48,7 @@ def best_sizes(rows: Sequence[Row]) -> tuple[int, int, int] | None:
     None without such cases, or when the set they belong to has no verdict.
     """
     cases = [row for row in newest(rows).values() if row.extra.get("groups") and row.extra.get("same_bytes")]
-    if not cases or set_doubt(rows, cases, split(rows)[0]):
+    if not cases or baseline(rows, cases)[1]:
         return None
     found = []
     for buffers in sorted({row.extra["groups"]["buffers"] for row in cases}):
@@ -63,11 +64,13 @@ def start_us(rows: Sequence[Row], row: Row) -> float | None:
     """Microseconds of CPU time that each start for a group adds, or None without a figure for today's form.
 
     Queueing a layer also takes the sort, the tile tables and the other kernels. Today's form in the same set
-    has all of these, so its time is taken off first.
+    has all of these, so its time is taken off first: the shorter of the runs just before and just after the case.
     """
     queue = row.extra.get("queueing") or {}
-    usual = [one.extra["queueing"]["cpu_ms_a_layer"] for one in newest(rows).values()
-             if is_today(one) and set_of(one) == set_of(row) and one.extra.get("queueing")]
+    today = [one for one in rows if is_today(one) and set_of(one) == set_of(row) and one.extra.get("queueing")]
+    nearest = [*[one for one in today if one.started <= row.started][-1:],
+               *[one for one in today if one.started >= row.started][:1]]
+    usual = [one.extra["queueing"]["cpu_ms_a_layer"] for one in nearest]
     if not usual or not queue.get("group_launches"):
         return None
     return float(1000.0 * (queue["cpu_ms_a_layer"] - min(usual)) / queue["group_launches"])
@@ -93,37 +96,38 @@ def table(rows: Sequence[Row]) -> str:
                      for line in lines)
 
 
-def split(rows: Sequence[Row]) -> tuple[list[Row], list[Row], list[Row]]:
-    """Today's form, the cases with its bytes from quick to slow, and the cases with other bytes."""
-    last = newest(rows)
-    cases = sorted((row for row in last.values() if not is_today(row)), key=lambda row: row.ms)
+def split(rows: Sequence[Row]) -> tuple[list[Row], list[Row]]:
+    """The cases with the bytes of today's form from quick to slow, and the cases with other bytes."""
+    cases = sorted((row for row in newest(rows).values() if not is_today(row)), key=lambda row: row.ms)
     wrong = [row for row in cases if row.extra.get("same_bytes") is False]
-    return [row for row in last.values() if is_today(row)], [row for row in cases if row not in wrong], wrong
+    return [row for row in cases if row not in wrong], wrong
 
 
-def set_doubt(rows: Sequence[Row], used: Sequence[Row], today: Sequence[Row]) -> str | None:
-    """Why a set does not count, or None."""
+def baseline(rows: Sequence[Row], used: Sequence[Row]) -> tuple[list[Row], str | None]:
+    """The runs of today's form that the cases ``used`` of a set are held against, and why they do not count, or None."""
+    today = around([row for row in rows if is_today(row)], used)
     if any(row.extra.get("same_bytes") is False for row in today):
-        return "today's form did not give the same bytes each time"
+        return today, "today's form did not give the same bytes each time"
     if {row.name.endswith(START) for row in today} != {True, False}:
-        return "today's form was not timed both before and after"
-    return doubt(rows, used, [row.name for row in today])
+        return today, NOT_AROUND
+    return today, drift_doubt(today)
 
 
 def verdict(name: str, rows: Sequence[Row]) -> list[str]:
     """What one set says: the winner and its lead over today's form and over the next best."""
-    today, right, wrong = split(rows)
+    right, wrong = split(rows)
     said = [f"{name}: OTHER BYTES than the full unpacking in {', '.join(row.name for row in wrong)}. Such a case "
             "cannot win."] if wrong else []
-    if not right or not today:
+    every = [row for row in rows if is_today(row)]
+    if not right or not every:
         return [*said, f"{name}: NO VERDICT (nothing to compare)."]
     first = right[0]
+    today, reason = baseline(rows, right)
     # Against the quicker of the two runs of today's form, so that a drift cannot make a gain.
-    usual = min(today, key=lambda row: row.ms)
+    usual = min(today or every, key=lambda row: row.ms)
     saved = gain(usual, first)
     measured = (f"{first.name} takes {first.ms:.1f} ms and today's form {usual.ms:.1f}: it saves {saved.words()}, and "
                 f"{products(usual) - products(first):+.1f} ms in unpacking and products.")
-    reason = set_doubt(rows, right, today)
     if reason:
         return [*said, f"{name}: NO VERDICT ({reason}). As measured: {measured}"]
     if saved.share <= 0.0:
@@ -154,8 +158,8 @@ def goal(rows: Sequence[Row]) -> list[str]:
     for name, members in sets(rows).items():
         if name not in GOAL_SETS:
             continue
-        today, right, _ = split(members)
-        reason = set_doubt(members, right or today, today)
+        right, wrong = split(members)
+        today, reason = baseline(members, right or wrong or members)
         if reason:
             left_out.append(f"{name} does not count: {reason}.")
         else:
