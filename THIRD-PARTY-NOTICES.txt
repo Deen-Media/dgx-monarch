@@ -135,6 +135,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
+FITQ 2.0 format text
+====================
+
+The code table and the decoding formulas in
+src/dgx_monarch/engine/formats/fitq.py follow "FORMAT.md" of FITQ 2.0 by
+Morrowmake (https://github.com/Morrowmake/fitq, commit
+3ab5ff9a4115d7f5e3aee12c203d33595b6a4a5c). That text is under the Creative
+Commons Attribution 4.0 International license
+(https://creativecommons.org/licenses/by/4.0/), and its decoder statements are
+under the Apache License 2.0. The reader was written for dgx-monarch, and the
+text was changed into code. No endorsement by its author is implied.
+
+Includes or derived from FITQ by Morrowmake
+(https://github.com/Morrowmake/fitq), Apache-2.0 / CC-BY-4.0.
+
 Bundled Studio browser runtime notices
 ======================================
 

@@ -2013,6 +2013,48 @@
       "waivable": false
     },
     {
+      "site": "engine/formats/refusals.py::refuse_closed::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_damaged::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_missing_companion::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_other_version::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_unclear::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_unknown::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
+      "site": "engine/formats/refusals.py::refuse_unproven::FormatRefusalError#0",
+      "class": "P",
+      "guard": null,
+      "waivable": false
+    },
+    {
       "site": "family_select.py::assert_override_admits_checkpoint::UnsupportedModelError#0",
       "class": "P",
       "guard": null,

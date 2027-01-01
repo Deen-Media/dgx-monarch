@@ -35,7 +35,9 @@ notices are in [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt). Apart from
 that bundle, the repository includes one vendored source file, the
 MIT-licensed INT8 GEMM kernel under
 [Vendored INT8 GEMM kernel](#vendored-int8-gemm-kernel), and it includes no
-font binaries. Redistributions under
+font binaries. The reader of FITQ weights follows a published format text under
+CC BY 4.0 and contains no code of that project; its credit is in
+`THIRD-PARTY-NOTICES.txt`. Redistributions under
 Apache-2.0 section 4(d)
 keep `NOTICE` with the source. Packaging or redistributing dgx-monarch together
 with other software may create additional obligations; redistributors are

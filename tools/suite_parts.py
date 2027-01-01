@@ -57,6 +57,7 @@ SECONDS: dict[str, int] = {
     "tests/test_shared_render_price.py": 20,
     "tests/test_stop_future_contract.py": 20,
     "tests/test_studio_workflows.py": 20,
+    "tests/test_engine_formats_fuzz.py": 16,
 }
 # The others take 1.6 seconds on average.
 OTHER_SECONDS = 2
