@@ -753,7 +753,8 @@ def test_the_exchange_is_the_first_collective_of_the_render():
     offenders = []
     for path in sorted((SRC / "dgx_monarch").rglob("*.py")):
         name = path.relative_to(SRC / "dgx_monarch").as_posix()
-        if name in exempt or "fsdp" in name:
+        # The engine runs in processes of its own and never inside a ComfyUI render.
+        if name in exempt or "fsdp" in name or name.startswith("engine/"):
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
