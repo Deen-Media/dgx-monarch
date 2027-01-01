@@ -40,6 +40,7 @@ include benchmark/engine/a09_repeats.py
 include benchmark/engine/a10_slot_overwrite.py
 include benchmark/engine/a11_expert_probes.py
 include benchmark/engine/a12_expert_groups.py
+include benchmark/engine/a14_published_form.py
 include benchmark/engine/arguments.py
 include benchmark/engine/compile_kernels.py
 include benchmark/engine/env/make_env.sh
@@ -74,6 +75,7 @@ include benchmark/engine/loads.py
 include benchmark/engine/machine.py
 include benchmark/engine/probe_kernels.py
 include benchmark/engine/probe_table.py
+include benchmark/engine/published_bank.py
 include benchmark/engine/records.py
 include benchmark/engine/rig.py
 include benchmark/engine/shapes.py

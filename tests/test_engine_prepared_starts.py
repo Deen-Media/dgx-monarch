@@ -28,7 +28,7 @@ from dgx_monarch.engine.kernels.triton_parts import Bound
 SHAPE = ExpertShape(width=256, hidden=256, experts_per_head=9, chosen=2, heads=1)
 TOKENS = 150
 CURRENT, CALLER, SIDE = 7, 11, 13  # handles of three streams; the current one is what an ordinary start takes
-BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, experts_bf16.kernels, experts_int8.kernels)
+BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, unpack._round_kernel, experts_bf16.kernels, experts_int8.kernels)
 Start = tuple[str, tuple[int, ...], int, tuple[Any, ...]]
 
 
@@ -116,7 +116,7 @@ def test_a_prepared_start_equals_an_ordinary_one_on_its_own_stream(form: str, st
 
 def test_without_a_stream_a_prepared_start_takes_the_current_one(starts: list[Start]) -> None:
     weights, out = torch.zeros(128, 256, dtype=torch.int8), torch.zeros(128, 256, dtype=torch.int8)
-    one = unpack.opening(weights, None, None, "none", out, torch.empty(0))
+    one = unpack.opening("int8", weights, None, None, "none", torch.empty(0), out, torch.empty(0))
     one.bound()(one.blocks(64), 64)
     ((_, blocks, stream, arguments),) = starts
     assert blocks == (one.blocks(64), 1, 1) and stream == CURRENT

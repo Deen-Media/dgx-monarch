@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from dgx_monarch.engine.formats.nvfp4 import place
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, packing, unpack
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape
 from dgx_monarch.engine.kernels.plain import ClampedGate
@@ -117,7 +118,9 @@ def dense_experts(shape: ExpertShape, experts: int, seed: int, device: str) -> t
 
 
 # What the experiments call each weight form and how it is unpacked.
-FORMS = ("bf16", "fp4-inside", "fp4-pass", "int8-inside", "int8-pass", "w4a8-inside", "w4a8-pass")
+FORMS = ("bf16", "fp4-inside", "fp4-pass", "int8-inside", "int8-pass", "w4a8-inside", "w4a8-pass", "nvfp4-inside",
+         "nvfp4-pass")
+PUBLISHED = "nvfp4_tiled"  # the byte order of the forms named nvfp4
 TURNED_KINDS = ("int8", "w4a8")
 
 
@@ -135,6 +138,21 @@ def pack_fp4(weights: Tensor) -> tuple[Tensor, Tensor]:
     codes = torch.bucketize(size, (levels[1:] + levels[:-1]) / 2).to(torch.uint8)
     codes = torch.where(blocks < 0, codes | 8, codes).flatten(-2)
     return packing.join_codes(codes), raw
+
+
+def to_published(codes: Tensor, blocks: Tensor) -> tuple[Tensor, Tensor]:
+    """Codes and block scales ``[E, N, ..]`` of the form ``fp4`` in the order of a published file: halves swapped, scales
+    in tiles."""
+    places = place(*blocks.shape[1:]).to(blocks.device).flatten()
+    tiled = torch.empty_like(blocks)
+    tiled.flatten(1)[:, places] = blocks.flatten(1)
+    return (codes << 4) | (codes >> 4), tiled
+
+
+def from_published(codes: Tensor, tiled: Tensor) -> tuple[Tensor, Tensor]:
+    """The way back: the same numbers in the form ``fp4``."""
+    places = place(*tiled.shape[1:]).to(tiled.device)
+    return (codes << 4) | (codes >> 4), tiled.flatten(1)[:, places]
 
 
 def level_tables(count: int, device: torch.device | str) -> tuple[Tensor, Tensor]:
@@ -170,12 +188,15 @@ def weights_from_dense(form: str, gate_up: Tensor, down: Tensor) -> experts_bf16
     if form == "bf16":
         return experts_bf16.Weights("bf16", gate_up.to(torch.bfloat16), ones_for(gate_up), down.to(torch.bfloat16),
                                     ones_for(down))
-    if form.startswith("fp4"):
+    if form.startswith(("fp4", "nvfp4")):
         (gate_codes, gate_blocks), (down_codes, down_blocks) = pack_fp4(gate_up), pack_fp4(down)
-        if form == "fp4-pass":
+        if form.endswith("-pass"):
             return experts_bf16.Weights("bf16", packing.widen_fp4(gate_codes, gate_blocks), ones_for(gate_up),
                                         packing.widen_fp4(down_codes, down_blocks), ones_for(down))
-        return experts_bf16.Weights("fp4", gate_codes, ones_for(gate_up), down_codes, ones_for(down),
+        if form == "nvfp4-inside":
+            (gate_codes, gate_blocks), (down_codes, down_blocks) = (to_published(gate_codes, gate_blocks),
+                                                                    to_published(down_codes, down_blocks))
+        return experts_bf16.Weights(PUBLISHED if form == "nvfp4-inside" else "fp4", gate_codes, ones_for(gate_up), down_codes, ones_for(down),
                                     gate_blocks, down_blocks)
     if form.startswith("w4a8"):
         gate_codes, gate_blocks, gate_levels, gate_scale = pack_levels(gate_up, 2)
@@ -249,9 +270,10 @@ def packed_heads(kind: str, shape: ExpertShape, heads: int, seed: int, device: s
     experts = heads * shape.experts_per_head
     gate_rows, down_rows = (experts, 2 * shape.hidden), (experts, shape.width)
     # 74 is the spread of even INT8 noise, 39 that of the levels times the block scales below.
-    scale = {"bf16": 1.0, "int8": 3.0 / 74.0, "fp4": 1.0, "w4a8": 3.0 / 39.0}[kind]
-    gate_scale = torch.full(gate_rows, scale * (1.0 if kind == "fp4" else shape.width**-0.5), device=device)
-    down_scale = torch.full(down_rows, scale * (1.0 if kind == "fp4" else shape.hidden**-0.5), device=device)
+    scaled = kind in packing.SCALED_CODES
+    scale = {"int8": 3.0 / 74.0, "w4a8": 3.0 / 39.0}.get(kind, 1.0)
+    gate_scale = torch.full(gate_rows, scale * (1.0 if scaled else shape.width**-0.5), device=device)
+    down_scale = torch.full(down_rows, scale * (1.0 if scaled else shape.hidden**-0.5), device=device)
     blocks: list[Tensor | None] = [None, None]
     levels: list[Tensor | None] = [None, None]
     if kind == "bf16":
@@ -293,9 +315,9 @@ def packed_bytes(kind: str, shape: ExpertShape, heads: int) -> int:
     """Bytes that ``packed_heads`` takes."""
     values = heads * shape.experts_per_head * 3 * shape.width * shape.hidden
     scales = heads * shape.experts_per_head * (2 * shape.hidden + shape.width) * 4
-    coded = 0.5 + 1 / packing.SCALE_GROUP
+    coded = 0.5 + 1 / packing.SCALE_GROUP  # a byte for two values, and a byte for each group
     levels = heads * shape.experts_per_head * 3 * packing.LEVELS * 4 if kind == "w4a8" else 0
-    return round(values * {"bf16": 2.0, "int8": 1.0, "fp4": coded, "w4a8": coded}[kind]) + scales + levels
+    return round(values * {"bf16": 2.0, "int8": 1.0}.get(kind, coded)) + scales + levels
 
 
 @dataclass
@@ -319,7 +341,7 @@ class WideBuffers:
             gate_scale = unpack.turn_back(packed.gate_up, gate_scale, self.gate_up)
             down_scale = unpack.turn_back(packed.down, down_scale, self.down)
         else:
-            unpack.widen(packed.gate_up, packed.gate_up_blocks, self.gate_up, packed.gate_up_levels)
-            unpack.widen(packed.down, packed.down_blocks, self.down, packed.down_levels)
+            unpack.widen(packed.kind, packed.gate_up, packed.gate_up_blocks, self.gate_up, packed.gate_up_levels)
+            unpack.widen(packed.kind, packed.down, packed.down_blocks, self.down, packed.down_levels)
         return PackedHeads("int8" if packed.kind == "w4a8" else "bf16", self.gate_up, self.down, gate_scale,
                            down_scale)

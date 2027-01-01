@@ -233,16 +233,16 @@ def test_a_pass_over_other_sizes_never_reaches_a_kernel(monkeypatch: pytest.Monk
         64, 16, dtype=torch.uint8)
     whole, scale = torch.zeros(64, 256, dtype=torch.int8), torch.ones(64)
     for word, wrong in (
-            ("weights must hold", lambda: unpack.widen(codes[:32], blocks, wide)),
-            ("weights must hold", lambda: unpack.widen(codes, None, wide)),
-            ("block_scales must hold", lambda: unpack.widen(codes, blocks[:, :8], wide)),
-            ("block_scales must hold", lambda: unpack.widen(codes, None, whole, torch.zeros(1, 16))),
-            ("levels must hold", lambda: unpack.widen(codes, blocks, whole, torch.zeros(1, 17))),
-            ("multiple of 256", lambda: unpack.widen(codes[:, :64], blocks[:, :8], wide[:, :128].contiguous())),
+            ("weights must hold", lambda: unpack.widen("fp4", codes[:32], blocks, wide)),
+            ("weights must hold", lambda: unpack.widen("int8", codes, None, wide)),
+            ("block_scales must hold", lambda: unpack.widen("fp4", codes, blocks[:, :8], wide)),
+            ("need block scales", lambda: unpack.widen("w4a8", codes, None, whole, torch.zeros(1, 16))),
+            ("levels must hold", lambda: unpack.widen("w4a8", codes, blocks, whole, torch.zeros(1, 17))),
+            ("multiple of 256", lambda: unpack.widen("fp4", codes[:, :64], blocks[:, :8], wide[:, :128].contiguous())),
             ("weights must hold", lambda: unpack.turn_back(whole[:32], scale, wide)),
             ("cannot be turned", lambda: unpack.turn_inputs(wide, wide[:32])),
-            ("packed must hold", lambda: unpack.round_fp4(codes[:32], blocks, whole, scale)),
-            ("out_scale must hold", lambda: unpack.round_fp4(codes, blocks, whole, scale[:32]))):
+            ("packed must hold", lambda: unpack.round_fp4("fp4", codes[:32], blocks, scale, whole, scale)),
+            ("out_scale must hold", lambda: unpack.round_fp4("fp4", codes, blocks, scale, whole, scale[:32]))):
         with pytest.raises(ValueError, match=word):
             wrong()
 

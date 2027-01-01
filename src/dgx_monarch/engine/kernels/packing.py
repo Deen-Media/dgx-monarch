@@ -1,13 +1,16 @@
 """Packed weight formats in plain torch: FP4 with block scales, turned INT8, and 4-bit codes with a level table.
 
 4-bit: each value is an FP4 number (E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6 and the
-negatives), two to a byte with the first value in the low half. NVFP4 files have
-the first value in the high half: whoever loads one must swap the halves of every
-byte first, or each pair of weights changes places without any error. Every 16
+negatives), two to a byte with the first value in the low half. Every 16
 values along an output row share one FP8 scale (E4M3, unsigned here: the top bit
 is ignored), and each expert has one FP32 factor. FP4 times FP8 has at most 6 significant bits, so the
 product is exact in BF16. The FP32 factor is therefore kept out of the weight
 and applied to the result, where it costs one rounding in FP32.
+
+That is the form ``fp4``, in which made-up weights come. Published NVFP4 files hold
+the same numbers in other byte orders, and the kernels read those as they lie
+(``BYTE_ORDERS``). A file that is read in another order than its own gives noise
+without any error, so the order is a part of the form's name.
 
 Turned INT8: each group of 256 input columns was multiplied by a Hadamard
 matrix of 256 x 256 signs, divided by 16, and then rounded to INT8 with one
@@ -34,6 +37,8 @@ kernel, and never again.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import torch
 from torch import Tensor
 
@@ -45,6 +50,51 @@ TURNS = {"none": 0, "regular": 1, "sylvester": 2}  # the numbers are compile-tim
 FILE_TURN = "regular"  # the table of the turned INT8 files and of the level table form
 LEVELS = 16
 INT8_LIMIT = 127.0
+WORD = 4  # bytes that a kernel loads at a time from a published file
+# The published 4-bit files, by the names of their format cards: the half of a byte that holds the first value, and
+# whether the block scales lie in tiles of 128 rows and 64 columns or in the order of the rows.
+BYTE_ORDERS = {"nvfp4_tiled": ("high", "tiled"), "nvfp4_plain": ("low", "rows"), "nvfp4_parts": ("low", "tiled")}
+SCALED_CODES = ("fp4", *BYTE_ORDERS)  # every form of 4-bit codes times block scales
+TILE_ROWS, TILE_COLUMNS = 128, 64  # of one tile of block scales
+
+
+class ByteOrder(NamedTuple):
+    """How a published 4-bit plane lies in memory: what its tile function is built for.
+
+    ``shift`` and ``scale_shift`` say how many bytes after a multiple of 4 the codes and the block scales start.
+    """
+
+    half_first: str
+    scale_place: str
+    shift: int
+    scale_shift: int
+
+
+def words_around(plane: Tensor) -> tuple[Tensor, int]:
+    """The 4-byte words that hold a plane of bytes, and how many bytes of the first one lie before the plane.
+
+    A published file starts a plane at any byte, and a direct read keeps that start. Words begin at multiples of 4,
+    so the first and the last one may reach up to 3 bytes over the ends of the plane. Each of them holds at least one
+    byte of it, and a word that is not inside the memory the plane was cut from is refused.
+    """
+    if plane.element_size() != 1 or not plane.is_contiguous() or plane.numel() % WORD:
+        raise ValueError("a published plane is one run of bytes, a multiple of 4 of them")
+    memory, shift = plane.untyped_storage(), plane.data_ptr() % WORD
+    first, count = plane.storage_offset() - shift, -(-(shift + plane.numel()) // WORD)
+    if first % WORD or first < 0 or first + count * WORD > memory.nbytes():
+        raise ValueError("the kernels load whole words of 4 bytes, and one at the end of this plane is not inside its "
+                         "memory. Cut the plane from a slot of whole blocks, or copy it to an aligned buffer")
+    return torch.empty(0, dtype=torch.uint32, device=plane.device).set_(memory, first // WORD, (count,), (1,)), shift
+
+
+def for_kernel(form: str, codes: Tensor, blocks: Tensor | None) -> tuple[str | ByteOrder, Tensor, Tensor | None]:
+    """What the kernels take for weights of this form: the key of their tile function, and the two tensors it reads."""
+    if form not in BYTE_ORDERS:
+        return form, codes, blocks
+    if blocks is None:
+        raise ValueError(f"{form} weights need block scales")
+    (words, shift), (scale_words, scale_shift) = words_around(codes), words_around(blocks)
+    return ByteOrder(*BYTE_ORDERS[form], shift, scale_shift), words, scale_words
 
 
 def fp4_from_bits(codes: Tensor) -> Tensor:

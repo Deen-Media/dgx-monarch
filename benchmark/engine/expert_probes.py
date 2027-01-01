@@ -156,7 +156,7 @@ class UnpackGroups:
 
     @staticmethod
     def _unpack(codes: Tensor, blocks: Tensor, out: Tensor) -> Callable[[], object]:
-        return lambda: unpack.widen(codes, blocks, out)
+        return lambda: unpack.widen("fp4", codes, blocks, out)
 
     @staticmethod
     def _read(part: Tensor, cell: Tensor) -> Callable[[], object]:

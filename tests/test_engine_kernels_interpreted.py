@@ -234,11 +234,12 @@ def test_the_separate_passes_equal_their_plain_versions() -> None:
         codes, blocks = cases.pack_fp4(dense)
         exact = packing.widen_fp4(codes, blocks)
         blocks = some_top_bits(blocks, 9)
-        assert kernel_bench.same_bytes(unpack.widen(codes, blocks, torch.empty_like(exact)), exact)
+        assert kernel_bench.same_bytes(unpack.widen("fp4", codes, blocks, torch.empty_like(exact)), exact)
         rounded, row_scale = torch.empty_like(whole), torch.empty_like(scale)
-        unpack.round_fp4(codes, blocks, rounded, row_scale)
+        factor = torch.rand(scale.shape, generator=torch.Generator().manual_seed(6)) + 0.5
+        unpack.round_fp4("fp4", codes, blocks, factor, rounded, row_scale)
         plain_rounded, plain_scale = packing.to_int8_rows(exact)
-        assert torch.equal(rounded, plain_rounded) and torch.equal(row_scale, plain_scale)
+        assert torch.equal(rounded, plain_rounded) and torch.equal(row_scale, plain_scale * factor)
 
 
 def test_the_level_pass_equals_its_plain_version_for_every_code_and_scale() -> None:
@@ -254,11 +255,11 @@ def test_the_level_pass_equals_its_plain_version_for_every_code_and_scale() -> N
     wanted = packing.whole_from_levels(packed, blocks, levels)
     blocks = some_top_bits(blocks, 32)
     for given in (packed, packed.view(torch.int8)):
-        assert torch.equal(unpack.widen(given, blocks, torch.empty_like(wanted), levels), wanted)
+        assert torch.equal(unpack.widen("w4a8", given, blocks, torch.empty_like(wanted), levels), wanted)
     with pytest.raises(ValueError, match="cannot be written"):
-        unpack.widen(packed, blocks, wanted.to(torch.bfloat16), levels)
+        unpack.widen("w4a8", packed, blocks, wanted.to(torch.bfloat16), levels)
     with pytest.raises(ValueError, match="share"):
-        unpack.widen(packed, blocks, wanted, torch.zeros(3, 16))
+        unpack.widen("w4a8", packed, blocks, wanted, torch.zeros(3, 16))
 
 
 @pytest.mark.parametrize(("module", "form"), ((experts_bf16, "int8-inside"), (experts_int8, "fast-turned")))

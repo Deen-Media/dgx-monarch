@@ -329,7 +329,7 @@ def test_a_bound_kernel_takes_only_its_own_numbers() -> None:
     from dgx_monarch.engine.kernels import unpack
 
     weights, out = torch.arange(128 * 256).remainder(200).to(torch.int8).view(128, 256), torch.zeros(64, 256)
-    one = unpack.opening(weights, None, None, "none", out.to(torch.int8), torch.empty(0))
+    one = unpack.opening("int8", weights, None, None, "none", torch.empty(0), out.to(torch.int8), torch.empty(0))
     bound = one.bound()
     bound(one.blocks(64), 64)
     assert torch.equal(one.arguments["wide"], weights[64:])

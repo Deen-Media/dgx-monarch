@@ -7712,6 +7712,22 @@ core does not use them yet.
   (`expert_groups.py`), or inside the product kernel. With two buffers the
   groups alternate between two GPU streams, and each buffer belongs to one
   stream. The groups must give the bytes of the full unpacking.
+- **A published 4-bit file is read where it lies.** Such a file has the first
+  number in the high half of a byte, keeps its block scales in tiles, and starts
+  a plane at any byte. Each byte order is a form with a name of its own
+  (`BYTE_ORDERS` in `packing.py`), and the order and the start are constants of
+  the compiled kernel. The start comes from the address of the plane and is
+  never passed in. `bank_views.py` turns the planes of a bank and its factors
+  into the weights of one head and copies nothing but the factors. The GPU may
+  not load four bytes from an odd address. So a kernel loads whole words from
+  the multiple of 4 at or below the first byte, and shifts neighbours together.
+  Each word it loads holds at least one byte of the plane. A slot is made of
+  whole blocks, so none of them lies outside, and a plane for which that does
+  not hold is refused.
+- **The factor of an expert goes to the results.** The published files have one
+  FP32 number for each expert. It multiplies the output rows and never the BF16
+  weights, which could not hold the product exactly. When weights are rounded
+  to INT8 on the way, the new scale of a row is multiplied by it.
 - **Rows by number.** Gate and up read each row from the inputs by its number,
   so no sorted copy of the rows is made. The places behind the last row hold
   the number of a real row, because a kernel reads past the end of an expert.
@@ -7736,7 +7752,10 @@ the tensor cores the input columns in other groups of 16, and a sum rounds after
 each group. So the two forms give different bytes. A clip that changed the form
 on the way, or ran one on each Spark, would equal neither, and no comparison of
 digests would hold for it. Codes with a level table do not have this limit:
-their pass and their kernel must give equal bytes.
+their pass and their kernel must give equal bytes. Published files read in place
+are summed in the same groups of 16 both ways, at any start, and a test on the
+compiled code holds that. The rule of one form for a clip covers them too, since
+another compiler could change it.
 
 On a CPU the tests compile the kernels for the Spark's chip and run their code
 in Triton's interpreter against the plain twins. That proves indices, masks and
@@ -7748,7 +7767,10 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 `src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
 way a published file stores a matrix. The readers are the slow, simple side: a
 fast path for a format is compared with its reader. Nothing loads a model
-through them yet.
+through them yet. The kernels have fast paths for the three layouts of 4-bit
+numbers with FP8 block scales (§12.7). Their tests and A14 compare every bit with
+`nvfp4.py`. A fast path cannot refuse a scale byte that is no number, as the
+reader does. It writes no number there.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a

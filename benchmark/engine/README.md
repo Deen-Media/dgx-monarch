@@ -129,6 +129,7 @@ changes its speed. Each script names its largest need and its time limit with `-
 | 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
+| after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
 | 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
@@ -164,8 +165,11 @@ run a09_repeats --kernels experts-w4a8-pass experts-w4a8-inside experts-fast-w4a
 Weights of this form, and turned INT8, use the sign table called `regular`. The kernels also know `sylvester`; a file can be
 read only with its own table, and the wrong one gives noise without an error.
 
-The kernels read the low half of a byte first, in both 4-bit forms. NVFP4 files have the high half first, so a loader must
-swap the halves of their bytes before the form `fp4` can read them. Nothing here does that, because all weights are made up.
+The forms `fp4` and `w4a8` have the low half of a byte first and their scales row by row. Published NVFP4 files have the
+high half first, and most keep their block scales in tiles. The kernels have forms of their own for them (`nvfp4_tiled`,
+`nvfp4_plain` and `nvfp4_parts`), which read the file where the drive put it, from any byte on. Reading one order as the
+other gives noise without an error. A5 times made-up weights in the published order with `--forms nvfp4-pass nvfp4-inside`,
+and A14 reads a real file.
 
 A5 and A6 time what the engine runs: the tiles fixed for each form, and rows that gate and up read
 from the inputs by their number. `--tiles first` takes the tiles that were timed first, `--tiles half-step` those with
@@ -218,6 +222,17 @@ DOUBT when the CPU did not stay ahead of the GPU. The goal of 270 ms is judged o
 three sessions, today's form included. It comes with a second figure that has the plan's allowance for a real router.
 `--groups` and `--buffers` also work for A5 and A6, with the forms that have a separate unpacking, and for the expert
 kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.
+
+A14 needs a file of a published 4-bit set with one expert layer in it. It reads 8 heads with direct reads into a slot, where
+every plane keeps the odd start that it has in the file. Then it compares every unpacked weight with the slow reader of
+`formats/nvfp4.py`, and times the expert layer on the slot as it lies, on aligned copies in both orders, and with a copy
+of each group to an aligned GPU buffer. All ways run in turn and must give the same bytes. The last part reads regions of
+several sizes over and over, which shows what kinds of memory the GPU's cache keeps.
+
+```bash
+run a14_published_form --file "$NVFP4_FILE"
+run a14_published_form --file "$NVFP4_FILE" --first-head 8 --parts bytes    # the other half of the layer
+```
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
@@ -348,9 +363,10 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a12_expert_groups.py` | One script for each experiment |
+| `a01_drive.py` to `a14_published_form.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
+| `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |
 | `group_table.py` | The table of A12 and its verdicts |
 | `kernel_bench.py`, `kernel_cases.py`, `kernel_stress.py`, `expert_runs.py`, `expert_layer.py`, `layer_path.py` | Shared parts of the kernel experiments |
 | `compile_kernels.py` | Compiles every kernel on the CPU |
