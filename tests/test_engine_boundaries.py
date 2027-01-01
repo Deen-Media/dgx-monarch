@@ -43,7 +43,7 @@ PLAIN_PLACES = (
     "parts/shapes.py",
     *(f"parts/{part}/{name}.py" for part in ("picture", "qwen", "sound") for name in ("costs", "published", "sizes")),
     *(f"parts/picture/{name}.py" for name in ("chain", "geometry", "names", "windows")),
-    "session/record.py", "unbuilt.py",
+    "session/record.py", "session/job_file.py", "session/refused.py", "unbuilt.py",
 )
 # The one module of a part that may name its model and hold its numbers.
 NAMED_PLACES = "parts/*/published.py"

@@ -309,16 +309,19 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     prompt.py and given.py, which may answer with a refusal. latents.py takes safetensors apart, but opens no file.
     decoding.py runs after the last step: it opens the decoders' files and runs the parts. Nor is a forward in
     source.py, where a clip's weights come from, or in text_features.py, which runs the text encoder before it.
+    opening.py opens a whole job around the steps, with stored_text.py for its text and needs.py for its costs, and
+    the package itself only hands a model out by its name.
     """
     allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
     apart = {"planning.py": {"api", "planner"}, "prompt.py": {"api"}, "given.py": {"api"},
-             "latents.py": {"safetensors.torch"}}
+             "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract"}}
+    around = {"decoding.py", "source.py", "text_features.py", "opening.py", "stored_text.py", "needs.py"}
     for folder, more in (("ops", {"rows"}), ("models", {"ops", "loop.contract", "maths.contract"})):
         files = sorted((ENGINE / folder).rglob("*.py"))
         assert files
         for path in files:
-            if path.name in {"decoding.py", "source.py", "text_features.py"}:
+            if path.name in around or path == ENGINE / "models/__init__.py":
                 continue  # the table of folders in test_engine_boundaries.py still holds for them
             others = {name for name in _engine_imports(path) if not name.startswith(folder)}
             wanted = apart.get(path.name, more) if folder == "models" else more

@@ -1,0 +1,248 @@
+"""The command in processes of their own: killed, told to stop, and shown; and each refusal before the first step."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import dgx_monarch
+from dgx_monarch.engine.api import InputFile, JobState, from_json
+from dgx_monarch.engine.loop import saved_steps
+from dgx_monarch.engine.models import open_job
+from dgx_monarch.engine.models.magi2 import opening
+from dgx_monarch.engine.session import before, command, journal, machine
+from dgx_monarch.engine.session.record import RankRecord
+from engine_session_helpers import (
+    SMALL_JOB,
+    TEXT,
+    TINY,
+    StandIn,
+    put_small_magi2_in_place,
+    small_magi2,
+    write_features,
+    write_job,
+)
+
+PROBE = Path(__file__).with_name("engine_session_probe.py")
+LIMIT_S = 240
+films = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+                           reason="needs the programs ffmpeg and ffprobe")
+
+
+@pytest.fixture(autouse=True)
+def own_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENGINE_LOCK", str(tmp_path / "lock"))
+
+
+def started(job: Path, *more: str, signal_at: str = "") -> subprocess.CompletedProcess[str]:
+    """Run the command in a process of its own."""
+    env = os.environ | {"PYTHONPATH": str(Path(dgx_monarch.__file__).resolve().parents[1]), "CUDA_VISIBLE_DEVICES": "",
+                        "OMP_NUM_THREADS": "1", "SIGNAL_AT": signal_at}
+    return subprocess.run([sys.executable, str(PROBE), "run", str(job), "--device", "cpu", *more], env=env,
+                          capture_output=True, text=True, timeout=LIMIT_S, check=False)
+
+
+def record_of(folder: Path, name: str = "record-rank0.json") -> RankRecord:
+    return from_json((folder / name).read_bytes(), RankRecord)
+
+
+def same(one: RankRecord, other: RankRecord) -> bool:
+    return ([row.sha256 for row in one.steps], one.digests, one.artifacts[0].sha256) == (
+        [row.sha256 for row in other.steps], other.digests, other.artifacts[0].sha256)
+
+
+@films
+def test_a_killed_job_goes_on_to_the_same_film(tmp_path):
+    """Once in the middle of a step and once while the film is written. Nothing could be tidied up either time."""
+    job = small_magi2(tmp_path)
+    assert started(job).returncode == 0
+    whole = record_of((tmp_path / "out").rename(tmp_path / "whole"))
+    out = tmp_path / "out"
+    assert started(job, signal_at="11:SIGKILL").returncode == -9
+    killed = record_of(out)
+    assert killed.state is JobState.RUNNING and [row.step for row in killed.steps] == saved_steps(out / "steps") == [1, 2]
+    again = started(job)
+    assert again.returncode == 2 and "refused (folder_used)" in again.stderr and "--continue" in again.stderr
+    film = started(job, "--continue", signal_at=f"{14 * 4 + 4}:SIGKILL")
+    assert film.returncode == -9 and "frame 2 of 9 is written" in film.stdout.splitlines()[-1]
+    assert len(saved_steps(out / "steps")) == 16 and list(out.glob(".clip-*"))
+    done = started(job, "--continue")
+    assert done.returncode == 0 and "continued after step 16" in done.stdout and not list(out.glob(".*"))
+    assert same(record_of(out), whole)
+    assert [record_of(out, f"record-rank0.{at}.json").state for at in (1, 2)] == [JobState.RUNNING] * 2
+    assert "refused (job_finished)" in started(job, "--continue").stderr
+
+
+@films
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM"])
+def test_a_job_that_is_told_to_stop_ends_cleanly(name, tmp_path):
+    job = small_magi2(tmp_path)
+    ended = started(job, signal_at=f"6:{name}")
+    assert ended.returncode == 3 and "asked to stop" in ended.stdout and "Go on with --continue" in ended.stdout
+    assert "step 1 of 16, 1 of 4 layers" in ended.stdout and "step 1 of 16 is done and saved" in ended.stdout
+    assert record_of(tmp_path / "out").state is JobState.CANCELLED
+    assert len(record_of(tmp_path / "out").steps) == 1
+
+
+@films
+def test_a_job_can_be_looked_at(tmp_path, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    assert command.main(["show", str(tmp_path / "out")]) == 2
+    assert "refused (no_job)" in capsys.readouterr().err
+    assert command.main(["run", str(job), "--device", "cpu"]) == 0
+    capsys.readouterr()
+    assert command.main(["show", str(tmp_path / "out")]) == 0
+    said = capsys.readouterr().out
+    for part in ("state: finished", "saved steps: 3, up to step 3", "latents: ", "network: random numbers", "clip.mp4: ",
+                 "(planned 0)"):
+        assert part in said
+
+
+@films
+def test_a_fault_gives_its_own_exit_code(tmp_path, monkeypatch, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    monkeypatch.setattr(journal.Journal, "step", lambda *_: 1 / 0)
+    assert command.main(["run", str(job), "--device", "cpu"]) == 1
+    assert "go on with --continue" in capsys.readouterr().err
+    assert record_of(tmp_path / "out").failure == "ZeroDivisionError: division by zero"
+
+
+def _bin(tmp_path: Path, patch: pytest.MonkeyPatch) -> None:
+    patch.setenv("PATH", str(tmp_path / "empty"))
+
+
+REFUSALS: list[tuple[str, str, list[str], Callable[[Path, pytest.MonkeyPatch], object]]] = [
+    ("several_ranks_missing", "cut of rows and expert heads", ["--world", "2"], lambda *_: None),
+    ("job_wrong", "rank 1 of 1", ["--rank", "1"], lambda *_: None),
+    ("job_wrong", "give an address", ["--address", "192.0.2.1:5000"], lambda *_: None),
+    ("job_wrong", "cannot stop after step 0", ["--stop-after", "0"], lambda *_: None),
+    ("gpu_missing", "--device cpu", ["--device", "cuda"],
+     lambda _, patch: patch.setattr(before.torch.cuda, "is_available", lambda: False)),
+    ("film_program_missing", "Install the package ffmpeg", [], _bin),
+    ("drive_full", "16 saved steps and the film", [],
+     lambda _, patch: patch.setattr(machine, "free_on_drive", lambda folder: 2**30 + 100)),
+    ("memory_short", "weights that every row uses", [],
+     lambda _, patch: patch.setattr(machine, "memory", lambda: (9 * 2**30, 120 * 2**30))),
+    ("file_not_fit", "text.safetensors was made for the prompt", [],
+     lambda path, _: write_features(path / "text.safetensors", "another prompt")),
+    ("file_not_fit", "the network takes FP32", [],
+     lambda path, _: write_features(path / "text.safetensors", TEXT, channels=7)),
+    ("file_not_fit", "holds 0 safetensors files", [], lambda path, _: (path / "picture/model.safetensors").unlink()),
+    ("file_not_fit", "Fetch ear_vae_44k.pyt again", [],
+     lambda path, _: (path / "sound.pyt").write_bytes((path / "sound.pyt").read_bytes() + b"\0")),
+    ("file_not_fit", "sound statistics have the digest", [],
+     lambda path, _: (path / "network" / opening.SOUND_STATISTICS).write_bytes(b"other")),
+    ("file_not_fit", "No such file", [], lambda path, _: (path / "network" / opening.SOUND_STATISTICS).unlink()),
+    ("folder_wrong", "is a file", [], lambda path, _: (path / "out").write_text("")),
+    ("not_built_yet", "Published form", [],
+     lambda _, patch: patch.setattr(opening, "published_weights", READER)),
+]
+READER = opening.published_weights
+
+
+@films
+@pytest.mark.parametrize(("code", "words", "more", "spoil"), REFUSALS, ids=lambda each: each if isinstance(each, str) else "")
+def test_a_job_that_cannot_end_well_is_refused_before_its_first_step(code, words, more, spoil, tmp_path, monkeypatch, capsys):
+    put_small_magi2_in_place(monkeypatch.setattr)
+    job = small_magi2(tmp_path)
+    spoil(tmp_path, monkeypatch)
+    device = [] if "--device" in more else ["--device", "cpu"]
+    assert command.main(["run", str(job), *device, *more]) == command.REFUSED
+    said = capsys.readouterr().err
+    assert said.startswith(f"refused ({code}): ") and words in said
+    assert not (tmp_path / "out").is_dir() and all(weights.closed for weights in StandIn.opened)
+
+
+@films
+def test_a_machine_that_is_taken_is_not_taken_again(tmp_path, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    with open(tmp_path / "lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert command.main(["run", str(job), "--device", "cpu"]) == 2
+        assert "refused (engine_busy)" in capsys.readouterr().err
+    assert command.main(["run", str(job), "--device", "cpu"]) == 0
+
+
+@films
+def test_the_steps_of_another_clip_are_not_continued(tmp_path, monkeypatch, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
+    old = (tmp_path / "out/record-rank0.json").read_bytes()
+    write_job(job, replace(TINY, seed=8), "out")
+    assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
+    said = capsys.readouterr().err
+    assert "refused (step_of_another_clip)" in said and "the seed" in said
+    assert (tmp_path / "out/record-rank0.json").read_bytes() == old
+
+
+@films
+def test_a_job_that_goes_on_with_other_versions_says_so(tmp_path, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
+    path = tmp_path / "out/record-rank0.json"
+    path.write_text(path.read_text().replace('"name":"torch","value":"', '"name":"torch","value":"1.'))
+    assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 0
+    assert "made with other versions (torch 1." in capsys.readouterr().out
+
+
+def test_a_job_file_that_is_none_is_refused_with_its_fault(tmp_path, capsys):
+    path = tmp_path / "job.json"
+    assert command.main(["run", str(path)]) == 2
+    assert "refused (job_file_missing)" in capsys.readouterr().err
+    good = json.loads(write_job(path, TINY, "out").read_text())
+    for change, words in ((good | {"record": "Job"}, "expected JobFile"),
+                          (good | {"data": good["data"] | {"where": "x"}}, "where"),
+                          (good | {"data": good["data"] | {"folder": " "}}, "folder is empty")):
+        path.write_text(json.dumps(change))
+        assert command.main(["run", str(path)]) == 2
+        said = capsys.readouterr().err
+        assert "refused (job_file_wrong)" in said and words in said
+
+
+@films
+def test_kernels_are_refused_until_they_are_there(tmp_path, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    body = json.loads(job.read_text())
+    body["data"]["plain"] = ["attend"]
+    job.write_text(json.dumps(body))
+    assert command.main(["run", str(job), "--device", "cpu"]) == 2
+    assert "refused (not_built_yet)" in capsys.readouterr().err
+
+
+def test_a_model_says_what_it_does_not_take(tmp_path, monkeypatch):
+    put_small_magi2_in_place(monkeypatch.setattr)
+    small_magi2(tmp_path)
+    weights = {"network": tmp_path / "network", "picture": tmp_path / "picture", "sound": tmp_path / "sound.pyt"}
+    text = {"text": tmp_path / "text.safetensors"}
+    for job, given, files, code in (
+            (replace(TINY, model="other"), {}, {}, "unknown_model"), (TINY, weights, {}, "file_not_taken"),
+            (replace(TINY, size="large"), {}, {}, "unknown_size"),
+            (SMALL_JOB, weights, {}, "text_encoder_missing"), (SMALL_JOB, {}, text, "weights_not_named"),
+            (SMALL_JOB, weights | {"more": tmp_path}, text, "file_not_taken"),
+            (SMALL_JOB, weights, text | {"first_picture": tmp_path}, "first_picture_missing"),
+            (replace(SMALL_JOB, files=(InputFile("first picture", "0" * 64),)), weights, text, "first_picture_missing"),
+            (replace(SMALL_JOB, size="65x48"), weights, text, "size_not_possible"),
+            (replace(SMALL_JOB, size="64 x 48"), weights, text, "unknown_size"),
+            (replace(SMALL_JOB, frames=10), weights, text, "length_not_offered"),
+            (replace(SMALL_JOB, steps=8), weights, text, "steps_not_offered"),
+            (replace(SMALL_JOB, seed=2**64), weights, text, "seed_too_large")):
+        assert open_job(job, given, files).code == code
+    assert open_job(replace(SMALL_JOB, size="720p", shape="1:1"), weights, text).settings["width"] == "960"
+
+
+def test_naming_the_models_and_counting_a_job_loads_no_torch():
+    code = ("import sys\n"
+            "from dgx_monarch.engine import models\n"
+            "from dgx_monarch.engine.session import job_file, lock\n"
+            "from dgx_monarch.engine.models.magi2 import needs\n"
+            "sys.exit('torch' in sys.modules or sorted(models.MODELS) != ['magi2', 'tiny'])\n")
+    env = os.environ | {"PYTHONPATH": str(Path(dgx_monarch.__file__).resolve().parents[1])}
+    assert subprocess.run([sys.executable, "-c", code], env=env, check=False).returncode == 0
