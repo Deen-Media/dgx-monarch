@@ -39,12 +39,10 @@ TILES = {"held 1": StreamTile("held", 1, 0, 4, 1, 0), "held 2": StreamTile("held
          "again": StreamTile("again", 4, 8, 0, 1, 0), "two": StreamTile("two", 8, 16, 0, 1, 1)}
 VARIANTS = {
     "first": {},
-    "other order": {"coefficient_order": "mix read write", "mixing_direction": "column is output"},
+    "other order": {"coefficient_order": "write read mix", "mixing_direction": "column is output"},
     "other rounding": {"coefficient_type": "BF16", "mixing_first": "rows", "norm_small": 1e-5},
     "rounds alone": {"mixing_form": "rounds"},
     "softmax alone": {"mixing_form": "softmax"},
-    "stored scales": {"attention_norm": "stored", "mlp_norm": "stored",
-                      "projection_factor": "one over the root of the state width"},
 }
 
 

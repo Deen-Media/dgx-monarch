@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from dgx_monarch.engine.models.magi2 import Magi2Sheet, tensor_table
-from dgx_monarch.engine.models.magi2.choices import FIRST, Choices, open_choices
+from dgx_monarch.engine.models.magi2.choices import AROUND_FIRST, FIRST, Around, Choices, open_choices
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -138,7 +138,7 @@ def test_the_random_weights_fill_the_table() -> None:
 
 def test_a_sheet_that_does_not_fit_together_is_refused() -> None:
     for change, words in (({"key_heads": 7}, "do not group"), ({"turned_pairs": 66}, "need more than"),
-                          ({"turned_pairs": 32}, "over four axes and over three"), ({"time_channels": 63}, "time channels"),
+                          ({"turned_pairs": 42}, "over 4 axes"), ({"time_channels": 63}, "time channels"),
                           ({"chosen": 257}, "cannot choose"), ({"dense_layers": (40,)}, "beyond")):
         with pytest.raises(ValueError, match=words):
             Magi2Sheet(**change)
@@ -146,18 +146,20 @@ def test_a_sheet_that_does_not_fit_together_is_refused() -> None:
 
 # Chapter 28: the number of variants besides the first candidate, for each line that touches the network.
 OTHERS = {
-    "O2": 5, "O4": 1, "O5": 1, "O6": 1, "O7": 2, "O8": 1, "O9": 1, "O10": 1, "O12": 1, "O13": 1, "O15": 1, "O16": 1,
-    "O18": 23, "O19": 11, "O20": 3, "O21": 1, "O23": 1, "O24": 1, "O25": 2, "O26": 7, "O27": 4, "O28": 4, "O29": 3,
-    "O30": 1, "O37": 1, "O40": 1, "O42": 1, "O43": 1, "O56": 1, "O60": 2,
+    "O3": 1, "O6": 1, "O7": 1, "O12": 1, "O13": 1, "O17": 1, "O18": 23, "O19": 11, "O20": 3, "O21": 1, "O23": 1,
+    "O24": 1, "O25": 2, "O26": 7, "O27": 4, "O28": 4, "O29": 3, "O30": 1, "O37": 1, "O40": 1, "O42": 1, "O43": 1,
+    "O56": 1, "O60": 2,  # O60: the third form, a softmax and then the rounds, came from the first step on real clips
 }
 # Lines that are made of several choices: how many fields, and how many combinations of each.
-SEVERAL = {"O1": (4, 2**4), "O3": (4, 4**4), "O11": (2, 2**2), "O14": (4, 16), "O17": (2, 6), "O41": (5, 32), "O55": (3, 18)}
+SEVERAL = {"O11": (2, 2**2), "O14": (4, 16), "O41": (5, 32), "O55": (3, 18)}
+# Proven by the weights, so each is one rule in the code and no choice. Of O17 only the pairing is proven.
+PROVEN = {"O1", "O2", "O4", "O5", "O8", "O9", "O10", "O15", "O16"}
 
 
 def test_the_table_of_choices_is_chapter_28() -> None:
     table = open_choices()
     lines = Counter(choice.line for choice in table.values())
-    assert set(lines) == set(OTHERS) | set(SEVERAL)
+    assert set(lines) == set(OTHERS) | set(SEVERAL) and not set(lines) & PROVEN
     for line, count in lines.items():
         options = [len(choice.options) for choice in table.values() if choice.line == line]
         combinations = 1
@@ -172,10 +174,34 @@ def test_the_default_is_the_first_candidate_of_every_line() -> None:
     assert FIRST == Choices()
     assert {each.name: getattr(FIRST, each.name) for each in fields(Choices)} == {
         name: choice.options[0] for name, choice in table.items()}
-    assert FIRST.class_order == "picture sound text" and FIRST.axis_order == "time height width word"
-    assert table["axis_order"].options[1] == "word time height width"  # S-ROPE-3: the one to try second
+    assert table["axis_order"].options[:2] == ("word time height width", "word time width height")  # S-ROPE-3
     with pytest.raises(ValueError, match="the options are"):
         Choices(velocity="up")
+
+
+def test_every_option_has_a_text_form_that_reads_back() -> None:
+    for table, first in ((Choices, FIRST), (Around, AROUND_FIRST)):
+        assert first.text() == "" and table.read("") == table.read(" ") == first
+        whole = first.text(whole=True)
+        assert whole.startswith(",".join(f"{name}={row.options[0]}" for name, row in open_choices(table).items()))
+        assert table.read(whole) == first
+        for name, row in open_choices(table).items():
+            for option in row.options[1:]:
+                other = replace(first, **{name: option})
+                assert other.text() == f"{name}={option}"
+                assert table.read(other.text()) == table.read(other.text(whole=True)) == other
+    given = "turn=backward, norm_small=0.00001,sound_time=middle, over the asked length,time_scale=1"
+    wanted = Choices(norm_small=1e-5, time_scale=1.0, turn="backward", sound_time="middle, over the asked length")
+    assert Choices.read(given) == wanted
+    assert wanted.text() == "norm_small=1e-05,time_scale=1.0,turn=backward,sound_time=middle, over the asked length"
+
+
+@pytest.mark.parametrize("text", [
+    "turn", "turn=", "turn=up", "turn=forward,backward", "turn=forward,turn=forward", "axes=four", "norm_small=small",
+    "norm_small=nan", "turn=forward,", "=forward"])
+def test_a_text_that_names_no_open_choice_is_refused(text: str) -> None:
+    with pytest.raises(ValueError, match=r"the options are|names no open choice"):
+        Choices.read(text)
 
 
 def test_only_the_model_folder_knows_the_choices() -> None:

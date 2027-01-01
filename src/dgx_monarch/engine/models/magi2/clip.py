@@ -52,9 +52,14 @@ class Magi2Clip:
 
     def __init__(
         self, job: Magi2Job, inputs: ClipInputs, weights: FusedWeightSource, sheet: Magi2Sheet | None = None,
-        choices: Choices = FIRST, around: Around = AROUND_FIRST,
+        choices: Choices = FIRST, around: Around = AROUND_FIRST, device: torch.device | str = "cpu",
     ) -> None:
-        """Lay the clip out once. Inputs that do not fit the job are refused here, before the first step."""
+        """Lay the clip out once. Inputs that do not fit the job are refused here, before the first step.
+
+        The network runs on ``device``, where ``weights`` must be too. Rows, latents and the sampler stay in main
+        memory: they are small, and so each step starts from the same bytes wherever the network runs.
+        """
+        self._device = torch.device(device)
         self.job, self.sheet, self.choices, self.around = job, sheet or Magi2Sheet(), choices, around
         verdict = judge(self.sheet, job.width, job.height, job.frames_per_second, job.seconds)
         if verdict.standing is Standing.REFUSED:
@@ -71,7 +76,7 @@ class Magi2Clip:
         sampler = SamplerSheet()
         self._picture = stream_levels(job.steps, sampler.picture_shift, around)
         self._sound = stream_levels(job.steps, sampler.sound_shift, around)
-        self._text = inputs.text
+        self._text = inputs.text.to(self._device)
         self._locked = None if inputs.first_picture is None else self._into_space(inputs.first_picture)
         self._given = self._given_rows(inputs.references)
         self._digests = self._digest_inputs()
@@ -86,6 +91,8 @@ class Magi2Clip:
             "weights": self._weights.identity, "inputs": self._digests,
             "references": [asdict(each.facts) for each in self._inputs.references],
         }
+        if self._device.type != "cpu":  # it rounds in another order, so its steps are not those of a CPU
+            facts["device"] = self._device.type
         return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
     @property
@@ -132,11 +139,14 @@ class Magi2Clip:
         sound = torch.cat([latent["sound"].T, given_sound])
         features = work.mine(latent_rows(self.sheet, self._rows, picture, sound))
         times = work.mine(self._rows.times(self._picture.times[step], self._sound.times[step]))
+        rows = self._rows.mine(work).to(self._device)
         return forward(
-            self.sheet, self._weights, work, self._rows.mine(work), features, self._text, times, self.choices)
+            self.sheet, self._weights, work, rows, features.to(self._device), self._text, times.to(self._device),
+            self.choices)
 
     def advance(self, latent: Latent, prediction: torch.Tensor, step: int) -> Latent:
         """Cut the prediction into picture and sound and move both by one step, S-SAMP-4."""
+        prediction = prediction.to(latent["picture"].device)
         end = self.shape.picture + self.shape.sound
         channels, *cells = self._picture_shape
         picture = prediction[: self.shape.picture, :channels].reshape(*cells, channels).movedim(-1, 0)

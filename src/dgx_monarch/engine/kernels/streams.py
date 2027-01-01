@@ -208,8 +208,8 @@ def run_balance(recipe: StreamRecipe, raw: Tensor) -> Tensor:
     tables = torch.empty_like(raw)
     rounds = 0 if recipe.mixing == "softmax" else recipe.rounds
     launch(kernels().balance, -(-rows // BALANCE_ROWS), raw, tables, rows, rounds, recipe.round_small, STREAMS=count,
-           FIRST=2 if recipe.rows_first else 1, SHARES=recipe.mixing != "rounds", BM=BALANCE_ROWS, num_warps=4,
-           num_stages=STAGES, fused=FUSE_ROUNDING)
+           FIRST=2 if recipe.rows_first else 1, SHARES=recipe.mixing != "rounds", LARGEST=recipe.mixing == "softmax-rounds",
+           BM=BALANCE_ROWS, num_warps=4, num_stages=STAGES, fused=FUSE_ROUNDING)
     return tables
 
 

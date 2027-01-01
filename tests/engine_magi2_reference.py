@@ -88,9 +88,9 @@ def _enter(weights, rows, features, text, times, n: int) -> torch.Tensor:
 
 
 def _angles(place: torch.Tensor) -> torch.Tensor:
-    bands = S.turned_pairs // 4
+    bands = S.turned_pairs // 4  # a place holds time, height, width and word; the word turns the first bands
     return torch.tensor(
-        [float(place[axis]) / 10000 ** (band / bands) for axis in range(4) for band in range(bands)],
+        [float(place[axis]) / 10000 ** (band / bands) for axis in (3, 0, 1, 2) for band in range(bands)],
         dtype=torch.float64)
 
 
@@ -109,9 +109,10 @@ def _around(get: _Layer, part: str, state: torch.Tensor, classes: list[int], sub
 
 
 def _mixing(table: torch.Tensor) -> torch.Tensor:
-    """The softmax of each row and twenty rounds, as row and column factors instead of dividing the table itself."""
-    start = torch.exp(table - table.max())
-    left = 1 / start.sum(1)  # the softmax; the rounds begin with the columns
+    """A softmax of each row, then twenty rounds as row and column factors, instead of dividing the table itself."""
+    start = torch.exp(table - table.amax(1, keepdim=True))
+    start = start / start.sum(1, keepdim=True)
+    left, right = torch.ones(4, dtype=torch.float64), torch.ones(4, dtype=torch.float64)
     for _ in range(20):
         right = 1 / (start.T @ left)
         left = 1 / (start @ right)
@@ -123,11 +124,11 @@ def _attention(get: _Layer, x: torch.Tensor, classes: list[int], angles: torch.T
     queries, keys, values, gates = [], [], [], []
     for n in range(count):
         block = classes[n] if get.split else None
-        z = get.rounded(_over_rms(x[n]) * (1 + get("attention.pre_norm.weight", block)))
+        z = get.rounded(_over_rms(x[n]) * get("attention.pre_norm.weight", block))
         fused = get.rounded(get("attention.linear_qkv.weight", block) @ z).reshape(-1, width)
         q, k, v = fused[: S.query_heads], fused[S.query_heads : S.query_heads + S.key_heads], fused[-S.key_heads :]
         for heads, name, found in ((q, "q_norm", queries), (k, "k_norm", keys)):
-            scale = 1 + get(f"attention.{name}.weight", block)
+            scale = get(f"attention.{name}.weight", block)
             found.append(get.rounded(torch.stack([_turn(_over_rms(head) * scale, angles[n]) for head in heads])))
         values.append(v)
         gates.append(torch.sigmoid(get("attention.linear_g.weight", block) @ z))
@@ -160,7 +161,7 @@ def _act(both: torch.Tensor) -> torch.Tensor:
 
 
 def _dense(get: _Layer, x: torch.Tensor, its_class: int) -> torch.Tensor:
-    z = get.rounded(_over_rms(x) * (1 + get("mlp.pre_norm.weight", its_class)))
+    z = get.rounded(_over_rms(x) * get("mlp.pre_norm.weight", its_class))
     return _gated(get, "gate_up_proj", "down_proj", z, its_class)
 
 
@@ -170,7 +171,7 @@ def _gated(get: _Layer, both: str, down: str, z: torch.Tensor, its_class: int | 
 
 
 def _experts(get: _Layer, x: torch.Tensor, its_class: int) -> torch.Tensor:
-    z = get.rounded(_over_rms(x) * (1 + get("mlp.pre_norm.weight", its_class)))
+    z = get.rounded(_over_rms(x) * get("mlp.pre_norm.weight", its_class))
     split = get.rounded(get("mlp.split_linear.weight") @ z)
     router, bias = get("mlp.moe_mlp.router.weight"), get("mlp.moe_mlp.router.expert_bias")
     joined = []

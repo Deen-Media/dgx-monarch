@@ -13,7 +13,6 @@ from dgx_monarch.engine.models.magi2.choices import FIRST, Choices
 from dgx_monarch.engine.models.magi2.positions import ClipShape, Reference
 from dgx_monarch.engine.models.magi2.rows import PICTURE, SOUND, ClipRows, latent_rows, lay_out
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
-from dgx_monarch.engine.models.magi2.tensors import tensor_table
 from engine_rank_helpers import seeded
 
 # Three slices at 25 frames per second: 9 decoded and 10 written frames. 641 rows fill five blocks and start a sixth.
@@ -24,7 +23,6 @@ REFERENCES = (
     Reference("picture", 1, 2, 4), Reference("video", 2, 4, 2, sound=5), Reference("sound", sound=6),
     Reference("picture", 1, 3, 3),
 )
-TABLE = tensor_table(SMALL)
 LEVELS = (0.8077, 0.6429)  # picture and sound at grid point 10, S-SAMP-3
 
 
@@ -86,8 +84,7 @@ def run_fine(monkeypatch: Any, clip: Clip, choices: Choices = FIRST, weights: An
 class EditedWeights:
     """The random weights, with some tensors rewritten.
 
-    ``edits`` maps the end of a name to a function of the tensor. The one named "class blocks" gets
-    every tensor that has one block per class, as [3, rows, ...].
+    ``edits`` maps the end of a name to a function of the tensor.
     """
 
     def __init__(self, edits: dict[str, Callable[[torch.Tensor], torch.Tensor]], seed: int = 1) -> None:
@@ -103,8 +100,6 @@ class EditedWeights:
         return FusedExpertHead(self._edit("W_gate_up", gate_up), down)
 
     def _edit(self, name: str, tensor: torch.Tensor) -> torch.Tensor:
-        if "class blocks" in self._edits and name in TABLE and TABLE[name].blocks > 1:
-            tensor = self._edits["class blocks"](tensor.unflatten(0, (3, -1))).flatten(0, 1)
         for end, edit in self._edits.items():
             if name.endswith(end):
                 tensor = edit(tensor)

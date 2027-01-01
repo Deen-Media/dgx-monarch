@@ -55,7 +55,7 @@ class RandomWeights:
             digest = hashlib.sha256(f"{self._seed}|{key}".encode()).digest()
             generator = torch.Generator().manual_seed(int.from_bytes(digest[:7], "big"))
             noise = torch.randn(shape, generator=generator, dtype=torch.float32)
-            # Matrices keep the size of a row; norms, biases and sinks are small numbers.
-            made = noise * (shape[-1] ** -0.5 if len(shape) > 1 else 0.1)
+            # Matrices keep the size of a row; norms lie near 1; biases and sinks are small numbers.
+            made = noise * (shape[-1] ** -0.5 if len(shape) > 1 else 0.1) + key.endswith("norm.weight")
             self._made[key] = made.to(torch.bfloat16 if facts.stored == "BF16" else torch.float32)
         return self._made[key]

@@ -1,0 +1,15 @@
+# The order of work at the head of chapter 28 of the specification, loudest first, then two controls.
+# One variant a line: a name, a colon, and the fields that differ from the first candidates.
+first candidates:
+up half first: gate_up_layout=up half first
+angles turned back: turn=backward
+raw latents: picture_space=raw
+mixing table turned: mixing_direction=column is output
+write first and table turned: coefficient_order=write read mix,mixing_direction=column is output
+width before height: axis_order=word time width height
+softmax alone: mixing_form=softmax
+twenty rounds without a softmax first: mixing_form=rounds
+sine first: time_first=sine
+bias on the logit: bias_place=on the logit
+control, other caption: caption=other
+control, shuffled picture: picture_rows=shuffled

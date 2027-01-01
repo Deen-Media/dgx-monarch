@@ -1,7 +1,7 @@
 """What MAGI-2 offers and what it costs, from its sheets alone. It loads no torch.
 
-No level can run yet: the engine has no reader of weight files, no text model
-and no decoders. Memory is counted for the plain forward pass, so it is an
+A job runs with the plain forward pass, on one machine and with finished text
+features (``opening.py``). Memory is counted for the plain forward pass, so it is an
 estimate and not a promise for the fast one that will replace it.
 """
 from __future__ import annotations

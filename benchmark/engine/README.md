@@ -58,7 +58,8 @@ Compare digests only between records with the same `record_version`. Up to versi
 table `sylvester`, since version 2 they use `regular`, so the forms `int8-pass`, `int8-inside` and `fast-turned` give other
 bytes. The records of A5 and A6 also name the table, as `sign_table`. Up to version 2 the streams were mixed in the form
 `rounds`, since version 3 in the form `softmax-rounds`, so A13 and the whole path of A3 with `--streams` give other bytes.
-Their records also name all settings of the pass, as `recipe`.
+Their records also name all settings of the pass, as `recipe`. Since version 4 the rounds after the
+softmax begin with shares over the largest of them, as in the network itself. That changes the last digits of the tables.
 
 `PASS` and `MISS` are about a mark of the plan. `INFO` has no mark. `NO VERDICT` means that the run could not show what it
 was meant to show, and says why; it does not count as passed.
@@ -132,6 +133,7 @@ of them changes its speed. Each script names its largest need and its time limit
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
 | after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
+| any time | A15 | How long do the picture and sound decoders take, and do two ranks give the bytes of one? | 3 minutes |
 | 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
 | 9 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
@@ -269,6 +271,14 @@ several sizes over and over, which shows what kinds of memory the GPU's cache ke
 ```bash
 run a14_published_form --file "$NVFP4_FILE"
 run a14_published_form --file "$NVFP4_FILE" --first-head 8 --parts bytes    # the other half of the layer
+```
+
+A15 needs two real things: the last latents of a clip and the published decoders. It writes a film
+and shows nothing of it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
+picture coder; this run leaves it out:
+
+```bash
+run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4 --cases fp32 film
 ```
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
@@ -410,7 +420,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a14_published_form.py` | One script for each experiment |
+| `a01_drive.py` to `a15_decoders.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |

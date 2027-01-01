@@ -221,6 +221,7 @@ def _probe_builds() -> Iterator[Build]:
 def _stream_builds() -> Iterator[Build]:
     """Every tile that A13 times, for a layer with one matrix and for one with a matrix for each class."""
     from dgx_monarch.engine.kernels import streams
+    from dgx_monarch.engine.ops import MIXINGS
 
     from .stream_cases import CLASSES, RECIPE
     built, piece = streams.kernels(), RECIPE.width & -RECIPE.width
@@ -244,9 +245,9 @@ def _stream_builds() -> Iterator[Build]:
                             BK=tile.channels, SLOTS=1 << (RECIPE.numbers - 1).bit_length())
     yield build("write half", built.held, 8, **sizes, MATRICES=1, SCALES=1, WRITE=True, READ=False, BM=1, GROUP=1)
     yield build("gather", built.gather, 8, **sizes, SCALES=CLASSES)
-    for name, shares in (("rounds alone", False), ("softmax first", True)):
-        yield build(f"balance {name}", built.balance, 4, STREAMS=RECIPE.streams, FIRST=1, SHARES=shares,
-                    BM=streams.BALANCE_ROWS)
+    for form in MIXINGS:  # a test asks for one build by a part of its name, so no name may lie inside another
+        yield build(f"balance by {form} only", built.balance, 4, STREAMS=RECIPE.streams, FIRST=1, SHARES=form != "rounds",
+                    LARGEST=form == "softmax-rounds", BM=streams.BALANCE_ROWS)
 
 
 def builds(only: str = "") -> list[Build]:

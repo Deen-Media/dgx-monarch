@@ -17,7 +17,9 @@ into a mixing table is a setting of the recipe, one of ``MIXINGS``:
 * ``rounds``: the exponential of the table less its largest entry, then the rounds, which divide the columns and the
   rows by their sums in turn;
 * ``softmax``: the softmax of each row of the table, and no rounds;
-* ``softmax-rounds``: the softmax of each row, then the same rounds on those shares, without another exponential.
+* ``softmax-rounds``: the softmax of each row, then the same rounds on those shares over the largest of them.
+
+The one plain calculation of all three is ``ops.mixing_tables``.
 
 A row here is a row of the table as it stands among the numbers, before ``turned``.
 """
@@ -33,7 +35,7 @@ from torch import Tensor
 from .. import ops
 
 STATE = torch.bfloat16
-MIXINGS = ("rounds", "softmax", "softmax-rounds")
+MIXINGS = ops.MIXINGS
 
 
 @dataclass(frozen=True)
@@ -133,8 +135,8 @@ def cross_plain(recipe: StreamRecipe, state: Tensor, classes: Tensor, written: W
         state = streams.flatten(1)
     if wanted is None:
         return Crossed(state, None, None, None)
-    numbers = ops.rms_linear_by_class(state, wanted.matrices, block_of(classes, wanted.matrices), wanted.bias,
-                                      recipe.factor, recipe.small)
+    product = ops.rms_linear_by_class(state, wanted.matrices, block_of(classes, wanted.matrices), None, recipe.small)
+    numbers = product * recipe.factor + wanted.bias.float()
     source = ops.read_streams_by_row(streams, read_weights(recipe, numbers), STATE)
     normed = ops.rms_norm_by_class(source, wanted.scales, block_of(classes, wanted.scales), recipe.small).to(STATE)
     return Crossed(state, numbers, source, normed)
@@ -152,12 +154,7 @@ def read_weights(recipe: StreamRecipe, numbers: Tensor) -> Tensor:
 
 def balance_plain(recipe: StreamRecipe, raw: Tensor) -> Tensor:
     """The mixing table of each row, from its raw table, in the way that the recipe names."""
-    if recipe.mixing == "rounds":
-        return ops.balanced(raw, recipe.rounds, recipe.round_small, recipe.rows_first)
-    shares = ops.row_shares(raw)
-    if recipe.mixing == "softmax":
-        return shares
-    return ops.evened(shares, recipe.rounds, recipe.round_small, recipe.rows_first)
+    return ops.mixing_tables(raw, recipe.mixing, recipe.rounds, recipe.round_small, recipe.rows_first)
 
 
 def coefficients_plain(recipe: StreamRecipe, numbers: Tensor) -> tuple[Tensor, Tensor]:

@@ -14,6 +14,9 @@ import torch
 
 from .blocks import in_blocks
 
+# The forms of a mixing table, see ``mixing_tables``.
+MIXINGS = ("rounds", "softmax", "softmax-rounds")
+
 
 def read_streams(state: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
     """Return the weighted sum of the streams: state [rows, streams, width], weights [streams]."""
@@ -53,36 +56,41 @@ def balanced(tables: torch.Tensor, rounds: int, small: float, rows_first: bool) 
     divides every column by its sum plus ``small``, then every row, or the other
     way round when ``rows_first``. What was divided last sums to one.
     """
+    order = (-1, -2) if rows_first else (-2, -1)
 
     def run(block: torch.Tensor) -> torch.Tensor:
         wide = block.float()
-        return _rounds(torch.exp(wide - wide.amax(dim=(-2, -1), keepdim=True)), rounds, small, rows_first)
+        shares = torch.exp(wide - wide.amax(dim=(-2, -1), keepdim=True))
+        for _ in range(rounds):
+            for dim in order:
+                shares = shares / (shares.sum(dim=dim, keepdim=True) + small)
+        return shares
 
     return in_blocks(run, tables)
-
-
-def evened(shares: torch.Tensor, rounds: int, small: float, rows_first: bool) -> torch.Tensor:
-    """The rounds of ``balanced`` on tables [rows, n, n] that are positive shares already, without the exponential."""
-    return in_blocks(lambda block: _rounds(block.float(), rounds, small, rows_first), shares)
 
 
 def row_shares(tables: torch.Tensor) -> torch.Tensor:
-    """The softmax of every row of each table [rows, n, n], in FP32: shares that sum to one in each row."""
-
-    def run(block: torch.Tensor) -> torch.Tensor:
-        wide = block.float()
-        shares = torch.exp(wide - wide.amax(dim=-1, keepdim=True))
-        return shares / shares.sum(dim=-1, keepdim=True)
-
-    return in_blocks(run, tables)
+    """Turn each row's table [rows, n, n] into positive shares whose rows sum to one, in FP32: a softmax of each row."""
+    return in_blocks(lambda block: torch.softmax(block.float(), dim=-1), tables)
 
 
-def _rounds(shares: torch.Tensor, rounds: int, small: float, rows_first: bool) -> torch.Tensor:
-    """Divide columns and rows by their sums in turn, ``rounds`` times."""
-    for _ in range(rounds):
-        for dim in (-1, -2) if rows_first else (-2, -1):
-            shares = shares / (shares.sum(dim=dim, keepdim=True) + small)
-    return shares
+def row_logs(tables: torch.Tensor) -> torch.Tensor:
+    """Return the logarithm of ``row_shares``, in FP32. ``balanced`` then starts from rows that sum to one."""
+    return in_blocks(lambda block: torch.log_softmax(block.float(), dim=-1), tables)
+
+
+def mixing_tables(tables: torch.Tensor, form: str, rounds: int, small: float, rows_first: bool) -> torch.Tensor:
+    """Turn each row's raw table [rows, n, n] into its mixing table, in FP32, in the ``form`` of ``MIXINGS``.
+
+    ``rounds`` is ``balanced`` and ``softmax`` is ``row_shares``, which uses none
+    of the last three arguments. ``softmax-rounds`` is the softmax of each row
+    and then the rounds: twenty rounds do not wash out how they start.
+    """
+    if form not in MIXINGS:
+        raise ValueError(f"unknown mixing {form!r}; there are {', '.join(MIXINGS)}")
+    if form == "softmax":
+        return row_shares(tables)
+    return balanced(row_logs(tables) if form == "softmax-rounds" else tables, rounds, small, rows_first)
 
 
 def read_streams_by_row(state: torch.Tensor, weights: torch.Tensor, rounded: torch.dtype) -> torch.Tensor:

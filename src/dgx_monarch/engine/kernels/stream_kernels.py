@@ -285,7 +285,7 @@ def kernels() -> Any:
 
     @triton.jit
     def balance(raw, tables, rows, rounds, small, STREAMS: tl.constexpr, FIRST: tl.constexpr, SHARES: tl.constexpr,
-                BM: tl.constexpr):
+                LARGEST: tl.constexpr, BM: tl.constexpr):
         wished = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
         row = tl.minimum(wished, rows - 1)
         cell = tl.arange(0, STREAMS)[:, None] * STREAMS + tl.arange(0, STREAMS)[None, :]
@@ -295,6 +295,8 @@ def kernels() -> Any:
         if SHARES:  # the softmax of each row, before any round
             value = libdevice.exp(value - most)
             value = tl.div_rn(value, tl.sum(value, axis=2, keep_dims=True))
+            if LARGEST:  # rounds follow, and they begin with a largest entry of 1, as they do without the softmax
+                value = tl.div_rn(value, tl.max(tl.max(value, axis=2, keep_dims=True), axis=1, keep_dims=True))
         else:
             value = libdevice.exp(value - tl.max(most, axis=1, keep_dims=True))
         for _ in range(0, rounds):

@@ -45,6 +45,8 @@ def balance_torch(recipe: StreamRecipe, raw: Tensor) -> Tensor:
         shares = torch.exp(raw - raw.amax(dim=(1, 2), keepdim=True))
     else:
         shares = torch.softmax(raw, dim=2)
+        if recipe.mixing == "softmax-rounds":
+            shares = shares / shares.amax(dim=(1, 2), keepdim=True)
     for _ in range(0 if recipe.mixing == "softmax" else recipe.rounds):
         for dim in (2, 1) if recipe.rows_first else (1, 2):
             shares = shares / (shares.sum(dim=dim, keepdim=True) + recipe.round_small)

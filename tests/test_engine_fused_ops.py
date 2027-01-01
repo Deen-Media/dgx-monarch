@@ -63,14 +63,14 @@ def test_products_and_norms_take_the_block_of_the_row() -> None:
 
 @pytest.mark.parametrize("eps", [0.5, None])
 def test_the_product_of_a_row_over_its_own_size(eps: float | None) -> None:
-    """S-HC-1 with its bias and its factor, and S-OUT-1 without them."""
+    """S-HC-1 with its bias, and S-OUT-1 without them."""
     rows, classes, weights, bias = _random(200, 12) * 3, _classes(200), _random(3, 4, 12, seed=1), _random(4, seed=2)
-    got = ops.rms_linear_by_class(rows, weights, classes, bias, 0.5, eps)
-    bare = ops.rms_linear_by_class(rows.to(BF16), weights, classes, None, 1.0, eps)
+    got = ops.rms_linear_by_class(rows, weights, classes, bias, eps)
+    bare = ops.rms_linear_by_class(rows.to(BF16), weights, classes, None, eps)
     for n in (0, 149, 151, 199):
         x = rows[n].double()
         size = 1.0 if eps is None else math.sqrt(float(x @ x) / 12 + eps)
-        _close(got[n], 0.5 * (weights[classes[n]].double() @ x) / size + bias.double())
+        _close(got[n], weights[classes[n]].double() @ x / size + bias.double())
         _close(bare[n], weights[classes[n]].double() @ rows[n].to(BF16).double() / (
             1.0 if eps is None else math.sqrt(float(rows[n].to(BF16).double().square().mean()) + eps)))
 
@@ -91,17 +91,16 @@ def test_the_plain_gated_unit_is_the_same_function_with_other_numbers() -> None:
     _close(ops.clamped_gate(gate, up, PLAIN), torch.nn.functional.silu(gate.double()) * up.double())
 
 
-def test_the_four_layouts_of_a_fused_matrix() -> None:
+def test_the_two_layouts_of_a_fused_matrix() -> None:
     """S-ACT-3, on the numbers 0 to 7."""
     row = torch.arange(8)[None]
     wanted = {
         "gate half first": ([0, 1, 2, 3], [4, 5, 6, 7]), "up half first": ([4, 5, 6, 7], [0, 1, 2, 3]),
-        "even rows gate": ([0, 2, 4, 6], [1, 3, 5, 7]), "even rows up": ([1, 3, 5, 7], [0, 2, 4, 6]),
     }
     for layout, (gate, up) in wanted.items():
         found = ops.split_fused(row, layout)
         assert (found[0][0].tolist(), found[1][0].tolist()) == (gate, up)
-    for bad in ("halves", "even rows"):
+    for bad in ("halves", "even rows gate"):
         with pytest.raises(ValueError, match="unknown layout"):
             ops.split_fused(row, bad)
     with pytest.raises(ValueError, match="do not split"):
@@ -112,12 +111,12 @@ def test_the_dense_product_of_each_class_and_its_roundings() -> None:
     """S-DENSE-1, S-EXP-6 and S-EXP-7: the hidden values and the answer are BF16, the products FP32."""
     rows, classes = _random(200, 6).to(BF16), _classes(200)
     both, down = _random(3, 20, 6, seed=1).to(BF16), _random(3, 6, 10, seed=2).to(BF16)
-    got = ops.fused_dense_by_class(rows, both, down, classes, "even rows gate", REAL, BF16)
+    got = ops.fused_dense_by_class(rows, both, down, classes, "up half first", REAL, BF16)
     assert got.dtype == BF16
-    exact = ops.fused_dense_by_class(rows, both, down, classes, "even rows gate", REAL, FP32)
+    exact = ops.fused_dense_by_class(rows, both, down, classes, "up half first", REAL, FP32)
     for n in (3, 150, 152, 199):
         product = both[classes[n]].double() @ rows[n].double()
-        low, held = product[0::2].clamp(max=7), product[1::2].clamp(-7, 7)
+        low, held = product[10:].clamp(max=7), product[:10].clamp(-7, 7)
         hidden = low * torch.special.expit(1.702 * low) * (held + 1)
         _close(exact[n], down[classes[n]].double() @ hidden)
         rounded = down[classes[n]].double() @ hidden.float().to(BF16).double()
@@ -128,31 +127,41 @@ def test_both_forms_of_the_scored_sink_agree() -> None:
     """S-ATT-6, S-ATT-7 and S-CHECK-2: the sink as one more key, against a factor made from the log of the sum."""
     queries, keys, values = _random(140, 6, 8, seed=1), _random(200, 3, 8, seed=2), _random(200, 3, 8, seed=3)
     sinks = torch.tensor([-10.0, 0.0, 10.0, 1.0, -1.0, 3.0])
-    for source in ([0, 0, 1, 1, 2, 2], [0, 1, 2, 0, 1, 2]):
-        got = ops.scored_sink_attention(queries, keys, values, sinks, source)
-        for head, which in enumerate(source):
-            scores = queries[:, head].double() @ keys[:, which].double().T / math.sqrt(8)
-            plain = torch.softmax(scores, -1) @ values[:, which].double()
-            _close(got[:, head], plain * torch.sigmoid(torch.logsumexp(scores, -1) - sinks[head])[:, None])
+    got = ops.scored_sink_attention(queries, keys, values, sinks)
+    for head in range(6):
+        scores = queries[:, head].double() @ keys[:, head // 2].double().T / math.sqrt(8)
+        plain = torch.softmax(scores, -1) @ values[:, head // 2].double()
+        _close(got[:, head], plain * torch.sigmoid(torch.logsumexp(scores, -1) - sinks[head])[:, None])
+
+
+@pytest.mark.parametrize("count", [1, 2, 7, 200, 641])
+def test_more_heads_in_a_call_change_no_byte(count: int) -> None:
+    """The sink's own row of zeros keeps a single key from turning the product into one of a matrix and a vector."""
+    queries, keys, values = _random(300, 24, 32, seed=1), _random(count, 3, 32, seed=2), _random(count, 3, 32, seed=3)
+    sinks, one = _random(24, seed=4), ops.BLOCK_ROWS * (count + 1)
+    alone = ops.scored_sink_attention(queries, keys, values, sinks, 1)
+    for heads in (2, 5, 8, 24, 100):
+        assert torch.equal(ops.scored_sink_attention(queries, keys, values, sinks, heads * one), alone), heads
 
 
 def test_the_sink_by_hand() -> None:
     """S-ATT-7: a log of the sum of 2 and a sink of 1 give the factor 0.731059. Two equal keys make the 2."""
     score = (2 - math.log(2)) * math.sqrt(4)
     query, keys = torch.tensor([[[1.0, 0, 0, 0]]]), torch.tensor([[[score, 0, 0, 0]], [[score, 0, 0, 0]]])
-    got = ops.scored_sink_attention(query, keys, torch.ones(2, 1, 4), torch.tensor([1.0]), [0])
+    got = ops.scored_sink_attention(query, keys, torch.ones(2, 1, 4), torch.tensor([1.0]))
     assert got[0, 0].tolist() == pytest.approx([0.731059] * 4, abs=1e-6)
-    none = ops.scored_sink_attention(query, keys[:0], torch.ones(0, 1, 4), torch.tensor([1.0]), [0])
+    none = ops.scored_sink_attention(query, keys[:0], torch.ones(0, 1, 4), torch.tensor([1.0]))
     assert not none.any()
 
 
 def test_the_scored_sink_refuses_what_does_not_fit() -> None:
     rows = _random(3, 2, 4)
     with pytest.raises(ValueError, match="do not fit together"):
-        ops.scored_sink_attention(rows, rows, rows[:2], torch.zeros(2), [0, 1])
-    for sinks, heads in ((3, [0, 1]), (2, [0]), (2, [0, 2])):
-        with pytest.raises(ValueError, match="as many sinks"):
-            ops.scored_sink_attention(rows, rows, rows, torch.zeros(sinks), heads)
+        ops.scored_sink_attention(rows, rows, rows[:2], torch.zeros(2))
+    three = _random(3, 3, 4)
+    for keys, sinks in ((rows, 3), (three, 2), (rows[:, :0], 2)):
+        with pytest.raises(ValueError, match="do not group"):
+            ops.scored_sink_attention(rows, keys, keys, torch.zeros(sinks))
 
 
 def test_a_gate_scales_its_whole_head() -> None:
@@ -252,6 +261,33 @@ def test_the_mixing_table_by_the_printed_values() -> None:
     _close(ops.balanced(table[None], 20, 1e-12, False)[0], wanted, rtol=0, atol=2e-6)
 
 
+def test_the_second_form_of_the_mixing_table_by_the_printed_values() -> None:
+    """S-HC-4, O60: each row sums to one, the columns need not, and a large entry does no harm."""
+    table = 3 * torch.eye(4)
+    table[2, 1] = 1
+    wanted = torch.full((4, 4), 0.043317) + (0.870049 - 0.043317) * torch.eye(4)
+    wanted[2] = torch.tensor([0.040316, 0.109591, 0.809776, 0.040316])
+    got = ops.row_shares(torch.stack([table, table + 500]))
+    _close(got, wanted.expand(2, 4, 4), rtol=0, atol=1e-6)
+    _close(got.sum(-1), torch.ones(2, 4))
+
+
+def test_twenty_rounds_do_not_wash_out_how_they_start() -> None:
+    """S-HC-4, O60. In trained tables two new streams copy one old stream, each with a gap of about thirty.
+
+    When every row starts as a softmax, twenty rounds leave such a pair alone. Without that start they part it, and a
+    number added to a whole row changes the answer. No such number was ever trained.
+    """
+    table = torch.tensor([[20.9, -5.9, -9.5, -8.2], [-8.4, 1.3, 0.4, -0.1], [-6.7, -3.2, 2.6, 2.6], [21.7, -6.1, -8.6, -8.7]])
+    shifted = table + torch.tensor([[0.0], [20.0], [20.0], [0.0]])
+    started, plain = (ops.balanced(given, 20, 1e-12, False) for given in (ops.row_logs(table[None]), table[None]))
+    assert started[0, [0, 3], 0].min() > 0.98
+    _close(ops.balanced(ops.row_logs(shifted[None]), 20, 1e-12, False), started, rtol=0, atol=1e-5)
+    assert plain[0, [0, 3], 0].max() < 0.65
+    assert (ops.balanced(shifted[None], 20, 1e-12, False) - plain).abs().max() > 0.1
+    _close(ops.row_logs(table[None]).exp(), ops.row_shares(table[None]))
+
+
 def test_a_mixing_table_sums_to_one_both_ways() -> None:
     """S-HC-4 and S-CHECK-2, with the order of the two divisions and the largest entry taken off."""
     tables = _random(140, 4, 4)
@@ -346,11 +382,13 @@ def test_rows_cut_on_block_edges_give_equal_bytes(edges: tuple[int, ...]) -> Non
     functions = (
         lambda part: ops.linear_by_class(rows[part, 0], both, classes[part]),
         lambda part: ops.rms_norm_by_class(rows[part], scales, classes[part], 1e-6),
-        lambda part: ops.rms_linear_by_class(rows[part, 0], both, classes[part], None, 1.0, 1e-6),
+        lambda part: ops.rms_linear_by_class(rows[part, 0], both, classes[part], None, 1e-6),
         lambda part: ops.fused_dense_by_class(rows[part, 0], both, down, classes[part], "up half first", REAL, BF16),
-        lambda part: ops.scored_sink_attention(rows[part], keys, keys, scales[0, :4], [0, 0, 1, 1]),
+        lambda part: ops.scored_sink_attention(rows[part], keys, keys, scales[0, :4]),
         lambda part: ops.gate_heads(rows[part], tables[part, 0]),
         lambda part: ops.balanced(tables[part], 20, 1e-12, False),
+        lambda part: ops.row_shares(tables[part]),
+        lambda part: ops.row_logs(tables[part]),
         lambda part: ops.logistic(tables[part], 2.0),
         lambda part: ops.read_streams_by_row(rows[part], tables[part, 0], BF16),
         lambda part: ops.write_streams_by_row(rows[part], rows[part, 1], tables[part], tables[part, 1], BF16),

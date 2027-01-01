@@ -24,7 +24,6 @@ from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices, open_choices
 from dgx_monarch.engine.models.magi2.decoding import decode_picture, decode_sound
-from dgx_monarch.engine.models.magi2.sublayers import channel_pairs
 from dgx_monarch.engine.models.tiny import TinyClip, TinyJob
 from dgx_monarch.engine.output.mp4 import write_movie
 from dgx_monarch.engine.session.rank import RankSpec, run_rank
@@ -175,16 +174,18 @@ def test_a_cut_may_lie_at_a_border_or_whole_calls_behind_one() -> None:
         assert (made.first_row, made.rows) == (first, rows)
 
 
-@pytest.mark.parametrize("axes", ["four", "three"])
-@pytest.mark.parametrize(("pairing", "stretches"), [("two halves", 1), ("neighbours", 48), ("inside each axis", 0)])
-def test_one_rule_turns_the_channels_in_every_way_that_is_open(pairing: str, stretches: int, axes: str) -> None:
+@pytest.mark.parametrize("apart", [48, 12, 1])
+def test_one_rule_names_the_channels_that_turn_together(apart: int) -> None:
     sheet = Magi2Sheet()
     assert sheet.turned_pairs == 48
-    rule = contract.TurnRule(48, 48 // (stretches or {"four": 4, "three": 3}[axes]))
-    assert rule.channels() == channel_pairs(sheet, Choices(pairing=pairing, axes=axes))
-    for apart in (0, 5, 96):
+    first, second = contract.TurnRule(48, apart).channels()
+    assert sorted(first + second) == list(range(96))
+    assert [there - here for here, there in zip(first, second, strict=True)] == [apart] * 48
+    if apart == sheet.turned_pairs:  # the rule of this model: angle n turns channel n
+        assert first == list(range(48))
+    for wrong in (0, 5, 96):
         with pytest.raises(ValueError, match="choose a divisor of the pairs"):
-            contract.TurnRule(48, apart).channels()
+            contract.TurnRule(48, wrong).channels()
 
 
 def record(**changes: object) -> RankRecord:

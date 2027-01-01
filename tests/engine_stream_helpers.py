@@ -25,9 +25,8 @@ def recipe_of(choices: Choices, sheet: Magi2Sheet = SMALL) -> StreamRecipe:
     for name in choices.coefficient_order.split():
         places[f"{name}_at"] = at
         at += sizes[name]
-    factor = 1.0 if choices.projection_factor == "inside the matrix" else sheet.state_width**-0.5
     return StreamRecipe(streams=sheet.streams, width=sheet.width, **places, write_gain=sheet.write_gain,
-                        factor=factor, small=choices.norm_small, rounded=choices.coefficient_type == "BF16",
+                        factor=1.0, small=choices.norm_small, rounded=choices.coefficient_type == "BF16",
                         turned=choices.mixing_direction == "column is output", mixing=choices.mixing_form,
                         rounds=sheet.mixing_rounds, round_small=choices.mixing_small,
                         rows_first=choices.mixing_first == "rows")
@@ -43,9 +42,9 @@ class Handed:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._here, name)
 
-    def norm(self, layer: int, name: str, rows: torch.Tensor, stored: str) -> torch.Tensor:
+    def norm(self, layer: int, name: str, rows: torch.Tensor) -> torch.Tensor:
         if not name.endswith("pre_norm.weight"):
-            return self._here.norm(layer, name, rows, stored)
+            return self._here.norm(layer, name, rows)
         self.used += 1
         return self._normed
 
@@ -53,10 +52,10 @@ class Handed:
 def wanted_of(here: sublayers.Pass, layer: int, part: str) -> Wanted:
     """What the sublayer ``part`` of ``layer`` brings to the pass before it."""
     matrices, _ = here.blocks(layer, f"{part}.proj.weight")
-    norm, stored = ("attention", here.choices.attention_norm) if part == "mhc_attn" else ("mlp", here.choices.mlp_norm)
+    norm = "attention" if part == "mhc_attn" else "mlp"
     scales, _ = here.blocks(layer, f"{norm}.pre_norm.weight")
     bias = here.weights[sublayers.layer_name(layer, f"{part}.bias")]
-    return Wanted(matrices, bias, scales + 1.0 if stored == "one plus stored" else scales)
+    return Wanted(matrices, bias, scales)
 
 
 def run_joined(clip: Clip, choices: Choices, crossing: Crossing) -> torch.Tensor:

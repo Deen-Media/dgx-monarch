@@ -5,13 +5,15 @@ Rule numbers such as S-ATT-7 are those of the model's specification.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 import torch
 
 from dgx_monarch.engine import ops
-from dgx_monarch.engine.models.magi2 import feed_forward, network, sublayers
+from dgx_monarch.engine.loop import FusedExpertHead
+from dgx_monarch.engine.models.magi2 import network, sublayers
 from dgx_monarch.engine.models.magi2.choices import FIRST, Choices, open_choices
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
 from engine_magi2_helpers import LONG, REFERENCES, RICH, Clip, EditedWeights, gap, make_clip, run, run_fine
@@ -65,14 +67,6 @@ def _reorder(size: int, order: list[int]):
     return lambda tensor: tensor.unflatten(0, (-1, size))[:, order].flatten(0, 1)
 
 
-def _gate_up_order(layout: str, half: int) -> list[int]:
-    gate, up = list(range(half)), list(range(half, 2 * half))
-    if layout == "up half first":
-        return up + gate
-    pairs = zip(gate, up, strict=True) if layout == "even rows gate" else zip(up, gate, strict=True)
-    return [row for pair in pairs for row in pair]
-
-
 def _head_channels(order: list[int]) -> dict:
     """Edits that put the channels of every query and key head into ``order``."""
     width, turning = SMALL.head_width, SMALL.query_heads + SMALL.key_heads
@@ -85,53 +79,21 @@ def _head_channels(order: list[int]) -> dict:
 def _rewritten() -> dict[str, tuple[dict, dict]]:
     """Variants with the edit of the weights that undoes them: a name, the choices, the edits."""
     found: dict[str, tuple[dict, dict]] = {}
-    for field, end in (("attention_norm", "attention.pre_norm.weight"), ("query_norm", "q_norm.weight"),
-                       ("key_norm", "k_norm.weight"), ("mlp_norm", "mlp.pre_norm.weight")):
-        found[f"O1 {field}"] = ({field: "stored"}, {end: lambda weight: weight + 1})
-    for order in open_choices()["class_order"].options[1:]:
-        blocks = [("picture", "sound", "text").index(kind) for kind in str(order).split()]
-        found[f"O2 {order}"] = ({"class_order": order}, {"class blocks": lambda whole, blocks=blocks: whole[blocks]})
-    for field, end, half in (("dense_layout", "mlp.gate_up_proj.weight", SMALL.dense_hidden),
-                             ("shared_layout", "shared_gate_up_proj.weight", SMALL.shared_hidden),
-                             ("class_layout", "modality_gate_up_proj.weight", SMALL.class_hidden)):
-        for layout in open_choices()[field].options[1:]:
-            found[f"O3 {field} {layout}"] = (
-                {field: layout}, {end: _reorder(2 * half, _gate_up_order(str(layout), half))})
-    for layout in open_choices()["expert_layout"].options[1:]:
-        rows = _gate_up_order(str(layout), SMALL.expert_hidden)
-        found[f"O3 expert_layout {layout}"] = (
-            {"expert_layout": layout}, {"W_gate_up": lambda bank, rows=rows: bank[:, rows]})
-    root = SMALL.state_width**0.5
-    found["O4"] = ({"projection_factor": "one over the root of the state width"},
-                   {"proj.weight": lambda weight: weight * root if weight.shape[1] == SMALL.state_width else weight})
-    read, write, mix = list(range(4)), list(range(4, 8)), list(range(8, 24))
-    for name, rows in (("write read mix", write + read + mix), ("mix read write", mix + read + write)):
-        found[f"O7 {name}"] = ({"coefficient_order": name},
-                               {"mhc_attn.proj.weight": _reorder(24, rows), "mhc_mlp.proj.weight": _reorder(24, rows),
-                                "mhc_attn.bias": _reorder(24, rows), "mhc_mlp.bias": _reorder(24, rows)})
-    queries, keys = SMALL.query_width, SMALL.key_width
-    swapped = [*range(queries), *range(queries + keys, queries + 2 * keys), *range(queries, queries + keys)]
-    found["O8"] = ({"fused_order": "values first"}, {"linear_qkv.weight": _reorder(len(swapped), swapped)})
-    group, width = SMALL.query_heads // SMALL.key_heads, SMALL.head_width
-    heads = [new % SMALL.key_heads * group + new // SMALL.key_heads for new in range(SMALL.query_heads)]
-    channels = [head * width + channel for head in heads for channel in range(width)]
-    found["O9"] = ({"query_groups": "every eighth"}, {
-        "linear_qkv.weight": _reorder(queries + 2 * keys, [*channels, *range(queries, queries + 2 * keys)]),
-        "sinks": lambda sinks: sinks[heads], "linear_g.weight": _reorder(SMALL.query_heads, heads),
-        "linear_proj.weight": lambda weight: weight[:, channels]})
-    by_expert = lambda rows: rows.unflatten(0, (SMALL.expert_heads, -1)).transpose(0, 1).flatten(0, 1)  # noqa: E731
-    found["O15"] = ({"router_rows": "expert by expert"}, {"router.weight": by_expert, "expert_bias": by_expert})
-    pairs, bands, rest = SMALL.turned_pairs, SMALL.turned_pairs // 4, list(range(2 * SMALL.turned_pairs, width))
-    found["O17 neighbours"] = ({"pairing": "neighbours"}, _head_channels(
-        [channel for pair in range(pairs) for channel in (pair, pair + pairs)] + rest))
-    found["O17 inside"] = ({"pairing": "inside each axis"}, _head_channels(
-        [axis * bands + side * pairs + band for axis in range(4) for side in (0, 1) for band in range(bands)] + rest))
-    found["O17 sign"] = ({"turn": "backward"}, _head_channels([*range(pairs, 2 * pairs), *range(pairs), *rest]))
-    for order in ("word time height width", "height word width time"):
-        at = [("time", "height", "width", "word").index(axis) * bands + band for axis in order.split() for band in range(bands)]
+    found["O3"] = ({"gate_up_layout": "up half first"}, {
+        end: _reorder(2 * half, [*range(half, 2 * half), *range(half)]) for end, half in (
+            ("mlp.gate_up_proj.weight", SMALL.dense_hidden), ("shared_gate_up_proj.weight", SMALL.shared_hidden),
+            ("modality_gate_up_proj.weight", SMALL.class_hidden))}
+        | {"W_gate_up": lambda bank: torch.cat(bank.chunk(2, dim=1)[::-1], dim=1)})
+    rows = [*range(4, 8), *range(4), *range(8, 24)]
+    found["O7"] = ({"coefficient_order": "write read mix"}, {
+        f"mhc_{part}.{name}": _reorder(24, rows) for part in ("attn", "mlp") for name in ("proj.weight", "bias")})
+    pairs, bands, rest = SMALL.turned_pairs, SMALL.turned_pairs // 4, list(range(2 * SMALL.turned_pairs, SMALL.head_width))
+    found["O17"] = ({"turn": "backward"}, _head_channels([*range(pairs, 2 * pairs), *range(pairs), *rest]))
+    for order in ("word time width height", "time height width word"):
+        at = [("word", "time", "height", "width").index(axis) * bands + band for axis in order.split() for band in range(bands)]
         found[f"O18 {order}"] = ({"axis_order": order}, _head_channels(at + [pair + pairs for pair in at] + rest))
     turned = [*range(8), *(8 + 4 * column + row for row in range(4) for column in range(4))]
-    found["O24 with rows first"] = ({"mixing_direction": "column is output", "mixing_first": "rows"}, {
+    found["O24 with rows first"] = ({"mixing_direction": "column is output", "mixing_first": "rows", "mixing_form": "rounds"}, {
         "mhc_attn.proj.weight": _reorder(24, turned), "mhc_mlp.proj.weight": _reorder(24, turned),
         "mhc_attn.bias": _reorder(24, turned), "mhc_mlp.bias": _reorder(24, turned)})
     for reach, factor in (("whole sum", 1 / 5.16), ("shared and class averaged", 2.0)):
@@ -154,7 +116,8 @@ def test_a_variant_on_rewritten_weights_is_the_first_candidate(name: str, monkey
     assert gap(run_fine(monkeypatch, clip, choices), wanted) > 1e-3
 
 
-# Small by nature: a number far below the others, an order and a start that twenty rounds even out, a rounding.
+# Small by nature: a number far below the others, an order that twenty rounds even out, a rounding. The start of the
+# twenty rounds is one too, but only for the mild tables of random weights.
 QUIET = {"norm_small", "mixing_first", "coefficient_type", "mixing_form rounds"}
 
 
@@ -185,7 +148,7 @@ def test_the_small_number_of_the_mixing_rounds_hardly_matters() -> None:
     for rounds, least, most in ((1, 0.1, 1.0), (20, 0.0, 1e-5)):
         sheet = replace(SMALL, mixing_rounds=rounds)
         tables = [
-            sublayers.split_coefficients(sheet, Choices(mixing_small=small, mixing_first="rows"), numbers)[2]
+            sublayers.split_coefficients(sheet, Choices(mixing_form="rounds", mixing_small=small, mixing_first="rows"), numbers)[2]
             for small in (1e-12, 0.0, 1e-8)]
         for one, other in ((0, 1), (0, 2), (1, 2)):
             assert least <= float((tables[one] - tables[other]).abs().max()) <= most
@@ -195,26 +158,6 @@ def _here(choices: Choices, weights, rows, classes: torch.Tensor) -> sublayers.P
     from engine_magi2_helpers import WholeWork
 
     return sublayers.Pass(SMALL, choices, weights, WholeWork(), classes, network.turning_angles(SMALL, rows, choices))
-
-
-def test_streams_channel_by_channel_are_the_same_layer_on_reordered_channels(monkeypatch: pytest.MonkeyPatch) -> None:
-    """S-HC-0 and O10: channel i of stream s lies at place 4 i + s. The time feature keeps its places, so one layer only."""
-    monkeypatch.setattr(sublayers, "STATE", torch.float32)
-    monkeypatch.setattr(feed_forward, "STATE", torch.float32)
-    wide = [stream * SMALL.width + channel for channel in range(SMALL.width) for stream in range(SMALL.streams)]
-    state, classes = seeded(4, 30, SMALL.state_width), torch.arange(30) % 3
-    places = seeded(5, 30, 4).double()
-    edits = {f"mhc_{part}.proj.weight": lambda weight: weight[:, wide] for part in ("attn", "mlp")}
-    choices = Choices(stream_layout="channel by channel")
-    for layer, feed in ((0, feed_forward.dense), (1, feed_forward.expert_layer)):
-        for part, sublayer in (("mhc_attn", sublayers.attention), ("mhc_mlp", feed)):
-            first = sublayers.connect(_here(FIRST, RandomWeights(SMALL, 1), places, classes), layer, part, state, sublayer)
-            other = sublayers.connect(
-                _here(choices, EditedWeights(edits), places, classes), layer, part, state[:, wide], sublayer)
-            assert gap(other, first[:, wide]) < 1e-4
-    numbered = torch.arange(SMALL.state_width)[None]
-    assert sublayers.to_streams(SMALL, choices, numbered)[0, 2, :3].tolist() == [2, 6, 10]
-    assert sublayers.to_streams(SMALL, FIRST, numbered)[0, 2, :2].tolist() == [2 * SMALL.width, 2 * SMALL.width + 1]
 
 
 @pytest.mark.parametrize("gate_input", open_choices()["gate_input"].options)
@@ -230,6 +173,45 @@ def test_the_attention_gate_reads_the_row_that_its_rule_names(
     sublayers.attention(here, 0, rows)
     assert torch.equal(read[0], norms[0] if gate_input == "after the norm" else rows)
     assert not torch.equal(norms[0], rows)
+
+
+def test_the_size_of_the_attention_pieces_changes_no_byte(rich: Clip, monkeypatch: pytest.MonkeyPatch) -> None:
+    """S-ATT-6: one head, five heads or all sixteen in a call. The table of scores never holds more."""
+    straight, soft, sizes = ops.scored_sink_attention, torch.softmax, []
+    monkeypatch.setattr(torch, "softmax", lambda table, dim: (sizes.append(tuple(table.shape)), soft(table, dim))[1])
+    table, found = ops.BLOCK_ROWS * (len(rich.features) + 1), []
+    for heads in (1, 5, 16):
+        sizes.clear()
+        monkeypatch.setattr(ops, "scored_sink_attention", partial(straight, scores_at_once=heads * table))
+        found.append(run(rich))
+        assert max(size[0] for size in sizes) == heads and {size[1:] for size in sizes} == {(128, len(rich.features) + 1)}
+    assert torch.equal(found[0], found[1]) and torch.equal(found[0], found[2])
+
+
+class OnGpu:
+    """Random weights that lie on the GPU, as a real source will give them."""
+
+    identity = "on the GPU"
+
+    def __init__(self) -> None:
+        self._from = RandomWeights(SMALL, 1)
+
+    def __getitem__(self, name: str) -> torch.Tensor:
+        return self._from[name].cuda()
+
+    def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
+        return FusedExpertHead(*(part.cuda() for part in self._from.fused_expert_head(layer, head)))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("text", ["", "mixing_form=softmax,bias_place=on the logit,reference_class=text"])
+def test_the_same_code_runs_with_every_tensor_on_a_gpu(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    choices = Choices.read(text)
+    clip = make_clip(RICH, REFERENCES, choices)
+    there = Clip(clip.rows.to("cuda"), *(part.cuda() for part in clip[1:]))
+    got = run_fine(monkeypatch, there, choices, OnGpu())
+    assert got.device.type == "cuda" and run(there, choices, OnGpu()).device.type == "cuda"
+    assert gap(got.cpu(), run_fine(monkeypatch, clip, choices)) < 1e-4
 
 
 def test_rows_may_stand_in_any_order(rich: Clip, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -282,8 +264,8 @@ def test_the_types_of_the_state_and_the_result(rich: Clip, monkeypatch: pytest.M
 
 
 OTHERS = {
-    "stream_layout": "channel by channel", "expert_layout": "even rows up", "router_rows": "expert by expert",
-    "query_groups": "every eighth", "axes": "three", "coefficient_type": "BF16", "class_order": "text sound picture",
+    "gate_up_layout": "up half first", "coefficient_order": "write read mix", "mixing_direction": "column is output",
+    "mixing_form": "softmax", "coefficient_type": "BF16", "bias_place": "on the logit",
 }
 
 

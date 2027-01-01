@@ -99,3 +99,11 @@ class TinyClip:
             "picture": euler_step(latent["picture"], picture, level, next_level),
             "sound": euler_step(latent["sound"], sound, level, next_level),
         }
+
+    def notes(self) -> dict[str, str]:
+        """What the record of a job names besides the settings: where the noise comes from."""
+        return {"noise rule": "tiny noise 1: CPU, FP32, one generator for each part, seeded by its name"}
+
+    def for_decoders(self, latent: Latent) -> Latent:
+        """The latents as they are; Tiny has no statistics to undo."""
+        return latent

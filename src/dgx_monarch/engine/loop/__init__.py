@@ -12,7 +12,17 @@ from .contract import (
     Weight,
     WeightSource,
 )
-from .saved import SavedStep, SavedStepError, StepDone, latent_digest, load_step, save_step, saved_steps
+from .saved import (
+    OtherClipError,
+    SavedStep,
+    SavedStepError,
+    StepDone,
+    latent_digest,
+    load_step,
+    save_step,
+    saved_steps,
+    step_path,
+)
 from .steps import run_steps
 from .work import CARRIED, Cancelled, Work
 
@@ -24,6 +34,7 @@ __all__ = [
     "FusedExpertHead",
     "FusedWeightSource",
     "Latent",
+    "OtherClipError",
     "Pending",
     "RowWork",
     "SavedStep",
@@ -38,4 +49,5 @@ __all__ = [
     "run_steps",
     "save_step",
     "saved_steps",
+    "step_path",
 ]

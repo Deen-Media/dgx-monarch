@@ -67,8 +67,8 @@ class Magi2Sheet:
             raise ValueError(f"{self.query_heads} query heads do not group over {self.key_heads} key heads")
         if 2 * self.turned_pairs > self.head_width:
             raise ValueError(f"{self.turned_pairs} turned pairs need more than the head width {self.head_width}")
-        if self.turned_pairs % len(AXES) or self.turned_pairs % (len(AXES) - 1):
-            raise ValueError(f"{self.turned_pairs} turned pairs do not divide over four axes and over three")
+        if self.turned_pairs % len(AXES):
+            raise ValueError(f"{self.turned_pairs} turned pairs do not divide over {len(AXES)} axes")
         if self.time_channels % 2 or self.time_channels > self.width:
             raise ValueError(f"{self.time_channels} time channels do not fit the width {self.width}")
         if not 1 <= self.chosen <= self.experts:

@@ -37,6 +37,11 @@ class Plane:
     shape: str
     order: str = "row order"
 
+    @property
+    def by_expert(self) -> bool:
+        """Whether the first axis of a bank counts its experts. A table for the whole bank has no such axis."""
+        return ".." in self.shape or "experts" in self.shape.lower()
+
 
 @dataclass(frozen=True, slots=True)
 class FormatCard:

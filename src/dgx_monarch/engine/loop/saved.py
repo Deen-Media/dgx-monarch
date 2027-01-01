@@ -22,6 +22,10 @@ class SavedStepError(RuntimeError):
     """A saved step is missing, damaged, or belongs to another clip."""
 
 
+class OtherClipError(SavedStepError):
+    """A saved step is whole, and it belongs to another clip."""
+
+
 class StepDone(NamedTuple):
     """One finished step, counted from 1."""
 
@@ -73,6 +77,11 @@ def steps_from_text(text: str | bytes) -> tuple[StepDone, ...]:
     return tuple(StepDone(int(step), str(sha256), int(routed)) for step, sha256, routed in json.loads(text))
 
 
+def _facts_digest(key: str, done: str) -> str:
+    """Return the digest of what a file says besides its latent, so that no changed letter in it goes unseen."""
+    return hashlib.sha256(f"{key}\n{done}".encode()).hexdigest()
+
+
 def save_step(folder: Path, key: str, latent: Latent, done: Sequence[StepDone]) -> None:
     """Write the last step of ``done`` with its latent.
 
@@ -82,7 +91,8 @@ def save_step(folder: Path, key: str, latent: Latent, done: Sequence[StepDone]) 
     """
     folder.mkdir(parents=True, exist_ok=True)
     tensors = {name: tensor.detach().cpu().contiguous() for name, tensor in latent.items()}
-    data = save(tensors, metadata={"key": key, "done": steps_to_text(done)})
+    said = steps_to_text(done)
+    data = save(tensors, metadata={"key": key, "done": said, "facts": _facts_digest(key, said)})
     path = step_path(folder, done[-1].step)
     unfinished = path.with_suffix(".part")
     with open(unfinished, "wb") as file:
@@ -98,7 +108,7 @@ def save_step(folder: Path, key: str, latent: Latent, done: Sequence[StepDone]) 
 
 
 def load_step(folder: Path, step: int, key: str) -> SavedStep:
-    """Read a finished step back; refuse another clip's file and any changed byte of the latent."""
+    """Read a finished step back; refuse any changed byte, and with ``OtherClipError`` the file of another clip."""
     path = step_path(folder, step)
     try:
         with safe_open(path, framework="pt") as file:
@@ -107,8 +117,12 @@ def load_step(folder: Path, step: int, key: str) -> SavedStep:
         done = steps_from_text(facts.get("done", "[]"))
     except (OSError, SafetensorError, ValueError, TypeError) as error:
         raise SavedStepError(f"saved step {step} cannot be read: {error}") from error
-    if facts.get("key") != key or [row.step for row in done] != list(range(1, step + 1)):
-        raise SavedStepError(f"saved step {step} belongs to another clip or another step")
+    if facts.get("facts") != _facts_digest(facts.get("key", ""), facts.get("done", "[]")):
+        raise SavedStepError(f"what saved step {step} says about its clip does not match its digest")
+    if facts.get("key") != key:
+        raise OtherClipError(f"saved step {step} belongs to another clip")
+    if [row.step for row in done] != list(range(1, step + 1)):
+        raise SavedStepError(f"the file of saved step {step} belongs to another step")
     if done[-1].sha256 != latent_digest(latent):
         raise SavedStepError(f"saved step {step} does not match its digest")
     return SavedStep(latent, done)

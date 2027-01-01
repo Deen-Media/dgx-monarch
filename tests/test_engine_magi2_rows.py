@@ -63,14 +63,6 @@ def test_the_order_and_class_of_references() -> None:
     assert torch.equal(other.classes[:32], rows.classes[:32])
 
 
-def test_every_class_order() -> None:
-    """S-IN-4, its variants: the kind keeps its input matrix, the block inside the layers changes."""
-    for order in open_choices()["class_order"].options:
-        rows = lay_out(REAL, SHAPE, GIVEN, Choices(class_order=str(order)))
-        names = str(order).split()
-        assert [names[its_class] for its_class in rows.classes] == [("picture", "sound", "text")[kind] for kind in rows.kinds]
-
-
 def test_each_row_carries_its_own_time() -> None:
     """S-TIME-1, and S-FIRST-3 for the locked picture with its variant."""
     locked = replace(SHAPE, locked_first=True)
@@ -251,34 +243,15 @@ def test_scaled_bands_get_places_from_minus_one_to_one() -> None:
 
 
 def test_the_angles_of_a_row() -> None:
-    """S-ROPE-1 and S-ROPE-3: 4 x 12 angles, the axis slowest, and the variants of O16 and O18."""
+    """S-ROPE-1 and S-ROPE-3: 4 x 12 angles, the axis slowest, the word first, and a variant of O18."""
     place = torch.tensor([[2.0, 3.0, 5.0, 7.0]], dtype=torch.float64)
     band = [10000 ** (-i / 12) for i in range(12)]
     angles = network.turning_angles(REAL, place, FIRST)[0]
     assert angles.dtype == torch.float32
-    assert angles.tolist() == pytest.approx([p * f for p in (2, 3, 5, 7) for f in band], rel=1e-6)
-    other = network.turning_angles(REAL, place, Choices(axis_order="word time height width"))[0]
-    assert other.tolist() == pytest.approx([p * f for p in (7, 2, 3, 5) for f in band], rel=1e-6)
-    three = network.turning_angles(REAL, place, Choices(axes="three"))[0]
-    assert three.tolist() == pytest.approx([p * 10000 ** (-i / 16) for p in (2, 3, 5) for i in range(16)], rel=1e-6)
+    assert angles.tolist() == pytest.approx([p * f for p in (7, 2, 3, 5) for f in band], rel=1e-6)
+    other = network.turning_angles(REAL, place, Choices(axis_order="word time width height"))[0]
+    assert other.tolist() == pytest.approx([p * f for p in (7, 2, 5, 3) for f in band], rel=1e-6)
     assert torch.equal(network.turning_angles(REAL, place, Choices(turn="backward"))[0], -angles)
-
-
-def test_the_channels_that_an_angle_turns() -> None:
-    """S-ROPE-4 and S-ROPE-1: channels 96 to 127 are left alone in every form."""
-    wanted = {"two halves": (13, 61), "neighbours": (26, 27), "inside each axis": (25, 37)}  # for angle 13: axis 1, band 1
-    for form, (first, second) in wanted.items():
-        one, other = sublayers.channel_pairs(REAL, Choices(pairing=form))
-        assert (one[13], other[13]) == (first, second)
-        assert sorted(one + other) == list(range(96))
-    one, other = sublayers.channel_pairs(REAL, Choices(pairing="inside each axis", axes="three"))
-    assert (one[17], other[17]) == (33, 49) and sorted(one + other) == list(range(96))
-
-
-def test_the_key_head_of_a_query_head() -> None:
-    """S-ATT-5 and O9."""
-    assert sublayers.key_head_of_each_query(REAL, FIRST) == [head // 8 for head in range(64)]
-    assert sublayers.key_head_of_each_query(REAL, Choices(query_groups="every eighth")) == [head % 8 for head in range(64)]
 
 
 def test_the_parts_of_the_24_coefficients() -> None:
@@ -294,10 +267,17 @@ def test_the_parts_of_the_24_coefficients() -> None:
     assert torch.equal(turned, mix.transpose(1, 2))
     raw = numbers[:, 8:].view(1, 4, 4)
     forms = {"rounds": ops.balanced(raw, 20, 1e-12, False), "softmax": ops.row_shares(raw),
-             "softmax-rounds": ops.evened(ops.row_shares(raw), 20, 1e-12, False)}
+             "softmax-rounds": ops.balanced(ops.row_logs(raw), 20, 1e-12, False)}
     for form, table in forms.items():
         assert torch.equal(sublayers.split_coefficients(REAL, Choices(mixing_form=form), numbers)[2], table), form
     assert torch.equal(mix, forms["softmax-rounds"]) and not torch.equal(mix, forms["softmax"])
-    other = torch.cat([numbers[:, 8:], numbers[:, :8]], dim=1)
-    again = sublayers.split_coefficients(REAL, Choices(coefficient_order="mix read write"), other)
+    other = torch.cat([numbers[:, 4:8], numbers[:, :4], numbers[:, 8:]], dim=1)
+    again = sublayers.split_coefficients(REAL, Choices(coefficient_order="write read mix"), other)
     assert all(torch.equal(a, b) for a, b in zip(again, (read, write, mix), strict=True))
+    soft = Choices(mixing_form="softmax")
+    plain = sublayers.split_coefficients(REAL, soft, numbers)[2]
+    low = 1 / (3 + math.exp(3))
+    assert plain[0, 2].tolist() == pytest.approx([low, math.exp(3) * low, low, low])
+    assert plain[0, [0, 1, 3]].unique().tolist() == [0.25]
+    turned = sublayers.split_coefficients(REAL, replace(soft, mixing_direction="column is output"), numbers)[2]
+    assert torch.equal(turned, plain.transpose(1, 2))

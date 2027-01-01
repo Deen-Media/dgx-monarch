@@ -42,6 +42,7 @@ include benchmark/engine/a11_expert_probes.py
 include benchmark/engine/a12_expert_groups.py
 include benchmark/engine/a13_streams.py
 include benchmark/engine/a14_published_form.py
+include benchmark/engine/a15_decoders.py
 include benchmark/engine/arguments.py
 include benchmark/engine/compile_kernels.py
 include benchmark/engine/env/make_env.sh
@@ -74,6 +75,15 @@ include benchmark/engine/lanes.py
 include benchmark/engine/layer_path.py
 include benchmark/engine/loads.py
 include benchmark/engine/machine.py
+include benchmark/engine/magi2/README.md
+include benchmark/engine/magi2/__init__.py
+include benchmark/engine/magi2/estimate.py
+include benchmark/engine/magi2/first_step.py
+include benchmark/engine/magi2/inputs.py
+include benchmark/engine/magi2/lockstep.py
+include benchmark/engine/magi2/scores.py
+include benchmark/engine/magi2/variants.py
+include benchmark/engine/magi2/variants.txt
 include benchmark/engine/probe_kernels.py
 include benchmark/engine/probe_table.py
 include benchmark/engine/published_bank.py

@@ -7573,8 +7573,9 @@ system frees when its holder dies:
 
 Other programs do not know this lock, so the engine must also read the free
 memory before each job. On a machine without the engine, ComfyUI users must
-notice nothing of the lock. None of this exists yet: today's pack takes no such
-lock.
+notice nothing of the lock. None of this exists yet between the two front ends:
+today's pack takes no such lock. The engine's own jobs already keep each other
+out on one machine, and the measuring scripts take the same lock.
 
 ### 12.5 Words for results and formats
 
@@ -7609,13 +7610,13 @@ plain forward pass, the sampler, the noise rule, the clip sizes and lengths with
 their limits, the layout of the prompt rows, the preparation of given pictures
 and sounds, its description and sheet for the planner, and the cards of its
 published weight sets. Whole clips have run
-on a small copy with random weights only, from the job to the last latent, never
-on the real ones. What is still unknown stands in two tables there, `choices.py`,
+on a small copy with random weights only, from the job file to the film, never
+with the real weights of the network. What is still unknown stands in two tables there, `choices.py`,
 which are no setting. No size of it is called tested, and none of its levels is
-installed. Nothing joins it yet to the fast kernels, the NCCL exchange, the
-format readers or the parts around a network, so its text features and given
-latents are inputs for now, and no job can make a file. No node, command or
-Studio page uses the engine.
+installed. The published decoders are joined to it. The fast kernels, the NCCL
+exchange, the format readers, the text encoder and the picture encoder are not,
+so a job brings finished text features, takes no given picture and cannot open
+the published weights of the network. No node and no Studio page uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
@@ -7623,12 +7624,53 @@ Studio page uses the engine.
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
 | 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py` and `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams has a dated comparison with its twin on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`; `tests/test_engine_part_qwen_text.py` both ways |
-| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
+| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. A job on one rank writes its record at the start, after each step and at the end, whatever the end is. There is no plan in it yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py`, `tests/test_engine_session.py`, `tests/test_engine_session_ends.py` |
 
-**The contracts for the first clip.** Three packages have their interfaces and
-records, and no code behind them yet: `maths` puts plain and fast operations
-behind one interface, `output` will write the finished file, and `session` will
-run one rank's whole job and keep its record. A call to a missing part raises
+**One job on one rank.** `engine/session/` runs a job file to its film:
+`python -m dgx_monarch.engine.session.command run job.json`. It works like this:
+
+- **Nothing that can be known before is found later.** Files and their digests,
+  the folder, `ffmpeg`, the room on the drive, the lock and the free memory are
+  checked before the first step. A refusal has a code, says what to do, and
+  leaves no trace in the folder. The memory is compared with an estimate that
+  leaves a share of the machine free, so a job never makes it swap.
+- **The record is whole at every moment.** It is written beside its old version
+  and then takes its name. One that still says `running` while no job runs
+  belongs to a job that was killed.
+- **A job goes on from its last saved step** with `--continue`, after a stop, a
+  fault or a kill, and ends with the digests of a job in one go. Another job in
+  the same folder is refused with the names of what differs, and so are steps of
+  other weights, text features or choices. A damaged step is refused with the
+  file to remove, and the job then goes on from the step before it.
+- **Ctrl-C and SIGTERM** end a job before its next layer or frame. A closed
+  terminal or a full drive of the log ends only the lines of progress.
+- **The network goes before the decoders come.** Its weights are closed, and the
+  memory is checked again. Weights that `open_held` opened for several jobs stay.
+- **A model is a name.** The package `engine/models` hands out a job of a model
+  behind the interface in `models/contract.py`, and loads the model's folder
+  only then. The session opens a clip in one place.
+- **The device is a choice and no fallback.** Rows, latents and the sampler stay
+  in main memory; the network and the decoders run on the GPU or, when asked, on
+  the CPU. The two round in another order, so their steps do not mix.
+
+The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
+(2027-01-01). Three jobs, one of them stopped after a step and continued, gave
+equal bytes in every step, frame, sample and file. That says nothing yet about
+the real weights.
+
+The published weights of the network are read through one function,
+`published_weights` in `engine/models/magi2/opening.py`. It looks at every header
+and every file length before anything starts, and refuses files that are stored
+in another way than the level of the job says. On a CPU it gave the same bytes as
+the reader alone (2027-01-01). No whole job has run with them yet.
+
+All operations run plain and the record says so. Several ranks and fast kernels
+are refused with the name of what is missing.
+
+**The contracts for the first clip.** `maths` has its interface and records, and
+no code behind them yet: it will put plain and fast operations behind one
+interface. `output` writes the finished file, and `session` runs one rank's whole
+job and keeps its record. A call to a missing part raises
 `NotBuiltYet`, which names the work that brings it and what can be used until
 then. The older interfaces in `loop/contract.py` stay beside the new ones, and
 every clip still runs through them. These rules bind both:
@@ -7638,7 +7680,9 @@ every clip still runs through them. These rules bind both:
   latent, there from the first latent on. `Job.steps` stays the number that the
   user gave.
 - **A weight got by name is good until the next layer begins**, so a source may
-  use its memory again.
+  use its memory again. `CountedWeights` in `engine/models/counted.py` keeps such
+  weights to the end of a job, so only a source that leaves its answers alone may
+  stand behind it.
 - **The model rounds, the exchange does not.** The new exchanges keep the number
   type that they are given. The older ones round keys, values and expert rows to
   BF16 themselves.
@@ -7666,8 +7710,8 @@ The published weights of both picture coders and of the sound coder gave the
 stored results of the makers' programs within rounding. The text encoder did so
 with small random weights; its published weights have run from the first layer to
 the last that is used, but have not been compared with another program. All of
-this was on a CPU (2027-01-01). Nothing has run on a GPU, and no real recording
-or clip has been used. The repository's own tests need no weight file: they
+this was on a CPU (2027-01-01). No part has run on a GPU with its published
+weights, and no real recording or clip has been used. The repository's own tests need no weight file: they
 compare each part with a second calculation on small random weights.
 
 **No pickle.** Nothing in the engine unpickles a file, with or without a
@@ -7682,8 +7726,8 @@ kernel x samples x 4 bytes passes 2^32 for one clip. The sound coder refuses suc
 a piece and works in short pieces by default. A reference program that runs there
 in one piece can be wrong.
 
-**Without torch.** `engine/api/`, `engine/planner/`, the record in
-`engine/session/record.py`, the `planning.py` of a model folder, and the sizes,
+**Without torch.** `engine/api/`, `engine/planner/`, the record and the job file
+in `engine/session/`, the `planning.py` of a model folder, and the sizes,
 published numbers and costs of each part load no torch, so a process that only
 describes or plans stays light. A test runs that import and looks.
 
@@ -7785,8 +7829,11 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 
 `src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
 way a published file stores a matrix. The readers are the slow, simple side: a
-fast path for a format is compared with its reader. Nothing loads a model
-through them yet. The kernels have fast paths for the three layouts of 4-bit
+fast path for a format is compared with its reader. One thing loads a model
+through them: `PublishedWeights` in `engine/models/magi2/published.py`. It
+checks a whole set from its headers, then reads and unpacks each tensor when it
+is asked for, and keeps none. A job keeps what is no expert bank, so it reads
+those tensors once. The kernels have fast paths for the three layouts of 4-bit
 numbers with FP8 block scales (§12.7). Their tests compare every bit with
 `nvfp4.py`, and A14 does so on a real file with scales in tiles. A fast path
 cannot refuse a scale byte that is no number, as the reader does. It writes no

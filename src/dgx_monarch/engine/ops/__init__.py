@@ -20,11 +20,13 @@ from .resample import cubic, lanczos, linear_falloff, resample
 from .rotary import RotaryAxis, band_angles, half_speeds, rotary_angles, rotate, rotate_halves, rotate_pairs
 from .routing import route, route_by_logistic, share_weights, top_k_experts
 from .streams import (
+    MIXINGS,
     balanced,
-    evened,
     logistic,
+    mixing_tables,
     read_streams,
     read_streams_by_row,
+    row_logs,
     row_shares,
     write_streams,
     write_streams_by_row,
@@ -33,6 +35,7 @@ from .waves import waves
 
 __all__ = [
     "BLOCK_ROWS",
+    "MIXINGS",
     "Activation",
     "GroupedRows",
     "RotaryAxis",
@@ -43,7 +46,6 @@ __all__ = [
     "clamped_gate",
     "clamped_silu",
     "cubic",
-    "evened",
     "fused_dense_by_class",
     "fused_product",
     "gate_heads",
@@ -58,6 +60,7 @@ __all__ = [
     "linear_by_class",
     "linear_falloff",
     "logistic",
+    "mixing_tables",
     "read_streams",
     "read_streams_by_row",
     "resample",
@@ -70,6 +73,7 @@ __all__ = [
     "rotate_pairs",
     "route",
     "route_by_logistic",
+    "row_logs",
     "row_shares",
     "scored_sink_attention",
     "share_weights",
