@@ -11,7 +11,17 @@ import torch
 
 from ..api.jobs import Artifact, JobState, Measurement, NamedText
 from ..api.plan import OPERATIONS, PLAIN, Count, KernelChoice
-from ..loop import Cancelled, Latent, SavedStepError, StepDone, load_step, run_steps
+from ..loop import (
+    Cancelled,
+    Latent,
+    OtherClipError,
+    SavedStepError,
+    StepDone,
+    load_step,
+    run_steps,
+    saved_steps,
+    step_path,
+)
 from ..models import OpenJob, OpenWeights
 from ..output.mp4 import MovieError, write_movie
 from . import machine
@@ -49,20 +59,27 @@ def _steps_before(spec: RankSpec, ready: Ready, clip: WholeClip) -> tuple[StepRe
     """Return the steps that a continued job has already, and refuse those of another clip."""
     if not spec.continue_from:
         return ()
+    steps, last = steps_folder(spec.folder), spec.continue_from
     try:
-        done = load_step(steps_folder(spec.folder), spec.continue_from, clip.key).done
-    except SavedStepError as error:
+        done = load_step(steps, last, clip.key).done
+    except OtherClipError as error:
         raise cannot("step_of_another_clip",
-                     f"This job cannot go on in {spec.folder}: {error}. The text, the seed, the size, the weights, the "
-                     "choices or the device differ from those of the job that saved it. Give the old job file, or "
-                     "name another folder.") from error
+                     f"This job cannot go on in {spec.folder}: {error}. The text features, the weights, the choices or "
+                     "another input differ from those of the job that saved it. Give the old files, or name another "
+                     "folder.") from error
+    except SavedStepError as error:
+        sound = max((step for step in saved_steps(steps) if step < last), default=0)
+        raise cannot("step_damaged",
+                     f"This job cannot go on in {spec.folder}: {error}. Remove the file {step_path(steps, last)} and "
+                     "start again with --continue. The job then goes on "
+                     f"{f'after step {sound}' if sound else 'from its beginning'}.") from error
     old = read_record(spec.folder, spec.rank)
     if old and (other := [f"{row.name} {row.value}" for row in old.versions
                           if ready.versions.get(row.name) != row.value]):
         _log.warning("the saved steps were made with other versions (%s), so the film can differ in its last bits from "
                      "one that was made in one go", ", ".join(other))
-    known = {row.sha256: row for row in old.steps} if old else {}
-    return tuple(known.get(row.sha256) or _step_record(row, None) for row in done)
+    known = {row.sha256: row.seconds for row in old.steps} if old else {}  # only the times are in no saved step
+    return tuple(_step_record(row, known.get(row.sha256)) for row in done)
 
 
 def _step_record(done: StepDone, seconds: float | None) -> StepRecord:
@@ -154,8 +171,6 @@ class _Run:
         finally:
             self._measure("seconds of the frames and the sound", "s", time.monotonic() - started)
             self._measure_memory("the frames and the sound", self._ready.needs.film_bytes)
-        if facts.given_frames != film.given_frames:
-            raise MovieError(f"the decoder gave {facts.given_frames} frames in place of {film.given_frames}")
         known = self._journal.record
         self._journal.change(
             settings=(*known.settings, *_named(film.notes)),
@@ -163,13 +178,18 @@ class _Run:
             artifacts=(Artifact("film", self._spec.folder.name, FILM, FILM_TYPE, facts.bytes, facts.sha256),))
 
     def _watched(self, frames: Iterator[torch.Tensor], whole: int) -> Iterator[torch.Tensor]:
-        """Pass the frames on, look at the memory, and stop between two of them when that is asked for."""
-        tenth = max(1, whole // 10)
+        """Pass the frames on, look at the memory, and stop between two of them when that is asked for.
+
+        Too few or too many frames are a fault here, before the film gets its name.
+        """
+        tenth, number = max(1, whole // 10), 0
         for number, frame in enumerate(frames, start=1):
             self._stop_here(self._clip.steps)
             yield frame
             if number % tenth == 0 or number == whole:
                 _log.info("frame %d of %d is written", number, whole)
+        if number != whole:
+            raise MovieError(f"the decoder gave {number} frames in place of {whole}, so no film was kept")
 
     def _stop_here(self, finished_steps: int) -> None:
         if self._watch.asked():

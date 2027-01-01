@@ -137,7 +137,7 @@ NOT_REFUSAL_CLASSES = frozenset({
     # engine/link/base.py and engine/loop/: the engine's exchange failed or was laid out for
     # another number of ranks, a saved step does not fit its clip, or a clip was cancelled
     # between layers. Nothing asks for consent, and no render path raises them yet.
-    "LinkError", "WorldSizeError", "SavedStepError", "Cancelled",
+    "LinkError", "WorldSizeError", "SavedStepError", "OtherClipError", "Cancelled",
     # engine/unbuilt.py: a part of the engine that has its signature and no code yet. No node,
     # command or page reaches one, and the text names the work that brings it.
     "NotBuiltYet",

@@ -14,9 +14,10 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import FrameType
+from typing import TextIO
 
 from ..api.jobs import JobState
 from ..loop import saved_steps
@@ -90,10 +91,26 @@ def _show(folder: Path) -> int:
     return FINISHED
 
 
+class _Screen(logging.StreamHandler[TextIO]):
+    """The lines of progress. When nobody can take them any more, the job goes on without them, to its usual exit code."""
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        """A closed terminal or a full drive sends all later lines nowhere. Any other error is a fault of the line."""
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handleError(record)
+            return
+        with suppress(OSError):
+            print("the progress cannot be written any more, and the job goes on without it. Look with the command show",
+                  file=sys.stderr)
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nowhere, self.stream.fileno())
+        os.close(nowhere)
+
+
 @contextmanager
 def _progress_on_screen() -> Iterator[None]:
     """Write what the engine says about its progress to the standard output, each line at once."""
-    screen = logging.StreamHandler(sys.stdout)
+    screen = _Screen(sys.stdout)
     screen.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
     level = _engine_log.level
     _engine_log.addHandler(screen)
@@ -112,8 +129,10 @@ def _told_to_stop() -> Iterator[Callable[[], bool]]:
 
     def hear(number: int, frame: FrameType | None) -> None:
         told.append(number)
-        # Not through the log: this can come in the middle of one of its lines.
-        os.write(1, b"asked to stop: the job ends before its next layer or frame, and every saved step stays\n")
+        # Not through the log: this can come in the middle of one of its lines. Nobody may be reading any more, or the
+        # drive of the log may be full, and an error from here would turn up in the middle of the job.
+        with suppress(OSError):
+            os.write(1, b"asked to stop: the job ends before its next layer or frame, and every saved step stays\n")
 
     old = {number: signal.signal(number, hear) for number in (signal.SIGINT, signal.SIGTERM)}
     try:

@@ -11,7 +11,7 @@ from ..api.jobs import Job
 from ..api.plan import OPERATIONS
 from ..link import Link, NoLink
 from ..models import OpenWeights
-from .before import ALL_PLAIN, Ready, look, need_memory
+from .before import ALL_PLAIN, Ready, look, need_fitting_folder, need_memory
 from .lock import machine_lock
 from .record import RankRecord
 from .refused import cannot
@@ -121,6 +121,7 @@ def run_rank(spec: RankSpec, cancelled: Callable[[], bool], held: Held | None = 
 def _opened(spec: RankSpec, ready: Ready, lent: bool) -> Iterator[Held]:
     """Take the machine, look at its memory, and open link and weights. Everything goes again with the block."""
     with machine_lock():
+        need_fitting_folder(spec)  # again: another job may have used it between the first look and the lock
         need_memory(ready, 0, lent)
         weights = ready.opened.open_weights(ready.device)
         try:

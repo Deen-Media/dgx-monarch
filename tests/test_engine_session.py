@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
+from itertools import cycle, islice
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ import torch
 
 from dgx_monarch.engine.api import JobState, from_json
 from dgx_monarch.engine.loop import saved_steps
+from dgx_monarch.engine.models.magi2 import opening
 from dgx_monarch.engine.models.magi2.small import SMALL
 from dgx_monarch.engine.output.mp4 import MovieError
 from dgx_monarch.engine.session import run as session_run
@@ -140,6 +142,43 @@ def test_a_fault_is_written_down_and_raised(job, monkeypatch):
     assert results(on_disk(spec)) == results(run_rank(spec_of(job, "whole"), never))
 
 
+@pytest.mark.parametrize("frames", [8, 10])
+def test_a_film_with_a_wrong_number_of_frames_never_gets_its_name(frames, tmp_path, monkeypatch):
+    spec = spec_of(small_magi2(tmp_path))
+    real = opening._one_by_one
+    monkeypatch.setattr(opening, "_one_by_one", lambda pieces: islice(cycle(list(real(pieces))), frames))
+    with pytest.raises(MovieError, match=f"gave {frames} frames in place of 9"):
+        run_rank(spec, never)
+    assert on_disk(spec).state is JobState.FAILED and not (spec.folder / FILM).exists() and not list(spec.folder.glob(".*"))
+
+
+def test_a_film_is_made_again_from_the_saved_steps(job):
+    spec = spec_of(job)
+    first = run_rank(spec, never)
+    last = replace(spec, continue_from=len(first.steps))
+    with pytest.raises(JobRefused, match="move it away and start with --continue"):
+        run_rank(last, never)
+    (spec.folder / FILM).unlink()
+    assert results(run_rank(last, never)) == results(first)
+
+
+def test_a_kill_while_an_earlier_record_is_set_aside_loses_nothing(tmp_path, monkeypatch):
+    """Once the new record had no file yet and the old one had lost its name, and the times of its steps were gone."""
+    spec = spec_of(write_job(tmp_path / "job.json", TINY, "out"))
+    stopped = run_rank(replace(spec, stop_after=2), never)
+
+    def killed(self: session_run.Journal) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_run.Journal, "_write", killed)
+        with pytest.raises(SystemExit):
+            run_rank(replace(spec, continue_from=2), never)
+    assert on_disk(spec) == stopped
+    ended = run_rank(replace(spec, continue_from=2), never)
+    assert [row.seconds for row in ended.steps[:2]] == [row.seconds for row in stopped.steps]
+
+
 def test_a_record_that_cannot_be_written_does_not_hide_the_first_fault(tmp_path, monkeypatch):
     spec = spec_of(write_job(tmp_path / "job.json", TINY, "out"))
     real = session_run.Journal._write
@@ -199,6 +238,18 @@ def test_the_key_of_a_clip_names_its_device():
     given = (plain.job, plain._inputs, plain._weights, plain.sheet, plain.choices, plain.around)
     assert Magi2Clip(*given, torch.device("cpu")).key == plain.key
     assert Magi2Clip(*given, torch.device("meta")).key != plain.key
+
+
+def test_the_allowance_for_the_program_counts_until_the_gpu_was_used(monkeypatch):
+    """The look at the versions asks for the GPU's name, which opens CUDA. That alone must not take the allowance away."""
+    from dgx_monarch.engine.session import before
+
+    gpu, held = torch.device("cuda"), {}
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda device: held)
+    assert before._program(gpu) == before.PROGRAM["cuda"] and before._program(torch.device("cpu")) == before.PROGRAM["cpu"]
+    held["allocation.all.allocated"] = 1
+    assert before._program(gpu) == 0
 
 
 def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():

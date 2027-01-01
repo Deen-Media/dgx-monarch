@@ -7,9 +7,11 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -18,7 +20,7 @@ from dgx_monarch.engine.api import InputFile, JobState, from_json
 from dgx_monarch.engine.loop import saved_steps
 from dgx_monarch.engine.models import open_job
 from dgx_monarch.engine.models.magi2 import opening
-from dgx_monarch.engine.session import before, command, journal, machine
+from dgx_monarch.engine.session import before, command, journal, machine, rank
 from dgx_monarch.engine.session.record import RankRecord
 from engine_session_helpers import (
     SMALL_JOB,
@@ -42,12 +44,12 @@ def own_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("ENGINE_LOCK", str(tmp_path / "lock"))
 
 
-def started(job: Path, *more: str, signal_at: str = "") -> subprocess.CompletedProcess[str]:
+def started(job: Path, *more: str, signal_at: str = "", stdout: int | IO[str] = subprocess.PIPE) -> subprocess.CompletedProcess[str]:
     """Run the command in a process of its own."""
     env = os.environ | {"PYTHONPATH": str(Path(dgx_monarch.__file__).resolve().parents[1]), "CUDA_VISIBLE_DEVICES": "",
                         "OMP_NUM_THREADS": "1", "SIGNAL_AT": signal_at}
     return subprocess.run([sys.executable, str(PROBE), "run", str(job), "--device", "cpu", *more], env=env,
-                          capture_output=True, text=True, timeout=LIMIT_S, check=False)
+                          stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=LIMIT_S, check=False)
 
 
 def record_of(folder: Path, name: str = "record-rank0.json") -> RankRecord:
@@ -93,6 +95,17 @@ def test_a_job_that_is_told_to_stop_ends_cleanly(name, tmp_path):
 
 
 @films
+@pytest.mark.parametrize(("signal_at", "code", "state"), [("", 0, JobState.FINISHED), ("6:SIGTERM", 3, JobState.CANCELLED)])
+def test_a_job_whose_lines_nobody_takes_ends_as_usual(signal_at, code, state, tmp_path):
+    """The log's drive is full, or the terminal is gone: neither a line of progress nor that of the stop is a fault."""
+    job = small_magi2(tmp_path)
+    with open("/dev/full", "w") as full:
+        ended = started(job, signal_at=signal_at, stdout=full)
+    assert ended.returncode == code and record_of(tmp_path / "out").state is state
+    assert ended.stderr.count("\n") == 1 and "goes on without it" in ended.stderr
+
+
+@films
 def test_a_job_can_be_looked_at(tmp_path, capsys):
     job = write_job(tmp_path / "job.json", TINY, "out")
     assert command.main(["show", str(tmp_path / "out")]) == 2
@@ -124,6 +137,7 @@ REFUSALS: list[tuple[str, str, list[str], Callable[[Path, pytest.MonkeyPatch], o
     ("job_wrong", "rank 1 of 1", ["--rank", "1"], lambda *_: None),
     ("job_wrong", "give an address", ["--address", "192.0.2.1:5000"], lambda *_: None),
     ("job_wrong", "cannot stop after step 0", ["--stop-after", "0"], lambda *_: None),
+    ("job_wrong", "it has 16 steps", ["--stop-after", "17"], lambda *_: None),
     ("gpu_missing", "--device cpu", ["--device", "cuda"],
      lambda _, patch: patch.setattr(before.torch.cuda, "is_available", lambda: False)),
     ("film_program_missing", "Install the package ffmpeg", [], _bin),
@@ -172,15 +186,80 @@ def test_a_machine_that_is_taken_is_not_taken_again(tmp_path, capsys):
 
 
 @films
-def test_the_steps_of_another_clip_are_not_continued(tmp_path, monkeypatch, capsys):
+def test_a_folder_that_was_used_before_the_lock_was_taken_is_seen(tmp_path, monkeypatch, capsys):
+    """Two starts at once: the second looked at the folder while it was still empty, and got the lock after the first."""
     job = write_job(tmp_path / "job.json", TINY, "out")
+    real = rank.machine_lock
+
+    @contextmanager
+    def after_another() -> Iterator[None]:
+        monkeypatch.setattr(rank, "machine_lock", real)
+        assert command.main(["run", str(job), "--device", "cpu"]) == 0
+        with real():
+            yield
+
+    monkeypatch.setattr(rank, "machine_lock", after_another)
+    assert command.main(["run", str(job), "--device", "cpu"]) == 2
+    assert "refused (job_finished)" in capsys.readouterr().err
+    assert record_of(tmp_path / "out").state is JobState.FINISHED and not list((tmp_path / "out").glob("record-rank0.1*"))
+
+
+@films
+@pytest.mark.parametrize(("change", "name"), [({"seed": 8}, "seed"), ({"level": "bf16"}, "level"), ({"text": TEXT + "s"}, "text"),
+                                              ({"frames": 17}, "frames"), ({"size": "64x64"}, "height")])
+def test_another_job_is_not_continued_and_hears_what_differs(change, name, tmp_path, monkeypatch, capsys):
+    """No key of a clip sees the level: without a look at the record a job went on that named another one."""
+    put_small_magi2_in_place(monkeypatch.setattr)
+    job = small_magi2(tmp_path)
     assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
-    old = (tmp_path / "out/record-rank0.json").read_bytes()
-    write_job(job, replace(TINY, seed=8), "out")
+    old, opened = (tmp_path / "out/record-rank0.json").read_bytes(), len(StandIn.opened)
+    small_magi2(tmp_path, replace(SMALL_JOB, **change))
+    write_features(tmp_path / "text.safetensors", change.get("text", TEXT))
     assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
     said = capsys.readouterr().err
-    assert "refused (step_of_another_clip)" in said and "the seed" in said
+    assert "refused (other_job)" in said and name in said.split("Different are: ")[1].split(". ")[0].split(", ")
+    assert (tmp_path / "out/record-rank0.json").read_bytes() == old and len(StandIn.opened) == opened
+
+
+@films
+@pytest.mark.parametrize("changed", ["weights", "text features"])
+def test_the_steps_of_another_clip_are_not_continued(changed, tmp_path, monkeypatch, capsys):
+    """Here the job file is the same, and what it names is not."""
+    put_small_magi2_in_place(monkeypatch.setattr)
+    job = small_magi2(tmp_path)
+    assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "1"]) == 3
+    old = (tmp_path / "out/record-rank0.json").read_bytes()
+    if changed == "weights":
+        monkeypatch.setattr(StandIn, "identity", lambda self: "other numbers")
+    else:
+        file = tmp_path / "text.safetensors"
+        data = bytearray(file.read_bytes())
+        data[-1] ^= 1
+        file.write_bytes(data)
+    assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
+    said = capsys.readouterr().err
+    assert "refused (step_of_another_clip)" in said and changed in said
     assert (tmp_path / "out/record-rank0.json").read_bytes() == old
+
+
+@films
+@pytest.mark.parametrize("damage", ["cut off", "empty", "latent", "results"])
+def test_a_damaged_step_is_named_and_the_one_before_it_serves(damage, tmp_path, capsys):
+    job = write_job(tmp_path / "job.json", TINY, "out")
+    assert command.main(["run", str(job), "--device", "cpu"]) == 0
+    whole = record_of((tmp_path / "out").rename(tmp_path / "whole"))
+    assert command.main(["run", str(job), "--device", "cpu", "--stop-after", "2"]) == 3
+    path = tmp_path / "out/steps/step-0002.safetensors"
+    data = path.read_bytes()
+    first = whole.steps[0].sha256.encode()
+    path.write_bytes({"cut off": data[:-9], "empty": b"", "latent": data[:-1] + bytes([data[-1] ^ 1]),
+                      "results": data.replace(first, b"g" + first[1:])}[damage])
+    assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
+    said = capsys.readouterr().err
+    assert "refused (step_damaged)" in said and f"Remove the file {path}" in said and "goes on after step 1" in said
+    path.unlink()
+    assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 0
+    assert same(record_of(tmp_path / "out"), whole)
 
 
 @films

@@ -53,13 +53,16 @@ class Journal:
     """Writes the record again after each thing that happened. ``record`` is what was written last."""
 
     def __init__(self, folder: Path, record: RankRecord) -> None:
-        """Set the record of an earlier run aside, clear away what a killed run left, and write the first one."""
+        """Keep the record of an earlier run under another name, clear away what a killed run left, and write the first one.
+
+        The earlier record also keeps its own name until the new one takes it, so a kill in between loses nothing.
+        """
         self._path = record_path(folder, record.rank)
         folder.mkdir(parents=True, exist_ok=True)
         for left in folder.glob(f".{Path(FILM).stem}-*"):  # an unfinished film. Its maker held the lock that we hold now
             shutil.rmtree(left)
         if self._path.exists():
-            os.replace(self._path, _free_name(self._path))
+            _write_whole(_free_name(self._path), self._path.read_bytes())
         self.record = record
         self._write()
 
@@ -74,17 +77,22 @@ class Journal:
         return self.change(steps=(*self.record.steps, row))
 
     def _write(self) -> None:
-        text, unfinished = to_json(self.record), self._path.with_suffix(".part")
-        with open(unfinished, "w", encoding="utf-8") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(unfinished, self._path)
-        entry = os.open(self._path.parent, os.O_RDONLY)
-        try:
-            os.fsync(entry)
-        finally:
-            os.close(entry)
+        _write_whole(self._path, to_json(self.record).encode())
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    """Write beside ``path`` and rename, so that the name never shows half a file."""
+    unfinished = path.with_suffix(".part")
+    with open(unfinished, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(unfinished, path)
+    entry = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(entry)
+    finally:
+        os.close(entry)
 
 
 def _free_name(path: Path) -> Path:

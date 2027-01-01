@@ -60,6 +60,11 @@ def gpu_held(device: torch.device) -> int:
     return torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
 
 
+def gpu_used(device: torch.device) -> bool:
+    """Whether this process has ever held something on the GPU. Asking for the GPU's name opens it and is no use of it."""
+    return device.type == "cuda" and torch.cuda.memory_stats(device).get("allocation.all.allocated", 0) > 0
+
+
 def versions(device: torch.device) -> dict[str, str]:
     """Return every version that can change a byte of the result."""
     found = {"python": platform.python_version(), "torch": str(torch.__version__), "machine": platform.machine()}

@@ -7638,9 +7638,12 @@ the published weights of the network. No node and no Studio page uses the engine
   and then takes its name. One that still says `running` while no job runs
   belongs to a job that was killed.
 - **A job goes on from its last saved step** with `--continue`, after a stop, a
-  fault or a kill, and ends with the digests of a job in one go. A step that was
-  saved for another text, seed, size, device or set of weights is refused.
-- **Ctrl-C and SIGTERM** end a job before its next layer or frame.
+  fault or a kill, and ends with the digests of a job in one go. Another job in
+  the same folder is refused with the names of what differs, and so are steps of
+  other weights, text features or choices. A damaged step is refused with the
+  file to remove, and the job then goes on from the step before it.
+- **Ctrl-C and SIGTERM** end a job before its next layer or frame. A closed
+  terminal or a full drive of the log ends only the lines of progress.
 - **The network goes before the decoders come.** Its weights are closed, and the
   memory is checked again. Weights that `open_held` opened for several jobs stay.
 - **A model is a name.** The package `engine/models` hands out a job of a model

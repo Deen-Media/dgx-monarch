@@ -15,7 +15,7 @@ from ..models import Needs, OpenJob, open_job
 from ..output.mp4 import MovieError, find_programs
 from ..unbuilt import NotBuiltYet
 from . import machine
-from .journal import FILM, finished_before, steps_folder
+from .journal import FILM, finished_before, read_record, steps_folder
 from .refused import JobRefused, cannot, no_room
 
 if TYPE_CHECKING:
@@ -53,11 +53,15 @@ def look(spec: RankSpec) -> Ready:
     if isinstance(opened, Refusal):
         raise JobRefused(opened)
     device = _device(spec.device, opened)
-    _need_fitting_folder(spec)
+    need_fitting_folder(spec)
+    _need_same_job(spec, opened)
     try:
         film_program = find_programs().version
     except MovieError as error:
         raise cannot("film_program_missing", f"This job would end without a film: {error}.") from error
+    if spec.stop_after is not None and spec.stop_after > opened.steps:
+        raise cannot("job_wrong", f"This job cannot stop after step {spec.stop_after}: it has {opened.steps} steps. "
+                                  "Without --stop-after it runs to its film.")
     needs = opened.needs(device.type)
     _need_drive(spec, opened, needs)
     return Ready(opened, device, needs, machine.versions(device) | {"ffmpeg": film_program})
@@ -95,8 +99,8 @@ def _need(what: str, lines: tuple[MemoryLine, ...], held_bytes: int, device: tor
 
 
 def _program(device: torch.device) -> int:
-    """A process that has used its GPU has these bytes already, and they are gone from the available memory."""
-    return 0 if device.type == "cuda" and torch.cuda.is_initialized() else PROGRAM[device.type]
+    """A process that has worked on its GPU has these bytes already, and they are gone from the available memory."""
+    return 0 if machine.gpu_used(device) else PROGRAM[device.type]
 
 
 def _device(name: str, opened: OpenJob) -> torch.device:
@@ -109,13 +113,14 @@ def _device(name: str, opened: OpenJob) -> torch.device:
     return torch.device(name)
 
 
-def _need_fitting_folder(spec: RankSpec) -> None:
+def need_fitting_folder(spec: RankSpec) -> None:
     """A new job never mixes with an old one, and a continued job finds its step."""
     if spec.folder.exists() and not spec.folder.is_dir():
         raise cannot("folder_wrong", f"{spec.folder} is a file, and a job needs a folder.")
     if finished_before(spec.folder, spec.rank):
         raise cannot("job_finished", f"The job in {spec.folder} is finished, and its film is {FILM}. Name another "
-                                     "folder for a new clip.")
+                                     "folder for a new clip. To make this film again from the saved steps, move it "
+                                     "away and start with --continue.")
     found = saved_steps(steps_folder(spec.folder))
     if found and not spec.continue_from:
         raise cannot("folder_used", f"{spec.folder} already holds {len(found)} saved steps, up to step {found[-1]}. "
@@ -123,6 +128,22 @@ def _need_fitting_folder(spec: RankSpec) -> None:
     if spec.continue_from and spec.continue_from not in found:
         raise cannot("step_missing", f"{spec.folder} holds no saved step {spec.continue_from}. It holds: "
                                      f"{', '.join(map(str, found)) or 'none'}.")
+
+
+def _need_same_job(spec: RankSpec, opened: OpenJob) -> None:
+    """Name what changed when a continued job is not the one that its folder holds, before any weight is opened.
+
+    The steps themselves are checked again with the clip's key. The key cannot see the level, and it names no field.
+    """
+    old = read_record(spec.folder, spec.rank) if spec.continue_from else None
+    if old is None:
+        return
+    was, now = ({"model": job.model, "level": job.level, "text": job.text} for job in (old.job, spec.job))
+    was |= {row.name: row.value for row in old.settings}
+    now |= opened.settings | {"device": spec.device}
+    if changed := [name for name in now if was.get(name, now[name]) != now[name]]:
+        raise cannot("other_job", f"The job in {spec.folder} is another one. Different are: {', '.join(changed)}. Give "
+                                  "the old job file, or name another folder.")
 
 
 def _need_drive(spec: RankSpec, opened: OpenJob, needs: Needs) -> None:
