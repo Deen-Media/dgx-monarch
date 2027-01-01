@@ -71,9 +71,11 @@ def test_every_read_is_charged_once_and_where_it_happens(steps, slots, before, r
     found = timed(steps, slots, (None, QUICK))
     assert reading(found) == runs
     in_steps = sum(count * max(seconds, QUICK) for count, seconds in runs)
-    assert found.clip.planned == pytest.approx(in_steps + 5.0)
+    assert found.clip is not None and found.clip.planned == pytest.approx(in_steps + 5.0)
+    # A cold start also reads the five layers that stay, all in the first step.
+    first = runs[0][1]
     assert found.whole is not None
-    assert found.whole.planned == pytest.approx(20.0 + before + in_steps + 5.0)
+    assert found.whole.planned == pytest.approx(20.0 + before + in_steps + 5.0 + (5 + first) - max(first, QUICK))
     assert before + sum(count * seconds for count, seconds in runs) == 3 * steps
 
 
@@ -103,8 +105,10 @@ def test_a_step_group_is_cut_only_where_the_reading_changes():
         ("group 0", 1), ("group 0", 1)]
 
 
-def test_lent_layers_come_back_before_the_clip_and_the_slowest_drive_sets_the_time():
-    found = timed(2, 2, (None, QUICK), lent=3, drives=(100.0, 50.0))
+@pytest.mark.parametrize("lent", [0, 3])
+def test_layers_that_stay_come_with_the_first_step_and_the_slowest_drive_sets_the_time(lent):
+    """A layer that lent its memory to a stage before the steps is not read twice: none is there before step 1."""
+    found = timed(2, 2, (None, QUICK), lent=lent, drives=(100.0, 50.0))
     assert [row.slowest_machine for row in found.steps] == ["m1", "m1"]
-    assert found.clip.planned == pytest.approx(2 * (3 + 1) + 5)
-    assert found.whole is not None and found.whole.planned == pytest.approx(20.0 + 2 * (2 + 3) + 13)
+    assert found.clip is not None and found.clip.planned == pytest.approx(2 * (3 + 1) + 5)
+    assert found.whole is not None and found.whole.planned == pytest.approx(20.0 + 2 * 2 + 13 + 2 * 5)
