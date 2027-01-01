@@ -31,9 +31,12 @@ REVIEWED = {
 def _broadcast_endpoints() -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for path in sorted(SRC.rglob("*.py")):
+        in_link = path.parent == SRC / "engine" / "link"
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "broadcast"):
+                    and node.func.attr == "broadcast"
+                    # torch.distributed between the engine's own ranks, not a call on a Monarch mesh.
+                    and not (in_link and isinstance(node.func.value, ast.Name) and node.func.value.id == "dist")):
                 # An endpoint reached any other way than ``<mesh>.<endpoint>`` cannot be
                 # named here, so it fails the test until someone reviews it.
                 name = (node.func.value.attr if isinstance(node.func.value, ast.Attribute)

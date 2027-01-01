@@ -1,11 +1,11 @@
 """The Layer Rig's arithmetic, its loads and verdicts, and one tiny rig on the CPU."""
 from __future__ import annotations
 
-import functools
 import itertools
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +26,7 @@ from benchmark.engine import (  # noqa: E402
     kernel_table,
     lanes,
     loads,
+    machine,
     rig,
 )
 from benchmark.engine.shapes import (  # noqa: E402
@@ -214,38 +215,61 @@ def test_a_slot_that_cannot_be_had_frees_the_slots_before_it(layers_file, monkey
         had[0].view()
 
 
+def _clock(**own):
+    """The module ``time`` with some functions of the test's own, so that no result hangs on the machine's speed."""
+    return SimpleNamespace(**{**vars(time), **own})
+
+
 class _SlowBackend:
-    """A reader that needs a while for every layer."""
+    """A reader that begins a layer only once the step waits for it, and then needs ``delay`` of the test's clock."""
 
     name = "slow"
 
-    def __init__(self, seconds):
-        self._real, self._seconds = make_backend("threads-2", BLOCK), seconds
-        self.close = self._real.close
+    def __init__(self, now, delay):
+        self._real, self._now, self._delay = make_backend("threads-2", BLOCK), now, delay
+        self.asked, self.close = threading.Semaphore(0), self._real.close
 
-    def read(self, *given):
-        time.sleep(self._seconds)
-        self._real.read(*given)
+    def read(self, file, offset, address, nbytes, stop):
+        while not self.asked.acquire(timeout=0.05):
+            if stop():
+                return
+        self._now[0] += self._delay
+        self._real.read(file, offset, address, nbytes, stop)
 
 
-def test_a_slow_drive_shows_as_waiting_and_not_as_slow_experts(layers_file, tmp_path):
-    shape, table, found = _tiny("int8"), kernel_table.kernel_table(), {}
+def test_a_slow_drive_shows_as_waiting_and_not_as_slow_experts(layers_file, tmp_path, monkeypatch):
+    shape, table, found, now = _tiny("int8"), kernel_table.kernel_table(), {}, [0]
     setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
-    for seconds in (0.0, 0.4):
-        backend = _SlowBackend(seconds)
+    monkeypatch.setattr(rig, "time", _clock(perf_counter=lambda: now[0]))
+    for delay in (0, 40):
+        backend = _SlowBackend(now, delay)
         with layers_file(shape, 2) as file:
             made = rig.LayerRig(shape, setting, rig.NoCable(0), file, backend, device="cpu")
+            take, experts = made._stream.take, made._experts
+
+            def ask_and_take(*given, backend=backend, take=take):
+                backend.asked.release()
+                return take(*given)
+
+            def one_second_of_experts(*given, experts=experts):
+                now[0] += 1
+                return experts(*given)
+
+            made._stream.take, made._experts = ask_and_take, one_second_of_experts
             try:
                 made.step()
-                found[seconds] = a08_layer_rig.summarize([made.step() for _ in range(3)], None)
+                found[delay] = a08_layer_rig.summarize([made.step() for _ in range(3)], None)
             finally:
                 made.close()
                 backend.close()
         testfile.remove(tmp_path / "layers.bin")
-    # Two layers are read in each step, one after the other.
-    assert found[0.4]["gpu_waited_for_reads_s"] > 0.4 > 10 * found[0.0]["gpu_waited_for_reads_s"]
-    assert found[0.4]["parts_s"]["experts"] < 0.2
-    assert found[0.4]["gpu_waited_for_reads_s"] == found[0.4]["parts_s"][WAITING]
+    work = shape.expert_layers * shape.heads_each
+    for delay, summary in found.items():
+        # Two layers are read in each step, one after the other. The experts take as long with a slow drive as without.
+        assert summary["parts_s"][WAITING] == summary["gpu_waited_for_reads_s"] == 2 * delay
+        assert summary["host_waited_for_reads_s"] == 2 * delay
+        assert summary["parts_s"]["experts"] == work > 0
+        assert summary["step_s"] == sum(summary["parts_s"].values()) == work + 2 * delay
 
 
 def test_a_file_with_too_few_layers_is_read_again_from_its_front(layers_file):
@@ -291,9 +315,7 @@ def _run(tmp_path, script, *given):
         script.main(["--role", "worker", "--out", str(tmp_path / "out"), *given])
     args, need = parsed[0]
     (tmp_path / "out").mkdir()
-    log = tmp_path / "watch.jsonl"
-    log.write_text(json.dumps({"t": time.time() + 0.2, "available": 20 * GIB}) + "\n")
-    return guard.Run(args, args.role, args.out, tmp_path, log), need
+    return guard.Run(args, args.role, args.out, tmp_path, tmp_path / "watch.jsonl"), need
 
 
 def _records(run):
@@ -304,8 +326,18 @@ def test_the_drive_measurement_from_end_to_end(tmp_path, layers_file, monkeypatc
     monkeypatch.setitem(SHAPES, "720p6s-high", _tiny("int8"))
     monkeypatch.setattr(a01_drive, "SETTLE_S", 0.0)
     layers_file(_tiny("int8"), 3).close()
+    started = []
+
+    class CountedLane(lanes.DriveLane):
+        def start(self):
+            started.append(self)
+            super().start()
+
+    # A "second" of this run is one layer read, so every reader gets round the file on any machine.
+    monkeypatch.setattr(lanes, "DriveLane", CountedLane)
+    monkeypatch.setattr(a01_drive, "time", _clock(monotonic=lambda: sum(len(lane.samples) for lane in started)))
     run, _ = _run(tmp_path, a01_drive, "--file", str(tmp_path / "layers.bin"), "--memory", "system",
-                  "--backends", "threads-2,queue-4", "--seconds", "0.3")
+                  "--backends", "threads-2,queue-4", "--seconds", "6")
     a01_drive.measure(run)
     found = _records(run)
     assert sorted(record["settings"]["backend"] for record in found) == ["queue-4", "threads-2"]
@@ -320,16 +352,34 @@ def test_the_drive_measurement_from_end_to_end(tmp_path, layers_file, monkeypatc
 
 def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsys):
     monkeypatch.setitem(SHAPES, "720p6s-high", _tiny("int8"))
-    monkeypatch.setattr(rig, "LayerRig", functools.partial(rig.LayerRig, device="cpu"))
+    steps, available = [], [1 * GIB, 25 * GIB, 20 * GIB, 22 * GIB]  # the first look falls into the warm-up
+
+    class WatchedRig(rig.LayerRig):
+        """Runs on the CPU. The watcher looks once in each step."""
+
+        def __init__(self, *given, **named):
+            super().__init__(*given, device="cpu", **named)
+
+        def step(self):
+            with open(run.log, "a", encoding="utf-8") as log:
+                log.write(json.dumps({"t": time.time(), "available": available[len(steps)]}) + "\n")
+            steps.append(super().step())
+            return steps[-1]
+
+    # A "second" of this run is one step, so the number of steps is the same on any machine.
+    monkeypatch.setattr(rig, "LayerRig", WatchedRig)
+    monkeypatch.setattr(a08_layer_rig, "time", _clock(monotonic=lambda: len(steps)))
     monkeypatch.setenv("TRITON_CACHE_DIR", "")
     layers_file(_tiny("int8"), 2).close()
     run, need = _run(tmp_path, a08_layer_rig, "--file", str(tmp_path / "layers.bin"), "--memory", "system",
-                     "--lanes", "maths+drive", "--attention", "plain-attention", "--load", "even", "--seconds", "0.5")
+                     "--lanes", "maths+drive", "--attention", "plain-attention", "--load", "even", "--seconds", "3")
     assert need.memory == _tiny("int8").planned_memory()
     a08_layer_rig.measure(run)
     (record,) = _records(run)
-    assert len(record["samples"]["steps"]) == record["summary"]["steps"] > 1
-    assert record["summary"]["under_the_memory_limit"] is not None
+    assert len(steps) == 4 and record["samples"]["steps"] == steps[1:] and record["summary"]["steps"] == 3
+    most_used = machine.memory()["MemTotal"] - 20 * GIB
+    assert record["summary"]["most_memory_used"] == most_used
+    assert record["summary"]["under_the_memory_limit"] is (most_used <= LIMIT)
     assert record["summary"]["gpu_waited_for_reads_s"] >= 0 and record["settings"]["distinct_layers"] == 2
     assert record["summary"]["not_judged_because"] and json.loads(record["settings"]["cards"]["experts"])["name"]
     shown = capsys.readouterr().out

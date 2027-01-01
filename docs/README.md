@@ -36,6 +36,7 @@ Start with [Contributing](../CONTRIBUTING.md) and the
 | Work | Reference |
 |---|---|
 | Understand the implementation | [Design and architecture](DESIGN.md) |
+| Read the contract for DGX Monarch Engine, which is under construction and in no release | [Design, section 12](DESIGN.md#12-dgx-monarch-engine) |
 | Add or maintain a model adapter | [Adapters](ADAPTERS.md) |
 | Compare render results | [Sweep harness](SWEEP.md) |
 | Change first-use checks or reuse rules | [Gate trust model](TRUST.md) |

@@ -5,6 +5,13 @@ Measurements and their dates live in [VALIDATION.md](VALIDATION.md).
 
 ## The machines and the processes
 
+**Front end.** One of the two ways DGX Monarch runs a model: inside ComfyUI
+through the node pack, which this page describes, or through DGX Monarch
+Engine, which will run without ComfyUI. The engine is under construction and not
+in any release ([DESIGN.md](DESIGN.md#12-dgx-monarch-engine)). Studio and
+the CLI are interfaces to the front ends, so the Studio documents call the same
+two backends.
+
 **Driver.** The foreground ComfyUI process that serves the browser UI and
 loads the custom nodes. Its exit does not imply that cluster Worker services
 stop.

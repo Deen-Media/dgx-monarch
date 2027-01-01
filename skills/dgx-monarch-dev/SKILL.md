@@ -20,6 +20,12 @@ within 500 lines unless `tests/line_limit_helpers.py` records a reviewed
 ceiling, put model-specific conditionals in adapters, keep the auto table as
 data, and cite dated evidence for empirical constants.
 
+DGX Monarch Engine is under construction and in no release. Code for it
+follows §12: its five rules, its import list and its words for results. Read
+§3.1 rule 7 before you open any source code of the model's maker: whoever has
+read it may write the specification, not the engine's model code. The adapter,
+xFuser and ComfyUI steps below are for the ComfyUI path.
+
 ## Independent-source checklist (§3)
 
 1. Implement from the repository spec, current ComfyUI source, and public
