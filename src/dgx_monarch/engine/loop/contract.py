@@ -10,6 +10,8 @@ from typing import NamedTuple, Protocol
 
 import torch
 
+from ..ops import GroupedRows
+
 # The parts of a clip that are being denoised, by name, for example a picture and a sound part.
 Latent = dict[str, torch.Tensor]
 
@@ -43,6 +45,30 @@ class WeightSource(Protocol):
         ...
 
 
+class FusedExpertHead(NamedTuple):
+    """The expert weights of one head when gate and up lie in one matrix. Its router is a tensor of its own."""
+
+    gate_up: torch.Tensor  # [experts, 2 hidden, width]
+    down: torch.Tensor  # [experts, width, hidden]
+
+
+class FusedWeightSource(Protocol):
+    """A ``WeightSource`` for a model with fused experts."""
+
+    @property
+    def identity(self) -> str:
+        """Which weights these are. It goes into the clip's key."""
+        ...
+
+    def __getitem__(self, name: str) -> torch.Tensor:
+        """Return a tensor that every rank holds whole."""
+        ...
+
+    def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
+        """Return the expert weights of one head of one layer."""
+        ...
+
+
 class RowWork(Protocol):
     """The services a forward uses for everything that is not plain work on its own rows."""
 
@@ -69,6 +95,30 @@ class RowWork(Protocol):
         self, rows: torch.Tensor, bank: Callable[[int], ExpertHead], k: int, limit: float
     ) -> torch.Tensor:
         """Route my rows [my rows, heads, width] through ``k`` experts per head; ``bank`` gives a head's weights."""
+        ...
+
+    def look_at_all(
+        self,
+        queries: torch.Tensor,
+        keys: torch.Tensor,
+        values: torch.Tensor,
+        look: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
+    ) -> torch.Tensor:
+        """Return ``look(my queries, keys of all rows, values of all rows)``.
+
+        For a model whose attention is not the one above. ``look`` must treat each query row alone.
+        """
+        ...
+
+    def expert_pieces(
+        self, rows: torch.Tensor, piece: Callable[[range, torch.Tensor], GroupedRows]
+    ) -> torch.Tensor:
+        """Send my rows [my rows, heads, width] to where their expert heads are, and bring the answers back.
+
+        ``piece`` gets some heads and all rows of these heads, [all rows, heads,
+        width], and returns as many rows with the loads that it counted. For a
+        model whose experts are not the ones above.
+        """
         ...
 
 

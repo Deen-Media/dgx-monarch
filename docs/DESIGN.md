@@ -7578,9 +7578,20 @@ that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
 weights on the drive exist as parts that the core does not use yet (§12.7), and
 so do plain readers for the published weight formats (§12.8). The parts around a
 video model's network exist too: text encoder, picture coders and sound coder.
-There is no network of a real model and no common reader of weight files by
-name, so no job can use these parts yet. No node, command or Studio page uses
-the engine.
+
+Of MAGI-2, the first real model, these parts
+exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
+plain forward pass, the sampler, the noise rule, the clip sizes and lengths with
+their limits, the layout of the prompt rows, the preparation of given pictures
+and sounds, its description and sheet for the planner, and the cards of its
+published weight sets. Whole clips have run
+on a small copy with random weights only, from the job to the last latent, never
+on the real ones. What is still unknown stands in two tables there, `choices.py`,
+which are no setting. No size of it is called tested, and none of its levels is
+installed. Nothing joins it yet to the fast kernels, the NCCL exchange, the
+format readers or the parts around a network, so its text features and given
+latents are inputs for now, and no job can make a file. No node, command or
+Studio page uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|

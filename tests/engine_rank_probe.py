@@ -23,8 +23,21 @@ from engine_rank_helpers import forced_bank, forced_rows, seeded
 from rank_exit_helpers import leave
 
 
+def _model(job: dict) -> tuple:
+    """Return the clip that a job names, and how many layers it has."""
+    if "magi2" in job:
+        from engine_magi2_clip_helpers import small_clip
+
+        model = small_clip(**job["magi2"])
+        return model, model.sheet.layers
+    sheet = {name: tuple(value) if isinstance(value, list) else value for name, value in job.get("sheet", {}).items()}
+    tiny = TinyClip(TinyJob(**job.get("job", {})), TinyConfig(**sheet))
+    return tiny, len(tiny.sheet.layers)
+
+
 def clip(link: Link, job: dict) -> dict:
-    """Run a Tiny clip and return its steps, the steps ``on_step`` heard of, and the bytes received.
+    """Run a Tiny clip, or with ``magi2`` a small MAGI-2 one; return its steps, those ``on_step`` heard of, and the
+    bytes received.
 
     ``stop_in`` [step, layer] makes rank ``stop_rank`` ask for a cancel there,
     and ``stop_after`` asks for one once that step is saved. ``bend`` changes
@@ -33,8 +46,7 @@ def clip(link: Link, job: dict) -> dict:
     time it is asked with that number. With ``exits`` they fail by ending the
     program, which this rank then does not do.
     """
-    sheet = {name: tuple(value) if isinstance(value, list) else value for name, value in job.get("sheet", {}).items()}
-    model = TinyClip(TinyJob(**job.get("job", {})), TinyConfig(**sheet))
+    model, layers = _model(job)
     asked = 0
     heard: list[StepDone] = []
     failure = SystemExit if job.get("exits") else RuntimeError
@@ -49,7 +61,7 @@ def clip(link: Link, job: dict) -> dict:
         if "stop_in" not in job or link.rank != job["stop_rank"]:
             return False
         step, layer = job["stop_in"]
-        return asked > step * len(model.sheet.layers) + layer
+        return asked > step * layers + layer
 
     def on_step(done: StepDone) -> None:
         heard.append(done)
@@ -149,8 +161,22 @@ def services(link: Link, job: dict) -> dict:
     }
 
 
+def magi2(link: Link, job: dict) -> dict:
+    """Run one forward pass of the small MAGI-2 and return the digest of all rows, and the rows my experts saw."""
+    from dgx_monarch.engine.models.magi2.choices import Choices
+    from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
+    from engine_magi2_helpers import LONG, make_clip, run_on
+
+    choices = Choices(**job.get("choices", {}))
+    work = Work(link, job["rows"], job["heads"], SMALL.piece_heads, lambda: False)
+    mine = run_on(work, make_clip(LONG, choices=choices), RandomWeights(SMALL, 1), choices)
+    data = link.gather_rows(mine, job["rows"]).contiguous().numpy().tobytes()
+    return {"sha256": hashlib.sha256(data).hexdigest(), "routed_rows": work.routed_rows}
+
+
 JOBS = {
-    "clip": clip, "exchange": exchange, "leaves": leaves, "loads": loads, "notes": notes, "services": services,
+    "clip": clip, "exchange": exchange, "leaves": leaves, "loads": loads, "magi2": magi2, "notes": notes,
+    "services": services,
 }
 
 

@@ -46,6 +46,35 @@ def route(rows: torch.Tensor, router: torch.Tensor, k: int) -> tuple[torch.Tenso
     return experts, shares
 
 
+def route_by_logistic(
+    rows: torch.Tensor, router: torch.Tensor, bias: torch.Tensor, k: int, factor: float, floor: float, bias_on_logit: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Score every expert alone with the logistic function; return the chosen experts and their shares.
+
+    Shapes: rows [rows, heads, width], router [heads, experts, width], bias
+    [heads, experts], both results [rows, heads, k]. The bias steers the choice
+    only. It is added to the score, or to the logit before the logistic function
+    when ``bias_on_logit``. A share is ``factor`` times the expert's score
+    without bias, divided by the sum of the chosen scores or by ``floor`` when
+    that is larger. Scores are FP32. Each head runs alone, as in ``route``.
+    """
+    if router.dim() != 3 or rows.shape[1:] != (router.shape[0], router.shape[2]) or bias.shape != router.shape[:2]:
+        raise ValueError(f"rows {tuple(rows.shape)}, a router of {tuple(router.shape)} and a bias of "
+                         f"{tuple(bias.shape)} do not fit together")
+    experts = torch.zeros((*rows.shape[:2], k), dtype=torch.int64, device=rows.device)
+    shares = torch.zeros((*rows.shape[:2], k), dtype=torch.float32, device=rows.device)
+
+    def weigh(chosen: torch.Tensor) -> torch.Tensor:
+        return factor * chosen / chosen.sum(dim=-1, keepdim=True).clamp(min=floor)
+
+    for head in range(router.shape[0]):
+        logits = in_blocks(_scores(router[head]), rows[:, head].float())
+        scores = in_blocks(torch.sigmoid, logits)
+        experts[:, head] = top_k_experts((logits if bias_on_logit else scores) + bias[head].float(), k)
+        shares[:, head] = in_blocks(weigh, torch.gather(scores, -1, experts[:, head]))
+    return experts, shares
+
+
 def _scores(router: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
     """The score product of one head, in FP32."""
     turned = router.float().T.contiguous()

@@ -1,0 +1,183 @@
+"""The tables of everything that nobody has settled yet: ``Choices`` for the network, ``Around`` for what stands around it.
+
+Each field is one open convention of chapter 28 of the specification, or one
+part of it. Its first option is the specification's first candidate and the
+default. The other options are the ones that the specification names.
+
+Only tests and a later measuring tool may pass another choice. It is never a
+setting for a user, and no command, page or job names it. The measurements
+decide, and version 2 of the specification then deletes the losers here,
+together with the code behind them.
+
+It loads no torch.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields
+from typing import Any, NamedTuple
+
+Option = str | float
+
+_KINDS = ("picture", "sound", "text")
+_AXES = ("time", "height", "width", "word")
+_CLASS_ORDERS = tuple(f"{a} {b} {c}" for a in _KINDS for b in _KINDS for c in _KINDS if len({a, b, c}) == 3)
+_AXIS_ORDERS = tuple(
+    f"{a} {b} {c} {d}" for a in _AXES for b in _AXES for c in _AXES for d in _AXES if len({a, b, c, d}) == 4
+)
+_WORD_FIRST = "word time height width"  # the candidate to try second
+_LAYOUTS = ("gate half first", "up half first", "even rows gate", "even rows up")
+_SCALES = ("one plus stored", "stored")
+_ACTIVATIONS = ("clamped", "plain")
+
+
+class OpenChoice(NamedTuple):
+    """One line of the table."""
+
+    line: str  # the number in chapter 28
+    rule: str
+    options: tuple[Option, ...]
+
+
+def _open(line: str, rule: str, *options: Option) -> Any:
+    """A field whose default is the first option."""
+    return field(default=options[0], metadata={"choice": OpenChoice(line, rule, options)})
+
+
+class _Table:
+    """What both tables do."""
+
+    def __post_init__(self) -> None:
+        """Refuse a value that the table does not have."""
+        for name, choice in open_choices(type(self)).items():
+            if getattr(self, name) not in choice.options:
+                raise ValueError(f"{name} is {getattr(self, name)!r}, the options are {choice.options}")
+
+
+@dataclass(frozen=True)
+class Choices(_Table):
+    """One value for every open convention of the network."""
+
+    # Norms. The specification gives O1 no winner; its rule names "one plus stored" first.
+    attention_norm: str = _open("O1", "S-NORM-2", *_SCALES)
+    query_norm: str = _open("O1", "S-NORM-2", *_SCALES)
+    key_norm: str = _open("O1", "S-NORM-2", *_SCALES)
+    mlp_norm: str = _open("O1", "S-NORM-2", *_SCALES)
+    norm_small: float = _open("O55", "S-NORM-1", 1e-6, 1e-5, 1e-8)
+
+    # Classes of rows.
+    class_order: str = _open("O2", "S-IN-4", *_CLASS_ORDERS)
+    reference_class: str = _open("O40", "S-IN-5", "own kind", "text")
+
+    # Gate and up in the fused matrices, and the activation between them.
+    dense_layout: str = _open("O3", "S-ACT-3", *_LAYOUTS)
+    shared_layout: str = _open("O3", "S-ACT-3", *_LAYOUTS)
+    class_layout: str = _open("O3", "S-ACT-3", *_LAYOUTS)
+    expert_layout: str = _open("O3", "S-ACT-3", *_LAYOUTS)
+    dense_activation: str = _open("O11", "S-ACT-2", *_ACTIVATIONS)
+    shared_activation: str = _open("O11", "S-ACT-2", *_ACTIVATIONS)  # shared and class experts are one group
+
+    # Hyper-connections.
+    projection_factor: str = _open("O4", "S-HC-1", "inside the matrix", "one over the root of the state width")
+    coefficient_order: str = _open("O7", "S-HC-2", "read write mix", "write read mix", "mix read write")
+    stream_layout: str = _open("O10", "S-HC-0", "stream after stream", "channel by channel")
+    mixing_direction: str = _open("O24", "S-HC-5", "row is output", "column is output")
+    mixing_small: float = _open("O55", "S-HC-4", 1e-12, 0.0, 1e-8)
+    mixing_first: str = _open("O55", "S-HC-4", "columns", "rows")
+    coefficient_type: str = _open("O56", "S-HC-6", "FP32", "BF16")
+
+    # Time feature.
+    time_place: str = _open("O5", "S-TIME-3", "replaces", "added")
+    time_first: str = _open("O14", "S-TIME-2", "cosine", "sine")
+    time_spread: str = _open("O14", "S-TIME-2", "two halves", "alternating")
+    time_scale: float = _open("O14", "S-TIME-2", 1000.0, 1.0)
+    time_base: float = _open("O14", "S-TIME-2", 10000.0, 100.0)
+    locked_time: str = _open("O37", "S-FIRST-3", "zero", "picture")
+
+    # Experts.
+    bias_place: str = _open("O6", "S-ROUTE-2", "on the score", "on the logit")
+    router_rows: str = _open("O15", "S-ROUTE-1", "head by head", "expert by expert")
+    factor_reach: str = _open("O25", "S-EXP-8", "routed part", "whole sum", "shared and class averaged")
+
+    # Attention.
+    fused_order: str = _open("O8", "S-ATT-2", "keys first", "values first")
+    query_groups: str = _open("O9", "S-ATT-5", "neighbours", "every eighth")
+    gate_input: str = _open("O23", "S-ATT-1", "after the norm", "before the norm")
+
+    # Output.
+    output_norm: str = _open("O12", "S-OUT-1", "present", "absent")
+    velocity: str = _open("O13", "S-OUT-3", "noise minus clean", "clean minus noise")
+
+    # Turning queries and keys.
+    axes: str = _open("O16", "S-ROPE-1", "four", "three")
+    axis_order: str = _open(
+        "O18", "S-ROPE-3", _AXIS_ORDERS[0], _WORD_FIRST, *(each for each in _AXIS_ORDERS[1:] if each != _WORD_FIRST))
+    pairing: str = _open("O17", "S-ROPE-4", "two halves", "neighbours", "inside each axis")
+    turn: str = _open("O17", "S-ROPE-4", "forward", "backward")
+    frequencies: str = _open(
+        "O19", "S-ROPE-2",
+        "10000 by count", "1000 by count", "256 by count", "100 by count", "1000000 by count",
+        "10000 to the end", "1000 to the end", "256 to the end", "100 to the end", "1000000 to the end",
+        "scaled up to 112", "scaled octaves")
+
+    # Positions.
+    cell_scale: str = _open("O20", "S-ROPE-6", "none", "to 32 per axis", "to a fixed area", "from -1 to 1")
+    cell_origin: str = _open("O21", "S-ROPE-6", "centre", "first cell")
+    picture_time: str = _open("O26", "S-ROPE-7", "VT1", "VT2", "VT3", "VT4", "VT5", "VT6", "VT7", "VT8")
+    sound_time: str = _open(
+        "O27", "S-ROPE-8", "middle of the row", "middle, over the asked length", "end, over the picture",
+        "start of the row", "first to last, over the asked length")
+    text_time: str = _open(
+        "O28", "S-ROPE-9", "zero", "by word before the clip", "one second before", "by word from the start",
+        "end of the clip")
+    word_start: str = _open("O29", "S-ROPE-9", "0", "1", "minus the length", "all zero")
+    clip_word: str = _open("O30", "S-ROPE-9", "0", "after the text")
+
+    # Positions of references: the five choices A to E of S-REF-5, and two further points.
+    reference_clip_end: str = _open("O41", "S-REF-5", "written frames", "decoded frames")
+    reference_distance: str = _open("O41", "S-REF-5", "one second", "own length and one second")
+    reference_count: str = _open("O41", "S-REF-5", "order of the prompt", "by class")
+    reference_video_sound: str = _open("O41", "S-REF-5", "with its video", "an item of its own")
+    reference_cells: str = _open("O41", "S-REF-5", "own grid", "stretched to the clip")
+    reference_word: str = _open("O42", "S-REF-5", "0", "after the text")
+    reference_marker: str = _open("O43", "S-REF-5", "none", "one text row")
+
+
+@dataclass(frozen=True)
+class Around(_Table):
+    """One value for every open convention of the sampler, the noise, the prompt rows and the given pictures.
+
+    Not here, because it is decided where a text, picture or sound model runs: O33, O35, O38 and O45. Their
+    results reach the clip as inputs, and its key holds their digests.
+    """
+
+    # Latents.
+    picture_space: str = _open("O22", "S-LAT-1", "normalized", "raw")
+    picture_undo: str = _open("O46", "S-LAT-2", "before the decoder", "left out")
+
+    # The rows of the prompt: V1 to V4 of S-TEXT-4, in this order.
+    prompt_form: str = _open("O31", "S-TEXT-4", "bare, closed", "user turn", "user turn, opened", "bare")
+    closing_rows: float = _open("O32", "S-TEXT-5", 2, 1, 0)
+    split_characters: str = _open("O34", "S-TEXT-6", "on", "off")
+
+    # Given pictures.
+    picture_filter: str = _open("O39", "S-FIRST-1", "lanczos", "bicubic", "bilinear")
+    reference_padding: str = _open("O44", "S-REF-2", "edge copy", "black", "grey")
+
+    # Sampler.
+    level_start: float = _open("O53", "S-SAMP-2", 1.0, 0.999)
+    network_time: str = _open("O54", "S-SAMP-5", "exact", "whole thousandths")
+
+    # Noise. The first options together are our own rule, S-NOISE-3. The others are for recorded runs of other programs.
+    noise_device: str = _open("O57", "S-NOISE-2", "cpu", "cuda")
+    noise_first: str = _open("O57", "S-NOISE-2", "picture", "sound")
+    noise_sound: str = _open("O57", "S-NOISE-2", "channels first", "rows first")
+    noise_generators: str = _open("O57", "S-NOISE-2", "one", "two")
+
+
+def open_choices(table: type[Any] = Choices) -> dict[str, OpenChoice]:
+    """Return a table: every open convention by the name of its field."""
+    return {each.name: each.metadata["choice"] for each in fields(table)}
+
+
+FIRST = Choices()
+AROUND_FIRST = Around()

@@ -83,12 +83,38 @@ class Work:
         sink_value: torch.Tensor,
     ) -> torch.Tensor:
         """Gather the keys and values of all ranks, then answer my queries."""
-        all_keys = self._link.gather_rows(keys.to(CARRIED), self._rows)
-        all_values = self._link.gather_rows(values.to(CARRIED), self._rows)
-        return ops.attention(queries, all_keys, all_values, sink_key, sink_value)
+
+        def look(mine: torch.Tensor, all_keys: torch.Tensor, all_values: torch.Tensor) -> torch.Tensor:
+            return ops.attention(mine, all_keys, all_values, sink_key, sink_value)
+
+        return self.look_at_all(queries, keys, values, look)
 
     def experts(
         self, rows: torch.Tensor, bank: Callable[[int], ExpertHead], k: int, limit: float
+    ) -> torch.Tensor:
+        """Choose the experts of every row, then let them answer, piece by piece."""
+
+        def piece(heads: range, here: torch.Tensor) -> ops.GroupedRows:
+            weights = ExpertHead(*(torch.stack(part) for part in zip(*(bank(head) for head in heads), strict=True)))
+            experts, shares = ops.route(here, weights.router, k)
+            return ops.grouped_experts(here, experts, shares, weights.gate, weights.up, weights.down, limit)
+
+        return self.expert_pieces(rows, piece)
+
+    def look_at_all(
+        self,
+        queries: torch.Tensor,
+        keys: torch.Tensor,
+        values: torch.Tensor,
+        look: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
+    ) -> torch.Tensor:
+        """Gather the keys and values of all ranks, then let ``look`` answer my queries."""
+        all_keys = self._link.gather_rows(keys.to(CARRIED), self._rows)
+        all_values = self._link.gather_rows(values.to(CARRIED), self._rows)
+        return look(queries, all_keys, all_values)
+
+    def expert_pieces(
+        self, rows: torch.Tensor, piece: Callable[[range, torch.Tensor], ops.GroupedRows]
     ) -> torch.Tensor:
         """Swap to all rows of my heads, run my experts piece by piece, and swap back."""
         here = self._link.swap_heads(rows.to(CARRIED), self._rows, self._heads)
@@ -96,10 +122,7 @@ class Work:
         answers = [here[:, :0]]
         for first in range(mine.start, mine.stop, self._piece_heads):
             heads = range(first, min(first + self._piece_heads, mine.stop))
-            weights = ExpertHead(*(torch.stack(part) for part in zip(*(bank(head) for head in heads), strict=True)))
-            piece = here[:, first - mine.start : heads.stop - mine.start]
-            experts, shares = ops.route(piece, weights.router, k)
-            done = ops.grouped_experts(piece, experts, shares, weights.gate, weights.up, weights.down, limit)
+            done = piece(heads, here[:, first - mine.start : heads.stop - mine.start])
             self.routed_rows += int(done.loads.sum())
             answers.append(done.rows.to(CARRIED))
         return self._link.swap_heads(torch.cat(answers, dim=1), self._rows, self._heads, back=True).float()

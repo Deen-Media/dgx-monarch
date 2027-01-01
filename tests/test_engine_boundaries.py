@@ -39,7 +39,8 @@ KERNEL_LIBRARIES = frozenset({"triton", "sageattention"})
 # The records, the planner, a model's own planning, and the sizes and costs of a part answer without a GPU,
 # so they load nothing heavy.
 PLAIN_PLACES = (
-    "api", "planner", "models/tiny/planning.py", "rows.py", "parts/shapes.py",
+    "api", "planner", "models/tiny/planning.py", "models/magi2/planning.py", "models/magi2/given.py", "rows.py",
+    "parts/shapes.py",
     *(f"parts/{part}/{name}.py" for part in ("picture", "qwen", "sound") for name in ("costs", "published", "sizes")),
     *(f"parts/picture/{name}.py" for name in ("chain", "geometry", "names", "windows")),
 )
@@ -174,6 +175,10 @@ def test_describing_and_planning_a_model_loads_no_torch():
             "from dgx_monarch.engine.models.tiny import TinyJob, TinyConfig, planning\n"
             "planning.description(), planning.planner_sheet(TinyJob(), TinyConfig())\n"
             f"import {', '.join(sorted(plain))}\n"
+            "from fractions import Fraction\n"
+            "from dgx_monarch.engine.models.magi2 import Magi2Job, Magi2Sheet, given, planning, prompt\n"
+            "planning.description()\n"
+            "planning.planner_sheet(Magi2Job(1280, 720, Fraction(25), Fraction(10), 19, 7, 16), Magi2Sheet())\n"
             "sys.exit('torch' in sys.modules)\n")
     done = subprocess.run([sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": str(SRC)}, check=False)
     assert done.returncode == 0

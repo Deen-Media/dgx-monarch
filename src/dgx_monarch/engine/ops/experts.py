@@ -1,12 +1,14 @@
 """Grouped experts: every head has its own bank, every expert sees only its own rows."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 import torch
 
 from .blocks import in_blocks
 from .dense import gated_product
+from .fused import Activation, fused_product
 
 
 class GroupedRows(NamedTuple):
@@ -35,7 +37,45 @@ def grouped_experts(
     expert takes its rows in row order and starts on a block of its own. A row
     adds its experts from the lowest number to the highest.
     """
-    heads, count = gate.shape[:2]
+
+    def product(head: int, expert: int) -> Callable[[torch.Tensor], torch.Tensor]:
+        return gated_product(gate[head, expert], up[head, expert], down[head, expert], limit)
+
+    return _grouped(rows, experts, shares, gate.shape[0], gate.shape[1], product)
+
+
+def grouped_fused_experts(
+    rows: torch.Tensor,
+    experts: torch.Tensor,
+    shares: torch.Tensor,
+    gate_up: torch.Tensor,
+    down: torch.Tensor,
+    layout: str,
+    numbers: Activation,
+    rounded: torch.dtype,
+) -> GroupedRows:
+    """The same for experts with gate and up in one matrix, each a ``fused_product``.
+
+    Shapes: gate_up [heads, experts, 2 hidden, width], down [heads, experts,
+    width, hidden]. The answer of each expert is ``rounded`` to that dtype; the
+    weighted sum over a row's experts is FP32 and not rounded here.
+    """
+
+    def product(head: int, expert: int) -> Callable[[torch.Tensor], torch.Tensor]:
+        return fused_product(gate_up[head, expert], down[head, expert], layout, numbers, rounded)
+
+    return _grouped(rows, experts, shares, gate_up.shape[0], gate_up.shape[1], product)
+
+
+def _grouped(
+    rows: torch.Tensor,
+    experts: torch.Tensor,
+    shares: torch.Tensor,
+    heads: int,
+    count: int,
+    expert_product: Callable[[int, int], Callable[[torch.Tensor], torch.Tensor]],
+) -> GroupedRows:
+    """Run the experts one after the other in the two fixed orders of ``grouped_experts``."""
     if rows.shape[1] != heads or experts.shape != shares.shape or experts.shape[:2] != rows.shape[:2]:
         raise ValueError(
             f"rows {tuple(rows.shape)}, experts {tuple(experts.shape)}, shares {tuple(shares.shape)} "
@@ -51,7 +91,7 @@ def grouped_experts(
             if which.numel() == 0:
                 continue
             product = in_blocks(
-                gated_product(gate[head, expert], up[head, expert], down[head, expert], limit),
+                expert_product(head, expert),
                 rows[which, head].float(),
             )
             share = shares[which, head, slot].float()
