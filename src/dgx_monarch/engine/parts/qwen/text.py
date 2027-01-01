@@ -68,8 +68,11 @@ def run_layers(
     go through it in pieces, and only that layer's state is alive.
 
     ``states`` is for a prompt that arrives in several calls: give the same
-    dictionary each time, empty at first, and positions that go on. It grows by
-    the state of every layer. ``after_layer`` sees each output and may raise to stop.
+    dictionary each time, empty at first, and positions that go on. It gets
+    the new states of all layers together, behind the last one, so a call that
+    fails or is stopped leaves it as it was and can be made again. Until then
+    the old states stay in memory beside the new ones (``costs.handed_on``).
+    ``after_layer`` sees each output and may raise to stop.
     """
     if positions.shape != (3, rows.shape[0]):
         raise ValueError(f"{tuple(positions.shape)} positions for {rows.shape[0]} rows")
@@ -79,14 +82,17 @@ def run_layers(
         raise ValueError(f"{layers} are not neighbouring layers of {len(sizes.kinds)}")
     rows = rows.to(manner.state)
     turns = Turns(*text_turns(positions, sizes.turned, sizes.base, sizes.sections, manner.state))
+    new: dict[int, LayerState] = {}
     for layer in layers:
         known = states.get(layer) if states is not None else None
         state = known if known is not None else first_state(layer, sizes, manner.state, rows.device)
         rows, state = _one_layer(rows, turns, state, _taker(weights, layer, rows), sizes, manner)
         if states is not None:
-            states[layer] = state
+            new[layer] = state
         if after_layer is not None:
             after_layer(layer, rows)
+    if states is not None:
+        states.update(new)
     return rows
 
 

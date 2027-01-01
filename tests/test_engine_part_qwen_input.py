@@ -241,6 +241,27 @@ def test_the_area_of_a_clip_counts_all_its_frames() -> None:
             pictures.picture_size(*size, PICTURES)
 
 
+@pytest.mark.parametrize(("clip", "new"), [
+    ((5, 480, 848), (480, 832)), ((3, 1000, 100), (992, 96)), ((5, 2048, 2560), (2048, 2560)),
+    ((7, 2048, 2560), (1664, 2112)), ((1, 720, 1280), (64, 96))])
+def test_an_odd_clip_gets_the_published_size_and_not_that_of_its_filled_up_frames(
+    clip: tuple[int, int, int], new: tuple[int, int]
+) -> None:
+    """The first two are results of the usual library, the others follow from the written rule S-QPIC-6."""
+    assert pictures.clip_size(*clip, CLIPS) == new
+
+
+def test_an_odd_clip_may_pass_the_limit_and_its_cost_counts_every_cell() -> None:
+    rule = replace(CLIPS, most_area=4 * 64 * 64)
+    assert pictures.clip_size(5, 64, 64, rule) == (64, 64)
+    cells, (time, lines, columns) = pictures.cells_of(torch.zeros(5, 3, 64, 64, dtype=torch.uint8), rule)
+    assert (time, lines, columns) == (3, 4, 4) and time * rule.frames * 64 * 64 > rule.most_area
+    how = costs.Reading(block=64, at_once=16, piece=None, joined=True, state_bytes=2)
+    sizes = replace(SEEN, patch=16)
+    steps = [lines * columns] * time
+    assert costs.vision_peak(sizes, steps, how).work >= cells.numel() * costs.WIDE
+
+
 def test_frames_are_spread_evenly_with_both_ends() -> None:
     rule = published.FRAMES_OF_A_CLIP
     frames = pictures.choose_frames(120, 30, rule)

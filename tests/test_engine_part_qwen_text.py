@@ -192,6 +192,37 @@ def test_pieces_and_separate_calls_give_the_rows_of_one_pass(state: torch.dtype,
     assert torch.equal(run_layers(half, positions, Watched(), SIZES, manner, range(2, 4)), whole)
 
 
+@pytest.mark.parametrize("known", [0, 9])
+@pytest.mark.parametrize("fault", ["stopped", "unreadable"])
+@pytest.mark.parametrize("layer", range(4))
+def test_a_call_that_fails_leaves_the_states_as_they_were(known: int, fault: str, layer: int) -> None:
+    """So the same rows can be sent again, and no layer reads them twice."""
+    rows, positions, states = _random(20, 12, seed=98), torch.arange(20).expand(3, -1), {}
+
+    class Broken(Watched):
+        def __getitem__(self, name: str) -> torch.Tensor:
+            if fault == "unreadable" and name == f"{ROOT}layers.{layer}.mlp.down_proj.weight":
+                raise OSError("unreadable")
+            return super().__getitem__(name)
+
+    def stop(done: int, _: torch.Tensor) -> None:
+        if fault == "stopped" and done == layer:
+            raise OSError("stopped")
+
+    if known:
+        run_layers(rows[:known], positions[:, :known], Watched(), SIZES, PLAIN, range(4), states=states)
+    before = {at: [part.clone() for part in state] for at, state in states.items()}
+    right = dict(states)
+    wanted = run_layers(rows[known:], positions[:, known:], Watched(), SIZES, PLAIN, range(4), states=right)
+    with pytest.raises(OSError, match=fault):
+        run_layers(rows[known:], positions[:, known:], Broken(), SIZES, PLAIN, range(4), states=states, after_layer=stop)
+    assert states.keys() == before.keys()
+    assert all(torch.equal(part, old) for at in before for part, old in zip(states[at], before[at], strict=True))
+    again = run_layers(rows[known:], positions[:, known:], Watched(), SIZES, PLAIN, range(4), states=states)
+    assert torch.equal(again, wanted) and states.keys() == right.keys()
+    assert all(torch.equal(part, old) for at in right for part, old in zip(states[at], right[at], strict=True))
+
+
 def test_no_row_sees_a_later_one() -> None:
     rows = _random(30, 12, seed=92)
     other = rows.clone()
