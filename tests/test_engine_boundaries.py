@@ -56,6 +56,7 @@ LAYERS: dict[str, tuple[str, ...]] = {
     "link": ("pending",),
     "pending.py": (), "rows.py": (), "unbuilt.py": (), "__init__.py": (),
     "kernels": ("weights.buffers",),
+    "kernels/streams_plain.py": ("ops",),  # records and plain sums, no kernel
     "maths/contract.py": ("ops", "kernels.streams_plain"),  # the second holds records and no kernel
     "maths/plain.py": ("ops", "maths.contract"),
     "maths": ("ops", "kernels", "api"),
@@ -288,6 +289,8 @@ def test_the_folders_of_the_engine_stand_on_each_other_in_one_direction():
     assert not offenders, "DESIGN 12.3 does not allow: " + "; ".join(offenders)
     engine = f"{PACKAGE}.engine"
     for where, name, allowed in (
+            ("kernels/streams_plain.py", "ops", True), ("kernels/streams_plain.py", "kernels.streams", False),
+            ("kernels/streams.py", "ops", False), ("kernels/streams.py", "kernels.streams_plain", True),
             ("kernels/streams.py", "maths.contract", False), ("kernels/unpack.py", "weights.reader", False),
             ("models/some/forward.py", "maths.contract", True), ("models/some/forward.py", "maths.fast", False),
             ("models/some/forward.py", "kernels.plain", False), ("models/some/forward.py", "loop.work", False),

@@ -307,7 +307,8 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
 
     A model's planning.py is no forward: it may use the records and the planner, and no operations. Nor are
     prompt.py and given.py, which may answer with a refusal. latents.py takes safetensors apart, but opens no file.
-    decoding.py runs after the last step: it opens the decoders' files and runs the parts.
+    decoding.py runs after the last step: it opens the decoders' files and runs the parts. Nor is a forward in
+    source.py, where a clip's weights come from, or in text_features.py, which runs the text encoder before it.
     """
     allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
@@ -317,8 +318,8 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
         files = sorted((ENGINE / folder).rglob("*.py"))
         assert files
         for path in files:
-            if path.name == "decoding.py":
-                continue  # the table of folders in test_engine_boundaries.py still holds for it
+            if path.name in {"decoding.py", "source.py", "text_features.py"}:
+                continue  # the table of folders in test_engine_boundaries.py still holds for them
             others = {name for name in _engine_imports(path) if not name.startswith(folder)}
             wanted = apart.get(path.name, more) if folder == "models" else more
             assert others <= allowed | wanted, f"{path.name}: {sorted(others - allowed - wanted)}"

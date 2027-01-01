@@ -185,7 +185,7 @@ class RowWork(Protocol):
         ...
 
     def fills(self) -> tuple[range, ...]:
-        """Return my expert heads by their numbers in the layer, rising, one range for each ``bank``."""
+        """Return my expert heads by their numbers in the layer, rising, one range for each ``bank``. None when I hold none."""
         ...
 
     def count(self, name: str, number: torch.Tensor) -> None:
@@ -218,10 +218,10 @@ class StepModel(Protocol):
 
     @property
     def borders(self) -> tuple[int, ...]:
-        """Row numbers, rising, where the numbering of calls starts again and where a cut between ranks may lie.
+        """Row numbers, rising, where a new sequence begins: rows look only at rows between the same two borders.
 
-        Empty for one numbering from row 0 on, as for a network that sees the
-        whole clip in one sequence.
+        The numbering of calls starts again there, and a cut between ranks may lie
+        there. Empty for a network that sees the whole clip in one sequence.
         """
         ...
 

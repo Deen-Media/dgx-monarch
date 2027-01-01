@@ -7548,7 +7548,7 @@ holds the table.
 | `planner` | `api` |
 | `parts` | `ops`; a part never another part (§12.6) |
 | `link` | Itself and the started exchange in `pending.py` |
-| `kernels` | From `weights` the kinds of memory in `buffers.py`. Never `maths` |
+| `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the coming stream kernels, only `ops`. Never `maths` |
 | `maths` | `contract.py`: `ops`, and the records of the stream kernels when they come. The plain side: `ops` and the contract. The fast side also `kernels`, and the records for the plan's choices |
 | `loop` | `link`, `ops` and `maths/contract.py` |
 | `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
@@ -7645,9 +7645,10 @@ every clip still runs through them. These rules bind both:
 - **The life of a model is not the life of a clip.** Link, weight source, slots
   and kept layers may stay open from one job to the next. The maths belongs to
   one clip, because calls are cut by its rows.
-- **Calls start again at a border.** A model may name rows where the numbering of
-  calls starts again and where a cut between ranks may lie. The step loop
-  refuses such a model until that is built.
+- **A border begins a new sequence.** A model may name rows where one begins, as
+  for a prompt and a negative prompt in one run. Rows look only at rows of their
+  own sequence, the numbering of calls starts again there, and a cut between
+  ranks may lie there. The step loop refuses such a model until that is built.
 - **A record may grow.** A missing key takes the default of its field, and a key
   that nobody knows is refused.
 

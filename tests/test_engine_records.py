@@ -126,6 +126,8 @@ def changed(**changes: object) -> str:
     (changed(text="\ud800"), "Job.text holds half of a character pair"),
     (changed(model=" "), "model is empty"),
     (changed(files={}), "Job.files must be a JSON list"),
+    (changed(files=None), "Job.files must be a JSON list"),
+    (changed(seed=None), "Job.seed must be of type int"),
     (changed(files=[{"name": "start"}]), r"Job.files\[0\] lacks keys: sha256"),
     (changed(files=[{"name": "start", "sha256": DIGEST, "more": 1}]), r"Job.files\[0\] holds unknown keys: more"),
     (changed(files=[{"name": "start", "sha256": "AB" * 32}]), "not a SHA-256"),

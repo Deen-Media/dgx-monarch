@@ -2,29 +2,31 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import NamedTuple
 
 import torch
 
 from ..unbuilt import NotBuiltYet
 
 
-class MovieFacts(NamedTuple):
-    """What is in a finished file, counted in the file itself. The digests cover what went in, not the packed bytes."""
+@dataclass(frozen=True)
+class MovieFacts:
+    """A finished file, for the record of its job. The two digests of raw data do not depend on ffmpeg."""
 
-    nbytes: int
-    sha256: str  # of the file
-    frames: int
-    width: int
+    frames: int  # in the file
+    given_frames: int  # fewer than ``frames`` where the last one is written twice
     height: int
+    width: int
     rate: Fraction
-    samples: int  # of each channel
+    samples: int  # for each side
     sound_rate: int
-    frames_sha256: str
+    bytes: int
+    sha256: str
+    frames_sha256: str  # of the given frames
     sound_sha256: str
-    program: str  # which ffmpeg, as it names itself
+    program: str  # the version of ffmpeg
 
 
 def write_movie(path: Path, frames: Iterable[torch.Tensor], rate: Fraction, sound: torch.Tensor, sound_rate: int

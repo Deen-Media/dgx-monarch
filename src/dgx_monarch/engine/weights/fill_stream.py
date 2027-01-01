@@ -28,13 +28,19 @@ class FillStream:
     def start(self, order: Iterator[Fill], kept: frozenset[tuple[int, int]]) -> None:
         """Begin to read a clip's fills. ``kept`` names those that stay in memory, as (layer, part).
 
-        A kept fill that is there already is not read again. Nothing is read
-        after the last entry of ``order``.
+        A kept fill that is there already is not read again, and one that is no
+        longer named gives its slot back. Nothing is read after the last entry of
+        ``order``. Every lease of the clip before is released by then, except for
+        kept fills. What that clip left unread or untaken is dropped, as when it
+        was cancelled in the middle.
         """
         raise _unbuilt()
 
     def take(self, layer: int, part: int) -> Lease:
-        """Claim a fill for the GPU. It is the only place where the CPU may wait for the drive."""
+        """Claim a fill for the GPU; ``pool.buffer(lease)`` is its memory.
+
+        It is the only place where the CPU may wait for the drive.
+        """
         raise _unbuilt()
 
     def release(self, lease: Lease, *streams: Any) -> None:
@@ -42,5 +48,8 @@ class FillStream:
         raise _unbuilt()
 
     def stop(self) -> None:
-        """End the reading. When this returns, nothing writes into the slots any more."""
+        """End the reading for good, with the life of the model and not of a clip.
+
+        When this returns, nothing writes into the slots any more.
+        """
         raise _unbuilt()

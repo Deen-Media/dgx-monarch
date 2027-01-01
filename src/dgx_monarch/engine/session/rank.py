@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from ..weights.slots import SlotPool
 
 ALL_PLAIN = "all"
+FILES = ("text", "first_picture")  # what ``RankSpec.files`` may name; a model that takes more adds its name here
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,8 @@ class RankSpec:
             raise ValueError(f"cannot continue after step {self.continue_from}; 0 starts from the beginning")
         if unknown := sorted(set(self.plain) - {ALL_PLAIN, *OPERATIONS}):
             raise ValueError(f"plain names {', '.join(unknown)}; use {ALL_PLAIN} or some of {', '.join(OPERATIONS)}")
+        if unknown := sorted(set(self.files) - set(FILES)):
+            raise ValueError(f"files names {', '.join(unknown)}; use some of {', '.join(FILES)}")
 
 
 @dataclass

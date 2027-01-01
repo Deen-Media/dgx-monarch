@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import NamedTuple, Protocol, TypeAlias
 
 import torch
 
 from ..ops import Activation, GroupedRows
+from ..rows import BLOCK_ROWS
 
 # A weight as the source gives it and as ``linear`` and ``gated`` take it. Today it is a tensor. Model code passes
 # it on and looks at nothing in it, no shape and no type, because later it may be a matrix with its changes beside it.
@@ -76,10 +78,23 @@ class Walk(Protocol):
 
 
 class TurnRule(NamedTuple):
-    """Which channels turn together: channel n with channel n + ``apart``, for the first ``pairs`` channels n."""
+    """Which channels turn together: channel n with channel n + ``apart``.
+
+    The first 2 * ``pairs`` channels are cut into stretches of 2 * ``apart``, and
+    n runs over the first half of each stretch. With ``apart`` equal to ``pairs``
+    there is one stretch, whose two halves turn. With 1 neighbours turn. Angle p
+    belongs to the pair p in this order.
+    """
 
     pairs: int
     apart: int
+
+    def channels(self) -> tuple[list[int], list[int]]:
+        """Return the two channels of every pair, as ``ops.rotate_pairs`` takes them."""
+        if self.apart < 1 or self.pairs < 0 or self.pairs % self.apart:
+            raise ValueError(f"{self.pairs} pairs do not fill stretches of {self.apart}; choose a divisor of the pairs")
+        first = [pair + pair // self.apart * self.apart for pair in range(self.pairs)]
+        return first, [channel + self.apart for channel in first]
 
 
 class RouteRule(NamedTuple):
@@ -175,10 +190,15 @@ class Maths(Protocol):
     ) -> torch.Tensor:
         """Let my rows look at all rows and at one empty row; return the gated heads [my rows, query heads, width].
 
+        When the clip has borders, a row looks only at the rows between the same
+        two borders as itself. So a prompt and a negative prompt can be two
+        sequences of one clip.
+
         Queries are [my rows, query heads, width], keys and values [all rows, key
         heads, width], ``sinks`` [query heads] the score of the empty row, and
         ``gates`` [my rows, query heads] the numbers before the logistic
-        function. Neighbouring query heads share a key head.
+        function. Neighbouring query heads share a key head. A model that groups
+        them in another way hands its query heads over in that order.
         """
         ...
 
@@ -211,7 +231,8 @@ class MathsSizes:
 
     Calls start at multiples of ``rows_per_call`` in the numbering of the whole
     clip and never on a rank's own. The last call may be smaller, and nothing is
-    filled up. ``borders`` are row numbers where that numbering starts again.
+    filled up. ``borders`` are the row numbers of ``StepModel.borders``, where that
+    numbering starts again. A rank may hold no rows.
     """
 
     rows: int  # mine
@@ -223,3 +244,17 @@ class MathsSizes:
     expert_width: int
     expert_hidden: int
     borders: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Refuse a cut that would give a call other rows on two ranks than on one."""
+        if min(self.rows, self.first_row) < 0 or self.first_row + self.rows > self.all_rows:
+            raise ValueError(f"{self.rows} rows from row {self.first_row} on do not lie in a clip of {self.all_rows}")
+        if self.rows_per_call < 1 or self.rows_per_call % BLOCK_ROWS:
+            raise ValueError(f"{self.rows_per_call} rows per call; choose a multiple of {BLOCK_ROWS}")
+        edges = (0, *self.borders, self.all_rows)
+        if self.borders and any(after <= before for before, after in pairwise(edges)):
+            raise ValueError(f"the borders {self.borders} must rise and lie inside a clip of {self.all_rows} rows")
+        begin = max(edge for edge in edges if edge <= self.first_row)
+        if self.rows and (self.first_row - begin) % self.rows_per_call:
+            raise ValueError(f"row {self.first_row} lies inside a call; cut at a border, or a multiple of "
+                             f"{self.rows_per_call} rows behind one or behind row 0")
