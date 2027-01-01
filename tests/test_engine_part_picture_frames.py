@@ -47,11 +47,14 @@ def test_scaling_follows_the_written_filter(old, new):
 
 @pytest.mark.parametrize(("old", "new"), [((61, 47), (32, 80)), ((40, 200), (64, 48)), ((33, 33), (33, 20))])
 def test_scaling_gives_the_pixels_of_the_usual_library(old, new):
+    """Our rule scales along the width first. The library is asked for one direction
+    at a time, since from its version 13 on it begins with the cheaper one."""
     pytest.importorskip("PIL")
     from PIL import Image
     picture = _picture(*old, seed=2)
     usual = Image.frombytes("RGB", (old[1], old[0]), bytes(picture.permute(1, 2, 0).flatten().tolist()))
-    usual = usual.resize((new[1], new[0]), Image.Resampling.LANCZOS)
+    for size in ((new[1], old[0]), (new[1], new[0])):
+        usual = usual.resize(size, Image.Resampling.LANCZOS)
     found = frames.scale(picture, *new)
     assert bytes(found.permute(1, 2, 0).flatten().tolist()) == usual.tobytes()
 
