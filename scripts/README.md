@@ -211,8 +211,7 @@ separate reviewed prerequisite plan.
 
 ## CPU test wrapper
 
-`bash scripts/test_cpu.sh` first runs the gate checks CI's lint-and-unit job
-runs beside the suite: the protected test inventory, the refusal ledger, the
+`bash scripts/test_cpu.sh` first runs the gate checks CI's `lint` job runs: the protected test inventory, the refusal ledger, the
 TRUST citations, the leak check, ruff, mypy, compileall, the template,
 brand-asset, card and artifact checks, the source archive census, shell
 syntax and shellcheck, and the browser assets. Every gate runs even after one
@@ -236,12 +235,22 @@ them, and CI skips them because it runs each as its own step. The wrapper then r
 checkout root with this checkout's `src` first on `PYTHONPATH`,
 `HYPOTHESIS_PROFILE=ci`, and OMP and MKL at one thread unless already set.
 It preserves the caller's umask and passes whether `PYTHONDONTWRITEBYTECODE` is
-unset or `1`. Both CI unit jobs (`lint-and-unit` on x64 and
-`lint-and-unit-arm64` on ARM64) invoke this wrapper after checking out full Git
-history (`fetch-depth: 0`). It prints the total time and the 25 slowest tests,
+unset or `1`. Both CI unit jobs (`unit` on x64 and `unit-arm64` on ARM64)
+invoke this wrapper after checking out full Git history (`fetch-depth: 0`),
+each with one part of the suite. It prints the total time and the 25 slowest tests,
 and exits non-zero when a gate or pytest failed. `DGXM_TEST_PYTHON` selects the
 interpreter. The default is `python`, which some systems lack, so set it or
 activate the environment first.
+
+A part as the first argument, such as `bash scripts/test_cpu.sh 2/3`, runs that
+share of the test files after the same gates; without one the whole suite runs.
+A file always stays whole in one part. [tools/suite_parts.py](../tools/suite_parts.py)
+decides the parts: it holds the measured seconds of the slow files and gives
+each file, slowest first, to the part with the least time so far. A new test
+file lands in a part by itself. `python tools/suite_parts.py 2/3 --files` lists
+what a part runs. `tests/test_suite_parts.py` checks that the parts in
+`.github/workflows/ci.yml` are the whole suite, each file once. When the parts
+drift apart in CI, measure again and correct the table.
 
 Extra arguments are added to `pytest tests/`. Options such as `-k` or
 `--ignore` narrow the run, but a test file path does not, because `tests/` is
