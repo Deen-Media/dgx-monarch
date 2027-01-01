@@ -12,7 +12,7 @@ from dgx_monarch.engine.kernels import expert_layout as layout  # noqa: E402
 from dgx_monarch.engine.kernels import packing, plain  # noqa: E402
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile  # noqa: E402
 from dgx_monarch.engine.kernels.experts_bf16 import PieceBuffers, Weights  # noqa: E402
-from dgx_monarch.engine.kernels.triton_parts import BF16, FP4  # noqa: E402
+from dgx_monarch.engine.kernels.experts_int8 import Int8Weights  # noqa: E402
 
 EDGE_ROWS = (0, 1, 127, 128, 129, 0, 300)
 
@@ -158,11 +158,28 @@ def test_cuts_lie_on_the_grid_and_near_the_middle() -> None:
 
 
 def test_weight_forms_refuse_what_does_not_belong_together() -> None:
-    one = torch.zeros(1)
-    with pytest.raises(ValueError, match="block scales"):
-        Weights(FP4, one, one, one, one)
-    with pytest.raises(ValueError, match="turned"):
-        Weights(BF16, one, one, one, one, turned=True)
+    one, levels = torch.zeros(1), (torch.zeros(1, 2, 16), torch.zeros(1, 16))
+    for form, extra in (("fp4", ()), ("w4a8", (one, one)), ("int8", (one, one)), ("fp4", (one, one, *levels))):
+        with pytest.raises(ValueError, match="block scales"):
+            Weights(form, one, one, one, one, *extra)
+    with pytest.raises(ValueError, match="stay turned"):
+        Weights("bf16", one, one, one, one, turn="regular")
+    with pytest.raises(ValueError, match="unknown turn"):
+        Weights("int8", one, one, one, one, turn="hadamard")
+    with pytest.raises(ValueError, match="unknown weight form"):
+        Weights("int4", one, one, one, one)
+    assert Weights("w4a8", one, one, one, one, one, one, *levels, turn="regular").form == "w4a8"
+    assert Int8Weights(one, one, one, one, "regular", one, one, *levels).form == "w4a8"
+    for turn, tables, word in (("none", levels, "always turned"), ("sylvester", levels, "always turned"),
+                               ("regular", (levels[1], levels[1]), "16 levels"),
+                               ("regular", (levels[0].double(), levels[1]), "16 levels"),
+                               ("regular", (torch.zeros(1, 1, 16).expand(1, 2, 16), levels[1]), "of its own")):
+        with pytest.raises(ValueError, match=word):
+            Weights("w4a8", one, one, one, one, one, one, *tables, turn=turn)
+        with pytest.raises(ValueError, match=word):
+            Int8Weights(one, one, one, one, turn, one, one, *tables)
+    with pytest.raises(ValueError, match="level tables"):
+        Int8Weights(one, one, one, one, "regular", one, one)
 
 
 def test_made_up_weights_are_close_to_the_dense_ones_in_every_form() -> None:
@@ -170,22 +187,26 @@ def test_made_up_weights_are_close_to_the_dense_ones_in_every_form() -> None:
     gate_up, down = cases.dense_experts(shape, 2, 3, "cpu")
     for form, least in (("bf16", 50), ("fp4-pass", 12), ("int8-pass", 35)):
         made = cases.weights_from_dense(form, gate_up, down)
-        assert made.form == BF16
+        assert made.form == "bf16"
         for wide, scale, truth in ((made.gate_up, made.gate_up_scale, gate_up), (made.down, made.down_scale, down)):
             assert plain.snr_db(wide.float() * scale[..., None], truth) > least
     inside = cases.weights_from_dense("fp4-inside", gate_up, down)
     assert inside.gate_up_blocks is not None
     assert torch.equal(packing.widen_fp4(inside.gate_up, inside.gate_up_blocks),
                        cases.weights_from_dense("fp4-pass", gate_up, down).gate_up)
+    for form in ("w4a8-pass", "fast-w4a8-pass"):
+        whole = (cases.whole_from_dense if form.startswith("fast") else cases.weights_from_dense)(form, gate_up, down)
+        assert whole.form == "int8" and whole.turn == "regular"
+        for packed, scale, truth in ((whole.gate_up, whole.gate_up_scale, gate_up),
+                                     (whole.down, whole.down_scale, down)):
+            assert plain.snr_db(packing.turn(packed * scale[..., None]), truth) > 15
 
 
-@pytest.mark.parametrize("kind", ("bf16", "int8", "fp4"))
+@pytest.mark.parametrize("kind", ("bf16", "int8", "fp4", "w4a8"))
 def test_packed_heads_take_the_planned_bytes(kind: str) -> None:
     shape = ExpertShape(width=256, hidden=256, experts_per_head=4, heads=2)
     packed = cases.packed_heads(kind, shape, 2, 1, "cpu")
-    held = [packed.gate_up, packed.down, packed.gate_up_scale, packed.down_scale, packed.gate_up_blocks,
-            packed.down_blocks]
-    assert sum(part.numel() * part.element_size() for part in held if part is not None) == cases.packed_bytes(
+    assert sum(part.numel() * part.element_size() for part in packed.tensors.values()) == cases.packed_bytes(
         kind, shape, 2)
     assert packed.part(4, 4).gate_up.shape[0] == 4
 
@@ -201,4 +222,4 @@ def test_a_layer_allocates_what_its_case_plans(form: str) -> None:
     assert layer.inputs.numel() * 2 == memory["inputs"] and layer.out.numel() * 4 == memory["results"]
     assert (layer.choice.numel() + layer.share.numel()) * 4 == memory["choice and share"]
     if layer.wide is not None:
-        assert (layer.wide.gate_up.numel() + layer.wide.down.numel()) * 2 == memory["unpacked"]
+        assert sum(part.nbytes for part in vars(layer.wide).values()) == memory["unpacked"]

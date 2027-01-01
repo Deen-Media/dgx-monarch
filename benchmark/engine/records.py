@@ -14,7 +14,9 @@ from typing import Any
 
 from . import machine
 
-RECORD_VERSION = 1
+# Raise this when the same name and settings can give other bytes or a field changes its meaning.
+# 2: turned INT8 uses the sign table "regular" and no longer "sylvester", and ``clock_cap`` was added.
+RECORD_VERSION = 2
 
 
 def write(out: Path, name: str, role: str, settings: dict[str, Any], samples: Any, summary: dict[str, Any],
@@ -24,6 +26,7 @@ def write(out: Path, name: str, role: str, settings: dict[str, Any], samples: An
     data = {
         "record_version": RECORD_VERSION, "name": name, "role": role, "started": _utc(started), "ended": _utc(ended),
         "seconds": ended - started, "versions": machine.versions(), "git": machine.git_state(),
+        "clock_cap": machine.clock_rule().as_dict(),
         "settings": {key: _plain(value) for key, value in settings.items()}, "summary": summary,
         "warm_up": warm_up, "samples": samples, "machine": machine_samples,
         "memory_at_the_end": machine.memory(),

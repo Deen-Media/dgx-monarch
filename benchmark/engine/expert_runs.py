@@ -48,32 +48,30 @@ def check_numbers(bench: kb.Bench, form: str, tile: Tile, down: Tile, seed: int)
     spare = max(tile.rows, down.rows)
     given = choice[None, :, None]
     if FORMS[form][1]:
-        turned = form == "fast-turned"
-        gate, gate_scale = packing.to_int8_rows(packing.turn(gate_up) if turned else gate_up)
-        low, low_scale = packing.to_int8_rows(packing.turn(down_dense) if turned else down_dense)
-        whole = experts_int8.Int8Weights(gate, gate_scale, low, low_scale, turned)
+        whole = cases.whole_from_dense(form, gate_up, down_dense)
+        plain = cases.whole_from_dense(form.replace("inside", "pass"), gate_up, down_dense)
         buffers = experts_int8.Int8Buffers.allocate(shape, tokens, 1, spare, tile.cols, device)
-        start = packing.turn(inputs).to(torch.bfloat16) if turned else inputs
+        start = packing.turn(inputs, table=whole.turn).to(torch.bfloat16)
         experts_int8.run_piece(start, given, share, whole, buffers, out, tile, down, shape=shape)
 
         def twin(rows: Tensor, number: int) -> Tensor:
-            fed = packing.turn(rows).to(torch.bfloat16) if turned else rows
-            result = expert_int8_plain(fed, gate[number], gate_scale[number], low[number], low_scale[number],
-                                       tile.cols, turned)
+            result = expert_int8_plain(packing.turn(rows, table=plain.turn).to(torch.bfloat16), plain.gate_up[number],
+                                       plain.gate_up_scale[number], plain.down[number], plain.down_scale[number],
+                                       tile.cols, plain.turn)
             return result.to(torch.bfloat16).float()  # as the kernel stores its rows
     else:
         weights = cases.weights_from_dense(form, gate_up, down_dense)
         wide = cases.weights_from_dense(form.replace("inside", "pass"), gate_up, down_dense)
         piece = experts_bf16.PieceBuffers.allocate(shape, tokens, spare, device)
-        start = packing.turn(inputs).to(torch.bfloat16) if weights.turned else inputs
+        start = packing.turn(inputs, table=weights.turn).to(torch.bfloat16)
         experts_bf16.run_piece(start, given, share, weights, piece, out, tile, down, shape=shape)
-        used = weights if weights.turned else wide
+        used = weights if weights.form == "int8" else wide  # turned INT8 runs as it is and has no wide twin
 
         def twin(rows: Tensor, number: int) -> Tensor:
-            fed = packing.turn(rows).to(torch.bfloat16) if used.turned else rows
-            return expert_plain(fed, used.gate_up[number].float() * used.gate_up_scale[number][:, None],
+            return expert_plain(packing.turn(rows, table=used.turn).to(torch.bfloat16),
+                                used.gate_up[number].float() * used.gate_up_scale[number][:, None],
                                 used.down[number].float() * used.down_scale[number][:, None],
-                                turned=used.turned, rounded=True)
+                                turn=used.turn, rounded=True)
     expected, truth = torch.empty_like(out[0]), torch.empty_like(out[0])
     for number in range(len(EDGE_ROWS)):
         mine = choice == number
@@ -134,9 +132,27 @@ def time_case(bench: kb.Bench, case: LayerCase, clip: cases.Clip, limit_ms: floa
     return median, found
 
 
+def check_twins(bench: kb.Bench, target: Target, digests: dict[tuple[str, int], str],
+                twins: dict[tuple[str, str, str, int], str]) -> None:
+    """Unpacking in a pass and inside the kernel must give equal bytes, if both were run.
+
+    Not so for turned INT8: its pass turns the weights back, and inside the inputs are turned.
+    """
+    family, _, way = target.form.rpartition("-")
+    if way not in ("pass", "inside") or family == "int8":
+        return
+    shared = [(found, twins[key]) for (load, heads), found in digests.items()
+              if (key := (target.clip.name, family, load, heads)) in twins]
+    twins.update({(target.clip.name, family, *case): found for case, found in digests.items()})
+    if shared:
+        bench.result(f"{target.clip.name} {family} bytes of pass and inside", {"cases": len(shared)},
+                     [kb.equal_mark("equal bytes", all(one == other for one, other in shared))])
+
+
 def run_grid(bench: kb.Bench, targets: Sequence[Target], pieces: Sequence[int], kinds: Sequence[str],
              every_tile: bool, seed: int) -> None:
     """Every clip size and form at every piece size and load, then the byte comparisons across them."""
+    twins: dict[tuple[str, str, str, int], str] = {}
     for target in targets:
         tokens = target.clip.tokens
         digests: dict[tuple[str, int], str] = {}
@@ -153,6 +169,7 @@ def run_grid(bench: kb.Bench, targets: Sequence[Target], pieces: Sequence[int], 
             if len(pieces) > 1:
                 bench.result(f"{target.clip.name} {target.form} {load} bytes by piece size", {"pieces": list(pieces)},
                              [kb.equal_mark("equal bytes for every piece size", len(same) == 1)])
+        check_twins(bench, target, digests, twins)
         if every_tile:
             for case in candidates(LayerCase(target.form, tokens, pieces[0], "even", seed)):
                 time_case(bench, case, target.clip, None, None)

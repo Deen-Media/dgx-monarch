@@ -141,11 +141,12 @@ def _experts_bf16(tiles: tuple[Tile, Tile], turned_tiles: tuple[Tile, Tile], fir
                                                      max(gate_tile.rows, down_tile.rows), device)
         out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
         inputs_turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
-        wide = WideBuffers.allocate(sizes, piece * sizes.experts_per_head, str(device)) if first_widen else None
+        experts_held = piece * sizes.experts_per_head
+        wide = WideBuffers.allocate(shape.weights, sizes, experts_held, str(device)) if first_widen else None
 
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
-            weights = packed.inside() if wide is None else wide.fill(packed)
-            given = unpack.turn_inputs(inputs, inputs_turned) if turned else inputs
+            weights = (packed if wide is None else wide.fill(packed)).inside()
+            given = unpack.turn_inputs(inputs, inputs_turned, experts_bf16.CARD.turn) if turned else inputs
             experts_bf16.run_piece(given, choice, share, weights, buffers, out, gate_tile, down_tile, sizes)
             return out
 
@@ -165,8 +166,9 @@ def _experts_int8(tiles: tuple[Tile, Tile]) -> Build:
         turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
 
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
-            experts_int8.run_piece(unpack.turn_inputs(inputs, turned), choice, share, packed.whole(True), buffers, out,
-                                   gate_tile, down_tile, sizes)
+            table = experts_int8.CARD.turn
+            experts_int8.run_piece(unpack.turn_inputs(inputs, turned, table), choice, share, packed.whole(table),
+                                   buffers, out, gate_tile, down_tile, sizes)
             return out
 
         return experts

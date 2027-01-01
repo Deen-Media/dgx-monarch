@@ -11,7 +11,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-CARD_VERSION = 1
+from .packing import TURNS
+
+CARD_VERSION = 2  # version 2 names the sign table of turned weights
 PARTS = ("attention", "experts", "unpack")
 
 
@@ -31,7 +33,8 @@ class KernelCard:
 
     ``settings`` holds every value that can change the bytes: tile sizes, rows
     per call, heads per piece. ``row_multiple`` is the grid on which rows may be
-    cut between two Sparks; 0 means that rows may not be cut.
+    cut between two Sparks; 0 means that rows may not be cut. ``turn`` names the
+    sign table the kernel undoes when its weights are turned, or ``none``.
     """
 
     name: str
@@ -44,6 +47,7 @@ class KernelCard:
     settings: Mapping[str, int | float | str | bool]
     versions: Mapping[str, str] = field(default_factory=dict)
     record: str | None = None
+    turn: str = "none"
     speeds: tuple[Speed, ...] = ()
 
     def __post_init__(self) -> None:
@@ -51,6 +55,8 @@ class KernelCard:
             raise ValueError(f"part must be one of {PARTS}, got {self.part!r}")
         if not self.name or not self.twin:
             raise ValueError("a card needs a name and a plain twin")
+        if self.turn not in TURNS:
+            raise ValueError(f"turn must be one of {tuple(TURNS)}, got {self.turn!r}")
         if self.row_multiple < 0:
             raise ValueError("row_multiple must be 0 or more")
         if self.record is not None and not self.versions:

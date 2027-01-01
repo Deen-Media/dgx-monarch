@@ -4,7 +4,8 @@ Before each repeat every buffer the kernel writes, and the memory it will be
 given, are overwritten. So a kernel that did not write a result, or had not yet
 written it, cannot show the right bytes of the repeat before. Every repeat is
 compared byte for byte with the first, so there is one digest or the kernel is
-out. Experts run with the uneven load.
+out. Experts run with the uneven load. The forms with a level table (w4a8) run on
+request, with ``--kernels``.
 """
 from __future__ import annotations
 

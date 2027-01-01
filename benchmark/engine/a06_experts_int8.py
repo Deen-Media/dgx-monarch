@@ -1,11 +1,14 @@
 """A6: the fused INT8 experts in the same pieces and loads as A5.
 
 Marks: 365 ms at 720p for 6 s and 165 ms at 540p, routing included, for weights
-that need no turning. The sizes at 25 frames a second have none. Two further forms have no mark of their own in the plan:
+that need no turning. The sizes at 25 frames a second have none. Further forms have no mark of their own in the plan:
 
 * ``fast-turned``: a turned weight file, with inputs and middle result turned;
 * ``fast-from-fp4``: 4-bit weights rounded to INT8 first, one piece at a time. At
-  540p the 8-bit level stops paying at about 300 ms with this included.
+  540p the 8-bit level stops paying at about 300 ms with this included;
+* ``fast-w4a8-pass`` and ``fast-w4a8-inside``: 4-bit codes with a level table, which
+  are the INT8 numbers of a turned file, made in a pass of their own or inside the
+  kernel. Only on request, with ``--forms``.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from . import kernel_bench as kb
 from . import kernel_cases as cases
 from .expert_runs import Target, check_forms, even_first, grid_options, planned, run_grid
 
-FORMS = ("fast", "fast-turned", "fast-from-fp4")
+FORMS = ("fast", "fast-turned", "fast-from-fp4", "fast-w4a8-pass", "fast-w4a8-inside")
 MARKS_MS = {("720p6s", "fast"): 365.0, ("540p", "fast"): 165.0, ("540p", "fast-from-fp4"): 300.0}
 
 

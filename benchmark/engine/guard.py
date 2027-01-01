@@ -63,10 +63,13 @@ class Need:
 
 @dataclass(frozen=True)
 class Readings:
-    """The state of the machine before a start. None means it could not be read."""
+    """The state of the machine before a start. None means it could not be read.
+
+    For ``cap`` None means that the settings name no clock cap service. The machine may still have one.
+    """
 
     role: str
-    cap: machine.CapState
+    cap: machine.CapState | None
     gpu_programs: tuple[str, ...] | None
     available: int | None
 
@@ -95,13 +98,13 @@ def read_machine(role: str) -> Readings:
 
 def refusals(readings: Readings, need: Need) -> list[str]:
     """Return every reason not to start. What could not be read counts as a reason."""
-    reasons = []
-    if readings.cap.problem is not None:
-        reasons.append(f"the state of {machine.CAP_UNIT} is not known: {readings.cap.problem}")
-    elif readings.role == "head" and not readings.cap.active:
-        reasons.append(f"{machine.CAP_UNIT} is not active on the head; tell the owner, do not start it")
-    if readings.role != "head" and readings.cap.meant_for_this_machine:
-        reasons.append(f"{machine.CAP_UNIT} is meant for this machine, so this is the head; use --role head")
+    reasons, cap = [], readings.cap
+    if cap is not None and cap.problem is not None:
+        reasons.append(f"the state of the clock cap is not known: {cap.problem}")
+    elif cap is not None and readings.role == "head" and not cap.active:
+        reasons.append("the clock cap service is not active on the head; tell the owner, do not start it")
+    if cap is not None and readings.role != "head" and cap.meant_for_this_machine:
+        reasons.append("the clock cap service is meant for this machine, so this is the head; use --role head")
     if readings.gpu_programs is None:
         reasons.append("the GPU driver does not answer")
     elif readings.gpu_programs:
@@ -224,6 +227,9 @@ def _watched(module: str, args: argparse.Namespace, argv: Sequence[str] | None, 
         print(f"refused: {reason}", file=sys.stderr)
     if reasons:
         return REFUSED
+    if machine.clock_rule().service is None:  # said in both roles, because a wrong role is not noticed either
+        print(f"warning: {machine.SERVICE_VARIABLE} is not set, so no clock cap service is checked; "
+              "set it if a service caps the clock of either Spark", file=sys.stderr)
     if args.check_only:
         print(f"may start: {need.memory / GIB:.1f} GiB planned, at most {need.limit_s:.0f} s")
         return OK
@@ -235,7 +241,9 @@ def _watched(module: str, args: argparse.Namespace, argv: Sequence[str] | None, 
         (temp / WATCHER).write_text(str(os.getpid()), encoding="ascii")
         given = list(sys.argv[1:] if argv is None else argv)
         command = [sys.executable, "-m", module, *given, "--under-watch", str(temp)]
-        watch = Watch(command, need.limit_s, temp / "watch.jsonl", args.role == "head", stop)
+        # Only the head has a cap. Both Sparks may have the same settings, and then the worker leaves them aside.
+        rule = machine.clock_rule() if args.role == "head" else machine.ClockRule()
+        watch = Watch(command, need.limit_s, temp / "watch.jsonl", rule, stop)
         started = time.time()
         code = watch.run()
         records.write(args.out, f"watch-{module.rpartition('.')[2]}", args.role,
@@ -264,11 +272,11 @@ def _tie_to_watcher(temp: Path) -> None:
 class Watch:
     """Runs a command in its own process group and ends it when a limit is crossed."""
 
-    def __init__(self, command: Sequence[str], limit_s: float, log: Path, needs_cap: bool, stop: Stop,
+    def __init__(self, command: Sequence[str], limit_s: float, log: Path, rule: machine.ClockRule, stop: Stop,
                  available: Callable[[], int] = lambda: machine.memory()["MemAvailable"]) -> None:
         self.reason: str | None = None
         self.least_available = available()
-        self._command, self._limit_s, self._log, self._needs_cap = list(command), limit_s, log, needs_cap
+        self._command, self._limit_s, self._log, self._rule = list(command), limit_s, log, rule
         self._available, self._stop = available, stop
         self._over = threading.Event()
         self._cap_active: bool | None = None
@@ -280,7 +288,7 @@ class Watch:
         """Run to the end. Returns the command's own code, or ``ENDED`` if it was ended from here."""
         # The cap has a thread of its own, so that a driver that does not answer cannot hide it.
         slow = [threading.Thread(target=self._slow_looks, name="watch-slow", daemon=True)]
-        if self._needs_cap:
+        if self._rule.service:
             slow.append(threading.Thread(target=self._cap_looks, name="watch-cap", daemon=True))
         started = self._cap_seen = time.monotonic()
         process = subprocess.Popen(self._command, start_new_session=True)
@@ -314,10 +322,10 @@ class Watch:
 
     def _cap_trouble(self) -> str | None:
         """Return what is wrong with the clock cap. Not having seen it for a while is wrong, too."""
-        if not self._needs_cap or self._cap_lost is not None:
+        if not self._rule.service or self._cap_lost is not None:
             return self._cap_lost
         unseen = time.monotonic() - self._cap_seen
-        return f"{machine.CAP_UNIT} could not be read for {unseen:.0f} s" if unseen > CAP_UNSEEN_S else None
+        return f"the clock cap service could not be read for {unseen:.0f} s" if unseen > CAP_UNSEEN_S else None
 
     def _end(self, process: subprocess.Popen[bytes]) -> None:
         deadline = time.monotonic() + GRACE_S
@@ -343,7 +351,7 @@ class Watch:
             if state is not None and state.problem is None:
                 self._cap_active, self._cap_seen = state.active, time.monotonic()
                 if not state.active:
-                    self._cap_lost = f"{machine.CAP_UNIT} stopped being active"
+                    self._cap_lost = "the clock cap service stopped being active"
             self._over.wait(SLOW_LOOK_EVERY_S)
 
     def _slow_looks(self) -> None:
@@ -354,12 +362,13 @@ class Watch:
         while not self._over.is_set():
             row: dict[str, Any] = {"t": time.time(), "available": self._ask(self._available),
                                    **(self._ask(machine.gpu_now) or {}), **(self._ask(machine.temperatures) or {})}
-            if self._needs_cap:
+            if self._rule.service:
                 row["cap_active"] = self._cap_active
+            if self._rule.limit_mhz is not None:
                 # The service only says that the cap was set once. The clock says whether it still holds.
                 clock = row.get("gpu_mhz")
-                if clock is not None and clock > machine.CAP_MHZ:
-                    self._cap_lost = f"the GPU ran at {clock:.0f} MHz, above the cap of {machine.CAP_MHZ:.0f}"
+                if clock is not None and clock > self._rule.limit_mhz:
+                    self._cap_lost = f"the GPU ran at {clock:.0f} MHz, above the cap of {self._rule.limit_mhz:.0f}"
             self._ask(functools.partial(self._write, row))
             self._over.wait(SLOW_LOOK_EVERY_S)
 

@@ -22,10 +22,15 @@ from typing import Any
 
 from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels.expert_layout import SHARED_MEMORY_BYTES, Tile
+from dgx_monarch.engine.kernels.packing import FILE_TURN, TURNS
 
 CAPABILITY = 121
 TABLE = {"tile_expert": "*i32", "tile_first": "*i64", "tile_count": "*i32"}
 SIZES = {"WIDTH": 512, "HIDDEN": 2048}
+TURN = TURNS[FILE_TURN]
+# The types of weights, block scales and level table in each form. A missing one has the weights' type.
+PACKED = {form: {"weights": kind, "block_scales": kind, "levels": "*fp32" if form == "w4a8" else kind}
+          for form, kind in (("bf16", "*bf16"), ("int8", "*i8"), ("fp4", "*u8"), ("w4a8", "*u8"))}
 
 
 @dataclass(frozen=True)
@@ -58,22 +63,16 @@ def _tiled(tile: Tile) -> dict[str, int | bool]:
 
 def _bf16_builds() -> Iterator[Build]:
     from dgx_monarch.engine.kernels.experts_bf16 import SUM_TILE, kernels
-    from dgx_monarch.engine.kernels.triton_parts import BF16, FP4, INT8
-    built = kernels()
-    weight = {BF16: "*bf16", INT8: "*i8", FP4: "*u8"}
-    names = {BF16: "bf16", INT8: "int8", FP4: "fp4"}
     gate = {"rows_in": "*bf16", "out_scale": "*fp32", "middle": "*bf16", "slope": "fp32", "limit": "fp32", **TABLE}
     down = {"middle": "*bf16", "out_scale": "*fp32", "rows_out": "*bf16", **TABLE}
-    for form, kind in weight.items():
-        turned = form == INT8
+    for form, packed in PACKED.items():
+        built, turned = kernels(form), form in ("int8", "w4a8")
         for tile in layout.GATE_UP_BF16_TURNED if turned else layout.GATE_UP_BF16:
-            yield Build(f"experts-bf16 gate_up {names[form]} {tile.label()}", built.gate_up,
-                        {**gate, "weights": kind, "block_scales": kind},
-                        {**SIZES, "FORM": form, "TURN": turned, **_tiled(tile)}, tile.warps, tile.stages)
+            yield Build(f"experts-bf16 gate_up {form} {tile.label()}", built.gate_up, {**gate, **packed},
+                        {**SIZES, "TURN": TURN if turned else 0, **_tiled(tile)}, tile.warps, tile.stages)
         for tile in layout.DOWN_BF16:
-            yield Build(f"experts-bf16 down {names[form]} {tile.label()}", built.down,
-                        {**down, "weights": kind, "block_scales": kind},
-                        {**SIZES, "FORM": form, **_tiled(tile)}, tile.warps, tile.stages)
+            yield Build(f"experts-bf16 down {form} {tile.label()}", built.down, {**down, **packed},
+                        {**SIZES, **_tiled(tile)}, tile.warps, tile.stages)
     yield Build("experts-bf16 add_up", built.add_up,
                 {"rows_out": "*bf16", "position": "*i64", "share": "*fp32", "result": "*fp32", "inputs": "i32"},
                 {"WIDTH": 512, "CHOSEN": 8, "BT": SUM_TILE}, 8)
@@ -81,20 +80,22 @@ def _bf16_builds() -> Iterator[Build]:
 
 def _int8_builds() -> Iterator[Build]:
     from dgx_monarch.engine.kernels.experts_int8 import kernels
-    built = kernels()
-    gate = {"rows_in": "*i8", "row_scale": "*fp32", "weights": "*i8", "out_scale": "*fp32", "middle": "*i8",
+    gate = {"rows_in": "*i8", "row_scale": "*fp32", "out_scale": "*fp32", "middle": "*i8",
             "middle_scale": "*fp32", "slope": "fp32", "limit": "fp32", **TABLE}
-    down = {"middle": "*i8", "middle_scale": "*fp32", "weights": "*i8", "out_scale": "*fp32", "rows_out": "*bf16",
+    down = {"middle": "*i8", "middle_scale": "*fp32", "out_scale": "*fp32", "rows_out": "*bf16",
             **TABLE}
-    for turned, tiles in ((False, layout.GATE_UP_INT8), (True, layout.GATE_UP_INT8_TURNED)):
+    for name, form, tiles in (("plain", "int8", layout.GATE_UP_INT8), ("turned", "int8", layout.GATE_UP_INT8_TURNED),
+                              ("w4a8", "w4a8", layout.GATE_UP_INT8_TURNED)):
         for tile in tiles:
-            yield Build(f"experts-int8 gate_up {'turned' if turned else 'plain'} {tile.label()}", built.gate_up, gate,
-                        {**SIZES, "TURN": turned, **_tiled(tile)}, tile.warps, tile.stages)
-    for tile in layout.DOWN_INT8:
-        for chunk in (64, 128, 256):
-            yield Build(f"experts-int8 down by {chunk} {tile.label()}", built.down, down,
-                        {**SIZES, "CHUNK": chunk, **_tiled(tile)}, tile.warps, tile.stages)
-    yield Build("experts-int8 to_int8", built.to_int8,
+            yield Build(f"experts-int8 gate_up {name} {tile.label()}", kernels(form).gate_up, {**gate, **PACKED[form]},
+                        {**SIZES, "TURN": 0 if name == "plain" else TURN, **_tiled(tile)}, tile.warps, tile.stages)
+    for form, chunks in (("int8", (64, 128, 256)), ("w4a8", (256,))):
+        for tile in layout.DOWN_INT8:
+            for chunk in chunks:
+                yield Build(f"experts-int8 down {form} by {chunk} {tile.label()}", kernels(form).down,
+                            {**down, **PACKED[form]}, {**SIZES, "CHUNK": chunk, **_tiled(tile)}, tile.warps,
+                            tile.stages)
+    yield Build("experts-int8 to_int8", kernels("int8").to_int8,
                 {"values": "*bf16", "whole": "*i8", "scale": "*fp32", "rows": "i32"}, {"WIDTH": 512, "BT": 16}, 4)
 
 
@@ -102,17 +103,17 @@ def _unpack_builds() -> Iterator[Build]:
     from dgx_monarch.engine.kernels import unpack
     built = unpack._kernels()
     for width in (512, 2048):
-        for form, kind in ((unpack.FP4, "*u8"), (unpack.INT8, "*i8")):
-            yield Build(f"unpack widen {kind[1:]} {width}", built.widen,
-                        {"weights": kind, "block_scales": kind, "wide": "*bf16"},
-                        {"WIDTH": width, "FORM": form, "BN": unpack.ROW_TILE, "BK": 256}, 4)
+        for form in ("fp4", "int8", "w4a8"):
+            yield Build(f"unpack widen {form} {width}", unpack._widen_kernel(form),
+                        {**PACKED[form], "wide": "*i8" if form == "w4a8" else "*bf16"},
+                        {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": 256}, 4)
         yield Build(f"unpack turn_back {width}", built.turn_back, {"weights": "*i8", "wide": "*bf16"},
-                    {"WIDTH": width, "BN": unpack.ROW_TILE}, 8)
+                    {"WIDTH": width, "TURN": TURN, "BN": unpack.ROW_TILE}, 8)
         yield Build(f"unpack round_fp4 {width}", built.round_fp4,
                     {"packed": "*u8", "block_scales": "*u8", "whole": "*i8", "row_scale": "*fp32"},
                     {"WIDTH": width, "BN": 32 if width == 512 else 8}, 4)
     yield Build("unpack turn_inputs 512", built.turn_inputs, {"values": "*bf16", "turned": "*bf16", "rows": "i32"},
-                {"WIDTH": 512, "BN": 16}, 4)
+                {"WIDTH": 512, "TURN": TURN, "BN": 16}, 4)
 
 
 def builds(only: str = "") -> list[Build]:

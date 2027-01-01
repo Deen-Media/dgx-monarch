@@ -16,6 +16,7 @@ from benchmark.engine import (  # noqa: E402
     a06_experts_int8,
     a09_repeats,
     a10_slot_overwrite,
+    expert_layer,
     expert_runs,
     guard,
     kernel_bench,
@@ -90,6 +91,36 @@ def test_scripts_state_their_need_before_anything_runs(script: object, tmp_path:
     assert 300 < asked[0].limit_s < 4 * 3600
 
 
+def test_the_time_limit_counts_every_pass_that_a5_times_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    extra: list[float] = []
+    monkeypatch.setattr(a05_experts_bf16, "planned", lambda targets, args, more: (extra.append(more()), (1.0, 1.0))[1])
+    monkeypatch.setattr(guard, "run", lambda *given: 0)
+    a05_experts_bf16.main(["--role", "head", "--out", "x", "--seconds", "60"])
+    timed: list[str] = []
+
+    class Bench:
+        device = "cpu"
+        clean = staticmethod(lambda: None)
+        result = staticmethod(lambda *given: None)
+
+        def timed(self, work: object) -> kernel_bench.Timing:
+            timed.append("a pass")
+            return kernel_bench.Timing(1.0, (1.0,), 0.0)
+
+    monkeypatch.setattr(kernel_cases, "packed_heads", lambda *given: None)
+    monkeypatch.setattr(kernel_cases.WideBuffers, "allocate", lambda *given: None)
+    a05_experts_bf16.unpack_alone(Bench(), 0)  # type: ignore[arg-type]
+    assert extra == [pytest.approx(1.4 * len(timed))] and len(timed) == 4
+
+
+def test_a_record_of_experts_names_the_sign_table_of_its_weights() -> None:
+    turned = {form for form in expert_layer.FORMS
+              if expert_layer.LayerCase(form, 1, 1, "even", 0).settings()["sign_table"] == "regular"}
+    assert turned == {"int8-pass", "int8-inside", "w4a8-pass", "w4a8-inside", "fast-turned", "fast-w4a8-pass",
+                      "fast-w4a8-inside"}
+    assert expert_layer.LayerCase("fast", 1, 1, "even", 0).settings()["sign_table"] == "none"
+
+
 def _clips(script: object, *given: str) -> list[kernel_cases.Clip]:
     found: list[list[kernel_cases.Clip]] = []
     with pytest.MonkeyPatch.context() as patch:
@@ -126,6 +157,16 @@ def test_experts_have_marks_only_at_the_sizes_the_plan_judges() -> None:
     assert names == ["median", "memory of the piece"]
     uneven = expert_runs.marks_of(clips["720p6s"], 700.0, 690.0, 500.0, 9.0)
     assert [mark.passed for mark in uneven] == [False, True]
+
+
+def test_a_pass_and_its_inside_form_are_compared_byte_for_byte(tmp_path: Path,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    clip, bench = kernel_cases.CLIPS["540p"], make_bench(tmp_path)
+    digests = {"fast-w4a8-pass": "a", "fast-w4a8-inside": "b", "w4a8-pass": "c", "w4a8-inside": "c",
+               "int8-pass": "d", "int8-inside": "e", "fast": "f", "fast-from-fp4": "g"}
+    monkeypatch.setattr(expert_runs, "time_case", lambda bench, case, *rest: (1.0, digests[case.form]))
+    expert_runs.run_grid(bench, [expert_runs.Target(clip, form, None) for form in digests], [1], ["even"], False, 0)
+    assert bench.written == 2 and bench.missed == ["540p fast-w4a8 bytes of pass and inside"]
 
 
 def test_the_made_up_router_is_replaced_by_the_plans_allowance() -> None:

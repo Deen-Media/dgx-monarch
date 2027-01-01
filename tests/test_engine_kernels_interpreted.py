@@ -35,7 +35,7 @@ from dgx_monarch.engine.kernels import (  # noqa: E402
 )
 from dgx_monarch.engine.kernels.expert_layout import ExpertShape  # noqa: E402
 
-BUILT = (triton_parts.parts, unpack._kernels, experts_bf16.kernels, experts_int8.kernels)
+BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, experts_bf16.kernels, experts_int8.kernels)
 SMALL = ExpertShape(experts_per_head=4, chosen=2, heads=2)
 SMALLEST = ExpertShape(experts_per_head=2, chosen=1, heads=1)
 
@@ -108,13 +108,20 @@ def make_bench(tmp_path: Path) -> kernel_bench.Bench:
     return kernel_bench.Bench(guard.Run(args, args.role, args.out, tmp_path, tmp_path / "watch.jsonl"), device="cpu")
 
 
-@pytest.mark.parametrize("form", ("bf16", "fp4-inside", "int8-inside", "fast", "fast-turned"))
+@pytest.mark.parametrize("form", ("bf16", "fp4-inside", "int8-inside", "w4a8-inside", "fast", "fast-turned",
+                                  "fast-w4a8-inside"))
 def test_each_form_gives_the_numbers_of_its_plain_twin(form: str, tmp_path: Path) -> None:
     """Experts with 0, 1, 127, 128, 129 and more rows, through sort, gather, both products and the sum."""
     bench = make_bench(tmp_path)
     tiles = expert_layer.LayerCase(form, 1, 1, "even", 0).tiles
     expert_runs.check_numbers(bench, form, *tiles, seed=3)
     assert bench.written == 1 and not bench.missed
+
+
+def some_top_bits(blocks: torch.Tensor, seed: int) -> torch.Tensor:
+    """The same block scales with the top bit set in about half of them. It means nothing."""
+    top = torch.randint(0, 2, blocks.shape, generator=torch.Generator().manual_seed(seed), dtype=torch.uint8)
+    return blocks | (top << 7)
 
 
 def run_layer(form: str, heads_per_piece: int) -> torch.Tensor:
@@ -129,6 +136,89 @@ def test_4_bit_gives_the_same_bytes_unpacked_before_or_inside_and_in_any_piece()
     assert kernel_bench.same_bytes(first, run_layer("fp4-inside", 2))
 
 
+@pytest.mark.parametrize("family", ("w4a8", "fast-w4a8"))
+def test_a_level_table_gives_the_same_bytes_in_a_pass_or_inside_and_in_any_piece(family: str) -> None:
+    first = run_layer(f"{family}-pass", 1)
+    assert torch.isfinite(first).all() and first.abs().sum() > 0
+    for form, heads in ((f"{family}-inside", 1), (f"{family}-pass", 2), (f"{family}-inside", 2)):
+        assert kernel_bench.same_bytes(first, run_layer(form, heads)), (form, heads)
+
+
+@pytest.mark.parametrize("fast", (False, True), ids=("16-bit", "8-bit"))
+def test_level_tables_at_the_edges_of_the_row_tiles(fast: bool) -> None:
+    """Experts with 0, 1, 127, 128 and 129 rows in both heads, every code and every block scale, one piece or two."""
+    counts = (0, 1, 127, 128, 129)
+    shape, tokens = ExpertShape(experts_per_head=len(counts), chosen=1, heads=2), sum(counts)
+    packed = cases.packed_heads("w4a8", shape, 2, 21, "cpu")
+    assert packed.gate_up_blocks is not None and packed.down_blocks is not None
+    for blocks in (packed.gate_up_blocks, packed.down_blocks):
+        blocks.random_(0, 127, generator=torch.Generator().manual_seed(22))
+    clean = packed.part(0, 2 * len(counts))
+    clean.gate_up_blocks, clean.down_blocks = packed.gate_up_blocks.clone(), packed.down_blocks.clone()
+    for number, blocks in enumerate((packed.gate_up_blocks, packed.down_blocks)):
+        blocks.copy_(some_top_bits(blocks, 24 + number))
+    for codes in (packed.gate_up, packed.down):
+        assert all(packing.split_codes(codes[expert]).unique().numel() == 16 for expert in range(2 * len(counts)))
+    choice = torch.stack([torch.arange(5).repeat_interleave(torch.tensor(counts)).roll(head) for head in range(2)])
+    inputs = packing.turn(cases.expert_inputs(shape, 2, tokens, 23, "cpu") * 1e-3).to(torch.bfloat16)
+    tiles = expert_layer.LayerCase("fast-w4a8-inside" if fast else "w4a8-inside", 1, 1, "even", 0).tiles
+
+    def run(heads: int, separate: bool, source: cases.PackedHeads = packed) -> torch.Tensor:
+        out = torch.empty(2, tokens, 512)
+        for first in range(0, 2, heads):
+            part = source.part(first * 5, heads * 5)
+            if separate:
+                part = cases.WideBuffers.allocate("w4a8", shape, heads * 5, "cpu").fill(part)
+                assert part.kind == "int8"
+            rows = slice(first, first + heads)
+            given = inputs[rows], choice[rows, :, None], torch.ones(heads, tokens, 1)
+            if fast:
+                whole = experts_int8.Int8Buffers.allocate(shape, tokens, heads, 128, 256, "cpu")
+                experts_int8.run_piece(*given, part.whole("regular"), whole, out[rows], *tiles, shape=shape)
+            else:
+                buffers = experts_bf16.PieceBuffers.allocate(shape, heads * tokens, 128, "cpu")
+                experts_bf16.run_piece(*given, part.inside(), buffers, out[rows], *tiles, shape=shape)
+        return out
+
+    wanted = run(1, separate=True, source=clean)
+    assert torch.isfinite(wanted).all() and wanted.abs().amin(dim=-1).count_nonzero() > tokens
+    for heads, separate in ((1, True), (1, False), (2, True), (2, False)):
+        assert kernel_bench.same_bytes(run(heads, separate), wanted), (heads, separate)
+
+
+@pytest.mark.parametrize("form", ("bf16", "fp4-inside", "int8-inside", "w4a8-inside", "fast", "fast-turned",
+                                  "fast-w4a8-inside"))
+def test_the_last_row_tile_writes_nothing_behind_its_expert(form: str) -> None:
+    """One expert of 130 rows. On the GPU the next expert's rows lie there, and its block may have written them already.
+
+    With more than one expert the interpreter would hide the fault: it runs the blocks in order, so the right
+    rows are written last.
+    """
+    rows, spare, mark = 130, 128, 7.0
+    shape = ExpertShape(experts_per_head=1, chosen=1, heads=1)
+    case = expert_layer.LayerCase(form, rows, 1, "even", 0, shape=shape)
+    packed = cases.packed_heads(case.kind, shape, 1, 51, "cpu")
+    given = cases.expert_inputs(shape, 1, rows, 52, "cpu"), torch.zeros(1, rows, 1, dtype=torch.int32), torch.ones(
+        1, rows, 1)
+    out = torch.empty(1, rows, 512)
+    buffers: Any
+    if case.fast:
+        buffers = experts_int8.Int8Buffers.allocate(shape, rows, 1, spare, case.tiles[0].cols, "cpu")
+        written = [buffers.middle, buffers.middle_scale, buffers.results]
+    else:
+        buffers = experts_bf16.PieceBuffers.allocate(shape, rows, spare, "cpu")
+        written = [buffers.middle, buffers.results]
+    for room in (buffers.gathered, *written):
+        room.fill_(mark)
+    if case.fast:
+        experts_int8.run_piece(*given, packed.whole(case.sign_table), buffers, out, *case.tiles, shape=shape)
+    else:
+        experts_bf16.run_piece(*given, packed.inside(), buffers, out, *case.tiles, shape=shape)
+    for room in written:
+        assert room.shape[0] == rows + spare and (room[rows:] == mark).all()
+        assert (room[:rows] != mark).any(dim=-1).all()
+
+
 def test_a_turned_file_gives_close_numbers_turned_back_or_with_turned_inputs() -> None:
     assert plain.snr_db(run_layer("int8-inside", 1), run_layer("int8-pass", 1)) > 45
 
@@ -136,7 +226,7 @@ def test_a_turned_file_gives_close_numbers_turned_back_or_with_turned_inputs() -
 def _leave_out(patch: pytest.MonkeyPatch, stage: str) -> None:
     """Replace one stage by a function that queues nothing and returns what the caller needs."""
     def nothing(*args: Any, **options: Any) -> Any:
-        return {"turn_back": args[1] if len(args) > 1 else None, "turn_inputs": args[-1]}.get(stage)
+        return args[1] if stage in ("turn_back", "turn_inputs") else None
 
     if stage == "gather":
         patch.setattr(torch, "index_select", nothing)
@@ -153,6 +243,9 @@ STAGES = {
     "int8-inside": ("turn_inputs",),
     "fast": ("run_to_int8", "gather", "run_gate_up", "run_down", "run_add_up"),
     "fast-from-fp4": ("round_fp4",),
+    "w4a8-pass": ("widen",),
+    "w4a8-inside": ("turn_inputs",),
+    "fast-w4a8-pass": ("widen",),
 }
 
 
@@ -176,18 +269,69 @@ def test_the_separate_passes_equal_their_plain_versions() -> None:
     shape = ExpertShape(experts_per_head=1, heads=1)
     gate_up, down = cases.dense_experts(shape, 1, 7, "cpu")
     for dense in (gate_up, down):
-        whole, scale = packing.turned_int8(dense)
-        wanted, wanted_scale = packing.turn_back(whole, scale)
-        wide = torch.empty_like(wanted)
-        assert torch.equal(unpack.turn_back(whole, scale, wide), wanted_scale)
-        assert kernel_bench.same_bytes(wide, wanted)
+        for table in ("regular", "sylvester"):
+            whole, scale = packing.turned_int8(dense, table)
+            wanted, wanted_scale = packing.turn_back(whole, scale, table)
+            wide = torch.empty_like(wanted)
+            assert torch.equal(unpack.turn_back(whole, scale, wide, table), wanted_scale)
+            assert kernel_bench.same_bytes(wide, wanted)
+            other = "sylvester" if table == "regular" else "regular"
+            unpack.turn_back(whole, scale, wide, other)
+            assert plain.snr_db(wide, wanted) < 3
         codes, blocks = cases.pack_fp4(dense)
         exact = packing.widen_fp4(codes, blocks)
+        blocks = some_top_bits(blocks, 9)
         assert kernel_bench.same_bytes(unpack.widen(codes, blocks, torch.empty_like(exact)), exact)
         rounded, row_scale = torch.empty_like(whole), torch.empty_like(scale)
         unpack.round_fp4(codes, blocks, rounded, row_scale)
         plain_rounded, plain_scale = packing.to_int8_rows(exact)
         assert torch.equal(rounded, plain_rounded) and torch.equal(row_scale, plain_scale)
+
+
+def test_the_level_pass_equals_its_plain_version_for_every_code_and_scale() -> None:
+    """Rows of 16 codes under each of the 127 scales, and two tables that change inside one matrix."""
+    source = torch.Generator().manual_seed(31)
+    codes = torch.randint(0, 16, (1, 1024, 2048), generator=source, dtype=torch.uint8)
+    codes[..., :16] = torch.arange(16)
+    packed = packing.join_codes(codes)
+    blocks = torch.randint(0, 127, (1, 1024, 128), generator=source, dtype=torch.uint8)
+    blocks[0, :, 0] = torch.arange(1024) % 127
+    levels = torch.randn(2, 16, generator=source) * 3
+    levels[0, :4] = torch.tensor([0.5, 1.5, -2.5, 1000.0])  # ties and the limit
+    wanted = packing.whole_from_levels(packed, blocks, levels)
+    blocks = some_top_bits(blocks, 32)
+    for given in (packed, packed.view(torch.int8)):
+        assert torch.equal(unpack.widen(given, blocks, torch.empty_like(wanted), levels), wanted)
+    with pytest.raises(ValueError, match="cannot be written"):
+        unpack.widen(packed, blocks, wanted.to(torch.bfloat16), levels)
+    with pytest.raises(ValueError, match="share"):
+        unpack.widen(packed, blocks, wanted, torch.zeros(3, 16))
+
+
+@pytest.mark.parametrize(("module", "form"), ((experts_bf16, "int8-inside"), (experts_int8, "fast-turned")))
+def test_the_kernels_need_the_table_the_weights_were_turned_with(module: Any, form: str) -> None:
+    """Weights and inputs turned with one table, the middle result with the kernel's: only its own fits."""
+    shape = ExpertShape(experts_per_head=1, chosen=1, heads=1)
+    gate_up, down = cases.dense_experts(shape, 1, 41, "cpu")
+    rows = cases.expert_inputs(shape, 1, 40, 42, "cpu")
+    truth = plain.expert_plain(rows[0], gate_up[0], down[0])
+    tiles = expert_layer.LayerCase(form, 1, 1, "even", 0).tiles
+    for table in ("regular", "sylvester"):
+        (gate, gate_scale), (low, low_scale) = packing.turned_int8(gate_up, table), packing.turned_int8(down, table)
+        fed = unpack.turn_inputs(rows, torch.empty_like(rows), table)
+        for undone in ("regular", "sylvester"):
+            out = torch.empty(1, 40, 512)
+            given = fed, torch.zeros(1, 40, 1, dtype=torch.int32), torch.ones(1, 40, 1)
+            if module is experts_int8:
+                module.run_piece(*given, module.Int8Weights(gate, gate_scale, low, low_scale, undone),
+                                 module.Int8Buffers.allocate(shape, 40, 1, 128, 256, "cpu"), out, *tiles, shape=shape)
+            else:
+                module.run_piece(*given, module.Weights("int8", gate, gate_scale, low, low_scale, turn=undone),
+                                 module.PieceBuffers.allocate(shape, 40, 128, "cpu"), out, *tiles, shape=shape)
+            decibel = plain.snr_db(out[0], truth)
+            assert decibel > 25 if undone == table else decibel < 3, (table, undone)
+    with pytest.raises(ValueError, match="no sign table"):
+        unpack.turn_inputs(rows, torch.empty_like(rows), "none")
 
 
 def test_turned_inputs_leave_the_rows_behind_the_end_alone() -> None:

@@ -1,6 +1,8 @@
 """The plain truth, the packed formats and the kernel card, on the CPU."""
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -25,6 +27,8 @@ def test_bit_placement_gives_every_fp4_and_fp8_number() -> None:
     assert torch.equal(packing.fp4_from_bits(codes), packing.fp4_from_table(codes))
     scales = torch.arange(128)
     assert torch.equal(packing.fp8_from_bits(scales), packing.fp8_from_formula(scales))
+    for read in (packing.fp8_from_bits, packing.fp8_from_formula):  # the top bit is ignored
+        assert torch.equal(read(scales + 128), read(scales))
     assert packing.fp8_from_formula(torch.tensor([126])).item() == 448.0
 
 
@@ -41,46 +45,80 @@ def test_codes_survive_packing() -> None:
     assert torch.equal(packing.split_codes(packed), codes)
 
 
-def sign_matrix() -> torch.Tensor:
-    signs = torch.ones(1, 1)
-    for _ in range(8):
-        signs = torch.cat((torch.cat((signs, signs), 1), torch.cat((signs, -signs), 1)), 0)
-    return signs
+def sign_matrix(table: str, size: int = 256) -> torch.Tensor:
+    """A sign table straight from its rule, one cell at a time."""
+    def minus(row: int, column: int) -> int:
+        if table == "sylvester":  # places where both have a 1 bit
+            return sum((row >> bit) & (column >> bit) & 1 for bit in range(8))
+        return sum((row // 4**place) % 4 + (column // 4**place) % 4 == 3 for place in range(4))  # digits that make 3
+
+    return torch.tensor([[(-1.0) ** minus(row, column) for column in range(size)] for row in range(size)])
 
 
-def test_the_turn_is_the_sign_matrix_and_its_own_inverse() -> None:
+TABLES = ("regular", "sylvester")
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_a_sign_table_follows_its_rule_and_undoes_itself(table: str) -> None:
+    signs = sign_matrix(table)
+    assert torch.equal(signs, signs.T)
+    assert torch.equal(signs @ signs, 256 * torch.eye(256))
+    assert torch.equal(packing.turn_signs(256, table, signs.device), signs)
+    small = sign_matrix(table, 16)
+    assert torch.equal(packing.turn_signs(16, table, signs.device), small)
+    assert torch.equal(torch.kron(small, small), signs)
+    assert (signs.sum(1) == 16).all() == (table == "regular")
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_the_turn_is_the_sign_matrix_and_its_own_inverse(table: str) -> None:
     values = normal(7, 512)
-    by_matrix = (values.reshape(7, 2, 256) @ sign_matrix() / 16).reshape(7, 512)
-    assert torch.allclose(packing.turn(values), by_matrix, atol=1e-5)
-    assert torch.allclose(packing.turn(packing.turn(values)), values, atol=1e-5)
-    with pytest.raises(ValueError):
-        packing.turn(normal(2, 100))
+    by_matrix = (values.reshape(7, 2, 256) @ sign_matrix(table) / 16).reshape(7, 512)
+    for turn in (packing.turn, packing.turn_fp16):
+        assert plain.snr_db(turn(values, table=table), by_matrix) > 60
+    assert torch.allclose(packing.turn(packing.turn(values, table=table), table=table), values, atol=1e-5)
+    other = TABLES[1 - TABLES.index(table)]
+    assert plain.snr_db(packing.turn(packing.turn(values, table=table), table=other), values) < 3
+    with pytest.raises(ValueError, match="multiple"):
+        packing.turn(normal(2, 100), table=table)
 
 
-def test_the_turn_splits_into_two_products_of_sixteen() -> None:
+def test_no_turn_changes_nothing_and_an_unknown_one_is_refused() -> None:
+    values = normal(2, 256)
+    assert torch.equal(packing.turn(values, table="none"), values)
+    assert torch.equal(packing.turn_fp16(values, "none"), values)
+    assert torch.equal(packing.turn(values), packing.turn(values, table="regular"))  # what a file has
+    with pytest.raises(KeyError):
+        packing.turn(values, table="hadamard")
+    with pytest.raises(ValueError, match="nothing to turn back"):
+        packing.turn_back(values.to(torch.int8), torch.ones(2), "none")
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_the_turn_splits_into_two_products_of_sixteen(table: str) -> None:
     """The arithmetic of ``triton_parts.turn_tile``, with its FP16 steps, is exact for whole numbers."""
-    line = torch.arange(16)
-    both = line[:, None] & line[None, :]
-    both = both ^ (both >> 2)
-    signs = (1 - 2 * ((both ^ (both >> 1)) & 1)).float()
+    signs = sign_matrix(table, 16)
     whole = torch.randint(-127, 128, (4, 256), generator=torch.Generator().manual_seed(3)).float()
     whole[0], whole[1] = 127.0, -127.0
     low = whole.reshape(64, 16) @ signs
     assert torch.equal(low.to(torch.float16).float(), low)
     mixed = low.reshape(4, 16, 16).transpose(1, 2).reshape(64, 16)
     back = (mixed @ signs).reshape(4, 16, 16).transpose(1, 2).reshape(4, 256)
-    assert torch.equal(back, packing.turn(whole, factor=1.0))
+    assert torch.equal(back, packing.turn(whole, 1.0, table))
 
 
-def test_turned_weights_come_back_and_turned_inputs_give_the_same_product() -> None:
+@pytest.mark.parametrize("table", TABLES)
+def test_turned_weights_come_back_and_turned_inputs_give_the_same_product(table: str) -> None:
     weights, rows = normal(24, 512, seed=4), normal(9, 512, seed=5)
-    whole, scale = packing.turned_int8(weights)
+    whole, scale = packing.turned_int8(weights, table)
     assert whole.dtype == torch.int8 and scale.shape == (24,)
-    back, out_scale = packing.turn_back(whole, scale)
+    back, out_scale = packing.turn_back(whole, scale, table)
     restored = back.float() * out_scale[:, None]
     assert plain.snr_db(restored, weights) > 35
-    by_weights = rows @ (packing.turn(whole.float()) * scale[:, None]).T
-    by_inputs = packing.turn(rows) @ (whole.float() * scale[:, None]).T
+    other, other_scale = packing.turn_back(whole, scale, TABLES[1 - TABLES.index(table)])
+    assert plain.snr_db(other.float() * other_scale[:, None], weights) < 3
+    by_weights = rows @ (packing.turn(whole.float(), table=table) * scale[:, None]).T
+    by_inputs = packing.turn(rows, table=table) @ (whole.float() * scale[:, None]).T
     assert plain.snr_db(by_inputs, by_weights) > 100
 
 
@@ -89,6 +127,37 @@ def test_the_kernels_way_to_turn_equals_the_exact_one_up_to_fp16() -> None:
     assert plain.snr_db(packing.turn_fp16(values), packing.turn(values)) > 60
     whole = torch.randint(-127, 128, (5, 256)).float()
     assert torch.equal(packing.turn_fp16(whole), packing.turn(whole))
+
+
+def test_level_codes_become_whole_numbers_as_the_format_says() -> None:
+    """One weight at a time: low half first, level times block scale, ties to even, limits, one table for some rows."""
+    source = torch.Generator().manual_seed(11)
+    packed = torch.randint(0, 256, (2, 4, 16), generator=source, dtype=torch.uint8)
+    blocks = torch.randint(0, 127, (2, 4, 2), generator=source, dtype=torch.uint8)
+    levels = torch.randn(4, 16, generator=source) * 4
+    blocks[0, 0], blocks[0, 1] = 56, 64  # scales 1 and 2
+    blocks[:, 1:] |= torch.randint(0, 2, (2, 3, 2), generator=source, dtype=torch.uint8) << 7  # means nothing
+    assert blocks.max() >= 128
+    levels[0] = torch.arange(16) - 7.5  # every product with 1 is a tie
+    levels[0, 15] = 99.0
+    packed[0, 0, :8] = torch.arange(0, 16, 2, dtype=torch.uint8) + 16 * torch.arange(1, 16, 2, dtype=torch.uint8)
+    packed[0, 1, 0] = 0xFF
+    whole = packing.whole_from_levels(packed, blocks, levels)
+    assert whole.shape == (2, 4, 32) and whole.dtype == torch.int8
+    assert whole[0, 0, :16].tolist() == [-8, -6, -6, -4, -4, -2, -2, 0, 0, 2, 2, 4, 4, 6, 6, 99]
+    assert whole[0, 1, :2].tolist() == [127, 127]
+    scales = packing.fp8_from_formula(blocks & 127)
+    for expert in range(2):
+        for row in range(4):
+            for column in range(32):
+                byte = int(packed[expert, row, column // 2])
+                code = byte >> 4 if column % 2 else byte & 15
+                level = levels[(expert * 4 + row) // 2, code] * scales[expert, row, column // 16]
+                assert int(whole[expert, row, column]) == max(-127, min(127, round(level.item())))
+    # The header may call the bytes signed; they are not.
+    assert torch.equal(packing.whole_from_levels(packed.view(torch.int8), blocks, levels), whole)
+    with pytest.raises(ValueError, match="share"):
+        packing.whole_from_levels(packed, blocks, levels[:3])
 
 
 def test_rounding_to_int8_keeps_empty_rows_and_the_limits() -> None:
@@ -162,15 +231,13 @@ def test_attention_refuses_wrong_inputs() -> None:
 def test_the_int8_expert_stays_close_to_the_truth_turned_or_not() -> None:
     rows, gate_up, down = normal(33, 256), normal(1024, 256, seed=2) * 0.19, normal(256, 512, seed=3) * 0.044
     truth = plain.expert_plain(rows, gate_up, down)
-    for turned in (False, True):
-        low, high = ((packing.turn(w) if turned else w) for w in (gate_up, down))
-        (gate, gate_scale), (small, small_scale) = packing.to_int8_rows(low), packing.to_int8_rows(high)
-        fed = packing.turn(rows) if turned else rows
-        result = plain.expert_int8_plain(fed, gate, gate_scale, small, small_scale, 256, turned)
-        assert plain.snr_db(result, truth) > 25
-        if turned:  # a kernel that forgets the turn is not close at all
-            wrong = plain.expert_int8_plain(fed, gate, gate_scale, small, small_scale, 256, False)
-            assert plain.snr_db(wrong, truth) < 3
+    for table in packing.TURNS:
+        weights = (*packing.turned_int8(gate_up, table), *packing.turned_int8(down, table))
+        for fed in packing.TURNS:
+            for undone in packing.TURNS:  # only the file's own table works, for the inputs and for the middle result
+                result = plain.expert_int8_plain(packing.turn(rows, table=fed), *weights, 256, undone)
+                decibel = plain.snr_db(result, truth)
+                assert decibel > 25 if fed == undone == table else decibel < 3
 
 
 def test_cards_read_back_and_are_not_proven_yet() -> None:
@@ -179,12 +246,16 @@ def test_cards_read_back_and_are_not_proven_yet() -> None:
     for one in table.values():
         assert card.KernelCard.from_json(one.to_json()) == one
         assert not one.proven and not one.runs_on({})
+        assert one.turn == ("regular" if one.part == "experts" else "none")
     with pytest.raises(ValueError, match="two cards"):
         card.card_table([attention_bf16.CARD, attention_bf16.CARD])
+    with pytest.raises(ValueError, match="turn must be"):
+        dataclasses.replace(experts_bf16.CARD, turn="hadamard")
+    with pytest.raises(ValueError, match="version"):  # a card from before the tables had names
+        card.KernelCard.from_json(experts_bf16.CARD.to_json().replace('"card_version": 2', '"card_version": 1'))
 
 
 def test_a_proven_card_names_its_versions() -> None:
-    import dataclasses
     with pytest.raises(ValueError, match="versions"):
         dataclasses.replace(experts_bf16.CARD, record="a05.json")
     proven = dataclasses.replace(experts_bf16.CARD, record="a05.json", versions={"torch": "1"},

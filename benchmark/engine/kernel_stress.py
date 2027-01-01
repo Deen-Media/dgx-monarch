@@ -68,11 +68,7 @@ def subject(name: str, tokens: int, rows: int, seed: int, device: str) -> Subjec
 def layer_subject(case: LayerCase, device: str) -> Subject:
     """One layer of experts as a subject."""
     layer = Layer(case, device)
-    packed = layer.packed
-    held = (packed.gate_up, packed.down, packed.gate_up_scale, packed.down_scale, packed.gate_up_blocks,
-            packed.down_blocks)
-    return Subject(f"experts-{case.form}", lambda: (layer(),), tuple(tensor for tensor in held if tensor is not None),
-                   layer.written())
+    return Subject(f"experts-{case.form}", lambda: (layer(),), tuple(layer.packed.tensors.values()), layer.written())
 
 
 PATTERNS = (0x2D, 0x3B)  # repeated, each is a wrong but finite number in every type

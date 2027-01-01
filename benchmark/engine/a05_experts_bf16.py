@@ -5,6 +5,8 @@ without marks; then 4,643,008 rows at 720p for 6 s and 1,967,168 at 540p. Forms:
 
 * ``-pass``: 4-bit or turned INT8 weights are widened to BF16 first;
 * ``-inside``: the kernel widens them itself (turned INT8 with turned inputs);
+* ``w4a8``: 4-bit codes with a level table become turned INT8, in a pass of their
+  own or inside the kernel. Only on request, with ``--forms``, and without marks;
 * ``bf16``: nothing to unpack.
 
 Loads: even, and one expert at 31 times the mean with some at 0 and 1 row. A
@@ -30,20 +32,24 @@ from .expert_runs import Target, check_forms, even_first, grid_options, planned,
 MARKS_MS = {("720p6s", "int8-pass"): 700.0, ("720p6s", "int8-inside"): 525.0,
             ("540p", "fp4-pass"): 360.0, ("540p", "fp4-inside"): 225.0}
 TURN_ALLOWANCE_MS = 43.0
+# The separate passes that are timed alone, and the kind of weights each one reads.
+ALONE = (("widen 4-bit", "fp4"), ("level table to INT8", "w4a8"), ("widen INT8, no turn", "int8"),
+         ("turn INT8 back", "int8"))
 
 
 def unpack_alone(bench: kb.Bench, seed: int) -> None:
     """The separate passes for a whole layer of 8 heads, and what the turn costs in them."""
     shape = ExpertShape()
     found: dict[str, float] = {}
-    wide = cases.WideBuffers.allocate(shape, shape.experts_per_head, bench.device)
-    for name, kind in (("widen 4-bit", "fp4"), ("widen INT8, no turn", "int8"), ("turn INT8 back", "int8")):
+    for name, kind in ALONE:
+        wide = cases.WideBuffers.allocate(kind, shape, shape.experts_per_head, bench.device)
         packed = cases.packed_heads(kind, shape, shape.heads, seed, bench.device)
 
-        def layer(packed: cases.PackedHeads = packed, turning: bool = name.startswith("turn")) -> None:
+        def layer(packed: cases.PackedHeads = packed, wide: cases.WideBuffers = wide,
+                  turning: bool = name != "widen INT8, no turn") -> None:
             for head in range(shape.heads):
                 part = packed.part(head * shape.experts_per_head, shape.experts_per_head)
-                if turning or part.kind == "fp4":
+                if turning:
                     wide.fill(part)
                 else:
                     unpack.widen(part.gate_up, None, wide.gate_up)
@@ -52,7 +58,7 @@ def unpack_alone(bench: kb.Bench, seed: int) -> None:
         found[name] = timing.spread["median"]
         bench.result(f"alone {name}", {"heads": shape.heads, "experts": shape.heads * shape.experts_per_head}, [],
                      timing)
-        del packed, layer
+        del packed, wide, layer
         bench.clean()
     bench.result("the turn alone", {"heads": shape.heads},
                  [kb.Mark("turning back less plain widening", TURN_ALLOWANCE_MS,
@@ -74,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         unpack_alone(bench, args.seed)
         run_grid(bench, targets, args.pieces, even_first(args.loads), args.every_tile, args.seed)
 
-    memory, minutes = planned(targets, args, lambda: 3 * (args.seconds / 60 + 0.4))
+    memory, minutes = planned(targets, args, lambda: len(ALONE) * (args.seconds / 60 + 0.4))
     return kb.run("benchmark.engine.a05_experts_bf16", args, argv, memory, minutes, body)
 
 

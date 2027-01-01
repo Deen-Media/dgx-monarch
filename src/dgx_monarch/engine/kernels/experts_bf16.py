@@ -1,15 +1,19 @@
 """Experts in BF16: gate, up and the clamped activation in one kernel, then down, then the sum.
 
 A piece is a fixed number of whole routing heads (``expert_layout.py``). Weights
-come in three forms, all with BF16 inputs and FP32 sums:
+come in four forms, all with BF16 inputs and FP32 sums:
 
-* ``BF16``: as they are, or written by the separate pass in ``unpack.py``.
-* ``FP4``: 4-bit codes with FP8 block scales, widened inside the kernel. The
+* ``bf16``: as they are, or written by the separate pass in ``unpack.py``.
+* ``fp4``: 4-bit codes with FP8 block scales, widened inside the kernel. The
   widened values are exact, so the bytes equal those of the separate pass.
-* ``INT8`` from a turned file. Its weights are widened inside the kernel, which
+* ``int8`` from a turned file. Its weights are widened inside the kernel, which
   is exact, and the turn is moved to the inputs: x times (W H) transposed equals
   (x H) times W transposed. Gate and up get inputs turned once per token; the
   middle result is turned in the kernel's last lines.
+* ``w4a8``: 4-bit codes with a level table. The kernel makes the whole numbers of
+  a turned INT8 file from them and goes on as for ``int8``, with the same bytes.
+
+Each form has a kernel of its own, built around its tile function.
 
 Why the turn moves to the inputs: a block would have to turn its own weights
 again for every row tile. That is 32 multiplications per weight against the 128
@@ -34,24 +38,25 @@ from torch import Tensor
 from . import expert_layout as layout
 from .card import KernelCard
 from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
+from .packing import FILE_TURN, LEVELS, TURNS
 from .plain import ClampedGate
-from .triton_parts import BF16, FP4, FUSE_ROUNDING, INT8, launch, parts
+from .triton_parts import FORMS, FUSE_ROUNDING, launch, parts
 
 SUM_TILE = 16
 
 
-@functools.lru_cache(maxsize=1)
-def kernels() -> Any:
-    """The three Triton kernels ``gate_up``, ``down`` and ``add_up``."""
+@functools.cache
+def kernels(form: str) -> Any:
+    """The Triton kernels ``gate_up`` and ``down`` for one weight form, and ``add_up``, the same for all."""
     import triton
     import triton.language as tl
 
     shared = parts()
-    weight_tile, turn_tile, clamped_gate = shared.weight_tile, shared.turn_tile, shared.clamped_gate
+    weight_tile, turn_tile, clamped_gate = shared.tiles[form], shared.turn_tile, shared.clamped_gate
 
     @triton.jit
-    def gate_up(rows_in, weights, block_scales, out_scale, middle, tile_expert, tile_first, tile_count,
-                slope, limit, WIDTH: tl.constexpr, HIDDEN: tl.constexpr, FORM: tl.constexpr, TURN: tl.constexpr,
+    def gate_up(rows_in, weights, block_scales, levels, out_scale, middle, tile_expert, tile_first, tile_count,
+                slope, limit, WIDTH: tl.constexpr, HIDDEN: tl.constexpr, TURN: tl.constexpr,
                 BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
         block = tl.program_id(0)
         column_tiles = HIDDEN // BN
@@ -59,7 +64,10 @@ def kernels() -> Any:
         count = tl.load(tile_count + tile)
         if count == 0:
             return
-        first_row = tl.load(tile_expert + tile).to(tl.int64) * (2 * HIDDEN)
+        expert = tl.load(tile_expert + tile).to(tl.int64)
+        gate_levels = levels + expert * 32
+        up_levels = gate_levels + 16
+        first_row = expert * (2 * HIDDEN)
         column = (block % column_tiles) * BN + tl.arange(0, BN)
         gate_row = first_row + column
         up_row = gate_row + HIDDEN
@@ -70,19 +78,21 @@ def kernels() -> Any:
         up = tl.zeros((BM, BN), dtype=tl.float32)
         for k in range(0, WIDTH, BK):
             data = tl.load(source + k)
-            gate += tl.dot(data, tl.trans(weight_tile(weights, block_scales, gate_row, k, WIDTH, FORM, BN, BK)))
-            up += tl.dot(data, tl.trans(weight_tile(weights, block_scales, up_row, k, WIDTH, FORM, BN, BK)))
+            tile_w = weight_tile(weights, block_scales, gate_levels, gate_row, k, WIDTH, BN, BK)
+            gate += tl.dot(data, tl.trans(tile_w.to(tl.bfloat16)))
+            tile_w = weight_tile(weights, block_scales, up_levels, up_row, k, WIDTH, BN, BK)
+            up += tl.dot(data, tl.trans(tile_w.to(tl.bfloat16)))
         gate = gate * tl.load(out_scale + gate_row)[None, :]
         up = up * tl.load(out_scale + up_row)[None, :]
         result = clamped_gate(gate, up, slope, limit)
-        if TURN:
-            result = turn_tile(result, BM) * 0.0625
+        if TURN != 0:
+            result = turn_tile(result, TURN, BM) * 0.0625
         tl.store(middle + row[:, None] * HIDDEN + column[None, :], result.to(tl.bfloat16),
                  mask=(line < count)[:, None])
 
     @triton.jit
-    def down(middle, weights, block_scales, out_scale, rows_out, tile_expert, tile_first, tile_count,
-             WIDTH: tl.constexpr, HIDDEN: tl.constexpr, FORM: tl.constexpr,
+    def down(middle, weights, block_scales, levels, out_scale, rows_out, tile_expert, tile_first, tile_count,
+             WIDTH: tl.constexpr, HIDDEN: tl.constexpr,
              BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
         block = tl.program_id(0)
         column_tiles = WIDTH // BN
@@ -91,14 +101,16 @@ def kernels() -> Any:
         if count == 0:
             return
         column = (block % column_tiles) * BN + tl.arange(0, BN)
-        weight_row = tl.load(tile_expert + tile).to(tl.int64) * WIDTH + column
+        expert = tl.load(tile_expert + tile).to(tl.int64)
+        own_levels = levels + expert * 16
+        weight_row = expert * WIDTH + column
         line = tl.arange(0, BM)
         row = tl.load(tile_first + tile) + line
         source = middle + row[:, None] * HIDDEN + tl.arange(0, BK)[None, :]
         total = tl.zeros((BM, BN), dtype=tl.float32)
         for k in range(0, HIDDEN, BK):
-            tile_w = weight_tile(weights, block_scales, weight_row, k, HIDDEN, FORM, BN, BK)
-            total += tl.dot(tl.load(source + k), tl.trans(tile_w))
+            tile_w = weight_tile(weights, block_scales, own_levels, weight_row, k, HIDDEN, BN, BK)
+            total += tl.dot(tl.load(source + k), tl.trans(tile_w.to(tl.bfloat16)))
         total = total * tl.load(out_scale + weight_row)[None, :]
         tl.store(rows_out + row[:, None] * WIDTH + column[None, :], total.to(tl.bfloat16),
                  mask=(line < count)[:, None])
@@ -123,30 +135,51 @@ def kernels() -> Any:
 
 @dataclass(frozen=True)
 class Weights:
-    """The experts of one piece, in one of the three forms.
+    """The experts of one piece, in one of the four forms.
 
     ``gate_up [E, 2 * hidden, width]`` has the gate rows first and ``down`` is
     ``[E, width, hidden]``; 4-bit tensors have half as many bytes in the last
     axis and a block scale for every 16 values. The FP32 output scales have one
-    entry per weight row.
+    entry per weight row. Level tables are FP32, ``[E, 2, 16]`` for gate and up
+    and ``[E, 16]`` for down; a file with one table for many matrices repeats it.
+    ``turn`` names the table by which the weights are still turned.
     """
 
-    form: int
+    form: str
     gate_up: Tensor
     gate_up_scale: Tensor
     down: Tensor
     down_scale: Tensor
     gate_up_blocks: Tensor | None = None
     down_blocks: Tensor | None = None
-    turned: bool = False
+    gate_up_levels: Tensor | None = None
+    down_levels: Tensor | None = None
+    turn: str = "none"
 
     def __post_init__(self) -> None:
-        if self.form not in (BF16, INT8, FP4):
-            raise ValueError(f"unknown weight form {self.form}")
-        if (self.form == FP4) != (self.gate_up_blocks is not None and self.down_blocks is not None):
-            raise ValueError("4-bit weights, and only those, need block scales")
-        if self.turned and self.form != INT8:
-            raise ValueError("only INT8 weights may stay turned")
+        if self.form not in FORMS:
+            raise ValueError(f"unknown weight form {self.form!r}")
+        extra = (self.gate_up_blocks, self.down_blocks, self.gate_up_levels, self.down_levels)
+        coded, levelled = self.form in ("fp4", "w4a8"), self.form == "w4a8"
+        if [part is not None for part in extra] != [coded, coded, levelled, levelled]:
+            raise ValueError("both 4-bit forms need block scales, w4a8 also level tables, and no other form has any")
+        check_turn(self.turn, self.form, self.gate_up, extra[2:])
+        if self.turn != "none" and self.form not in ("int8", "w4a8"):
+            raise ValueError("only whole-number weights may stay turned")
+
+
+def check_turn(turn: str, form: str, gate_up: Tensor, levels: tuple[Tensor | None, ...]) -> None:
+    """Refuse an unknown sign table, and level tables that are not as the format has them."""
+    if turn not in TURNS:
+        raise ValueError(f"unknown turn {turn!r}; there are {', '.join(TURNS)}")
+    if form == "w4a8":
+        if turn != FILE_TURN:
+            raise ValueError(f"weights with a level table are always turned with the {FILE_TURN} table")
+        experts = gate_up.shape[0]
+        for table, size in zip(levels, (2 * experts * LEVELS, experts * LEVELS), strict=True):
+            # A table repeated with ``expand`` has one copy in memory, and the kernel would read past it.
+            if table is None or table.numel() != size or table.dtype != torch.float32 or not table.is_contiguous():
+                raise ValueError("an expert needs an FP32 table of 16 levels of its own for each of gate, up and down")
 
 
 @dataclass
@@ -170,17 +203,23 @@ class PieceBuffers:
         return (rows + spare_rows) * 2 * (2 * shape.width + shape.hidden)
 
 
+def given(part: Tensor | None, packed: Tensor) -> Tensor:
+    """A tensor that the form may lack; its kernel never reads the one that stands in."""
+    return packed if part is None else part
+
+
 def run_gate_up(buffers: PieceBuffers, table: TileTable, weights: Weights, tile: Tile, shape: ExpertShape,
                 setting: ClampedGate) -> None:
     """gathered -> middle."""
     tile.check(2, True, shape.width, shape.hidden)
-    if weights.turned and tile.cols != 256:
+    if weights.turn != "none" and tile.cols != 256:
         raise ValueError("turned weights need 256 columns in the gate and up tile")
     blocks = table.expert.numel() * (shape.hidden // tile.cols)
-    launch(kernels().gate_up, blocks, buffers.gathered, weights.gate_up,
-           weights.gate_up if weights.gate_up_blocks is None else weights.gate_up_blocks, weights.gate_up_scale,
-           buffers.middle, table.expert, table.first, table.count, setting.slope, setting.limit,
-           WIDTH=shape.width, HIDDEN=shape.hidden, FORM=weights.form, TURN=weights.turned,
+    packed = weights.gate_up
+    launch(kernels(weights.form).gate_up, blocks, buffers.gathered, packed, given(weights.gate_up_blocks, packed),
+           given(weights.gate_up_levels, packed), weights.gate_up_scale, buffers.middle,
+           table.expert, table.first, table.count, setting.slope, setting.limit,
+           WIDTH=shape.width, HIDDEN=shape.hidden, TURN=TURNS[weights.turn],
            BM=tile.rows, BN=tile.cols, BK=tile.inner, num_warps=tile.warps, num_stages=tile.stages)
 
 
@@ -188,17 +227,18 @@ def run_down(buffers: PieceBuffers, table: TileTable, weights: Weights, tile: Ti
     """middle -> results."""
     tile.check(2, False, shape.hidden, shape.width)
     blocks = table.expert.numel() * (shape.width // tile.cols)
-    launch(kernels().down, blocks, buffers.middle, weights.down,
-           weights.down if weights.down_blocks is None else weights.down_blocks, weights.down_scale,
-           buffers.results, table.expert, table.first, table.count,
-           WIDTH=shape.width, HIDDEN=shape.hidden, FORM=weights.form,
+    packed = weights.down
+    launch(kernels(weights.form).down, blocks, buffers.middle, packed, given(weights.down_blocks, packed),
+           given(weights.down_levels, packed), weights.down_scale, buffers.results,
+           table.expert, table.first, table.count,
+           WIDTH=shape.width, HIDDEN=shape.hidden,
            BM=tile.rows, BN=tile.cols, BK=tile.inner, num_warps=tile.warps, num_stages=tile.stages)
 
 
 def run_add_up(results: Tensor, plan: RowPlan, share: Tensor, out: Tensor) -> None:
     """Weigh a token's results and add them in FP32 in rank order into ``out [heads, tokens, width]``."""
     inputs, chosen = plan.position.shape
-    launch(kernels().add_up, -(-inputs // SUM_TILE), results, plan.position, share, out, inputs,
+    launch(kernels("bf16").add_up, -(-inputs // SUM_TILE), results, plan.position, share, out, inputs,
            WIDTH=out.shape[-1], CHOSEN=chosen, BT=SUM_TILE, num_warps=8)
 
 
@@ -215,9 +255,10 @@ def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Weights, b
     """One piece: ``inputs [heads, tokens, width]`` BF16 in, ``out`` of the same shape in FP32.
 
     ``choice`` holds the chosen experts ``[heads, tokens, chosen]`` and
-    ``share`` their FP32 weights. Turned weights need turned inputs. The call
-    never waits for the GPU. ``after`` is called with the name of each stage once its
-    work has been queued, so that a caller can time the stages.
+    ``share`` their FP32 weights. Turned weights need inputs turned with the same
+    table, which nothing here can check. The call never waits for the GPU. ``after``
+    is called with the name of each stage once its work has been queued, so that a
+    caller can time the stages.
     """
     plan = layout.order_rows(choice, shape.experts_per_head)
     after("sort")
@@ -241,10 +282,11 @@ CARD = KernelCard(
     name="experts-bf16",
     part="experts",
     shapes="rows sorted by expert; 512 in, 2 x 2048 gate and up, 512 out; any load, empty experts included",
-    formats=("bf16", "fp4 with fp8 block scales", "turned int8"),
+    formats=("bf16", "fp4 with fp8 block scales", "turned int8", "w4a8 with level tables, turned"),
     arithmetic="BF16 products, FP32 sums, clamped gate in FP32, middle and results in BF16, token sums in FP32",
     twin="plain.piece_plain",
     row_multiple=0,
+    turn=FILE_TURN,
     settings={"gate_up_tile": layout.GATE_UP_BF16[0].label(), "down_tile": layout.DOWN_BF16[0].label(),
               "sum_tile": SUM_TILE, "heads_per_piece": 1, "chosen": 8,
               "enable_fp_fusion": FUSE_ROUNDING},

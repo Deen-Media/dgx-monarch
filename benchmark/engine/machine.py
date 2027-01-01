@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import glob
 import importlib.metadata
+import math
 import os
 import platform
 import socket
@@ -11,11 +12,28 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-CAP_UNIT = "gb10-clock-cap.service"
-CAP_MHZ = 2100.0  # the most the cap allows
+SERVICE_VARIABLE = "ENGINE_CLOCK_SERVICE"  # the service that caps the GPU clock; leave it unset where there is none
+LIMIT_VARIABLE = "ENGINE_CLOCK_LIMIT_MHZ"  # the most that cap allows
 GIB = 1 << 30
 PACKAGES = ("torch", "triton", "numpy", "sageattention", "torchmonarch")
 SAGE_COMMIT_FILE = "sageattention-commit.txt"  # written by env/make_env.sh
+
+
+@dataclass(frozen=True)
+class ClockRule:
+    """What the two settings say about this machine's clock cap. ``problem`` says why they cannot be used."""
+
+    service: str | None = None
+    limit_mhz: float | None = None
+    problem: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        """What a record says. The service's own name would tell which machine it was.
+
+        A missing setting does not mean that the machine has no cap, so the record says only that it is missing.
+        """
+        return {"service": f"named in {SERVICE_VARIABLE}" if self.service else f"{SERVICE_VARIABLE} is not set",
+                "limit_mhz": self.limit_mhz}
 
 
 @dataclass(frozen=True)
@@ -65,9 +83,32 @@ def memory() -> dict[str, int]:
     return found
 
 
-def cap_state() -> CapState:
-    """Read the clock cap service. It is never started, stopped or changed from here."""
-    shown = _output(["systemctl", "show", CAP_UNIT, "-p", "LoadState", "-p", "ActiveState"])
+def clock_rule() -> ClockRule:
+    """Read the two settings.
+
+    A service without a limit is a mistake, because nobody could see whether its cap holds.
+    """
+    service = os.environ.get(SERVICE_VARIABLE, "").strip() or None
+    given = os.environ.get(LIMIT_VARIABLE, "").strip()
+    limit = _number(given)
+    if given and not (limit is not None and 0 < limit < math.inf):
+        return ClockRule(service, None, f"{LIMIT_VARIABLE} is {given!r} and not a clock in MHz")
+    if service and limit is None:
+        return ClockRule(service, None, f"{SERVICE_VARIABLE} is set and {LIMIT_VARIABLE} is not")
+    return ClockRule(service, limit)
+
+
+def cap_state() -> CapState | None:
+    """Read the clock cap service, or return None where the settings name none.
+
+    It is never started, stopped or changed from here.
+    """
+    rule = clock_rule()
+    if rule.problem is not None:
+        return CapState(False, False, rule.problem)
+    if rule.service is None:
+        return None
+    shown = _output(["systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "--", rule.service])
     if shown is None:
         return CapState(False, False, "systemctl does not answer")
     values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
@@ -76,7 +117,7 @@ def cap_state() -> CapState:
         return CapState(False, False)
     if state != "loaded":
         return CapState(False, False, f"its load state is {state}")
-    unit = _output(["systemctl", "cat", CAP_UNIT])
+    unit = _output(["systemctl", "cat", "--", rule.service])
     if not unit:
         return CapState(False, False, "its unit file cannot be read")
     return CapState(unit_names_host(unit, socket.gethostname()), values.get("ActiveState") == "active")

@@ -54,17 +54,16 @@ def attention_plain(query: Tensor, key: Tensor, value: Tensor, sink: Tensor,
 
 
 def expert_plain(rows: Tensor, gate_up: Tensor, down: Tensor, setting: ClampedGate = ClampedGate(),
-                 turned: bool = False, rounded: bool = False) -> Tensor:
+                 turn: str = "none", rounded: bool = False) -> Tensor:
     """One expert in FP32: ``rows [R, D]``, ``gate_up [2 * H, D]`` with the gate first, ``down [D, H]``.
 
-    With ``turned`` weights the rows must be turned already and the middle
-    result is turned here. ``rounded`` rounds the middle and the result to BF16
+    With weights turned by the table ``turn`` the rows must be turned already, and
+    the middle result is turned here. ``rounded`` rounds the middle and the result to BF16
     where the BF16 kernels do, which makes this their twin and not the truth.
     """
     gate, up = (rows.float() @ gate_up.float().T).chunk(2, dim=-1)
     middle = clamped_gate(gate, up, setting)
-    if turned:
-        middle = turn_fp16(middle)
+    middle = turn_fp16(middle, turn)
     if rounded:
         middle = middle.to(torch.bfloat16).float()
     result = middle @ down.float().T
@@ -95,20 +94,19 @@ def piece_plain(inputs: Tensor, choice: Tensor, share: Tensor, gate_up: Tensor, 
 
 
 def expert_int8_plain(rows: Tensor, gate_up: Tensor, gate_up_scale: Tensor, down: Tensor, down_scale: Tensor,
-                      chunk: int, turned: bool, setting: ClampedGate = ClampedGate()) -> Tensor:
+                      chunk: int, turn: str, setting: ClampedGate = ClampedGate()) -> Tensor:
     """One expert as the INT8 kernels compute it, with whole-number products.
 
     Each input row has one scale. The middle result has one scale per row and
     per ``chunk`` hidden values, because a block of the fused kernel sees only
-    that many. With ``turned`` weights the caller hands over turned rows, as the
-    kernel gets them, and the middle result is turned here.
+    that many. With weights turned by the table ``turn`` the caller hands over turned
+    rows, as the kernel gets them, and the middle result is turned here.
     """
     data, data_scale = to_int8_rows(rows)
     wide = (data.double() @ gate_up.double().T).float() * data_scale[:, None] * gate_up_scale[None, :]
     gate, up = wide.chunk(2, dim=-1)
     middle = clamped_gate(gate, up, setting)
-    if turned:
-        middle = turn_fp16(middle)
+    middle = turn_fp16(middle, turn)
     total = torch.zeros(rows.shape[0], down.shape[0], dtype=torch.float32, device=rows.device)
     for start in range(0, middle.shape[1], chunk):
         part, part_scale = to_int8_rows(middle[:, start:start + chunk])

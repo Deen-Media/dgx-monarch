@@ -9,17 +9,37 @@ A script is started once and becomes two processes: a small one that watches, an
 
 It refuses to start, with exit code 2, when one of these is true:
 
-- It runs on the head and `gb10-clock-cap.service` is not active. The script only reads the service. If it is not
-  active, tell the owner and stop. Do not start it yourself.
-- `--role worker` was given on the machine that the clock cap service is meant for.
-- The state of that service cannot be read, in either role.
+- `ENGINE_CLOCK_SERVICE` names a clock cap service, the run is on the head, and the service is not active. The script only
+  reads the service. If it is not active, tell the owner and stop. Do not start it yourself.
+- `--role worker` was given on the machine that this service is meant for.
+- The state of this service cannot be read, in either role.
+- `ENGINE_CLOCK_SERVICE` is set without `ENGINE_CLOCK_LIMIT_MHZ`, or the limit is not a number above 0.
 - Another measurement, or the building of the environment, holds the lock. One of them runs at a time.
 - Another compute program is on the GPU, or the driver does not answer.
 - Less memory is available than the planned amount plus 12 GiB.
 
 It ends the measurement, with exit code 3, when less than 10 GiB of memory are available, when the time limit is reached,
 when you press Ctrl+C, or when the other Spark is gone. On the head it also ends when the clock cap service is no longer
-active, when nobody could read its state for 30 seconds, or when the GPU runs above 2,100 MHz.
+active, when nobody could read its state for 30 seconds, or when the GPU runs above `ENGINE_CLOCK_LIMIT_MHZ`.
+
+### A machine with a clock cap
+
+Some machines run a service that caps the GPU clock. Two settings tell the scripts about it:
+
+| Setting | Meaning | Unset |
+|---|---|---|
+| `ENGINE_CLOCK_SERVICE` | the name of the systemd service | no service is checked, and a warning says so |
+| `ENGINE_CLOCK_LIMIT_MHZ` | the highest clock the cap allows | no clock is too high |
+
+"Head" is the Spark with the cap, if one has it. If both or neither have one, choose the roles yourself and keep them.
+The unit file's `ConditionHost=` tells the scripts which machine the service is meant for, so the same two settings can be
+used on both Sparks: the worker checks that the service is not meant for it and leaves the limit aside. A limit without a
+service also holds, on the head only.
+
+**If a machine has a cap and the settings are missing, nothing checks it, and a wrong `--role` is not noticed.** The run
+still starts. Every start without `ENGINE_CLOCK_SERVICE` prints a warning, in both roles and with `--check-only` too. Stop
+there if one of your Sparks has a cap. Every record says under `clock_cap` what the settings were. It never holds the name
+of the service.
 
 On all these ways out the temporary files are removed and the memory is given back. There is one exception: if the
 watching process itself is killed with SIGKILL, the measurement dies with it, but a folder `running-...` stays in `--out`.
@@ -34,6 +54,10 @@ Every result is one JSON file in the folder given with `--out`. It holds every s
 the settings, and the memory, temperatures and clock during the measurement. It names the machine only as `head` or
 `worker`. Warm-up and compile time are reported apart. Each run also leaves a record of its watcher.
 
+Compare digests only between records with the same `record_version`. Up to version 1 turned INT8 weights used the sign
+table `sylvester`, since version 2 they use `regular`, so the forms `int8-pass`, `int8-inside` and `fast-turned` give other
+bytes. The records of A5 and A6 also name the table, as `sign_table`.
+
 `PASS` and `MISS` are about a mark of the plan. `INFO` has no mark. `NO VERDICT` means that the run could not show what it
 was meant to show, and says why; it does not count as passed.
 
@@ -46,6 +70,7 @@ export PYTHONPATH=src
 ENV=/path/to/engine-env          # a new folder, made by the next command
 FILE=/path/to/engine-test.bin    # on the drive to be measured, outside every folder that is copied between the Sparks
 OUT=/path/to/engine-records
+export ENGINE_CLOCK_SERVICE=NAME ENGINE_CLOCK_LIMIT_MHZ=MHZ    # only where a service caps the clock of a Spark
 ```
 
 1. Make the environment. It needs the network, a CUDA 13 toolkit and 36 GiB of free memory, and takes a while because
@@ -90,8 +115,8 @@ the first results are in, so for them only speed, time and memory are reported. 
 ## The order
 
 A3 and A5 decide the shape of the engine, so they come first. A10 comes before every 8-bit run with other lanes at work.
-Write `head` or `worker` for `ROLE`. Steps 1 to 6 need one Spark. Run them on both, because the head has a clock cap and
-the worker has none. Each script names its largest need and its time limit with `--check-only`.
+Write `head` or `worker` for `ROLE`. Steps 1 to 6 need one Spark. Run them on both, because a clock cap on one of them
+changes its speed. Each script names its largest need and its time limit with `--check-only`.
 
 | Step | Experiment | Question | Time |
 |---:|---|---|---|
@@ -121,6 +146,22 @@ run a09_repeats
 A5 and A6 print a second time beside the median. The router in them is a stand-in, one product and a top 8, and the marks
 of the plan contain an allowance for a real one. The second time has that allowance in place of the stand-in. Compare it
 with the mark as well before you call the experts quick enough.
+
+4-bit weights with a level table (`w4a8`) are a form of their own, without a mark. They are timed on request, both with a
+separate pass to INT8 and with the work done inside the kernel. The two must give equal bytes, and when both are run the
+script compares them:
+
+```bash
+run a05_experts_bf16 --forms w4a8-pass w4a8-inside
+run a06_experts_int8 --forms fast-w4a8-pass fast-w4a8-inside
+run a09_repeats --kernels experts-w4a8-pass experts-w4a8-inside experts-fast-w4a8-pass experts-fast-w4a8-inside
+```
+
+Weights of this form, and turned INT8, use the sign table called `regular`. The kernels also know `sylvester`; a file can be
+read only with its own table, and the wrong one gives noise without an error.
+
+The kernels read the low half of a byte first, in both 4-bit forms. NVFP4 files have the high half first, so a loader must
+swap the halves of their bytes before the form `fp4` can read them. Nothing here does that, because all weights are made up.
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
