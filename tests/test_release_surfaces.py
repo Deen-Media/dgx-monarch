@@ -215,7 +215,7 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "checks real triton nanobind teardown where triton is installed, "
         "and the synthetic freeze-isolation tests beside it run everywhere. "
         "The engine's kernels are compiled and interpreted on the CPU behind "
-        "the same gate, so CI runs both files; a torch without CUDA skips them "
+        "the same gate, so CI runs those files; a torch without CUDA skips them "
         "by name and still runs the plain twins and the row layout"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
