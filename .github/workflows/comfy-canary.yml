@@ -24,6 +24,8 @@ on:
       - "pyproject.toml"
       - "requirements.txt"
       - "src/**"
+      # No other part of the pack imports the engine, and it needs no ComfyUI.
+      - "!src/dgx_monarch/engine/**"
       - "tests/canary/**"
       - "tests/fixtures/workflows/**"
       # The comfy module guard in conftest.py runs under every pytest step.
