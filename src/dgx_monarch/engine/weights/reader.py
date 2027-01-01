@@ -252,6 +252,10 @@ class LayerStream:
         """Hand a slot back once its last kernel is queued."""
         self._pool.release(lease, *streams)
 
+    def raise_error(self) -> None:
+        """Raise what ended the reading early, also when nobody has asked for the piece that failed."""
+        self._pool.raise_error()
+
     def stop(self) -> None:
         """End the reading. When this returns, nothing writes into the slots any more."""
         self._stop.set()

@@ -141,6 +141,12 @@ class SlotPool:
             self._error = self._error or error
             self._changed.notify_all()
 
+    def raise_error(self) -> None:
+        """Raise what stopped the pool, if anything did. Otherwise only the next wait would tell."""
+        with self._changed:
+            if self._error is not None:
+                raise SlotError("the pool has stopped") from self._error
+
     def close(self) -> None:
         """Stop the pool without an error. The caller frees the buffers after the GPU is idle."""
         with self._changed:

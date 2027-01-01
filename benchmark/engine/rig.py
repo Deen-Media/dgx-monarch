@@ -262,6 +262,11 @@ class LayerRig:
         """Return every layer read so far."""
         return list(self._stream.samples) if self._stream is not None else []
 
+    def raise_error(self) -> None:
+        """Raise what ended the reading early. A read ahead that failed is otherwise told by the next step only."""
+        if self._stream is not None:
+            self._stream.raise_error()
+
     def close(self) -> None:
         """Stop reading, wait for the GPU, and free the slots."""
         if self._stream is not None:

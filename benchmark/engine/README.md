@@ -208,8 +208,11 @@ run a02_drive_busy $PAIR --file "$FILE" --backend "$BEST"                       
 ```
 
 A7 gives a verdict only in the third form, because the mark of 15 GB/s is for the cable while drive and GPU work. A2 needs
-the cable too: on one Spark it reports its figures and gives no verdict. Before its last word, the output of A7 shows how
-much each network adapter carried. Both rails must have a similar share.
+the cable too: on one Spark it reports its figures and gives no verdict. Both begin to measure once every lane has finished
+two samples. A lane that fails ends the run without a judged record. If a lane beside the measured one stood still during the
+measurement, on either Spark, the record gives no verdict and says why. Standing still means that it finished nothing for ten
+of its usual samples and for 3 seconds. Before its last word, the output of A7 shows how much each network adapter carried.
+Both rails must have a similar share.
 
 The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
 works, then name the real kernel:
