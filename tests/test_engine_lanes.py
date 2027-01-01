@@ -251,7 +251,8 @@ def test_a_step_is_not_judged_beside_a_drive_that_failed_while_reading_ahead(tmp
     monkeypatch.setattr(a08_layer_rig, "time", clock)
     monkeypatch.setenv("TRITON_CACHE_DIR", "")
     run = _run(tmp_path, a08_layer_rig, "--file", "x", "--memory", "system", "--lanes", "maths+drive",
-               "--attention", "plain-attention", "--load", "even", "--seconds", "3")
+               "--attention", "plain-attention", "--experts", "standin-experts", "--streams", "standin-streams",
+               "--load", "even", "--seconds", "3")
     with pytest.raises(SlotError, match="has stopped"):
         a08_layer_rig.measure(run)
     assert len(steps) == 4 and _summaries(run) == []

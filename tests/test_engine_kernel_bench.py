@@ -17,6 +17,7 @@ from benchmark.engine import (
     a09_repeats,
     a10_slot_overwrite,
     a11_expert_probes,
+    a13_streams,
     expert_layer,
     expert_runs,
     guard,
@@ -25,12 +26,14 @@ from benchmark.engine import (
     kernel_stress,
     layer_path,
     records,
+    stream_cases,
 )
 
 from dgx_monarch.engine.kernels.plain import attention_plain, piece_plain
 
-SCRIPTS = (a03_attention_cut, a04_attention_speed, a05_experts_bf16, a06_experts_int8, a09_repeats,
-           a10_slot_overwrite)
+CLIP_SCRIPTS = (a03_attention_cut, a04_attention_speed, a05_experts_bf16, a06_experts_int8, a09_repeats,
+                a10_slot_overwrite)
+SCRIPTS = (*CLIP_SCRIPTS, a13_streams)
 
 
 def make_bench(tmp_path: Path) -> kernel_bench.Bench:
@@ -90,6 +93,14 @@ def test_scripts_state_their_need_before_anything_runs(script: object, tmp_path:
     assert script.main(["--role", "head", "--out", str(tmp_path)]) == 0  # type: ignore[attr-defined]
     assert 2 * kernel_bench.GIB < asked[0].memory < 60 * kernel_bench.GIB
     assert 300 < asked[0].limit_s < 4 * 3600
+
+
+def test_the_stream_session_ends_within_ten_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[guard.Need] = []
+    monkeypatch.setattr(guard, "run", lambda module, args, argv, need, measure: asked.append(need) or 0)
+    for more in ((), ("--seconds", "60")):
+        a13_streams.main(["--role", "worker", "--out", "x", *more])
+    assert all(need.limit_s <= 600 for need in asked)
 
 
 def test_the_time_limit_counts_every_pass_that_a5_times_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +212,7 @@ def _clips(script: object, *given: str) -> list[kernel_cases.Clip]:
     return found[0]
 
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda script: script.__name__.rpartition(".")[2])
+@pytest.mark.parametrize("script", CLIP_SCRIPTS, ids=lambda script: script.__name__.rpartition(".")[2])
 def test_scripts_start_with_the_sizes_at_25_frames_and_take_any_token_count(script: object) -> None:
     assert [(clip.tokens, clip.first_rows, clip.judged) for clip in _clips(script)][:2] == [
         (57_617, 28_800, False), (115_473, 57_728, False)]
@@ -301,7 +312,8 @@ def test_record_names_sort_by_time_across_a_full_second(tmp_path: Path, monkeypa
     assert sorted(tmp_path.glob("*.json")) == written
 
 
-def test_one_and_two_sparks_give_equal_bytes_on_the_path() -> None:
+@pytest.mark.parametrize("streams", (None, "plain-streams"))
+def test_one_and_two_sparks_give_equal_bytes_on_the_path(streams: str | None) -> None:
     """The plain kernels on small sizes: this checks the path's own cuts, not a fast kernel."""
     shape = replace(kernel_cases.EXPERTS, width=32, hidden=32, experts_per_head=16, chosen=2)
     case = layer_path.PathCase(tokens=300, seed=4, rows_per_product=64, heads=4, query_heads=8, key_heads=2,
@@ -317,9 +329,10 @@ def test_one_and_two_sparks_give_equal_bytes_on_the_path() -> None:
     def head(inputs: torch.Tensor, choice: torch.Tensor, share: torch.Tensor) -> torch.Tensor:
         return piece_plain(inputs, choice, share, gate_up, down, kernel_cases.GATE)
 
-    one, two = (layer_path.run_path(case, attend, sparks, "cpu", head) for sparks in (1, 2))
+    kernel = stream_cases.KERNELS[streams] if streams else None
+    one, two = (layer_path.run_path(case, attend, sparks, "cpu", head, kernel) for sparks in (1, 2))
     assert case.edges(2) == [(0, 128), (128, 300)]
-    assert one.shape == (300, 128) and torch.isfinite(one).all()
+    assert one.shape == (300, 512 if streams else 128) and torch.isfinite(one).all()
     assert kernel_bench.same_bytes(one, two)
 
 

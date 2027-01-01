@@ -179,10 +179,10 @@ def parts() -> Any:
     return SimpleNamespace(tiles=tiles, turn_tile=turn_tile, clamped_gate=clamped_gate, round_rows=round_rows)
 
 
-def launch(kernel: Any, blocks: int, *args: Any, **options: Any) -> None:
+def launch(kernel: Any, blocks: int, *args: Any, fused: bool = FUSE_ROUNDING, **options: Any) -> None:
     """Start ``blocks`` blocks of a Triton kernel on the current stream."""
     if blocks > 0:
-        kernel[(blocks,)](*args, enable_fp_fusion=FUSE_ROUNDING, **options)
+        kernel[(blocks,)](*args, enable_fp_fusion=fused, **options)
 
 
 class Bound:
@@ -211,8 +211,8 @@ class Bound:
         if len(numbers) != len(self._places) or not all(0 <= number < 1 << 31 for number in numbers):
             raise ValueError(f"{self._changing} need one number each that INT32 holds")
         if self._compiled is None:
-            launch(self._kernel, blocks, **self._arguments, **dict(zip(self._changing, numbers, strict=True)),
-                   **{name: value for name, value in self._options.items() if name != "enable_fp_fusion"})
+            given: dict[str, Any] = {**self._arguments, **self._options, **dict(zip(self._changing, numbers, strict=True))}
+            launch(self._kernel, blocks, fused=given.pop("enable_fp_fusion"), **given)
             return
         for place, number in zip(self._places, numbers, strict=True):
             self._values[place] = number

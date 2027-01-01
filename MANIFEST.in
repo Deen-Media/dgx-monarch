@@ -40,6 +40,7 @@ include benchmark/engine/a09_repeats.py
 include benchmark/engine/a10_slot_overwrite.py
 include benchmark/engine/a11_expert_probes.py
 include benchmark/engine/a12_expert_groups.py
+include benchmark/engine/a13_streams.py
 include benchmark/engine/a14_published_form.py
 include benchmark/engine/arguments.py
 include benchmark/engine/compile_kernels.py
@@ -79,6 +80,7 @@ include benchmark/engine/published_bank.py
 include benchmark/engine/records.py
 include benchmark/engine/rig.py
 include benchmark/engine/shapes.py
+include benchmark/engine/stream_cases.py
 include benchmark/flux2_cross_topology_matrix.toml
 include benchmark/gates.py
 include benchmark/matrix.example.toml

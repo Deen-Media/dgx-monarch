@@ -1,14 +1,15 @@
-"""Runs the engine's Triton kernels line by line on the CPU, for the tests that import ``interpreted``."""
+"""Triton's own interpreter, with the repairs that let it run the engine's kernels line by line on the CPU.
+
+A test file that imports the fixture ``interpreted`` runs every test in it. ``interpret`` is for other kernels.
+Importing this file needs no Triton, so the plain tests beside them run without it.
+"""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pytest
 import torch
-
-pytest.importorskip("triton")
-
 from benchmark.engine import probe_kernels
 
 from dgx_monarch.engine.kernels import experts_bf16, experts_int8, triton_parts, unpack
@@ -29,9 +30,8 @@ def checked_numbers(number_rows: Any) -> Any:
     return checked
 
 
-@pytest.fixture(autouse=True)
-def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Build the kernels for the interpreter, and forget them afterwards."""
+def interpret(monkeypatch: pytest.MonkeyPatch, built: Sequence[Any]) -> Iterator[None]:
+    """Make the cached functions in ``built`` build their kernels for the interpreter, and forget those afterwards."""
     import numpy as np
     import triton.language as tl
     from triton.language.extra import libdevice
@@ -39,11 +39,15 @@ def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     original = interpreter.InterpreterBuilder.create_dot
 
+    def widened(bits: Any) -> Any:
+        # A BF16 is the upper half of an FP32. Triton 3.9 rebuilds it from its parts here and gets the numbers
+        # below 1.2e-38 wrong; the chip's code shifts the bits, as this does.
+        return (bits.astype(np.uint32) << 16).view(np.float32)
+
     def create_dot(self: Any, a: Any, b: Any, d: Any, *rest: Any) -> Any:
         # Triton 3.9 keeps BF16 as 16-bit patterns and would multiply the patterns.
         if a.dtype.scalar == tl.bfloat16:
-            first, second = (interpreter._convert_float(part.data, tl.bfloat16, tl.float32, None).view(np.float32)
-                             for part in (a, b))
+            first, second = widened(a.data), widened(b.data)
             return interpreter.TensorHandle(np.matmul(first, second) + d.data, d.dtype.scalar)
         return original(self, a, b, d, *rest)
 
@@ -73,10 +77,16 @@ def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         if to.scalar == tl.bfloat16 and value.dtype.scalar in (tl.float32, tl.int8):
             near = torch.from_numpy(np.array(value.data, dtype=np.float32)).to(torch.bfloat16)
             return interpreter.TensorHandle(near.view(torch.uint16).numpy(), to.scalar)
+        if to.scalar == tl.float32 and value.dtype.scalar == tl.bfloat16:
+            return interpreter.TensorHandle(widened(np.ascontiguousarray(value.data)), to.scalar)
         return cast(self, value, to)
 
-    def whole_number(value: Any) -> Any:  # the interpreter has no device library
-        return tl.tensor(interpreter.TensorHandle(np.rint(value.handle.data), tl.float32), value.type)
+    def by_numpy(function: Any) -> Any:  # the interpreter has no device library
+        def run(value: Any) -> Any:
+            with np.errstate(all="ignore"):
+                found = function(value.handle.data).astype(np.float32)
+            return tl.tensor(interpreter.TensorHandle(found, tl.float32), value.type)
+        return run
 
     monkeypatch.setenv("TRITON_INTERPRET", "1")
     monkeypatch.setattr(interpreter.FunctionRewriter, "_compile_and_exec", rebuild)
@@ -84,14 +94,21 @@ def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(jit.JITFunction, "__call__", call_part)
     monkeypatch.setattr(interpreter.InterpreterBuilder, "cast_impl", round_to_nearest)
     monkeypatch.setattr(interpreter.InterpreterBuilder, "create_dot", create_dot)
-    monkeypatch.setattr(libdevice, "rint", whole_number)
-    for module in (experts_bf16, experts_int8):
-        monkeypatch.setattr(module, "number_rows", checked_numbers(module.number_rows))
-    for build in BUILT:
+    monkeypatch.setattr(libdevice, "rint", by_numpy(np.rint))
+    monkeypatch.setattr(libdevice, "exp", by_numpy(np.exp))
+    for build in built:
         build.cache_clear()
     yield
-    for build in BUILT:
+    for build in built:
         build.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Build the kernels of the experts for the interpreter, and forget them afterwards."""
+    for module in (experts_bf16, experts_int8):
+        monkeypatch.setattr(module, "number_rows", checked_numbers(module.number_rows))
+    yield from interpret(monkeypatch, BUILT)
 
 
 def only_inside(patch: pytest.MonkeyPatch, kind: torch.dtype, *tensors: torch.Tensor) -> None:

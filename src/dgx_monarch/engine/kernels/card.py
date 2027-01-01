@@ -16,7 +16,7 @@ from .packing import TURNS
 
 # Version 2 names the sign table of turned weights, version 3 says whether a kernel reads packed weights repeatedly.
 CARD_VERSION = 3
-PARTS = ("attention", "experts", "unpack")
+PARTS = ("attention", "experts", "streams", "unpack")
 
 
 @dataclass(frozen=True)

@@ -115,8 +115,8 @@ the first results are in, so for them only speed, time and memory are reported. 
 ## The order
 
 A3 and A5 decide the shape of the engine, so they come first. A10 comes before every 8-bit run with other lanes at work.
-Write `head` or `worker` for `ROLE`. Steps 1 to 6 need one Spark. Run them on both, because a clock cap on one of them
-changes its speed. Each script names its largest need and its time limit with `--check-only`.
+Write `head` or `worker` for `ROLE`. Steps 1 to 6 and step 8 need one Spark. Run them on both, because a clock cap on one
+of them changes its speed. Each script names its largest need and its time limit with `--check-only`.
 
 | Step | Experiment | Question | Time |
 |---:|---|---|---|
@@ -130,7 +130,8 @@ changes its speed. Each script names its largest need and its time limit with `-
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
 | after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
-| 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
+| 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
+| 9 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
 
@@ -146,7 +147,39 @@ run a06_experts_int8
 run a09_repeats
 run a11_expert_probes
 run a12_expert_groups
+run a13_streams
 ```
+
+A13 times the pass between two sublayers: it writes the four streams after one and reads them for the next. It first
+compares each design with the plain twin, then asks for equal bytes with shuffled rows and with very uneven shares, and
+only then times the designs beside a version in plain torch. Its times have no marks. The record `choice` of a shape names
+the quickest design. The first design in `TILES` (`engine/kernels/streams.py`) is the one that the Layer Rig takes when you
+do not name one with `--streams`, and a test holds the two together. Today that is `streams-again`.
+
+Measured on the worker Spark on 2027-01-01, without a clock cap, at 2,509 MHz in the median, in ms for one pass with one
+matrix for all rows (the median of 3 seconds):
+
+| Design | `540p-standard` | `540p-25fps` | `720p6s-high` | Numbers from FP64, at most | Normed values unlike the plain twin |
+|---|---:|---:|---:|---:|---:|
+| `again`, 8 rows, 64 channels | 10.9 | 20.3 | 25.5 | 2.5e-6 | 1.0 in 10,000 |
+| `two`, 16 rows, 32 channels | 13.9 | 26.1 | 33.0 | 5.9e-6 | 1.4 in 10,000 |
+| `held`, 1 row | 24.1 | 44.5 | 57.2 | 6.4e-7 | 0.8 in 10,000 |
+| plain torch | 172.1 | 323.9 | 402.5 | | |
+| `again`, a matrix for each class | 12.5 | 23.5 | 29.6 | 2.5e-6 | 1.0 in 10,000 |
+| `again`, only the read | 6.8 | 12.9 | 16.2 | | |
+| only the write | 7.8 | 14.8 | 18.6 | | |
+
+The two columns on the right are the largest distances in this session, on rows of normal random numbers. Another seed, a
+few very large channels or a matrix that follows the rows gave up to 6.2e-6 for `again`, 7.4e-6 for `two` and 1.0e-6 for
+`held`. The distance follows the size of what is added up: with positive numbers only, where the results have a size of
+117, `again` was 1.9e-4 away and the plain twin 5e-5. So the mark of 1e-5 is one for numbers of size 1 to 6.
+
+The mixing tables have three forms, named by `mixing` in the recipe: `rounds` (the exponentials, then the rounds over
+columns and rows), `softmax` (the softmax of each row and nothing more) and `softmax-rounds` (the rounds on those shares).
+A13 and the rig take the recipe at the top of `stream_cases.py`, so `mixing="..."` there is the one place to change for
+both. All tables of a pass take under 0.1 ms, so the form does not change the times. The rounds alone and the rounds after
+a softmax run towards the same table, because a softmax only divides each row by a number. What is left between them is
+what 20 rounds have not evened out.
 
 A5 and A6 print a second time beside the median. The router in them is a stand-in, one product and a top 8, and the marks
 of the plan contain an allowance for a real one. The second time has that allowance in place of the stand-in. Compare it
@@ -290,12 +323,13 @@ measurement, on either Spark, the record gives no verdict and says why. Standing
 of its usual samples and for 3 seconds. Before its last word, the output of A7 shows how much each network adapter carried.
 Both rails must have a similar share.
 
-The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
-works, then name the real kernel. Those kernels have the cards, the tiles and the rows by number of the engine, so their
-times are those of the product:
+The Layer Rig runs the engine's own kernels: `--attention`, `--experts` and `--streams` take the name on a card. Those
+kernels have the cards, the tiles and the rows by number of the engine, so their times are those of the product. The slow
+stand-ins `standin-experts` and `standin-streams` need no kernel of ours. They run only when you name them, and then the
+rig gives no verdict. Use them to see that everything works, then run the real kernels:
 
 ```bash
-run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --layers 8 --seconds 60                 # a short trial
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts standin-experts --streams standin-streams --layers 8 --seconds 60    # a short trial
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 540p-25fps
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 720p-25fps
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass             # the table below
@@ -333,12 +367,21 @@ The table counts only for a full run with both Sparks, every lane on, the uneven
 kernels. The script says so when a run does not count, and why. Take the slower Spark's time. They wait for each other at
 every exchange, so the two times are close, and the wait of the quicker one shows up in its `cable` part.
 
+A Spark can hold its GPU back: it is busy, but it gets little power and runs slowly. The rig looks at the samples in which
+the GPU was busy for 90 percent or more. If their median power is under 60 W, it prints `HELD BACK`, shows no table and gives
+no verdict. The times of such a run do not count, so run it again. The record has the numbers under `power`. If the driver
+tells no power, the rig says that it is unknown and judges as always. A run that was held back for less than half of its
+time keeps its verdict, because the time of a step is a median too. The rig then says how many of the busy samples were
+under 60 W. Look at the single steps if there are many.
+
 - `waiting for reads` is time in which the GPU stood still until a layer had arrived from the drive. It is measured on the
   GPU's own clock, between the work before the layer's experts and the experts. If it is more than a few seconds in a
   step, the reading is not hidden, and the step would be quicker with a quicker drive or more resident layers.
 - `host_waited_for_reads` in the record is how long Python waited for a slot. It is not lost time by itself, because
   Python runs ahead of the GPU.
 - `experts` has the stand-in for the router inside, as in A5.
+- `streams` is the pass over the residual streams: one before the first sublayer, one between any two, and a write
+  after the last. Its matrices, answers and scales are random.
 - The dense part is equal work of a simpler kind: 240 products of 6,144 by 8,192 in each step. The numbers in all
   buffers are noise. Only time and memory mean something.
 - INT8 scales are read from the file like everything else, but the kernels get a fixed set, because random bytes are
@@ -370,5 +413,6 @@ touches only files that the record beside them marks as ours, also after a `make
 | `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |
 | `group_table.py` | The table of A12 and its verdicts |
 | `kernel_bench.py`, `kernel_cases.py`, `kernel_stress.py`, `expert_runs.py`, `expert_layer.py`, `layer_path.py` | Shared parts of the kernel experiments |
+| `stream_cases.py` | Inputs, stand-in and comparison for the pass over the streams |
 | `compile_kernels.py` | Compiles every kernel on the CPU |
 | `env/` | The environment: pinned versions and the script that builds it |

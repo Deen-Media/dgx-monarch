@@ -292,10 +292,10 @@ def test_the_rig_asks_the_card_before_it_makes_a_slot() -> None:
     refusing = {name for name, kernel in table.items() if kernel.card.rereads_weights}
     assert refusing == {"experts-bf16-inside", "experts-int8-turned"} and experts_int8.CARD.rereads_weights
     for name in refusing:
-        setting = rig.RigSetting(table["plain-attention"], table[name], memory="pinned")
+        setting = rig.RigSetting(table["plain-attention"], table[name], table["standin-streams"], memory="pinned")
         with pytest.raises(memory.BufferMemoryError, match=f"{name} reads its weights again"):
             rig.LayerRig(STANDARD, setting, rig.NoCable(1), None, None, device="cpu")  # type: ignore[arg-type]
         table[name].card.check_slots("registered")
     for name in ("experts-bf16-pass", "experts-bf16-groups", "experts-int8-turned-groups"):
         table[name].card.check_slots("pinned")
-    assert rig.RigSetting(table["plain-attention"], table["standin-experts"]).memory == "registered"
+    assert rig.RigSetting(table["plain-attention"], table["standin-experts"], table["standin-streams"]).memory == "registered"
