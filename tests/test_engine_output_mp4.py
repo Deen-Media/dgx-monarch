@@ -6,7 +6,9 @@ import json
 import math
 import shutil
 import subprocess
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -196,6 +198,104 @@ def test_a_program_that_talks_much_does_not_stop_the_film(tmp_path, stand_in):
     assert facts.frames == 20
     stand_in('head -c 3000000 /dev/zero | tr "\\0" x >&2; echo >&2; echo the end >&2; exit 5')
     assert len(_fails(tmp_path, "the end$")) < 6000
+
+
+@pytest.mark.parametrize(("film", "match"), [
+    ("exec sleep 60", "took nothing of frame [0-9]+ for 2 seconds.*Look whether"),
+    ("exec <&-; exec sleep 60", "did not end after its last frame for 2 seconds"),
+    ("cat > /dev/null; echo still here >&2; exec sleep 60", "did not end after its last frame.*still here")])
+def test_a_program_that_hangs_is_ended(tmp_path, stand_in, monkeypatch, film, match):
+    stand_in(film)
+    monkeypatch.setattr(mp4, "PATIENCE", 2.0)
+    began = time.monotonic()
+    _fails(tmp_path, match)
+    assert time.monotonic() - began < 30
+
+
+@pytest.mark.parametrize(("name", "match"), [("ffmpeg", "ffmpeg gave no answer"), ("ffprobe", "ffprobe gave no answer")])
+def test_a_question_without_an_answer_ends(tmp_path, stand_in, monkeypatch, name, match):
+    stand_in(f'exec "{FFMPEG}" "$@"')
+    _program(tmp_path / "bin", name, "exec sleep 60")
+    monkeypatch.setattr(mp4, "PATIENCE", 2.0)
+    _fails(tmp_path, match)
+
+
+def test_what_an_ended_program_has_started_does_not_hold_the_film_up(tmp_path, stand_in, monkeypatch):
+    stand_in("echo the reason >&2; sleep 20 & exit 3")
+    monkeypatch.setattr(mp4, "_LAST_WORDS", 0.5)
+    began = time.monotonic()
+    _fails(tmp_path, "exit code 3.*the reason")
+    assert time.monotonic() - began < 15
+
+
+@pytest.mark.parametrize("answer", ["nonsense", '{"streams": []}', '{"streams": [{}], "frames": []}', "[]"])
+def test_an_answer_that_says_nothing_about_the_film_keeps_none(tmp_path, stand_in, answer):
+    stand_in(f'exec "{FFMPEG}" "$@"')
+    _program(tmp_path / "bin", "ffprobe", f"echo '{answer}'")
+    _fails(tmp_path, "ffprobe did not say what the film holds.*Install")
+
+
+def test_the_real_program_on_a_full_drive(tmp_path, stand_in):
+    stand_in(f'ln -s /dev/full film.mp4; exec "{FFMPEG}" "$@"')
+    _fails(tmp_path, "drive is full.*Make room")
+
+
+def test_a_limit_on_the_size_of_a_file_leaves_nothing(tmp_path, stand_in):
+    stand_in(f'ulimit -f 20; exec "{FFMPEG}" "$@"')
+    noise = torch.randint(0, 255, (20, 128, 128, 3), dtype=torch.uint8, generator=torch.Generator().manual_seed(1))
+    _fails(tmp_path, "nothing was kept", noise)
+
+
+@pytest.mark.parametrize("name", ["it's \"a film\" $(x) %03d;.mp4", "-http:a.mp4", "two\nlines.mp4", "\U0001f600" * 62 + ".mp4"])
+def test_any_name_will_do_and_replaces_an_older_film(tmp_path, name):
+    (tmp_path / name).write_bytes(b"older")
+    facts = write_movie(tmp_path / name, _frames(2), Fraction(25, 2), _tone(2048), RATE)
+    assert [entry.name for entry in tmp_path.iterdir()] == [name] and (tmp_path / name).stat().st_size == facts.bytes
+
+
+def test_relative_folders_in_the_search_path_and_for_the_film(tmp_path, stand_in, monkeypatch):
+    stand_in(f'exec "{FFMPEG}" "$@"')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin:/usr/bin:/bin")
+    assert write_movie(Path("out/a.mp4"), _frames(2), Fraction(25, 2), _tone(2048), RATE).frames == 2
+    assert [entry.name for entry in (tmp_path / "out").iterdir()] == ["a.mp4"]
+
+
+def test_a_place_that_cannot_take_a_film_is_refused_before_a_frame_is_asked_for(tmp_path):
+    def never() -> Iterator[torch.Tensor]:
+        raise AssertionError("a frame was asked for")
+        yield
+    for path, match in ((tmp_path, "this is a folder. Add"), (tmp_path / "gone" / "a.mp4", "does not exist. Make it")):
+        with pytest.raises(ValueError, match=match):
+            write_movie(path, never(), Fraction(25), _tone(9), RATE)
+    assert not list(tmp_path.iterdir())
+
+
+def test_writers_to_one_place_do_not_disturb_each_other(tmp_path):
+    path = tmp_path / "a.mp4"
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda count: write_movie(path, _frames(count), Fraction(25, 2), _tone(2048), RATE), (3, 5, 7, 9)))
+    assert [facts.frames for facts in found] == [3, 5, 7, 9] and [entry.name for entry in tmp_path.iterdir()] == ["a.mp4"]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() in {facts.sha256 for facts in found}
+
+
+@pytest.mark.parametrize("rate", [Fraction(25, 2), Fraction(25), Fraction(30_000, 1_001)])
+def test_a_flash_and_a_bang_stay_together(tmp_path, rate):
+    frames, flash = torch.full((30, 32, 48, 3), 20, dtype=torch.uint8), 17
+    frames[flash] = 235
+    bang = round(flash / rate * RATE)
+    sound = torch.zeros(2, 1024 * 110, dtype=torch.int16)
+    sound[1, bang:bang + 50] = 20_000  # on the right side only
+    write_movie(tmp_path / "a.mp4", frames, rate, sound, RATE)
+    done = subprocess.run([str(FFPROBE), "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of",
+                           "csv=p=0", str(tmp_path / "a.mp4")], check=True, stdout=subprocess.PIPE, text=True)
+    shown = float(done.stdout.split()[flash].strip(","))
+    light = torch.frombuffer(bytearray(_read("-i", str(tmp_path / "a.mp4"), "-f", "rawvideo", "-pix_fmt", "gray")),
+                             dtype=torch.uint8).view(-1, 32 * 48).float().mean(dim=1)
+    heard = torch.frombuffer(bytearray(_read("-i", str(tmp_path / "a.mp4"), "-map", "0:a", "-f", "s16le")), dtype=torch.int16)
+    left, right = heard.view(-1, 2).T.double()
+    assert int(light.argmax()) == flash and left.abs().max() < 2_000 < 10_000 < right.max()
+    assert abs(int((right > 10_000).nonzero()[0]) / RATE - shown) < 0.002
 
 
 def test_a_film_with_a_frame_too_few_is_not_kept(tmp_path, stand_in):
