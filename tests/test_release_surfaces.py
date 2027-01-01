@@ -11,6 +11,36 @@ REPO = Path(__file__).resolve().parents[1]
 # benchmark surface explicit so neither omissions nor workstation output ship.
 COMMITTED_BENCHMARK_FILES = {
     "benchmark/chroma_numerics_probe.py",
+    "benchmark/engine/README.md",
+    "benchmark/engine/__init__.py",
+    "benchmark/engine/a01_drive.py",
+    "benchmark/engine/a02_drive_busy.py",
+    "benchmark/engine/a03_attention_cut.py",
+    "benchmark/engine/a04_attention_speed.py",
+    "benchmark/engine/a05_experts_bf16.py",
+    "benchmark/engine/a06_experts_int8.py",
+    "benchmark/engine/a07_cable.py",
+    "benchmark/engine/a08_layer_rig.py",
+    "benchmark/engine/a09_repeats.py",
+    "benchmark/engine/a10_slot_overwrite.py",
+    "benchmark/engine/arguments.py",
+    "benchmark/engine/compile_kernels.py",
+    "benchmark/engine/env/make_env.sh",
+    "benchmark/engine/env/requirements.txt",
+    "benchmark/engine/expert_layer.py",
+    "benchmark/engine/expert_runs.py",
+    "benchmark/engine/guard.py",
+    "benchmark/engine/kernel_bench.py",
+    "benchmark/engine/kernel_cases.py",
+    "benchmark/engine/kernel_stress.py",
+    "benchmark/engine/kernel_table.py",
+    "benchmark/engine/lanes.py",
+    "benchmark/engine/layer_path.py",
+    "benchmark/engine/loads.py",
+    "benchmark/engine/machine.py",
+    "benchmark/engine/records.py",
+    "benchmark/engine/rig.py",
+    "benchmark/engine/shapes.py",
     "benchmark/flux2_cross_topology_matrix.toml",
     "benchmark/gates.py",
     "benchmark/matrix.example.toml",
@@ -53,7 +83,7 @@ def _assert_extracted_sdist_benchmark_membership(repo: Path) -> None:
     shipped_benchmark = {
         path.relative_to(repo).as_posix()
         for path in (repo / "benchmark").rglob("*")
-        if path.is_file() and path.suffix in {".gz", ".json", ".py", ".toml"}
+        if path.is_file() and path.suffix in {".gz", ".json", ".md", ".py", ".sh", ".toml", ".txt"}
     }
     assert shipped_benchmark == COMMITTED_BENCHMARK_FILES, (
         "sdist benchmark membership drift: "
@@ -176,7 +206,10 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "triton comes with CUDA PyTorch builds (including CI's pinned cu132 "
         "torch) rather than the dev extra; the freeze-shutdown regression "
         "checks real triton nanobind teardown where triton is installed, "
-        "and the synthetic freeze-isolation tests beside it run everywhere"),
+        "and the synthetic freeze-isolation tests beside it run everywhere. "
+        "The engine's kernels are compiled and interpreted on the CPU behind "
+        "the same gate, so CI runs both files; a torch without CUDA skips them "
+        "by name and still runs the plain twins and the row layout"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.
 IMPORT_NAME_TO_DISTRIBUTION = {"yaml": "pyyaml", "PIL": "pillow"}

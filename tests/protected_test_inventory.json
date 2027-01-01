@@ -3580,7 +3580,7 @@
       "test_a_text_past_the_limit_is_cut_in_the_middle_and_stays_a_refusal": "85c97d20cbb6b491",
       "test_class_rules_hold_at_every_classified_site": "b7bc0b5de556aacd",
       "test_classified_refusal_sites_match_the_ledger": "fde8f49b66af48c0",
-      "test_every_declared_exception_is_classified_as_refusal_or_not": "e9dba210b606e770",
+      "test_every_declared_exception_is_classified_as_refusal_or_not": "1796f923db79f1a6",
       "test_every_waivable_guard_message_names_the_panel_and_the_env_fallback": "571691a1916f47e5",
       "test_guard_vocabulary_agrees_with_the_frozen_ledger_vocabulary": "991bc61dd0eaaf85",
       "test_guard_vocabulary_is_claimed_or_explicitly_reserved": "f36aee52b6bd8784",
