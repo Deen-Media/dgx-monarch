@@ -1,0 +1,242 @@
+"""The kernels the Layer Rig can run, by the name on their card.
+
+The engine's own kernels are here, and beside them stand-ins that need nothing
+but torch: right in shape and arithmetic, not meant to be quick. With them the
+rig can run before a kernel is ready. Another kernel joins by a table of its own:
+
+    KERNELS = {"my-experts": RigKernel(CARD, build)}      # --table my.module:KERNELS
+
+``build(shape, heads, device)`` is called once, allocates what the kernel needs for
+pieces of ``heads`` heads, and returns the function the rig calls:
+
+    attention(query [R, Hq, D], key [S, Hk, D], value [S, Hk, D], sink [Hq]) -> [R, Hq, D], BF16
+    experts(inputs [h, S, W], choice [h, S, top], share [h, S, top], packed) -> [h, S, W], FP32
+
+``packed`` is a ``PackedHeads``: the piece's experts as they lie in a slot. An
+experts function may return the same buffer at every call.
+"""
+from __future__ import annotations
+
+import importlib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+
+import torch
+from torch import Tensor
+
+from dgx_monarch.engine.kernels import (
+    attention_bf16,
+    attention_int8,
+    expert_layout,
+    experts_bf16,
+    experts_int8,
+    unpack,
+)
+from dgx_monarch.engine.kernels.card import KernelCard, card_table
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile
+from dgx_monarch.engine.kernels.packing import widen_fp4
+from dgx_monarch.engine.kernels.plain import attention_plain, clamped_gate, piece_plain
+
+from .kernel_cases import GATE, PackedHeads, WideBuffers
+from .shapes import RigShape
+
+ROWS_PER_PRODUCT = 8192  # keeps the stand-in's middle result small for an expert with very many rows
+Kernel = Callable[..., Tensor]
+Build = Callable[[RigShape, int, torch.device], Kernel]
+
+
+@dataclass(frozen=True)
+class RigKernel:
+    """A card and the function that makes the kernel ready for a shape."""
+
+    card: KernelCard
+    build: Build
+
+
+def expert_shape(shape: RigShape) -> ExpertShape:
+    """Return the sizes of one Spark's experts in the kernels' own form."""
+    return ExpertShape(width=shape.expert_width, hidden=shape.expert_hidden, experts_per_head=shape.experts_per_head,
+                       chosen=shape.chosen, heads=shape.heads_each)
+
+
+def result_scales(shape: RigShape, device: torch.device) -> tuple[Tensor, Tensor]:
+    """Return FP32 output scales that keep random weights at a sensible size.
+
+    INT8 files carry such scales, and the rig reads those bytes too. But random
+    bytes are no usable FP32 numbers, so the kernels are given these instead.
+    """
+    value = 5e-4 if shape.weights == "int8" else 1e-4
+    return (torch.full((shape.experts, 2 * shape.expert_hidden), value, device=device),
+            torch.full((shape.experts, shape.expert_width), value, device=device))
+
+
+def layer_weights(shape: RigShape, data: Tensor, scales: tuple[Tensor, Tensor]) -> PackedHeads:
+    """View one layer's bytes as the experts of all heads of this Spark. Nothing is copied."""
+    parts, start = {}, 0
+    for name, size in shape.weight_parts.items():
+        parts[name] = data[start:start + size]
+        start += size
+    gate_rows = (shape.experts, 2 * shape.expert_hidden)
+    down_rows = (shape.experts, shape.expert_width)
+    if shape.weights == "int8":
+        return PackedHeads("int8", parts["gate_up"].view(torch.int8).view(*gate_rows, shape.expert_width),
+                           parts["down"].view(torch.int8).view(*down_rows, shape.expert_hidden), *scales, None, None)
+    return PackedHeads("fp4", parts["gate_up"].view(*gate_rows, shape.expert_width // 2),
+                       parts["down"].view(*down_rows, shape.expert_hidden // 2), *scales,
+                       parts["gate_up_scale"].view(*gate_rows, -1), parts["down_scale"].view(*down_rows, -1))
+
+
+def _widened(packed: PackedHeads, expert: int) -> tuple[Tensor, Tensor]:
+    if packed.gate_up_blocks is None or packed.down_blocks is None:
+        return packed.gate_up[expert].to(torch.bfloat16), packed.down[expert].to(torch.bfloat16)
+    return (widen_fp4(packed.gate_up[expert], packed.gate_up_blocks[expert]),
+            widen_fp4(packed.down[expert], packed.down_blocks[expert]))
+
+
+def _stand_in_experts(shape: RigShape, piece: int, device: torch.device) -> Kernel:
+    def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
+        heads, tokens, chosen = choice.shape
+        total = torch.zeros(inputs.shape, dtype=torch.float32, device=device)
+        for head in range(heads):
+            order = torch.argsort(choice[head].reshape(-1), stable=True)
+            counts = torch.bincount(choice[head].reshape(-1), minlength=shape.experts_per_head).tolist()
+            sorted_rows = inputs[head][order // chosen]
+            ranked = torch.empty((tokens * chosen, inputs.shape[-1]), dtype=torch.bfloat16, device=device)
+            start = 0
+            for number, count in enumerate(counts):
+                if not count:
+                    continue
+                expert = head * shape.experts_per_head + number
+                gate_up, down = _widened(packed, expert)
+                for first in range(start, start + count, ROWS_PER_PRODUCT):
+                    cut = slice(first, min(first + ROWS_PER_PRODUCT, start + count))
+                    wide = (sorted_rows[cut] @ gate_up.T) * packed.gate_up_scale[expert]
+                    gate, up = wide.chunk(2, dim=-1)
+                    middle = clamped_gate(gate, up, GATE).to(torch.bfloat16)
+                    ranked[order[cut]] = ((middle @ down.T) * packed.down_scale[expert]).to(torch.bfloat16)
+                start += count
+            for rank in range(chosen):  # in a fixed order, in FP32
+                total[head] += ranked.view(tokens, chosen, -1)[:, rank].float().mul_(share[head, :, rank, None])
+        return total
+
+    return experts
+
+
+def _plain_experts(shape: RigShape, piece: int, device: torch.device) -> Kernel:
+    def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
+        pairs = [_widened(packed, expert) for expert in range(packed.gate_up.shape[0])]
+        gate_up = torch.stack([pair[0] for pair in pairs]).float() * packed.gate_up_scale[..., None]
+        down = torch.stack([pair[1] for pair in pairs]).float() * packed.down_scale[..., None]
+        return piece_plain(inputs, choice, share, gate_up, down, GATE)
+
+    return experts
+
+
+def _experts_bf16(tiles: tuple[Tile, Tile], turned_tiles: tuple[Tile, Tile], first_widen: bool) -> Build:
+    def build(shape: RigShape, piece: int, device: torch.device) -> Kernel:
+        sizes = expert_shape(shape)
+        turned = shape.weights == "int8" and not first_widen
+        gate_tile, down_tile = turned_tiles if turned else tiles
+        buffers = experts_bf16.PieceBuffers.allocate(sizes, sizes.rows(shape.tokens, piece),
+                                                     max(gate_tile.rows, down_tile.rows), device)
+        out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
+        inputs_turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
+        experts_held = piece * sizes.experts_per_head
+        wide = WideBuffers.allocate(shape.weights, sizes, experts_held, str(device)) if first_widen else None
+
+        def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
+            weights = (packed if wide is None else wide.fill(packed)).inside()
+            given = unpack.turn_inputs(inputs, inputs_turned, experts_bf16.CARD.turn) if turned else inputs
+            experts_bf16.run_piece(given, choice, share, weights, buffers, out, gate_tile, down_tile, shape=sizes,
+                                   setting=GATE)
+            return out
+
+        return experts
+
+    return build
+
+
+def _experts_int8(tiles: tuple[Tile, Tile]) -> Build:
+    def build(shape: RigShape, piece: int, device: torch.device) -> Kernel:
+        if shape.weights != "int8":
+            raise ValueError("the INT8 experts need a shape with INT8 weights")
+        sizes, (gate_tile, down_tile) = expert_shape(shape), tiles
+        buffers = experts_int8.Int8Buffers.allocate(sizes, shape.tokens, piece, max(gate_tile.rows, down_tile.rows),
+                                                    gate_tile.cols, device)
+        out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
+        turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
+
+        def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
+            table = experts_int8.CARD.turn
+            experts_int8.run_piece(unpack.turn_inputs(inputs, turned, table), choice, share, packed.whole(table),
+                                   buffers, out, gate_tile, down_tile, shape=sizes, setting=GATE)
+            return out
+
+        return experts
+
+    return build
+
+
+def _attention(attend: Callable[..., tuple[Tensor, Tensor]]) -> Build:
+    def build(shape: RigShape, piece: int, device: torch.device) -> Kernel:
+        return lambda query, key, value, sink: attend(query, key, value, sink)[0]
+
+    return build
+
+
+def _plain_attention(query: Tensor, key: Tensor, value: Tensor, sink: Tensor) -> tuple[Tensor, Tensor]:
+    result, log_sum = attention_plain(query, key, value, sink)
+    return result.to(torch.bfloat16), log_sum
+
+
+def _card(name: str, part: str, arithmetic: str, twin: str) -> KernelCard:
+    return KernelCard(name=name, part=part, shapes="the sizes of the rig's shape", formats=("int8", "fp4"),
+                      arithmetic=arithmetic, twin=twin, row_multiple=0, settings={})
+
+
+def _tiled(card: KernelCard, name: str, **tiles: Tile) -> KernelCard:
+    """The card as the rig runs it, with the tiles it really uses. Another setting is another name, without a record."""
+    labels = {key: tile.label() for key, tile in tiles.items()}
+    return replace(card, name=name, settings={**card.settings, **labels}, versions={}, record=None, speeds=())
+
+
+_BF16 = (expert_layout.GATE_UP_BF16[0], expert_layout.DOWN_BF16[0])
+_TURNED = (expert_layout.GATE_UP_BF16_TURNED[0], expert_layout.DOWN_BF16[0])
+_INT8 = (expert_layout.GATE_UP_INT8_TURNED[0], expert_layout.DOWN_INT8[0])
+
+KERNELS = {kernel.card.name: kernel for kernel in (
+    RigKernel(attention_bf16.CARD, _attention(attention_bf16.attend)),
+    RigKernel(attention_int8.CARD, _attention(attention_int8.attend)),
+    RigKernel(_tiled(experts_bf16.CARD, "experts-bf16-inside", gate_up_tile=_BF16[0], down_tile=_BF16[1],
+                     gate_up_tile_turned=_TURNED[0]), _experts_bf16(_BF16, _TURNED, False)),
+    RigKernel(_tiled(experts_bf16.CARD, "experts-bf16-pass", gate_up_tile=_BF16[0], down_tile=_BF16[1]),
+              _experts_bf16(_BF16, _TURNED, True)),
+    RigKernel(_tiled(experts_int8.CARD, "experts-int8-turned", gate_up_tile=_INT8[0], down_tile=_INT8[1]),
+              _experts_int8(_INT8)),
+    RigKernel(_card("standin-experts", "experts", "BF16, two torch products per expert, INT8 not turned back",
+                    "plain.piece_plain"), _stand_in_experts),
+    RigKernel(_card("plain-attention", "attention", "FP32, for small sizes only", "plain.attention_plain"),
+              _attention(_plain_attention)),
+    RigKernel(_card("plain-experts", "experts", "FP32, for small sizes only", "plain.piece_plain"), _plain_experts),
+)}
+
+
+def kernel_table(extra: list[str] | None = None) -> dict[str, RigKernel]:
+    """Return the kernels above and those of every ``module:name`` in ``extra``, by card name."""
+    kernels = list(KERNELS.values())
+    for place in extra or []:
+        module, _, name = place.partition(":")
+        if not name:
+            raise ValueError(f"a table is given as module:name, not {place!r}")
+        kernels.extend(getattr(importlib.import_module(module), name).values())
+    card_table(kernel.card for kernel in kernels)  # refuses two cards of one name
+    return {kernel.card.name: kernel for kernel in kernels}
+
+
+def pick(table: Mapping[str, RigKernel], name: str, part: str) -> RigKernel:
+    """Return the kernel of that name; refuse one that does another part's work."""
+    kernel = table.get(name)
+    if kernel is None or kernel.card.part != part:
+        known = ", ".join(sorted(other for other, found in table.items() if found.card.part == part))
+        raise ValueError(f"{name!r} is no kernel for {part}; there are {known}")
+    return kernel

@@ -34,6 +34,8 @@ BEHIND_THE_LEAVES = frozenset({
     "dgx_monarch.monarch_policy", "dgx_monarch.monarch_policy_io",
 })
 OUTSIDE = frozenset({"torch", "monarch", "safetensors"})
+# What builds the fast kernels. Only the files under engine/kernels/ may name them.
+KERNEL_LIBRARIES = frozenset({"triton", "sageattention"})
 # The records, the planner and a model's own planning answer without a GPU, so they load nothing heavy.
 PLAIN_PLACES = ("api", "planner", "models/tiny/planning.py", "models/magi2/planning.py", "models/magi2/given.py")
 
@@ -86,8 +88,11 @@ def is_outside(name: str, allowed: frozenset[str] = OUTSIDE) -> bool:
 
 def refused_imports(path: Path, src: Path = SRC) -> list[str]:
     """The imports of one engine file that the allow list does not have."""
-    return [f"{path.relative_to(src).as_posix()}:{line} {name}" for line, name in imported(path, src)
-            if (name.partition(".")[0] == PACKAGE and not in_engine(name) and name not in LEAVES) or is_outside(name)]
+    place = path.relative_to(src).as_posix()
+    allowed = OUTSIDE | KERNEL_LIBRARIES if place.startswith(f"{PACKAGE}/engine/kernels/") else OUTSIDE
+    return [f"{place}:{line} {name}" for line, name in imported(path, src)
+            if (name.partition(".")[0] == PACKAGE and not in_engine(name) and name not in LEAVES)
+            or is_outside(name, allowed)]
 
 
 def engine_files() -> list[Path]:
@@ -213,6 +218,14 @@ def test_the_import_scan_sees_every_spelling(tmp_path):
     assert sorted(refused_imports(path, tmp_path), key=lambda row: int(row.split(":")[1].split()[0])) == [
         f"{at}:1 comfy.utils", f"{at}:2 dgx_monarch.mesh", f"{at}:3 dgx_monarch.mesh", f"{at}:4 dgx_monarch.mesh",
         f"{at}:6 xfuser", f"{at}:8 nodes", f"{at}:9 ?", f"{at}:10 dgx_monarch.log", f"{at}:11 dgx_monarch"]
+
+
+def test_only_the_kernels_may_name_the_kernel_libraries(tmp_path):
+    for place, refused in (("kernels", []), ("ops", ["triton", "sageattention.core"])):
+        path = tmp_path / PACKAGE / "engine" / place / "probe.py"
+        path.parent.mkdir(parents=True)
+        path.write_text("import triton\nfrom sageattention.core import call\n", encoding="utf-8")
+        assert [row.split()[1] for row in refused_imports(path, tmp_path)] == refused
 
 
 # Names of model families, this package's own and others. A folder under

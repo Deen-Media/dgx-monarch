@@ -7278,6 +7278,8 @@ dgx-monarch/
 ├── example_workflows/input/   # the demo images, clips and music the templates'
 │                              #   input nodes name
 ├── benchmark/                 # matrix and sweep harnesses + quality gates
+├── benchmark/engine/          # guarded speed measurements for the engine's parts,
+│                              #   on random numbers; its README has the order
 ├── docs/                      # DESIGN.md (this), INSTALL, CLUSTER, MODELS,
 │                              #   TROUBLESHOOTING, VALIDATION, ADAPTERS
 ├── skills/                    # §6.2
@@ -7523,6 +7525,8 @@ nothing else:
 ComfyUI, xFuser, `nodes/`, `adapters/` and `mesh.py` are never allowed, neither
 directly nor through a module on the list. From outside this package an engine
 file may import the standard library, `torch`, `monarch` and `safetensors`.
+Files in `engine/kernels/` may also import `triton` and `sageattention`, inside
+the function that builds or calls a kernel, so that nothing else needs them.
 `tests/test_engine_boundaries.py` holds both lists, follows each module to the
 end and fails on any other import. Adding a module is a change to this section.
 
@@ -7566,24 +7570,30 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. Of MAGI-2, the first real model, these parts
+that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
+weights on the drive exist as parts that the core does not use yet (§12.7), and
+so do plain readers for the published weight formats (§12.8).
+
+Of MAGI-2, the first real model, these parts
 exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
 plain forward pass, the sampler, the noise rule, the clip sizes and lengths with
 their limits, the layout of the prompt rows, the preparation of given pictures
-and sounds, and its description and sheet for the planner. Whole clips have run
+and sounds, its description and sheet for the planner, and the cards of its
+published weight sets. Whole clips have run
 on a small copy with random weights only, from the job to the last latent, never
 on the real ones. What is still unknown stands in two tables there, `choices.py`,
 which are no setting. No size of it is called tested, and none of its levels is
-installed. It has no text model, no encoders and no decoders, no fast kernel, no
-NCCL exchange and no reader of weight files yet, so its text features and given
-latents are inputs for now. No node, command or Studio page uses the engine.
+installed. It has no text model, no encoders and no decoders, and nothing joins
+it to the fast kernels, the NCCL exchange or the format readers yet, so its text
+features and given latents are inputs for now. No node, command or Studio page
+uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. No fast kernel and no off switch exist yet | `tests/test_engine_ops.py` checks the plain side |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py` |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
 
 **Without torch.** `engine/api/`, `engine/planner/` and the `planning.py` of a
@@ -7596,6 +7606,64 @@ the middle of an exchange ends the others with `LinkError`, at the latest after
 the timeout.
 A callback that fails on one rank (`on_step`, `cancelled`) stops every rank at the same place: that rank
 raises its own error, the others raise `LinkError` with its number.
+
+### 12.7 Kernels, slots and measurements
+
+These parts are built and tested on a CPU. None of them has run a model, and the
+core does not use them yet.
+
+- **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
+  unpacking 4-bit and turned weights, and thin calls for attention: torch's own
+  in BF16 and SageAttention's in INT8. `plain.py` is the slow truth for all of
+  them. Sizes and activation constants are arguments, never defaults. Each kernel
+  has a card that names what it computes and the record that proved it. A card
+  without a record may not be picked by the planner; today no card has one.
+- **`engine/weights/`** reads from the drive with direct reads only and fills a
+  fixed set of slots. A slot becomes free in one place, when the GPU events of
+  every stream that used it have passed.
+- **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
+  parts. It refuses an address that is not on the cable, and a watcher notices
+  a rank that has died. It does not implement `Link` yet.
+- **`benchmark/engine/`** measures all of this on random numbers, behind a guard
+  for memory, time, other GPU programs and a clock cap. It is no part of the
+  installed package. Its [README](../benchmark/engine/README.md) has the order.
+
+On a CPU the tests compile the kernels for the Spark's chip and run their code
+in Triton's interpreter against the plain twins. That proves indices, masks and
+sums. It says nothing about speed, about the rounding order of the GPU, or about
+equal bytes on one and two Sparks. Those need a record from a GPU.
+
+### 12.8 Weight formats
+
+`src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
+way a published file stores a matrix. The readers are the slow, simple side: a
+fast path for a format is compared with its reader. Nothing loads a model
+through them yet.
+
+- **The bytes decide.** `registry.py` asks every reader, and exactly one must
+  say yes from markers, names, types and shapes. The name of a file or a
+  repository is never looked at.
+- **A reading has to be proven.** A card says `REAL_BYTES` only with the date
+  and the numbers of a run that compared the reading with the original weights.
+  A format without that is refused, and so are an unknown one, an unclear one
+  and a damaged file. There is no similar reader to fall back to and no setting
+  that forces one; only the proof scripts may ask for an unproven reader.
+- **The proof is of the format, not of every part.** At the fewest bits some
+  sampled parts did not pass the acceptance rule. Their cards name them, and
+  the readers still read them.
+- **Every refusal is class P** (§5.9), raised in `formats/refusals.py`. The
+  reader cannot tell the right weights from such a file, so no consent could
+  make the result right. The text names what to use instead. Three of the
+  seven have no caller yet: another version of a set, a missing file beside the
+  weights, and a closed format. They wait for the code that loads a whole set.
+- **Which sets exist is knowledge of a model.** The cards of the published
+  MAGI-2 sets are in `engine/models/magi2/weight_sets.py`, each pinned to one
+  revision.
+
+`benchmark/engine/formats/` fetches small pieces of published files and proves a
+reading on them; its [README](../benchmark/engine/formats/README.md) is the
+guide for a new format. A rule number such as S-FMT-6 in a card or a comment
+names a rule of the project's own format notes, which are not in the repository.
 
 ---
 
