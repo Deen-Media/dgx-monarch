@@ -7574,7 +7574,8 @@ engine it means that every result is complete.
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
 that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
-weights on the drive exist as parts that the core does not use yet (§12.7).
+weights on the drive exist as parts that the core does not use yet (§12.7), and
+so do plain readers for the published weight formats (§12.8).
 There is no real model. No node, command or Studio page uses
 the engine.
 
@@ -7645,6 +7646,38 @@ On a CPU the tests compile the kernels for the Spark's chip and run their code
 in Triton's interpreter against the plain twins. That proves indices, masks and
 sums. It says nothing about speed, about the rounding order of the GPU, or about
 equal bytes on one and two Sparks. Those need a record from a GPU.
+
+### 12.8 Weight formats
+
+`src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
+way a published file stores a matrix. The readers are the slow, simple side: a
+fast path for a format is compared with its reader. Nothing loads a model
+through them yet.
+
+- **The bytes decide.** `registry.py` asks every reader, and exactly one must
+  say yes from markers, names, types and shapes. The name of a file or a
+  repository is never looked at.
+- **A reading has to be proven.** A card says `REAL_BYTES` only with the date
+  and the numbers of a run that compared the reading with the original weights.
+  A format without that is refused, and so are an unknown one, an unclear one
+  and a damaged file. There is no similar reader to fall back to and no setting
+  that forces one; only the proof scripts may ask for an unproven reader.
+- **The proof is of the format, not of every part.** At the fewest bits some
+  sampled parts did not pass the acceptance rule. Their cards name them, and
+  the readers still read them.
+- **Every refusal is class P** (§5.9), raised in `formats/refusals.py`. The
+  reader cannot tell the right weights from such a file, so no consent could
+  make the result right. The text names what to use instead. Three of the
+  seven have no caller yet: another version of a set, a missing file beside the
+  weights, and a closed format. They wait for the code that loads a whole set.
+- **Which sets exist is knowledge of a model.** The cards of the published
+  MAGI-2 sets are in `engine/models/magi2/weight_sets.py`, each pinned to one
+  revision.
+
+`benchmark/engine/formats/` fetches small pieces of published files and proves a
+reading on them; its [README](../benchmark/engine/formats/README.md) is the
+guide for a new format. A rule number such as S-FMT-6 in a card or a comment
+names a rule of the project's own format notes, which are not in the repository.
 
 ---
 
