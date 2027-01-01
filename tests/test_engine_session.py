@@ -24,7 +24,7 @@ from dgx_monarch.engine.session.journal import FILM, record_path, steps_folder
 from dgx_monarch.engine.session.rank import RankSpec, open_held, run_rank
 from dgx_monarch.engine.session.record import RankRecord
 from dgx_monarch.engine.session.refused import JobRefused
-from engine_session_helpers import SMALL_JOB, TINY, StandIn, put_small_magi2_in_place, small_magi2, write_job
+from engine_session_helpers import CONFIG, SMALL_JOB, TINY, StandIn, put_small_magi2_in_place, small_magi2, write_job
 
 pytestmark = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
                                 reason="needs the programs ffmpeg and ffprobe")
@@ -277,3 +277,21 @@ def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
     assert sum(row.bytes for row in needs.steps) == needs.steps_bytes < 60 * gib
     longer = count_needs(replace(clip, seconds=Fraction(10)), Magi2Sheet(), CODER, EAR_44K, HELD_NUMBERS, PIECE, "cuda")
     assert longer.steps_bytes > needs.steps_bytes and longer.film_bytes > needs.film_bytes
+
+
+def test_the_memory_of_both_picture_decoders_covers_what_a_gpu_took():
+    """Measured at 896 x 512 pixels and 65 frames on 2027-01-01, with the published weights."""
+    from dgx_monarch.engine.models.magi2 import Magi2Job, Magi2Sheet
+    from dgx_monarch.engine.models.magi2.needs import count_needs
+    from dgx_monarch.engine.parts.picture.published import CODER, WINDOW_EPS
+    from dgx_monarch.engine.parts.picture.sizes import WindowSizes
+    from dgx_monarch.engine.parts.sound.published import EAR_44K, HELD_NUMBERS, PIECE
+
+    fast = WindowSizes.from_config(CONFIG | {
+        "decoder_block_out_channels": [64, 128, 256, 512], "decoder_layers_per_block": [2, 2, 2, 3, 3],
+        "latent_channels": 48}, eps=WINDOW_EPS)
+    clip = Magi2Job(896, 512, Fraction(25, 2), Fraction(26, 5), 77, 42, 16)
+    for sizes, took in ((fast, 2.69), (CODER, 9.84)):
+        film = count_needs(clip, Magi2Sheet(), sizes, EAR_44K, HELD_NUMBERS, PIECE, "cuda").film
+        planned = next(row.bytes for row in film if row.name == "the larger of both decoders") / 2**30
+        assert took <= planned < 1.15 * took

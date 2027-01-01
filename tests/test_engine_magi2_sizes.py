@@ -202,7 +202,9 @@ def test_a_plan_says_what_was_never_measured_and_gives_no_time() -> None:
     plan = make_plan(_machines(128), sheet, "nvfp4", size)
     assert isinstance(plan, RunPlan), plan
     assert plan.tokens == clip.rows(REAL) == 26 * 32 * 56 + 176 + 19 and plan.steps == 16
-    assert plan.unmeasured == ("reading the text", "reading the first picture", "making the pictures", "making the sound")
+    assert plan.unmeasured == ("reading the text", "reading the first picture", "making the sound")
+    windows = [next(row.bytes for row in machine.stages if row.name == "making the pictures") for machine in plan.machines]
+    assert windows == [27 * 2**30 // 10] * 2  # a whole window on each machine, at 896 x 512 pixels
     assert plan.forecast is None and plan.no_time
     assert {row.name: row.number for row in plan.counts} == {ROUTED_ROWS: plan.tokens * 16 * 16 * 8 * 36}
     each = Counter(row.name for row in plan.machines[0].exchanges)

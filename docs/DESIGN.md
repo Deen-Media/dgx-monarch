@@ -7535,8 +7535,13 @@ the function that builds or calls a kernel, so that nothing else needs them.
 `tests/test_engine_boundaries.py` holds both lists, follows each module to the
 end and fails on any other import. Adding a module is a change to this section.
 
-The finished file is written by `ffmpeg`, an outside program and not an import;
-only `engine/output/` starts a program.
+Two outside programs are needed, and neither is an import: `ffmpeg` writes the
+finished file, and `ffprobe` counts its frames and samples again before the file
+gets its name. Both come from the system's package `ffmpeg` and are found
+through `PATH`. This package does not install them. A job looks for both, and for
+the encoders `libx264` and `aac`, before its first step, and is refused with the
+name of what is missing. The record holds the version. Only `engine/output/`
+starts a program.
 
 Inside the engine the folders stand on each other in one direction. A folder may
 import what its line names, and nothing that stands above it. The same test
@@ -7599,9 +7604,9 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
-weights on the drive exist as parts that the core does not use yet (§12.7), and
-so do plain readers for the published weight formats (§12.8). The parts around a
+that proves the core on a CPU. Fast kernels, a link over NCCL and a stream of
+weights from the drive exist as parts that no job uses yet (§12.7). The plain
+readers for the published weight formats (§12.8) are in use. The parts around a
 video model's network exist too: text encoder, picture coders and sound coder.
 
 Of MAGI-2, the first real model, these parts
@@ -7613,10 +7618,11 @@ published weight sets. Whole clips have run
 on a small copy with random weights only, from the job file to the film, never
 with the real weights of the network. What is still unknown stands in two tables there, `choices.py`,
 which are no setting. No size of it is called tested, and none of its levels is
-installed. The published decoders are joined to it. The fast kernels, the NCCL
-exchange, the format readers, the text encoder and the picture encoder are not,
-so a job brings finished text features, takes no given picture and cannot open
-the published weights of the network. No node and no Studio page uses the engine.
+installed. The published decoders and the reader of the published weights are
+joined to it. The fast kernels, the link over NCCL, the stream of weights, the
+text encoder and the picture encoder are not. So a job runs on one machine,
+brings finished text features and takes no given picture. No node and no Studio
+page uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
@@ -7670,9 +7676,10 @@ are refused with the name of what is missing.
 **The contracts for the first clip.** `maths` has its interface and records, and
 no code behind them yet: it will put plain and fast operations behind one
 interface. `output` writes the finished file, and `session` runs one rank's whole
-job and keeps its record. A call to a missing part raises
-`NotBuiltYet`, which names the work that brings it and what can be used until
-then. The older interfaces in `loop/contract.py` stay beside the new ones, and
+job and keeps its record. The frames go to `ffmpeg` one by one, and a film whose
+frames and samples are not all there never gets its name. A call to a missing
+part raises `NotBuiltYet`, which names the work that brings it and what can be
+used until then. The older interfaces in `loop/contract.py` stay beside the new ones, and
 every clip still runs through them. These rules bind both:
 
 - **One step is one run of the network.** A sampler that needs two runs for a
@@ -7710,9 +7717,20 @@ The published weights of both picture coders and of the sound coder gave the
 stored results of the makers' programs within rounding. The text encoder did so
 with small random weights; its published weights have run from the first layer to
 the last that is used, but have not been compared with another program. All of
-this was on a CPU (2027-01-01). No part has run on a GPU with its published
-weights, and no real recording or clip has been used. The repository's own tests need no weight file: they
-compare each part with a second calculation on small random weights.
+that was on a CPU (2027-01-01).
+
+The three decoders then ran on one GPU with their published weights and the
+stored latents of a real clip of 65 frames at 896 x 512 (2027-01-01): TurboVAED in
+BF16 and in FP32, the decoder of Wan 2.2 in FP32, and the sound decoder. Every
+repeat gave equal bytes, and so did the windows when two ranks shared them out.
+Both ranks were played by one machine. A window of TurboVAED took 2.7 GiB in BF16
+and 3.5 GiB in FP32, and the decoder of Wan 2.2 took 9.8 GiB. That is more than
+the slices that the formulas in `costs.py` count, so the memory plan of a job
+adds room for it. The encoders and the text encoder have not run on a GPU with
+their published weights.
+
+The repository's own tests need no weight file: they compare each part with a
+second calculation on small random weights.
 
 **No pickle.** Nothing in the engine unpickles a file, with or without a
 restricted loader. The sound coder is published as a torch file with a pickle as
@@ -7741,8 +7759,8 @@ raises its own error, the others raise `LinkError` with its number.
 ### 12.7 Kernels, slots and measurements
 
 These parts are built and tested on a CPU, and the pass over the streams also on
-a GPU with random numbers. None of them has run a model, and the core does not
-use them yet.
+a GPU with random numbers. None of them has run a model, and no job uses them
+yet.
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7800,9 +7818,24 @@ use them yet.
   someone asks for another kind. A kernel that reads its weights more than once
   refuses pinned slots, since the GPU's cache does not keep what it reads from
   there. A pass that reads every byte once may take them.
+- **A clip's weights come in fills.** A fill is one layer and one run of
+  neighbouring heads (`weights/fills.py`). Each plane keeps the odd start that it
+  has in the file, and no block of a slot serves two planes. `FillStream` in
+  `weights/fill_stream.py` reads the fills ahead on one thread, in the order of
+  the plan, clip after clip. A fill that stays is read once and needs a slot of
+  its own beside those that the others take turns in. A file that changes while
+  the model is open, a short file, a failed read, an order that cannot work and
+  a wait past its limit each end the clip with one named error. The stream ran
+  on a CPU only, with small files, and no weight source uses it yet.
 - **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
   parts. It refuses an address that is not on the cable, and a watcher notices
-  a rank that has died. It does not implement `Link` yet.
+  a rank that has died. `CableLink` in `engine/link/cable.py` is the `Link` over
+  it. An exchange only starts, and its `wait` holds up the GPU's stream and never
+  the host. Notes go over the store in which the ranks met, and each one carries
+  the order of the exchanges so far. Ranks that started different ones refuse at
+  the next note, because NCCL would pair them without an error. A lost rank ends
+  the others; while the main thread hangs inside CUDA, another one is told. The
+  tests run it over gloo on a CPU. A16 is for two GPUs and has no record yet.
 - **`benchmark/engine/`** measures all of this on random numbers, behind a guard
   for memory, time, other GPU programs and a clock cap. It is no part of the
   installed package. Its [README](../benchmark/engine/README.md) has the order.
@@ -7840,9 +7873,9 @@ cannot refuse a scale byte that is no number, as the reader does. It writes no
 number there, but the clamps behind gate and up turn that into their limit, and
 the clip is then wrong without an error. So the code that fills the slots must
 look for the bytes 7F and FF: `weights/fill_stream.py`, as soon as a fill has
-arrived and before a kernel may read it. It must refuse the file by name. Which
-bytes of a fill are scales it has to learn from the weight source that made the
-fill. This check does not exist yet.
+arrived and before a kernel may read it. It must refuse the file by name. Only
+the weight source knows which bytes of a fill are scales, so it marks their
+ranges when it makes the fill. This check does not exist yet.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a

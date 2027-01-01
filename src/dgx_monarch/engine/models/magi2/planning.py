@@ -46,6 +46,9 @@ MODEL = "magi2"
 FIRST_PICTURE = "first picture"
 ROUTED_ROWS = "routed rows"
 HALF, FULL = 2, 4  # bytes of a BF16 and of an FP32 number
+# One window of the fast picture decoder on a GPU, its weights included: 2.7 GiB in BF16, in which a job decodes, at
+# 896 x 512 pixels (measured on 2027-01-01; in FP32 it is 3.5 GiB). It grows with the pixels of a frame.
+WINDOW_BYTES, WINDOW_PIXELS = 27 * 2**30 // 10, 896 * 512
 MOST_SEED = 2**64 - 1
 # Ours, to keep a client from sending a book. The real limit counts tokens, and prompt.py holds it.
 MOST_TEXT_BYTES, MOST_PICTURE_BYTES = 262_144, 64 * 1024**2
@@ -163,25 +166,29 @@ def _sizes(clip: Magi2Job, sheet: Magi2Sheet) -> tuple[Size, ...]:
     """The clip's own size first, then the other listed ones in the same shape and length, to offer in its place."""
     own = next((row for row in SIZES if (row.width, row.height) == (clip.width, clip.height)), None)
     shape = own.shape if own else SIZES[0].shape
-    found = [Size(own.name if own else f"{clip.width}x{clip.height}", clip.rows(sheet), clip.steps, (), _stages(clip))]
+    found = [Size(own.name if own else f"{clip.width}x{clip.height}", clip.rows(sheet), clip.steps, (),
+                  _stages(clip, clip.width * clip.height))]
     length, others = clip.length(sheet), clip.text_rows + clip.reference_rows
     for row in SIZES:
         if row.shape == shape and row is not own:
             height, width = Magi2Job(row.width, row.height, clip.frames_per_second, clip.seconds, 1, 0, 1).cells
             tokens = length.slices * height * width + length.sound_rows + others
-            found.append(Size(row.name, tokens, clip.steps, (), _stages(clip)))
+            found.append(Size(row.name, tokens, clip.steps, (), _stages(clip, row.width * row.height)))
     return tuple(found)
 
 
-def _stages(clip: Magi2Job) -> tuple[StageCost, ...]:
-    """Work around the steps. None of it was ever run by this engine, so neither memory nor time is known."""
+def _stages(clip: Magi2Job, pixels: int) -> tuple[StageCost, ...]:
+    """Work around the steps, for frames of so many pixels. Only the memory of a picture window is known so far.
+
+    The machines share out the windows, and each holds a whole one at a time. So that memory is not divided.
+    """
     before = ["reading the text"]
     if clip.locked_first:
         before.append("reading the first picture")
     if clip.reference_rows:
         before.append("reading the references")
     return (*(StageCost(name, When.BEFORE, Place.FIRST, None, None) for name in before),
-            StageCost("making the pictures", When.AFTER, Place.SPLIT, None, None),
+            StageCost("making the pictures", When.AFTER, Place.EACH, -(-WINDOW_BYTES * pixels // WINDOW_PIXELS), None),
             StageCost("making the sound", When.AFTER, Place.LAST, None, None))
 
 

@@ -29,6 +29,10 @@ COPIES_OF_A_BANK = 4
 COPIES_OF_A_MATRIX = 9
 # The plain pass makes each sum in FP32 from rows in BF16, and holds a few results of a layer at the same time.
 ROOM_FOR_SUMS = 2
+# What a GPU needs beside the slices that a picture decoder holds: room for the library of the convolutions, and what
+# torch keeps for later. Measured at 896 x 512 pixels and 65 frames (2027-01-01), a window of the fast decoder took
+# 2.7 GiB in BF16 and 3.5 GiB in FP32, where its slices alone are 1.4 and 2.6, and the slow decoder took 9.8 GiB.
+ROOM_FOR_CONVOLUTIONS = 1.65
 # What a process on the CPU keeps of memory that the sound part has freed, as that part's own costs say.
 KEPT_BY_A_CPU = 1.42
 
@@ -100,7 +104,7 @@ def _picture(clip: Magi2Job, sheet: Magi2Sheet, sizes: WindowSizes | CoderSizes)
         cost, wide, frames = decoder_cost(sizes, slices, clip.height, clip.width, FULL, 1), FULL, sizes.frames_a_slice
     # The pixels of one piece: as numbers, as FP32, and as the bytes that leave the GPU.
     pixels = frames * clip.height * clip.width * COLOURS * (wide + FULL + 1)
-    return cost.read * wide + cost.work + pixels
+    return cost.read * wide + ceil(cost.work * ROOM_FOR_CONVOLUTIONS) + pixels
 
 
 def _sound(sizes: SoundSizes, rows: int, held: int, piece: int, device: str) -> int:

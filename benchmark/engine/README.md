@@ -274,8 +274,8 @@ run a14_published_form --file "$NVFP4_FILE"
 run a14_published_form --file "$NVFP4_FILE" --first-head 8 --parts bytes    # the other half of the layer
 ```
 
-A15 needs two real things: the last latents of a clip and the published decoders. It writes a film
-and shows nothing of it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
+A15 needs two real things: the last latents of a clip and the published decoders. It writes a film and shows nothing of
+it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
 picture coder; this run leaves it out:
 
 ```bash
@@ -345,9 +345,9 @@ run a16_link $PAIR
 ```
 
 It first compares the bytes of 13 exchanges, all of them open at once and with their input dropped at once, with those of
-the plain link between two processes of the same Spark, and ends with an error on both Sparks if one of them differs. Then it times the three exchanges of a 540p clip
-and a note. `more` is what an exchange adds to the products beside it, and `hidden` how much of the shorter one of the two
-costs no time. `host held` is how long Python stood still to start an exchange and to wait for it behind a full queue. It
+the plain link between two processes of the same Spark, and ends with an error on both Sparks if one of them differs. Then
+it times the three exchanges of a 540p clip and a note. `more` is what an exchange adds to the products beside it, and
+`hidden` how much of the shorter one of the two costs no time. `host held` is how long Python stood still to start an exchange and to wait for it behind a full queue. It
 has a `MISS` when that is more than half of the queue, because then the wait is one of the host and not of the stream.
 
 The Layer Rig runs the engine's own kernels: `--attention`, `--experts` and `--streams` take the name on a card. Those
