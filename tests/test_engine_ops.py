@@ -256,13 +256,17 @@ def _engine_imports(path: Path) -> set[str]:
 def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     """Rule 2 of DESIGN 12.2: a forward sees its own rows, the operations and the loop's contract, and nothing else.
 
-    A model's planning.py is no forward: it may use the records and the planner, and no operations.
+    A model's planning.py is no forward: it may use the records and the planner, and no operations. Nor are
+    prompt.py and given.py, which may answer with a refusal. latents.py takes safetensors apart, but opens no file.
     """
-    allowed = {"__future__", "collections.abc", "dataclasses", "hashlib", "functools", "json", "torch", "typing"}
+    allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
+               "json", "math", "torch", "typing", "unicodedata"}
+    apart = {"planning.py": {"api", "planner"}, "prompt.py": {"api"}, "given.py": {"api"},
+             "latents.py": {"safetensors.torch"}}
     for folder, more in (("ops", {"rows"}), ("models", {"ops", "loop.contract"})):
         files = sorted((ENGINE / folder).rglob("*.py"))
         assert files
         for path in files:
             others = {name for name in _engine_imports(path) if not name.startswith(folder)}
-            wanted = {"api", "planner", "math"} if path.name == "planning.py" else more
+            wanted = apart.get(path.name, more) if folder == "models" else more
             assert others <= allowed | wanted, f"{path.name}: {sorted(others - allowed - wanted)}"

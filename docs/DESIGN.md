@@ -7566,9 +7566,17 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. There is no real model, no fast kernel, no NCCL
-exchange and no reader of weight files yet. No node, command or Studio page uses
-the engine.
+that proves the core on a CPU. Of MAGI-2, the first real model, these parts
+exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
+plain forward pass, the sampler, the noise rule, the clip sizes and lengths with
+their limits, the layout of the prompt rows, the preparation of given pictures
+and sounds, and its description and sheet for the planner. Whole clips have run
+on a small copy with random weights only, from the job to the last latent, never
+on the real ones. What is still unknown stands in two tables there, `choices.py`,
+which are no setting. No size of it is called tested, and none of its levels is
+installed. It has no text model, no encoders and no decoders, no fast kernel, no
+NCCL exchange and no reader of weight files yet, so its text features and given
+latents are inputs for now. No node, command or Studio page uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|

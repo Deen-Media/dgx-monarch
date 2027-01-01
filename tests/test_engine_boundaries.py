@@ -35,7 +35,7 @@ BEHIND_THE_LEAVES = frozenset({
 })
 OUTSIDE = frozenset({"torch", "monarch", "safetensors"})
 # The records, the planner and a model's own planning answer without a GPU, so they load nothing heavy.
-PLAIN_PLACES = ("api", "planner", "models/tiny/planning.py")
+PLAIN_PLACES = ("api", "planner", "models/tiny/planning.py", "models/magi2/planning.py", "models/magi2/given.py")
 
 
 def module_name(path: Path, src: Path = SRC) -> str:
@@ -160,6 +160,10 @@ def test_describing_and_planning_a_model_loads_no_torch():
     code = ("import sys\n"
             "from dgx_monarch.engine.models.tiny import TinyJob, TinyConfig, planning\n"
             "planning.description(), planning.planner_sheet(TinyJob(), TinyConfig())\n"
+            "from fractions import Fraction\n"
+            "from dgx_monarch.engine.models.magi2 import Magi2Job, Magi2Sheet, given, planning, prompt\n"
+            "planning.description()\n"
+            "planning.planner_sheet(Magi2Job(1280, 720, Fraction(25), Fraction(10), 19, 7, 16), Magi2Sheet())\n"
             "sys.exit('torch' in sys.modules)\n")
     done = subprocess.run([sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": str(SRC)}, check=False)
     assert done.returncode == 0
