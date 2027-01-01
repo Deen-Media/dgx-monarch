@@ -130,6 +130,10 @@ REFUSAL_CLASSES = frozenset({
 # flow, lifecycle faults, IO faults and internal invariants. Adding an exception
 # class to src forces a choice between these two sets.
 NOT_REFUSAL_CLASSES = frozenset({
+    # engine/link/base.py and engine/loop/: the engine's exchange failed or was laid out for
+    # another number of ranks, a saved step does not fit its clip, or a clip was cancelled
+    # between layers. Nothing asks for consent, and no render path raises them yet.
+    "LinkError", "WorldSizeError", "SavedStepError", "Cancelled",
     # Studio validates HTTP records and graph serialization. These errors do
     # not grant or override model, topology, capacity, or consent authority.
     "StudioError",

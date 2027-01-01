@@ -30,7 +30,7 @@ identity-gate trust model, and CHANGELOG.md for release history.
 dgx-monarch runs image and video generation across GPU nodes using Monarch
 actors and typed failures. It is one project with two front ends. The ComfyUI
 pack, with benchmark-seeded topology selection, is the one that exists and
-ships today. The second, the project's own inference engine, is under
+ships today. The second, DGX Monarch Engine, is under
 construction and is not in any release; section 12 holds its contract. Unless
 a sentence names the engine, this document describes the ComfyUI path.
 
@@ -42,8 +42,8 @@ The canaries under `tests/canary/` catch ComfyUI and torchmonarch API changes.
 ## 1. Vision and positioning
 
 dgx-monarch runs diffusion inference across multiple GPUs/nodes. Today it is a
-**ComfyUI custom-node pack and cluster runtime**. Its own engine, which will
-need no ComfyUI, is being built beside that as a second front end (§12).
+**ComfyUI custom-node pack and cluster runtime**. DGX Monarch Engine, which
+will need no ComfyUI, is being built beside that as a second front end (§12).
 The ComfyUI path uses:
 
 - **PyTorch Monarch** (BSD-3-Clause) for orchestration: persistent per-GPU actors,
@@ -7090,6 +7090,7 @@ dgx-monarch/
 │   │                          #   normalization for the driver and companion
 │   ├── studio_resource_validation.py # data-only check of packaged Studio files,
 │   │                          #   run by setup, update and Worker cleanup
+│   ├── engine/                # the engine without ComfyUI, under construction (§12)
 │   ├── studio/                # optional Studio companion and its optional
 │   │                          #   user unit, with the compiled bundle
 │   │                          #   (frontend source in studio/); see
@@ -7412,7 +7413,7 @@ Sparks, and passing CPU checks does not establish hardware acceptance.
 | Native latent RDMA | Scoped selected-rail checks; one-step at-threshold sampling; one full render | Disabled by default. Section 5.6 and [Validation](VALIDATION.md#native-rdma) separate CPU-staged protocol checks, one-step sampling, one full 20-step render and untested recovery paths. Messaging or NCCL results do not qualify native return. |
 | Fresh installation on two Sparks | Passed within the documented scope | A fresh agent installed Python, ComfyUI and Monarch, saved two distributed renders, and checked a safe setup rerun. Existing OS, drivers and model files were retained; see [fresh installation](VALIDATION.md#fresh-agent-installation). |
 | Full launch benchmark matrix | Incomplete | The campaign selected 2,632 of 7,192 cases; 35 selected cases lacked a usable reference and did not run. Published results cover the recorded subset. See [campaign limits](VALIDATION.md#campaign-summary). |
-| The project's own engine (§12) | Not run | Under construction and in no release. It needs records of its own: each fast path against its plain version, equal bytes on one host and on two, a comparison with reference data from outside the project, and runs on a pair with no ComfyUI installed. No result of the ComfyUI path counts for it. |
+| DGX Monarch Engine (§12) | Not run | Under construction and in no release. It needs records of its own: each fast path against its plain version, equal bytes on one host and on two, a comparison with reference data from outside the project, and runs on a pair with no ComfyUI installed. No result of the ComfyUI path counts for it. |
 
 ## 10. Risks & mitigations
 
@@ -7468,7 +7469,7 @@ Every milestone must satisfy this checklist:
 
 ---
 
-## 12. The project's own engine
+## 12. DGX Monarch Engine
 
 **Status: under construction. It is not in any release, and there is nothing to
 install or switch on.** Nothing changes for ComfyUI users today. On a machine
@@ -7479,9 +7480,10 @@ ships, not a description of a feature.
 
 ### 12.1 What it is
 
-The engine is an inference program of this project that will run a model on the
-GPUs of the pair without ComfyUI. It takes a job, reads the weights, computes
-every step and writes the finished file. It will live in this package, under
+DGX Monarch Engine, in short the engine, is an inference program of this project
+that will run a model on the GPUs of the pair without ComfyUI. It is not
+part of PyTorch Monarch, which it uses to run its processes. It takes a job, reads the weights, computes
+every step and writes the finished file. It lives in this package, under
 `src/dgx_monarch/engine/`, with the same version and update path as the rest.
 At run time it will use its own Python environment, its own Worker loops and
 its own ports, so the ComfyUI environment stays untouched. Monarch will start,
@@ -7519,9 +7521,10 @@ nothing else:
 - `actor/fabric_env.py`, `actor/rendezvous.py` and `actor/worker_io.py`.
 
 ComfyUI, xFuser, `nodes/`, `adapters/` and `mesh.py` are never allowed, neither
-directly nor through a module on the list. A test that fails on any other import
-must arrive with the first engine code. Adding a module to the list is a change
-to this section.
+directly nor through a module on the list. From outside this package an engine
+file may import the standard library, `torch`, `monarch` and `safetensors`.
+`tests/test_engine_boundaries.py` holds both lists, follows each module to the
+end and fails on any other import. Adding a module is a change to this section.
 
 ### 12.4 Sharing the pair with ComfyUI
 
@@ -7558,6 +7561,33 @@ These words have one meaning each wherever the project describes the engine:
 
 The exact-math policy of section 2.1 is older than these definitions. For the
 engine it means that every result is complete.
+
+### 12.6 What exists so far
+
+The core exists: the public records, the planner, the exchange over gloo, the
+plain operations, the step loop, and Tiny, a small model with random weights
+that proves the core on a CPU. There is no real model, no fast kernel, no NCCL
+exchange and no reader of weight files yet. No node, command or Studio page uses
+the engine.
+
+| Rule of §12.2 | State | Held by |
+|---|---|---|
+| 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. No fast kernel and no off switch exist yet | `tests/test_engine_ops.py` checks the plain side |
+| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
+
+**Without torch.** `engine/api/`, `engine/planner/` and the `planning.py` of a
+model folder load no torch, so a process that only describes or plans stays
+light. A test runs that import and looks.
+
+**Between ranks.** Before the first step all ranks compare what they were given,
+and different weights, text, parts or starting steps are refused. A rank lost in
+the middle of an exchange ends the others with `LinkError`, at the latest after
+the timeout.
+A callback that fails on one rank (`on_step`, `cancelled`) stops every rank at the same place: that rank
+raises its own error, the others raise `LinkError` with its number.
 
 ---
 
