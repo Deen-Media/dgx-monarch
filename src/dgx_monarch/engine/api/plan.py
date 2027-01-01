@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from ...refusal import RefusalClass
+from ..rows import BLOCK_ROWS
 from .checks import need_at_least, need_rising, need_text, need_unique
 
 
@@ -120,7 +121,11 @@ class MachinePlan:
     ``layer_bytes`` is a whole layer with all ``parts`` of this machine.
     ``parts_per_read`` says how many of them one slot holds, None for all. The
     reads of a layer take them from ``first_part`` upwards, and the last read
-    may bring fewer.
+    may bring fewer. ``slot_bytes`` is what every slot must hold, with the whole
+    blocks that a read is widened to; None in a plan that did not say it.
+
+    ``limit_bytes`` is what the whole machine may use in the end, other programs
+    included. ``kept_free_bytes`` were taken off it, because the user wants them free.
     """
 
     machine: str
@@ -138,10 +143,13 @@ class MachinePlan:
     exchanges: tuple[Exchange, ...]
     stages: tuple[StagePlan, ...]
     parts_per_read: int | None = None
+    slot_bytes: int | None = None
+    kept_free_bytes: int = 0
 
     def __post_init__(self) -> None:
         need_text(machine=self.machine)
-        need_at_least(1, parts_per_read=self.parts_per_read)
+        need_at_least(1, parts_per_read=self.parts_per_read, slot_bytes=self.slot_bytes)
+        need_at_least(0, kept_free_bytes=self.kept_free_bytes)
         need_at_least(0, first_row=self.first_row, first_part=self.first_part, slots=self.slots,
                       layer_bytes=self.layer_bytes)
         need_at_least(1, rows=self.rows, parts=self.parts, limit_bytes=self.limit_bytes)
@@ -227,19 +235,29 @@ class StepForecast:
 class Forecast:
     """The expected time of a clip.
 
-    ``clip`` runs from a ready model, with its read slots full, to the finished
-    file. ``whole`` adds the stages before the first step and the reads that
-    follow them, and is None while one of those stages has no time.
+    ``clip`` runs from a ready model, with its read slots full and its staying
+    layers in memory, to the finished file. It is None while a stage after the
+    steps has no time. ``whole`` is a cold start: it adds the stages before the
+    first step, the first filling of the slots, and the layers that stay, which the
+    first step reads as it passes. It is None while any stage has no time.
+    ``untimed`` names the stages without one. ``all_steps`` is there always.
     """
 
     steps: tuple[StepForecast, ...]
-    clip: SecondsRange
+    clip: SecondsRange | None
     whole: SecondsRange | None
+    untimed: tuple[str, ...] = ()
+
+    @property
+    def all_steps(self) -> SecondsRange:
+        """The steps alone, without any stage around them."""
+        return SecondsRange(*(sum(getattr(row.step, end) * row.steps for row in self.steps)
+                              for end in ("quick", "planned", "slow")))
 
 
 @dataclass(frozen=True, slots=True)
 class KernelChoice:
-    """Which kernel computes one operation, and how many parts it takes at once."""
+    """Which kernel computes one of ``OPERATIONS``, and how many parts it takes at once."""
 
     operation: str
     kernel: str
@@ -247,6 +265,8 @@ class KernelChoice:
 
     def __post_init__(self) -> None:
         need_text(operation=self.operation, kernel=self.kernel)
+        if self.operation not in OPERATIONS:
+            raise ValueError(f"there is no operation {self.operation}; a kernel computes one of {', '.join(OPERATIONS)}")
         need_at_least(1, parts_at_once=self.parts_at_once)
 
 
@@ -268,6 +288,8 @@ class RunPlan:
 
     ``no_time`` says why there is no forecast yet. ``unmeasured`` names stages
     whose memory nobody has measured: until it is empty the plan is no promise.
+    ``rows_per_call`` is the grid of every cut between two machines: a product may
+    round otherwise when its call has another number of rows.
     """
 
     model: str
@@ -281,15 +303,26 @@ class RunPlan:
     unmeasured: tuple[str, ...]
     forecast: Forecast | None
     no_time: str | None
+    rows_per_call: int = BLOCK_ROWS
 
     def __post_init__(self) -> None:
         need_text(model=self.model, level=self.level, size=self.size)
-        need_at_least(1, tokens=self.tokens, steps=self.steps)
+        need_at_least(1, tokens=self.tokens, steps=self.steps, rows_per_call=self.rows_per_call)
         need_unique("machines", (row.machine for row in self.machines))
         need_unique("kernels", (row.operation for row in self.kernels))
         need_unique("counts", (row.name for row in self.counts))
         if sum(row.rows for row in self.machines) != self.tokens:
             raise ValueError("the machines together do not hold every token exactly once")
+        rows = parts = 0
+        for row in self.machines:
+            if (row.first_row, row.first_part) != (rows, parts):
+                raise ValueError(f"{row.machine} starts at row {row.first_row} and part {row.first_part}, and the "
+                                 f"machines before it end at row {rows} and part {parts}")
+            if row.first_row % self.rows_per_call:
+                raise ValueError(f"row {row.first_row} lies inside a call of {self.rows_per_call} rows")
+            rows, parts = rows + row.rows, parts + row.parts
+        if missing := [name for name in OPERATIONS if name not in {row.operation for row in self.kernels}]:
+            raise ValueError(f"the plan names no kernel for {', '.join(missing)}")
         if (self.forecast is None) == (self.no_time is None):
             raise ValueError("a plan has either a forecast or the reason why there is none")
         if self.forecast is not None and sum(row.steps for row in self.forecast.steps) != self.steps:
@@ -301,15 +334,21 @@ class Alternative:
     """A level and size of the same model that fits by everything that was measured.
 
     ``unmeasured`` names its stages whose memory nobody has measured. Until it
-    is empty the offer is no promise.
+    is empty the offer is no promise. ``frames`` is the length of a shorter clip, None
+    for the length that was asked for. ``machines`` is given when it takes more of
+    them than the job has, each with as much memory as the first one.
     """
 
     level: str
     size: str
     unmeasured: tuple[str, ...] = ()
+    frames: int | None = None
+    machines: int | None = None
 
     def __post_init__(self) -> None:
         need_text(level=self.level, size=self.size)
+        need_at_least(1, frames=self.frames)
+        need_at_least(2, machines=self.machines)
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,3 +371,10 @@ class Refusal:
     def __post_init__(self) -> None:
         need_text(code=self.code, reason=self.reason)
         need_at_least(0, needed_bytes=self.needed_bytes, allowed_bytes=self.allowed_bytes)
+
+    @property
+    def missing_bytes(self) -> int | None:
+        """How much more the machine would have to give, None for a refusal that is not about room."""
+        if self.needed_bytes is None or self.allowed_bytes is None:
+            return None
+        return max(0, self.needed_bytes - self.allowed_bytes)

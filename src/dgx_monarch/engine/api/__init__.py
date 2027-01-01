@@ -27,6 +27,8 @@ from .jobs import (
     RunRecord,
 )
 from .plan import (
+    OPERATIONS,
+    PLAIN,
     Alternative,
     Basis,
     Count,
@@ -46,6 +48,8 @@ from .plan import (
 )
 
 __all__ = [
+    "OPERATIONS",
+    "PLAIN",
     "TEXT_INPUT",
     "Alternative",
     "Artifact",

@@ -163,7 +163,7 @@ def test_a_missing_key_takes_the_default_of_its_field():
     assert from_json(without(text, "files"), Job) == dataclasses.replace(JOB, files=())
     # Further down in a record too, and what is read this way is written with every key again.
     made = plan()
-    older = without(without(to_json(made), "kernels", 1, "parts_at_once"), "machines", 0, "parts_per_read")
+    older = without(without(to_json(made), "kernels", 1, "parts_at_once"), "machines", 0, "kept_free_bytes")
     assert from_json(older, RunPlan) == made and to_json(from_json(older, RunPlan)) == to_json(made)
 
 

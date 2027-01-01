@@ -17,6 +17,8 @@ from dgx_monarch.engine.models.magi2.planning import (
     clip_of,
     description,
     planner_sheet,
+    stored_sizes,
+    writer_bytes,
 )
 from dgx_monarch.engine.models.magi2.sizes import LENGTHS, RATES, SIZES, Standing, clip_length, judge
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
@@ -173,9 +175,11 @@ def test_the_planned_weights_are_those_of_the_published_files() -> None:
     """S-NV-1, S-NV-2 and S-I8-1 against the bytes of chapter 23: what is left over are headers and markers."""
     published = {"nvfp4": (272_247_247_592, 304 * 19 + 72 * 40), "nvfp4-experts": (298_293_752_216, 72 * 37),
                  "int8": (485_841_366_288, 304 * 72 + 72 * 93)}
-    banks = 36 * 16
     for name, level in _levels(REAL).items():
-        total = level.held_bytes + banks * level.part_bytes
+        held, banks = stored_sizes(REAL, LEVELS[name])
+        total = held + banks
+        assert banks == 36 * 16 * level.part_bytes
+        assert level.held_bytes == stored_sizes(REAL, LEVELS["bf16"])[0]  # widened to BF16 from every set
         if name == "bf16":
             assert total == 965_086_119_424
         else:
@@ -204,7 +208,8 @@ def test_a_plan_says_what_was_never_measured_and_gives_no_time() -> None:
     assert plan.tokens == clip.rows(REAL) == 26 * 32 * 56 + 176 + 19 and plan.steps == 16
     assert plan.unmeasured == ("reading the text", "reading the first picture", "making the sound")
     windows = [next(row.bytes for row in machine.stages if row.name == "making the pictures") for machine in plan.machines]
-    assert windows == [27 * 2**30 // 10] * 2  # a whole window on each machine, at 896 x 512 pixels
+    # A whole window on each machine, at 896 x 512 pixels, and the program that writes the film.
+    assert windows == [27 * 2**30 // 10 + writer_bytes(896 * 512)] * 2
     assert plan.forecast is None and plan.no_time
     assert {row.name: row.number for row in plan.counts} == {ROUTED_ROWS: plan.tokens * 16 * 16 * 8 * 36}
     each = Counter(row.name for row in plan.machines[0].exchanges)
@@ -216,10 +221,10 @@ def test_a_clip_that_does_not_fit_is_refused_with_the_other_size_of_its_shape() 
     clip = clip_of(replace(JOB, shape="9:16"), 19)
     assert isinstance(clip, Magi2Job)
     sheet, size = planner_sheet(clip, REAL)
-    assert [row.name for row in sheet.sizes] == ["720p", "540p"]
+    assert [row.name for row in sheet.sizes if row.shorter_of is None] == ["720p", "540p"]
     assert sheet.sizes[1].tokens == 63 * 56 * 32 + 431 + 19
-    refusal = make_plan(_machines(52), sheet, "nvfp4", size)
-    assert isinstance(refusal, Refusal) and refusal.needed_bytes and refusal.needed_bytes > 52 * 2**30
+    refusal = make_plan(_machines(100), sheet, "nvfp4", size)
+    assert isinstance(refusal, Refusal) and refusal.needed_bytes and refusal.needed_bytes > 100 * 2**30
     assert ("nvfp4", "540p") in {(row.level, row.size) for row in refusal.alternatives}
 
 
@@ -227,7 +232,7 @@ def test_a_size_outside_the_list_can_be_planned_too() -> None:
     clip = Magi2Job(848, 480, Fraction(25), Fraction(4), 19, 7, 16, reference_rows=100)
     sheet, size = planner_sheet(clip, REAL)
     assert (size.name, size.tokens) == ("848x480", 26 * 30 * 53 + 176 + 119)
-    assert [row.name for row in sheet.sizes] == ["848x480", "720p", "540p"]
+    assert [row.name for row in sheet.sizes if row.shorter_of is None] == ["848x480", "720p", "540p"]
     assert "reading the references" in {row.name for row in sheet.sizes[0].stages}
     for change in ({"text_rows": 0}, {"seed": -1}, {"steps": 0}, {"reference_rows": -1}):
         with pytest.raises(ValueError, match="at least"):
