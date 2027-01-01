@@ -209,3 +209,39 @@ def test_two_threads_never_hold_one_slot_together():
     reader.join(20)
     assert not reader.is_alive()
     assert wrong == []
+
+
+def test_a_filling_that_nobody_takes_gives_its_slot_back():
+    pool, source = _pool()
+    half = pool.begin_read("a", SHORT)
+    pool.drop(half)
+    whole = pool.begin_read("b", SHORT)
+    pool.finish_read(whole)
+    pool.drop(whole)
+    assert pool.states() == (SlotState.FREE,) and source.events == []
+    for lease in (half, whole):
+        with pytest.raises(SlotError, match="no longer belongs"):
+            pool.drop(lease)
+
+
+def test_a_slot_that_the_gpu_got_cannot_be_dropped():
+    pool, _ = _pool()
+    pool.finish_read(pool.begin_read("a", SHORT))
+    lease = pool.take("a", SHORT)
+    with pytest.raises(SlotError, match="no longer belongs"):
+        pool.drop(lease)
+    pool.release(lease, "stream")
+    with pytest.raises(SlotError, match="no longer belongs"):
+        pool.drop(lease)
+    assert pool.states() == (SlotState.IN_USE,)
+
+
+def test_one_wait_can_be_ended_without_ending_the_pool():
+    pool, _ = _pool()
+    lease = pool.begin_read("a", SHORT)
+    stopped = threading.Event()
+    threading.Timer(0.02, lambda: (stopped.set(), pool.wake())).start()
+    with pytest.raises(SlotError, match="told to stop"):
+        pool.begin_read("b", 20, stopped.is_set)
+    pool.finish_read(lease)
+    assert pool.take("a", SHORT) == lease
