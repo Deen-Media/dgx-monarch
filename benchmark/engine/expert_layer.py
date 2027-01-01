@@ -158,13 +158,20 @@ class Layer:
     """Buffers and weights of one ``LayerCase``; call it to run the layer once."""
 
     def __init__(self, case: LayerCase, device: str) -> None:
-        shape = case.shape
         self.case = case
+        self.slots: list[HostBuffer] = []
+        try:
+            self._allocate(device)
+        except BaseException:  # nobody gets this layer, so nobody else can close it
+            cases.free_unfinished(self.slots, device)
+            raise
+
+    def _allocate(self, device: str) -> None:
+        case, shape = self.case, self.case.shape
         self.gate_up_tile, self.down_tile = case.tiles
         spare = max(self.gate_up_tile.rows, self.down_tile.rows)
         experts = case.heads_per_piece * shape.experts_per_head
         self.packed = cases.packed_heads(case.kind, shape, shape.heads, case.seed + 1, device)
-        self.slots: list[HostBuffer] = []
         if case.weights_in != ON_GPU:
             self.packed, self.slots = cases.in_slots(self.packed, case.weights_in, device)
         self.inputs = cases.expert_inputs(shape, shape.heads, case.tokens, case.seed, device)

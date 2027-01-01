@@ -229,6 +229,62 @@ def test_a_pass_that_reads_every_byte_once_may_take_pinned_slots(form: str, pinn
     layer.close()
 
 
+@pytest.fixture
+def slots_made(monkeypatch: pytest.MonkeyPatch) -> list[memory.HostBuffer]:
+    """Every buffer that the cases make, so that a test can see whether it was freed."""
+    made: list[memory.HostBuffer] = []
+
+    def make(nbytes: int, kind: str) -> memory.HostBuffer:
+        made.append(memory.HostBuffer(nbytes, kind))
+        return made[-1]
+
+    monkeypatch.setattr(cases, "HostBuffer", make)
+    return made
+
+
+@pytest.mark.parametrize("step", ("buffer", "tensor", "copy"))
+def test_slots_made_before_an_error_are_freed_after_the_gpu_has_finished(
+        step: str, slots_made: list[memory.HostBuffer], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The third of six slots fails. A stand-in for the wait notes how many slots were still there."""
+    packed = cases.packed_heads("w4a8", EIGHT_HEADS, 8, 5, "cpu")
+    make, tensor, open_then = cases.HostBuffer, memory.HostBuffer.tensor, []
+
+    def third(given: Any) -> Any:
+        if len(slots_made) == (2 if step == "buffer" else 3):
+            raise memory.BufferMemoryError("no more")
+        return given
+
+    def on_cpu(slot: memory.HostBuffer, device: str) -> torch.Tensor:
+        found = tensor(slot, "cpu")
+        return third(found) if step == "tensor" else found[:-1] if step == "copy" and len(slots_made) == 3 else found
+
+    if step == "buffer":
+        monkeypatch.setattr(cases, "HostBuffer", lambda nbytes, kind: make(third(nbytes), kind))
+    monkeypatch.setattr(memory.HostBuffer, "tensor", on_cpu)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: open_then.append(
+        sum(slot.address != 0 for slot in slots_made)))
+    with pytest.raises(RuntimeError, match="invalid for input of size" if step == "copy" else "no more"):
+        cases.in_slots(packed, "system", "cuda")
+    had = 2 if step == "buffer" else 3
+    assert len(slots_made) == had and open_then == [had]
+    assert not any(slot.address for slot in slots_made)
+
+
+@pytest.mark.parametrize("step", ("inputs", "piece"))
+def test_a_layer_that_cannot_be_set_up_frees_its_slots(step: str, slots_made: list[memory.HostBuffer],
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    def nothing(*given: Any) -> None:
+        raise torch.OutOfMemoryError("no more")
+
+    owner, name = (cases, "expert_inputs") if step == "inputs" else (experts_bf16.PieceBuffers, "allocate")
+    monkeypatch.setattr(owner, name, nothing)
+    case = expert_layer.LayerCase("fp4-pass", 20, 1, "even", 5, shape=EIGHT_HEADS, weights_in="system")
+    with pytest.raises(torch.OutOfMemoryError, match="no more"):
+        expert_layer.Layer(case, "cpu")
+    assert len(slots_made) == 4 and not any(slot.address for slot in slots_made)
+
+
 def test_the_rig_asks_the_card_before_it_makes_a_slot() -> None:
     table = kernel_table.KERNELS
     refusing = {name for name, kernel in table.items() if kernel.card.rereads_weights}

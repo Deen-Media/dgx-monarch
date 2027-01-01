@@ -19,6 +19,7 @@ SHOWN = {"turn_inputs": "turn", "gate_up": "gate+up", "add_up": "add up"}
 SMALL, LARGE = "540p", "720p-25fps"  # S1 and S4 of the plan
 MIDDLE = "540p-25fps"
 DRIFT_LIMIT = 0.02
+NOT_AROUND = "today's form was not timed both before and after"
 # Our own limits for session 2, where the plan names none: a clear gain, and the share of a block's waiting that makes
 # something its cause.
 CLEAR_STEP, MAIN_CAUSE = 0.05, 0.5
@@ -71,20 +72,27 @@ def newest(rows: Sequence[Row]) -> dict[str, Row]:
     return {row.name: row for row in rows}
 
 
-def doubt(rows: Sequence[Row], used: Sequence[Row], names: Sequence[str] = (TODAY_START, TODAY_END)) -> str | None:
-    """Why a comparison of ``used`` does not count, or None: today's form must stand around them and not drift.
-
-    ``names`` are the cases that run today's form.
-    """
-    today = [row for row in rows if row.name in names]
+def around(today: Sequence[Row], used: Sequence[Row]) -> list[Row]:
+    """The runs of today's form from the last before ``used`` to the first after. None at all if a side is missing."""
     first, last = min(row.started for row in used), max(row.started for row in used)
     before = [row for row in today if row.started <= first]
     behind = [row for row in today if row.started >= last]
     if not before or not behind:
-        return "today's form was not timed both before and after"
-    around = [row.ms for row in today if before[-1].started <= row.started <= behind[0].started]
-    drift = max(around) / min(around) - 1.0
+        return []
+    return [row for row in today if before[-1].started <= row.started <= behind[0].started]
+
+
+def drift_doubt(today: Sequence[Row]) -> str | None:
+    """Why nothing can be compared with these runs of today's form, or None."""
+    if not today:
+        return NOT_AROUND
+    drift = max(row.ms for row in today) / min(row.ms for row in today) - 1.0
     return f"today's form drifted by {100 * drift:.1f}%" if drift > DRIFT_LIMIT else None
+
+
+def doubt(rows: Sequence[Row], used: Sequence[Row]) -> str | None:
+    """Why a comparison of ``used`` does not count, or None: today's form must stand around them and not drift."""
+    return drift_doubt(around([row for row in rows if row.name in (TODAY_START, TODAY_END)], used))
 
 
 @dataclass(frozen=True)

@@ -214,7 +214,8 @@ run a09_repeats --kernels experts-fp4-pass-in-groups experts-fast-from-fp4-in-gr
 
 The table at the end names the winner, its lead over today's form and over the next best, and the time the CPU needs to
 start a kernel. It says NO VERDICT when today's form drifted by more than 2 percent between its start and its end, and IN
-DOUBT when the CPU did not stay ahead of the GPU. The goal of 270 ms is judged once, for the quickest 540p layer of all
+DOUBT when the CPU did not stay ahead of the GPU. Only the runs of today's form around the cases count, so a rerun that
+stopped before its first case changes no verdict. The goal of 270 ms is judged once, for the quickest 540p layer of all
 three sessions, today's form included. It comes with a second figure that has the plan's allowance for a real router.
 `--groups` and `--buffers` also work for A5 and A6, with the forms that have a separate unpacking, and for the expert
 kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.

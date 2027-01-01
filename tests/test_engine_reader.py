@@ -330,6 +330,29 @@ def test_memory_that_cuda_will_not_register_is_given_back(monkeypatch):
     assert len(freed) == 1 and freed[0].address == 0
 
 
+@pytest.mark.parametrize("step", ("MADV_DONTFORK", "_MADV_POPULATE_WRITE"))
+def test_memory_that_cannot_be_prepared_is_given_back_with_a_clear_refusal(monkeypatch, step):
+    import mmap
+
+    from dgx_monarch.engine.weights import buffers
+
+    made, refused = [], getattr(mmap, step, None) or getattr(buffers, step)
+
+    class Refusing(mmap.mmap):
+        def __init__(self, *given, **options):
+            made.append(self)
+
+        def madvise(self, advice):
+            if advice == refused:
+                raise OSError(12, "Cannot allocate memory")
+            super().madvise(advice)
+
+    monkeypatch.setattr(buffers.mmap, "mmap", Refusing)
+    with pytest.raises(BufferMemoryError, match=r"2097152 bytes .*Cannot allocate memory"):
+        HostBuffer(ALIGN, "system")
+    assert len(made) == 1 and made[0].closed
+
+
 def test_a_child_process_gets_no_share_of_a_slot():
     """A process started during a direct read into private memory could damage it, says open(2)."""
     from pathlib import Path
