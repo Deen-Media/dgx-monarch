@@ -254,24 +254,25 @@ def test_the_int8_expert_stays_close_to_the_truth_turned_or_not() -> None:
 
 
 def test_cards_read_back_and_are_not_proven_yet() -> None:
-    table = card.card_table([attention_bf16.CARD, attention_int8.CARD, experts_bf16.CARD, experts_int8.CARD])
-    assert len(table) == 4
+    table = card.card_table([attention_bf16.CARD, attention_int8.CARD, experts_bf16.CARD_PASS,
+                             experts_bf16.CARD_INSIDE, experts_int8.CARD, experts_int8.CARD_TURNED])
+    assert len(table) == 6
     for one in table.values():
         assert card.KernelCard.from_json(one.to_json()) == one
         assert not one.proven and not one.runs_on({})
-        assert one.turn == ("regular" if one.part == "experts" else "none")
+        assert one.turn == ("regular" if one.part == "experts" and one is not experts_int8.CARD else "none")
     with pytest.raises(ValueError, match="two cards"):
         card.card_table([attention_bf16.CARD, attention_bf16.CARD])
     with pytest.raises(ValueError, match="turn must be"):
-        dataclasses.replace(experts_bf16.CARD, turn="hadamard")
+        dataclasses.replace(experts_bf16.CARD_PASS, turn="hadamard")
     with pytest.raises(ValueError, match="version"):  # a card from before the tables had names
-        card.KernelCard.from_json(experts_bf16.CARD.to_json().replace('"card_version": 2', '"card_version": 1'))
+        card.KernelCard.from_json(experts_bf16.CARD_PASS.to_json().replace('"card_version": 3', '"card_version": 1'))
 
 
 def test_a_proven_card_names_its_versions() -> None:
     with pytest.raises(ValueError, match="versions"):
-        dataclasses.replace(experts_bf16.CARD, record="a05.json")
-    proven = dataclasses.replace(experts_bf16.CARD, record="a05.json", versions={"torch": "1"},
+        dataclasses.replace(experts_bf16.CARD_PASS, record="a05.json")
+    proven = dataclasses.replace(experts_bf16.CARD_PASS, record="a05.json", versions={"torch": "1"},
                                  speeds=(card.Speed("540p", "head", 1.0, 2.0),))
     assert proven.runs_on({"torch": "1", "other": "2"}) and not proven.runs_on({"torch": "2"})
     assert card.KernelCard.from_json(proven.to_json()) == proven

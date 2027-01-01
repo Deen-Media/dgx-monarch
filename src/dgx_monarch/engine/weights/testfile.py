@@ -183,7 +183,7 @@ class _Writer:
     def _work(self) -> None:
         buffer: HostBuffer | None = None
         try:
-            buffer = HostBuffer(self._block)  # inside, because a file without one writer is no file
+            buffer = HostBuffer(self._block, "system")  # inside, because a file without one writer is no file
             view = buffer.view()
             while (index := self._claim()) is not None:
                 ctypes.memmove(buffer.address, os.urandom(self._block), self._block)
@@ -269,7 +269,7 @@ def damaged_blocks(record: FileRecord, offset: int, data: memoryview) -> list[in
 def check(path: Path, every: int = 1) -> int:
     """Read every ``every``-th block and compare its checksum. Returns how many were read."""
     record = read_record(path)
-    buffer, backend = HostBuffer(record.block), ThreadReader(1, record.block)
+    buffer, backend = HostBuffer(record.block, "system"), ThreadReader(1, record.block)
     numbers = range(0, len(record.checksums), max(1, every))
     try:
         with DirectFile(path) as file:

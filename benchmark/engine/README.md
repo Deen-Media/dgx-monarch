@@ -127,6 +127,8 @@ changes its speed. Each script names its largest need and its time limit with `-
 | 5 | A10 | Is a slot really free when its event has passed? | half an hour |
 | 6 | A6, A9 | How fast are the 8-bit experts, and does each kernel always give the same bytes? | A6 1 hour, A9 up to 2 |
 | 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
+| after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
+| after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
 | 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
@@ -141,6 +143,8 @@ run a01_drive --file "$FILE"
 run a10_slot_overwrite
 run a06_experts_int8
 run a09_repeats
+run a11_expert_probes
+run a12_expert_groups
 ```
 
 A5 and A6 print a second time beside the median. The router in them is a stand-in, one product and a top 8, and the marks
@@ -163,15 +167,72 @@ read only with its own table, and the wrong one gives noise without an error.
 The kernels read the low half of a byte first, in both 4-bit forms. NVFP4 files have the high half first, so a loader must
 swap the halves of their bytes before the form `fp4` can read them. Nothing here does that, because all weights are made up.
 
+A5 and A6 time what the engine runs: the tiles fixed for each form, and rows that gate and up read
+from the inputs by their number. `--tiles first` takes the tiles that were timed first, `--tiles half-step` those with
+half the inputs at each step, `--gathered` makes the sorted copy of the rows that the engine no longer makes, and
+`--every-tile` times every candidate. With the 16-bit kernels none of them may change a byte of the result, and the
+digests in the records show it. With the 8-bit kernels two choices do change the bytes, and that is no fault. They keep one
+scale for each block of columns in the middle result, so a gate and up tile with other columns gives other bytes. And down
+applies that scale at every step and adds in FP32, so a down tile with another step rounds in another order. `--tiles
+half-step` therefore gives other bytes there than the engine's tiles. Compare digests of 8-bit forms only between records
+that name the same two tiles.
+
+4-bit weights with block scales give other bytes with `fp4-inside` than with `fp4-pass`, with equal tiles too. The
+values of the weights are the same, but the compiler deals the input columns to the tensor cores in other groups, so the
+sums round in another order. `compile_kernels` prints this as `k widths`. A clip must use one of the two forms from
+start to end, on both Sparks. DESIGN.md section 12.7 has the rule.
+
+A11 takes the experts of A5 apart. Some of its cases compute wrong numbers on purpose, so that a part of the memory
+traffic goes away. Their records say so, their names contain `PROBE`, and they have no mark and no digest. Never quote
+their time as the speed of a kernel. At the end A11 prints one table and what it means. "Today's form" in it is the pass
+form as A5 timed it first, with the first tiles and the sorted copy. It runs first and last, and if its two times differ
+by more than 2 percent the session does not count.
+
+```bash
+run a11_expert_probes --cases d-540p f      # only these, for example to go on after a stop; a letter is all its cases
+run a11_expert_probes --session 2           # only if d shows nothing: where a block of gate and up spends its time
+run a11_expert_probes --session 3           # what the engine runs now against today's form, with a mark for equal bytes
+```
+
+With `--table` added it measures nothing and prints the table of the records in `--out`, also of a session that was
+stopped. The table joins records of the same Spark, seed, commit and `--seconds`. It cannot see an edit that was not
+committed, so give a real session an empty folder. `n-540p` changes nothing but the way to the rows. It runs only when
+it is named.
+
+A12 unpacks a few experts at a time into one small buffer that the GPU's cache can hold, multiplies their rows, and uses
+the buffer again. With two buffers every other group runs on a second stream. The bytes must be those of the full
+unpacking, and each record has a mark for that. The first session finds the best sizes at 540p. The second takes
+them to the larger sizes, the third to INT8 weights and to registered and pinned slots. Without `--groups` both read the
+best sizes from the records of the first session, so give all three the same folder:
+
+```bash
+run a12_expert_groups --session 1
+run a12_expert_groups --session 2 --groups 2 4 --buffers 2    # leave --groups out to take the best of session 1
+run a12_expert_groups --session 3 --groups 2 4 --buffers 2
+run a09_repeats --kernels experts-fp4-pass-in-groups experts-fast-from-fp4-in-groups    # does the order hold under load?
+```
+
+The table at the end names the winner, its lead over today's form and over the next best, and the time the CPU needs to
+start a kernel. It says NO VERDICT when today's form drifted by more than 2 percent between its start and its end, and IN
+DOUBT when the CPU did not stay ahead of the GPU. Only the runs of today's form around the cases count, so a rerun that
+stopped before its first case changes no verdict. The goal of 270 ms is judged once, for the quickest 540p layer of all
+three sessions, today's form included. It comes with a second figure that has the plan's allowance for a real router.
+`--groups` and `--buffers` also work for A5 and A6, with the forms that have a separate unpacking, and for the expert
+kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.
+
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
 ```bash
 BEST=threads-8
 ```
 
-If two backends are equally quick, take the one whose slowest layer is better. To see whether another kind of memory is
-quicker, repeat A1 with `--memory registered` and `--memory system`. What counts in the end is the speed of the expert
-kernel that reads the slot, so repeat the Layer Rig with the same option before you decide.
+If two backends are equally quick, take the one whose slowest layer is better.
+
+The slots are made of registered memory: ordinary memory in large pages that CUDA was told about. `--memory` changes
+that for A1, A2 and A8. The GPU's cache does not keep what it reads from pinned memory. An expert kernel reads packed
+weights again for every tile of rows, so those that read them in the slot (`experts-bf16-inside`, `experts-int8-turned`)
+refuse `--memory pinned`. `experts-bf16-pass` and the kernels that end in `-groups` read each slot once and take any
+kind.
 
 The drive under load, and the rig without the cable, also run on one Spark:
 
@@ -215,7 +276,8 @@ of its usual samples and for 3 seconds. Before its last word, the output of A7 s
 Both rails must have a similar share.
 
 The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
-works, then name the real kernel:
+works, then name the real kernel. Those kernels have the cards, the tiles and the rows by number of the engine, so their
+times are those of the product:
 
 ```bash
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --layers 8 --seconds 60                 # a short trial
@@ -223,6 +285,7 @@ run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 720p-25fps
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass             # the table below
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside           # unpacking inside
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-groups --groups 2 4 --buffers 2
 ```
 
 At 720p and 25 frames only three expert layers stay in memory, so 33 are read in each step. The test file holds 31; two of
@@ -286,7 +349,10 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a10_slot_overwrite.py` | One script for each experiment |
+| `a01_drive.py` to `a12_expert_groups.py` | One script for each experiment |
+| `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
+| `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
+| `group_table.py` | The table of A12 and its verdicts |
 | `kernel_bench.py`, `kernel_cases.py`, `kernel_stress.py`, `expert_runs.py`, `expert_layer.py`, `layer_path.py` | Shared parts of the kernel experiments |
 | `compile_kernels.py` | Compiles every kernel on the CPU |
 | `env/` | The environment: pinned versions and the script that builds it |

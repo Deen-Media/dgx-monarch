@@ -3,13 +3,15 @@
 The shape of the work is that of ``experts_bf16.py``: same row order, same tile
 table, same final sum. What differs:
 
-* Inputs become INT8 once per token, before the rows are gathered, with one
-  FP32 scale per token.
+* Inputs become INT8 once per token, with one FP32 scale per token. Gate and up
+  then read the rounded rows and their scales by row number.
 * The products are exact in INT32. Scales are applied afterwards in FP32.
 * The middle result goes back to INT8 in the kernel's last lines. A block sees
   only its own hidden columns, so the scale is per row and per block of columns,
   not per row. That is finer than one scale per row, and it lets the kernel stay
-  a single pass. ``down`` applies each scale as it adds that step to the FP32 sum.
+  a single pass. ``down`` applies each scale as it adds that step to the FP32 sum,
+  so the columns of the gate and up tile and the step of the down tile both decide
+  how a result is rounded. Tiles that differ there give other bytes.
 * The middle result takes 2,048 bytes and 8 to 32 scales a row, half of BF16.
 
 With a turned weight file the inputs are turned before they are rounded, and
@@ -36,10 +38,21 @@ from typing import Any
 import torch
 from torch import Tensor
 
+from ..weights.buffers import refuse_pinned
 from . import expert_layout as layout
 from .card import KernelCard
-from .expert_layout import ExpertShape, Tile, TileTable
-from .experts_bf16 import SUM_TILE, check_piece, check_room, check_turn, given, run_add_up
+from .expert_groups import GroupedWeights
+from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
+from .experts_bf16 import (
+    NUMBER_BYTES,
+    SUM_TILE,
+    check_piece,
+    check_room,
+    check_turn,
+    given,
+    number_rows,
+    run_add_up,
+)
 from .packing import FILE_TURN, TURNS
 from .plain import ClampedGate
 from .triton_parts import FUSE_ROUNDING, launch, parts
@@ -66,7 +79,45 @@ def kernels(form: str) -> Any:
         tl.store(scale + row, tile_scale, mask=inside)
 
     @triton.jit
-    def gate_up(rows_in, row_scale, weights, block_scales, levels, out_scale, middle, middle_scale,
+    def gate_up_tile(rows_in, row_scale, numbers, weights, block_scales, levels, out_scale, middle, middle_scale,
+                     expert, held, part, first, count, slope, limit,
+                     WIDTH: tl.constexpr, HIDDEN: tl.constexpr, TURN: tl.constexpr,
+                     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+        # ``held`` is the expert's place among the weights at hand; its output scales lie at its own number.
+        column = part * BN + tl.arange(0, BN)
+        gate_levels = levels + held * 32
+        up_levels = gate_levels + 16
+        gate_row = held * (2 * HIDDEN) + column
+        up_row = gate_row + HIDDEN
+        line = tl.arange(0, BM)
+        inside = line < count
+        row = first + line
+        if numbers is None:
+            place = row
+        else:
+            place = tl.load(numbers + row)
+        source = rows_in + place[:, None] * WIDTH + tl.arange(0, BK)[None, :]
+        gate_sum = tl.zeros((BM, BN), dtype=tl.int32)
+        up_sum = tl.zeros((BM, BN), dtype=tl.int32)
+        for k in range(0, WIDTH, BK):
+            data = tl.load(source + k)
+            tile_w = weight_tile(weights, block_scales, gate_levels, gate_row, k, WIDTH, BN, BK)
+            gate_sum += tl.dot(data, tl.trans(tile_w))
+            tile_w = weight_tile(weights, block_scales, up_levels, up_row, k, WIDTH, BN, BK)
+            up_sum += tl.dot(data, tl.trans(tile_w))
+        scale = tl.load(row_scale + place, mask=inside, other=0.0)[:, None]
+        scale_row = expert * (2 * HIDDEN) + column
+        gate = gate_sum.to(tl.float32) * scale * tl.load(out_scale + scale_row)[None, :]
+        up = up_sum.to(tl.float32) * scale * tl.load(out_scale + scale_row + HIDDEN)[None, :]
+        result = clamped_gate(gate, up, slope, limit)
+        if TURN != 0:
+            result = turn_tile(result, TURN, BM) * 0.0625
+        whole, whole_scale = round_rows(result)
+        tl.store(middle + row[:, None] * HIDDEN + column[None, :], whole, mask=inside[:, None])
+        tl.store(middle_scale + row * (HIDDEN // BN) + part, whole_scale, mask=inside)
+
+    @triton.jit
+    def gate_up(rows_in, row_scale, numbers, weights, block_scales, levels, out_scale, middle, middle_scale,
                 tile_expert, tile_first, tile_count, slope, limit,
                 WIDTH: tl.constexpr, HIDDEN: tl.constexpr, TURN: tl.constexpr,
                 BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
@@ -76,34 +127,45 @@ def kernels(form: str) -> Any:
         count = tl.load(tile_count + tile)
         if count == 0:
             return
-        part = block % column_tiles
-        column = part * BN + tl.arange(0, BN)
         expert = tl.load(tile_expert + tile).to(tl.int64)
-        gate_levels = levels + expert * 32
-        up_levels = gate_levels + 16
-        gate_row = expert * (2 * HIDDEN) + column
-        up_row = gate_row + HIDDEN
+        gate_up_tile(rows_in, row_scale, numbers, weights, block_scales, levels, out_scale, middle, middle_scale,
+                     expert, expert, block % column_tiles, tl.load(tile_first + tile), count, slope, limit, WIDTH,
+                     HIDDEN, TURN, BM, BN, BK)
+
+    @triton.jit(do_not_specialize=("group_first", "group_end"))
+    def gate_up_walk(rows_in, row_scale, numbers, weights, out_scale, middle, middle_scale, tile_expert, tile_first,
+                     tile_count, tile_start, group_first, group_end, slope, limit,
+                     WIDTH: tl.constexpr, HIDDEN: tl.constexpr, TURN: tl.constexpr,
+                     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+        column_tiles = HIDDEN // BN
+        start = tl.load(tile_start + group_first)
+        work = ((tl.load(tile_start + group_end) - start) * column_tiles).to(tl.int32)
+        for number in range(tl.program_id(0), work, tl.num_programs(0)):
+            tile = start + number // column_tiles
+            expert = tl.load(tile_expert + tile).to(tl.int64)
+            gate_up_tile(rows_in, row_scale, numbers, weights, weights, weights, out_scale, middle, middle_scale,
+                         expert, expert - group_first, number % column_tiles, tl.load(tile_first + tile),
+                         tl.load(tile_count + tile), slope, limit, WIDTH, HIDDEN, TURN, BM, BN, BK)
+
+    @triton.jit
+    def down_tile(middle, middle_scale, weights, block_scales, levels, out_scale, rows_out, expert, held, part, first,
+                  count, WIDTH: tl.constexpr, HIDDEN: tl.constexpr, CHUNK: tl.constexpr,
+                  BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+        column = part * BN + tl.arange(0, BN)
+        own_levels = levels + held * 16
+        weight_row = held * WIDTH + column
         line = tl.arange(0, BM)
         inside = line < count
-        row = tl.load(tile_first + tile) + line
-        source = rows_in + row[:, None] * WIDTH + tl.arange(0, BK)[None, :]
-        gate_sum = tl.zeros((BM, BN), dtype=tl.int32)
-        up_sum = tl.zeros((BM, BN), dtype=tl.int32)
-        for k in range(0, WIDTH, BK):
-            data = tl.load(source + k)
-            tile_w = weight_tile(weights, block_scales, gate_levels, gate_row, k, WIDTH, BN, BK)
-            gate_sum += tl.dot(data, tl.trans(tile_w))
-            tile_w = weight_tile(weights, block_scales, up_levels, up_row, k, WIDTH, BN, BK)
-            up_sum += tl.dot(data, tl.trans(tile_w))
-        scale = tl.load(row_scale + row, mask=inside, other=0.0)[:, None]
-        gate = gate_sum.to(tl.float32) * scale * tl.load(out_scale + gate_row)[None, :]
-        up = up_sum.to(tl.float32) * scale * tl.load(out_scale + up_row)[None, :]
-        result = clamped_gate(gate, up, slope, limit)
-        if TURN != 0:
-            result = turn_tile(result, TURN, BM) * 0.0625
-        whole, whole_scale = round_rows(result)
-        tl.store(middle + row[:, None] * HIDDEN + column[None, :], whole, mask=inside[:, None])
-        tl.store(middle_scale + row * column_tiles + part, whole_scale, mask=inside)
+        row = first + line
+        source = middle + row[:, None] * HIDDEN + tl.arange(0, BK)[None, :]
+        total = tl.zeros((BM, BN), dtype=tl.float32)
+        for k in range(0, HIDDEN, BK):
+            tile_w = weight_tile(weights, block_scales, own_levels, weight_row, k, HIDDEN, BN, BK)
+            step = tl.dot(tl.load(source + k), tl.trans(tile_w))
+            scale = tl.load(middle_scale + row * (HIDDEN // CHUNK) + k // CHUNK, mask=inside, other=0.0)
+            total += step.to(tl.float32) * scale[:, None]
+        total = total * tl.load(out_scale + expert * WIDTH + column)[None, :]
+        tl.store(rows_out + row[:, None] * WIDTH + column[None, :], total.to(tl.bfloat16), mask=inside[:, None])
 
     @triton.jit
     def down(middle, middle_scale, weights, block_scales, levels, out_scale, rows_out,
@@ -115,24 +177,26 @@ def kernels(form: str) -> Any:
         count = tl.load(tile_count + tile)
         if count == 0:
             return
-        column = (block % column_tiles) * BN + tl.arange(0, BN)
         expert = tl.load(tile_expert + tile).to(tl.int64)
-        own_levels = levels + expert * 16
-        weight_row = expert * WIDTH + column
-        line = tl.arange(0, BM)
-        inside = line < count
-        row = tl.load(tile_first + tile) + line
-        source = middle + row[:, None] * HIDDEN + tl.arange(0, BK)[None, :]
-        total = tl.zeros((BM, BN), dtype=tl.float32)
-        for k in range(0, HIDDEN, BK):
-            tile_w = weight_tile(weights, block_scales, own_levels, weight_row, k, HIDDEN, BN, BK)
-            step = tl.dot(tl.load(source + k), tl.trans(tile_w))
-            scale = tl.load(middle_scale + row * (HIDDEN // CHUNK) + k // CHUNK, mask=inside, other=0.0)
-            total += step.to(tl.float32) * scale[:, None]
-        total = total * tl.load(out_scale + weight_row)[None, :]
-        tl.store(rows_out + row[:, None] * WIDTH + column[None, :], total.to(tl.bfloat16), mask=inside[:, None])
+        down_tile(middle, middle_scale, weights, block_scales, levels, out_scale, rows_out, expert, expert,
+                  block % column_tiles, tl.load(tile_first + tile), count, WIDTH, HIDDEN, CHUNK, BM, BN, BK)
 
-    return SimpleNamespace(to_int8=to_int8, gate_up=gate_up, down=down)
+    @triton.jit(do_not_specialize=("group_first", "group_end"))
+    def down_walk(middle, middle_scale, weights, out_scale, rows_out, tile_expert, tile_first, tile_count, tile_start,
+                  group_first, group_end, WIDTH: tl.constexpr, HIDDEN: tl.constexpr, CHUNK: tl.constexpr,
+                  BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+        column_tiles = WIDTH // BN
+        start = tl.load(tile_start + group_first)
+        work = ((tl.load(tile_start + group_end) - start) * column_tiles).to(tl.int32)
+        for number in range(tl.program_id(0), work, tl.num_programs(0)):
+            tile = start + number // column_tiles
+            expert = tl.load(tile_expert + tile).to(tl.int64)
+            down_tile(middle, middle_scale, weights, weights, weights, out_scale, rows_out, expert,
+                      expert - group_first, number % column_tiles, tl.load(tile_first + tile),
+                      tl.load(tile_count + tile), WIDTH, HIDDEN, CHUNK, BM, BN, BK)
+
+    return SimpleNamespace(to_int8=to_int8, gate_up=gate_up, down=down, gate_up_walk=gate_up_walk,
+                           down_walk=down_walk)
 
 
 @dataclass(frozen=True)
@@ -169,12 +233,14 @@ class Int8Weights:
 
 @dataclass
 class Int8Buffers:
-    """The working memory of one INT8 piece, allocated once and used for every piece."""
+    """The working memory of one INT8 piece, allocated once and used for every piece.
+
+    ``inputs`` are the rounded rows, and ``numbers`` holds the input row of each sorted row.
+    """
 
     inputs: Tensor
     input_scale: Tensor
-    gathered: Tensor
-    gathered_scale: Tensor
+    numbers: Tensor
     middle: Tensor
     middle_scale: Tensor
     results: Tensor
@@ -189,7 +255,7 @@ class Int8Buffers:
             return torch.empty(*size, dtype=dtype, device=device)
 
         return cls(inputs=empty(heads * tokens, shape.width), input_scale=empty(heads * tokens, dtype=torch.float32),
-                   gathered=empty(rows, shape.width), gathered_scale=empty(rows, dtype=torch.float32),
+                   numbers=empty(rows, dtype=torch.int64),
                    middle=empty(rows, shape.hidden),
                    middle_scale=empty(rows, shape.hidden // gate_cols, dtype=torch.float32),
                    results=empty(rows, shape.width, dtype=torch.bfloat16))
@@ -198,8 +264,13 @@ class Int8Buffers:
     def planned_bytes(shape: ExpertShape, tokens: int, heads: int, spare_rows: int, gate_cols: int) -> int:
         """Bytes that ``allocate`` will take."""
         rows = shape.rows(tokens, heads) + spare_rows
-        per_row = shape.width + 4 + shape.hidden + 4 * (shape.hidden // gate_cols) + 2 * shape.width
+        per_row = NUMBER_BYTES + shape.hidden + 4 * (shape.hidden // gate_cols) + 2 * shape.width
         return heads * tokens * (shape.width + 4) + rows * per_row
+
+    def rows_for(self, plan: RowPlan) -> tuple[Tensor, Tensor, Tensor | None]:
+        """What gate and up read: rounded rows, their scales, and each sorted row's number (None: they are sorted)."""
+        number_rows(plan, self.numbers)
+        return self.inputs, self.input_scale, self.numbers
 
 
 def run_to_int8(inputs: Tensor, buffers: Int8Buffers) -> None:
@@ -209,27 +280,40 @@ def run_to_int8(inputs: Tensor, buffers: Int8Buffers) -> None:
            WIDTH=flat.shape[1], BT=16, num_warps=4)
 
 
-def run_gate_up(buffers: Int8Buffers, table: TileTable, weights: Int8Weights, tile: Tile, shape: ExpertShape,
-                setting: ClampedGate) -> None:
-    """gathered -> middle."""
+def run_gate_up(buffers: Int8Buffers, table: TileTable, weights: Int8Weights | GroupedWeights, tile: Tile,
+                shape: ExpertShape, setting: ClampedGate, rows_in: Tensor, row_scale: Tensor,
+                numbers: Tensor | None) -> None:
+    """``rows_in`` and their scales -> middle. Without ``numbers`` both must lie sorted."""
     tile.check(1, True, shape.width, shape.hidden)
     if weights.turn != "none" and tile.cols != 256:
         raise ValueError("turned weights need 256 columns in the gate and up tile")
+    if isinstance(weights, GroupedWeights):
+        weights.run_gate_up(kernels("int8").gate_up_walk, tile, table, shape, {
+            "rows_in": rows_in, "row_scale": row_scale, "numbers": numbers, "middle": buffers.middle,
+            "middle_scale": buffers.middle_scale, "slope": setting.slope, "limit": setting.limit,
+            "WIDTH": shape.width, "HIDDEN": shape.hidden, "TURN": TURNS[weights.turn]})
+        return
     packed = weights.gate_up
-    launch(kernels(weights.form).gate_up, table.expert.numel() * (shape.hidden // tile.cols), buffers.gathered,
-           buffers.gathered_scale, packed, given(weights.gate_up_blocks, packed),
+    launch(kernels(weights.form).gate_up, table.expert.numel() * (shape.hidden // tile.cols), rows_in,
+           row_scale, numbers, packed, given(weights.gate_up_blocks, packed),
            given(weights.gate_up_levels, packed), weights.gate_up_scale, buffers.middle, buffers.middle_scale,
            table.expert, table.first, table.count, setting.slope, setting.limit,
            WIDTH=shape.width, HIDDEN=shape.hidden, TURN=TURNS[weights.turn],
            BM=tile.rows, BN=tile.cols, BK=tile.inner, num_warps=tile.warps, num_stages=tile.stages)
 
 
-def run_down(buffers: Int8Buffers, table: TileTable, weights: Int8Weights, tile: Tile, shape: ExpertShape) -> None:
+def run_down(buffers: Int8Buffers, table: TileTable, weights: Int8Weights | GroupedWeights, tile: Tile,
+             shape: ExpertShape) -> None:
     """middle -> results."""
     tile.check(1, False, shape.hidden, shape.width)
     chunk = shape.hidden // buffers.middle_scale.shape[1]
     if chunk % tile.inner:
         raise ValueError(f"a step of {tile.inner} crosses the scale blocks of {chunk} hidden values")
+    if isinstance(weights, GroupedWeights):
+        weights.run_down(kernels("int8").down_walk, tile, table, shape, {
+            "middle": buffers.middle, "middle_scale": buffers.middle_scale, "rows_out": buffers.results,
+            "WIDTH": shape.width, "HIDDEN": shape.hidden, "CHUNK": chunk})
+        return
     packed = weights.down
     launch(kernels(weights.form).down, table.expert.numel() * (shape.width // tile.cols), buffers.middle,
            buffers.middle_scale, packed, given(weights.down_blocks, packed), given(weights.down_levels, packed),
@@ -238,16 +322,27 @@ def run_down(buffers: Int8Buffers, table: TileTable, weights: Int8Weights, tile:
            BM=tile.rows, BN=tile.cols, BK=tile.inner, num_warps=tile.warps, num_stages=tile.stages)
 
 
-def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weights, buffers: Int8Buffers, out: Tensor,
-              gate_up_tile: Tile = layout.GATE_UP_INT8[0], down_tile: Tile = layout.DOWN_INT8[0],
+def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weights | GroupedWeights, buffers: Int8Buffers,
+              out: Tensor, gate_up_tile: Tile | None = None, down_tile: Tile | None = None,
               *, shape: ExpertShape, setting: ClampedGate,
               after: Callable[[str], None] = lambda stage: None) -> None:
     """One piece: ``inputs [heads, tokens, width]`` BF16 in, ``out`` of the same shape in FP32.
 
     Turned weights need inputs that ``unpack.turn_inputs`` has turned with the same
-    table. The call never waits for the GPU. ``after`` is called with the name of each
-    stage once its work has been queued, so that a caller can time the stages.
+    table. The call asks for no result of the GPU, so it only waits when the driver cannot
+    take more work, which CUDA allows for any call. ``after`` is called with the name of each
+    stage once its work has been queued, so that a caller can time the stages. Without
+    tiles the form's own are taken. ``GroupedWeights`` with INT8 room are unpacked, or rounded,
+    a few experts at a time on the way, as part of the two products.
     """
+    if isinstance(weights, GroupedWeights):
+        if weights.form != "int8":
+            raise ValueError("the INT8 kernel needs room for INT8 weights")
+    else:
+        refuse_pinned("The INT8 expert kernel", weights.gate_up, weights.down, weights.gate_up_blocks,
+                      weights.down_blocks, weights.gate_up_levels, weights.down_levels)
+    usual = layout.tiles_int8(weights.turn)
+    gate_up_tile, down_tile = gate_up_tile or usual[0], down_tile or usual[1]
     if buffers.middle_scale.shape[1] != shape.hidden // gate_up_tile.cols:
         raise ValueError("the buffers were made for another gate and up tile")
     check_piece(inputs, choice, share, out, weights, shape)
@@ -259,11 +354,10 @@ def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weight
     rows, experts = plan.source.numel(), plan.offsets.numel() - 1
     run_to_int8(inputs, buffers)
     after("to_int8")
-    torch.index_select(buffers.inputs, 0, plan.source, out=buffers.gathered[:rows])
-    torch.index_select(buffers.input_scale, 0, plan.source, out=buffers.gathered_scale[:rows])
+    found = buffers.rows_for(plan)
     after("gather")
     table = layout.tile_table(plan.offsets, gate_up_tile.rows, layout.tile_bound(rows, experts, gate_up_tile.rows))
-    run_gate_up(buffers, table, weights, gate_up_tile, shape, setting)
+    run_gate_up(buffers, table, weights, gate_up_tile, shape, setting, *found)
     after("gate_up")
     if down_tile.rows != gate_up_tile.rows:
         table = layout.tile_table(plan.offsets, down_tile.rows, layout.tile_bound(rows, experts, down_tile.rows))
@@ -273,17 +367,26 @@ def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Int8Weight
     after("add_up")
 
 
-CARD = KernelCard(
-    name="experts-int8",
-    part="experts",
-    shapes="rows sorted by expert; 512 in, 2 x 2048 gate and up, 512 out; any load, empty experts included",
-    formats=("int8 with one scale per output row", "turned int8", "w4a8 with level tables, turned"),
-    arithmetic="INT8 products, INT32 sums, clamped gate in FP32, middle in INT8 with a scale per row and column "
-               "block, results in BF16, token sums in FP32",
-    twin="plain.expert_int8_plain",
-    row_multiple=0,
-    turn=FILE_TURN,
-    settings={"gate_up_tile": layout.GATE_UP_INT8[0].label(), "down_tile": layout.DOWN_INT8[0].label(),
-              "sum_tile": SUM_TILE, "heads_per_piece": 1, "chosen": 8,
-              "enable_fp_fusion": FUSE_ROUNDING},
-)
+def _card(name: str, turn: str, *formats: str, rereads: bool = True) -> KernelCard:
+    gate_up, down = layout.tiles_int8(turn)
+    return KernelCard(
+        name=name,
+        part="experts",
+        shapes="rows read by number and sorted by expert; 512 in, 2 x 2048 gate and up, 512 out; any load, empty "
+               "experts included",
+        formats=formats,
+        arithmetic="INT8 products, INT32 sums, clamped gate in FP32, middle in INT8 with a scale per row and column "
+                   "block, results in BF16, token sums in FP32",
+        twin="plain.expert_int8_plain",
+        row_multiple=0,
+        turn=turn,
+        settings={"gate_up_tile": gate_up.label(), "down_tile": down.label(), "sum_tile": SUM_TILE,
+                  "heads_per_piece": 1, "chosen": 8, "enable_fp_fusion": FUSE_ROUNDING},
+        rereads_weights=rereads,
+    )
+
+
+CARD = _card("experts-int8", "none", "int8 with one scale per output row")
+CARD_TURNED = _card("experts-int8-turned", FILE_TURN, "turned int8", "w4a8 with level tables, turned")
+CARD_TURNED_GROUPS = _card("experts-int8-turned-groups", FILE_TURN, "turned int8, copied a few experts at a time",
+                           "w4a8 with level tables, turned, unpacked the same way", rereads=False)

@@ -27,8 +27,8 @@ def test_sizes_match_the_plan() -> None:
     shape = cases.EXPERTS
     assert shape.rows(72_547) == 4_643_008 and shape.rows(30_737) == 1_967_168
     assert shape.flop_per_row == 6_291_456
-    middle = PieceBuffers.planned_bytes(shape, shape.rows(72_547, 1), 0)
-    assert middle / 2**30 == pytest.approx(3.3, abs=0.05)
+    piece = PieceBuffers.planned_bytes(shape, shape.rows(72_547, 1), 0)  # the plan has 3.3 with a copy of the rows
+    assert piece == shape.rows(72_547, 1) * (2 * (2048 + 512) + 8) and piece / 2**30 == pytest.approx(2.8, abs=0.05)
 
 
 def test_rows_are_sorted_by_expert_and_found_again() -> None:
@@ -197,14 +197,15 @@ def test_a_piece_of_other_sizes_never_reaches_a_kernel(fast: bool, monkeypatch: 
     weights = packed.whole("none") if fast else replace(packed.inside(), turn="none")
     tiles = expert_layer.LayerCase("fast" if fast else "bf16", 1, 1, "even", 0).tiles
 
-    def run(tokens: int = 10, room: layout.ExpertShape = shape, held: object = weights, **changed: torch.Tensor) -> None:
+    def run(tokens: int = 10, room: layout.ExpertShape = shape, held: object = weights, spare: int = 128,
+            **changed: torch.Tensor) -> None:
         given = {**good, **changed}
         if fast:
-            whole = experts_int8.Int8Buffers.allocate(room, tokens, 2, 128, tiles[0].cols, "cpu")
+            whole = experts_int8.Int8Buffers.allocate(room, tokens, 2, spare, tiles[0].cols, "cpu")
             experts_int8.run_piece(given["inputs"], given["choice"], given["share"], held, whole, given["out"], *tiles,
                                    shape=shape, setting=cases.GATE)
         else:
-            piece = PieceBuffers.allocate(room, 2 * tokens, 128, "cpu")
+            piece = PieceBuffers.allocate(room, 2 * tokens, spare, "cpu")
             experts_bf16.run_piece(given["inputs"], given["choice"], given["share"], held, piece, given["out"], *tiles,
                                    shape=shape, setting=cases.GATE)
 
@@ -220,6 +221,9 @@ def test_a_piece_of_other_sizes_never_reaches_a_kernel(fast: bool, monkeypatch: 
             run(held=replace(weights, **{name: getattr(weights, name)[:3]}))
     with pytest.raises(ValueError, match="too small"):
         run(tokens=9)
+    if fast:  # the routed rows fit, and the rounded inputs do not
+        with pytest.raises(ValueError, match="too small for these tokens"):
+            run(tokens=9, spare=130)
     with pytest.raises(ValueError, match="another size"):
         run(room=replace(shape, width=512))
 
@@ -283,8 +287,13 @@ def test_a_layer_allocates_what_its_case_plans(form: str) -> None:
     layer, memory = expert_layer.Layer(case, "cpu"), case.memory()
     piece = layer.whole_buffers or layer.buffers
     assert piece is not None
-    assert sum(part.numel() * part.element_size() for part in vars(piece).values()) == memory["piece"]
+    assert sum(part.numel() * part.element_size() for part in vars(piece).values() if part is not None) == memory["piece"]
     assert layer.inputs.numel() * 2 == memory["inputs"] and layer.out.numel() * 4 == memory["results"]
     assert (layer.choice.numel() + layer.share.numel()) * 4 == memory["choice and share"]
+    old = replace(case, gathered=True)
+    copied = expert_layer.Layer(old, "cpu")
+    other = copied.whole_buffers or copied.buffers
+    assert other is not None and not hasattr(piece, "gathered") and hasattr(other, "gathered")
+    assert sum(part.nbytes for part in vars(other).values()) == old.memory()["piece"] > memory["piece"]
     if layer.wide is not None:
         assert sum(part.nbytes for part in vars(layer.wide).values()) == memory["unpacked"]

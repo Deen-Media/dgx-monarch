@@ -182,7 +182,7 @@ def _drive_lane(args: Any, clean: list[Callable[[], None]]) -> Any:
     clean.append(backend.close)
     buffers = []
     for _ in range(shape.slots):
-        buffers.append(HostBuffer(shape.layer_bytes, "pinned"))
+        buffers.append(HostBuffer(shape.layer_bytes))
         clean.append(buffers[-1].free)
     return DriveLane(file, backend, buffers, layer_pieces(file.nbytes, shape.layer_bytes))
 

@@ -83,7 +83,8 @@ def test_an_interruption_removes_what_was_written(path):
 
 
 def test_writers_without_memory_never_make_a_whole_file(path, monkeypatch):
-    def nothing(nbytes):
+    def nothing(nbytes, memory):
+        assert memory == "system"  # a program without a GPU writes the file
         raise BufferMemoryError("no memory")
 
     monkeypatch.setattr(maker, "HostBuffer", nothing)

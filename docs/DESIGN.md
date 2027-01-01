@@ -7643,15 +7643,38 @@ core does not use them yet.
   them. Sizes and activation constants are arguments, never defaults. Each kernel
   has a card that names what it computes and the record that proved it. A card
   without a record may not be picked by the planner; today no card has one.
+  Before a kernel starts, tensors and buffers of another size, type or layout
+  are refused.
+- **Three ways to unpack.** Packed weights can be unpacked for a whole piece
+  before the products, a few experts at a time into one or two small buffers
+  (`expert_groups.py`), or inside the product kernel. With two buffers the
+  groups alternate between two GPU streams, and each buffer belongs to one
+  stream. The groups must give the bytes of the full unpacking.
+- **Rows by number.** Gate and up read each row from the inputs by its number,
+  so no sorted copy of the rows is made. The places behind the last row hold
+  the number of a real row, because a kernel reads past the end of an expert.
 - **`engine/weights/`** reads from the drive with direct reads only and fills a
   fixed set of slots. A slot becomes free in one place, when the GPU events of
-  every stream that used it have passed.
+  every stream that used it have passed. Slots are registered memory unless
+  someone asks for another kind. A kernel that reads its weights more than once
+  refuses pinned slots, since the GPU's cache does not keep what it reads from
+  there. A pass that reads every byte once may take them.
 - **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
   parts. It refuses an address that is not on the cable, and a watcher notices
   a rank that has died. It does not implement `Link` yet.
 - **`benchmark/engine/`** measures all of this on random numbers, behind a guard
   for memory, time, other GPU programs and a clock cap. It is no part of the
   installed package. Its [README](../benchmark/engine/README.md) has the order.
+
+**One clip, one 4-bit form.** 4-bit weights with block scales have two forms:
+unpacked before the products, whole or in small groups, or widened inside the
+product kernel. A clip uses one of them from its first step to its last, on
+every Spark. Both forms multiply the same weight values, but the compiler gives
+the tensor cores the input columns in other groups of 16, and a sum rounds after
+each group. So the two forms give different bytes. A clip that changed the form
+on the way, or ran one on each Spark, would equal neither, and no comparison of
+digests would hold for it. Codes with a level table do not have this limit:
+their pass and their kernel must give equal bytes.
 
 On a CPU the tests compile the kernels for the Spark's chip and run their code
 in Triton's interpreter against the plain twins. That proves indices, masks and

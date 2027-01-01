@@ -1,6 +1,7 @@
 """The kernels the Layer Rig can run, by the name on their card.
 
-The engine's own kernels are here, and beside them stand-ins that need nothing
+The engine's own kernels are here, with the cards and tiles of the engine, so that the
+rig times what the product runs. Beside them are stand-ins that need nothing
 but torch: right in shape and arithmetic, not meant to be quick. With them the
 rig can run before a kernel is ready. Another kernel joins by a table of its own:
 
@@ -17,9 +18,10 @@ experts function may return the same buffer at every call.
 """
 from __future__ import annotations
 
+import functools
 import importlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import torch
 from torch import Tensor
@@ -33,7 +35,8 @@ from dgx_monarch.engine.kernels import (
     unpack,
 )
 from dgx_monarch.engine.kernels.card import KernelCard, card_table
-from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile
+from dgx_monarch.engine.kernels.expert_groups import GroupedWeights, Grouping, GroupRoom
+from dgx_monarch.engine.kernels.expert_layout import ExpertShape
 from dgx_monarch.engine.kernels.packing import widen_fp4
 from dgx_monarch.engine.kernels.plain import attention_plain, clamped_gate, piece_plain
 
@@ -132,13 +135,13 @@ def _plain_experts(shape: RigShape, piece: int, device: torch.device) -> Kernel:
     return experts
 
 
-def _experts_bf16(tiles: tuple[Tile, Tile], turned_tiles: tuple[Tile, Tile], first_widen: bool) -> Build:
+def _experts_bf16(first_widen: bool) -> Build:
+    """The BF16 kernel with the tiles that the engine uses for the form in which it reads the weights."""
     def build(shape: RigShape, piece: int, device: torch.device) -> Kernel:
         sizes = expert_shape(shape)
         turned = shape.weights == "int8" and not first_widen
-        gate_tile, down_tile = turned_tiles if turned else tiles
-        buffers = experts_bf16.PieceBuffers.allocate(sizes, sizes.rows(shape.tokens, piece),
-                                                     max(gate_tile.rows, down_tile.rows), device)
+        spare = max(tile.rows for tile in expert_layout.tiles_bf16("bf16" if first_widen else shape.weights))
+        buffers = experts_bf16.PieceBuffers.allocate(sizes, sizes.rows(shape.tokens, piece), spare, device)
         out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
         inputs_turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
         experts_held = piece * sizes.experts_per_head
@@ -146,9 +149,8 @@ def _experts_bf16(tiles: tuple[Tile, Tile], turned_tiles: tuple[Tile, Tile], fir
 
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
             weights = (packed if wide is None else wide.fill(packed)).inside()
-            given = unpack.turn_inputs(inputs, inputs_turned, experts_bf16.CARD.turn) if turned else inputs
-            experts_bf16.run_piece(given, choice, share, weights, buffers, out, gate_tile, down_tile, shape=sizes,
-                                   setting=GATE)
+            given = unpack.turn_inputs(inputs, inputs_turned, experts_bf16.CARD_INSIDE.turn) if turned else inputs
+            experts_bf16.run_piece(given, choice, share, weights, buffers, out, shape=sizes, setting=GATE)
             return out
 
         return experts
@@ -156,25 +158,49 @@ def _experts_bf16(tiles: tuple[Tile, Tile], turned_tiles: tuple[Tile, Tile], fir
     return build
 
 
-def _experts_int8(tiles: tuple[Tile, Tile]) -> Build:
+def _experts_bf16_groups(grouping: Grouping) -> Build:
+    """The BF16 kernel on weights that are unpacked a few experts at a time. Turned INT8 is turned back there."""
     def build(shape: RigShape, piece: int, device: torch.device) -> Kernel:
-        if shape.weights != "int8":
-            raise ValueError("the INT8 experts need a shape with INT8 weights")
-        sizes, (gate_tile, down_tile) = expert_shape(shape), tiles
-        buffers = experts_int8.Int8Buffers.allocate(sizes, shape.tokens, piece, max(gate_tile.rows, down_tile.rows),
-                                                    gate_tile.cols, device)
+        sizes = expert_shape(shape)
+        spare = max(tile.rows for tile in expert_layout.tiles_bf16("bf16"))
+        buffers = experts_bf16.PieceBuffers.allocate(sizes, sizes.rows(shape.tokens, piece), spare, device)
+        room = GroupRoom.allocate(grouping, sizes, piece * sizes.experts_per_head, torch.bfloat16, device)
         out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
-        turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
 
         def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
-            table = experts_int8.CARD.turn
-            experts_int8.run_piece(unpack.turn_inputs(inputs, turned, table), choice, share, packed.whole(table),
-                                   buffers, out, gate_tile, down_tile, shape=sizes, setting=GATE)
+            experts_bf16.run_piece(inputs, choice, share, GroupedWeights(packed.inside(), room), buffers, out,
+                                   shape=sizes, setting=GATE)
             return out
 
         return experts
 
     return build
+
+
+def _experts_int8_turned(shape: RigShape, piece: int, device: torch.device, grouping: Grouping | None = None
+                         ) -> Kernel:
+    if shape.weights != "int8":
+        raise ValueError("the INT8 experts need a shape with INT8 weights")
+    sizes, table = expert_shape(shape), experts_int8.CARD_TURNED.turn
+    gate_tile, down_tile = expert_layout.tiles_int8(table)
+    buffers = experts_int8.Int8Buffers.allocate(sizes, shape.tokens, piece, max(gate_tile.rows, down_tile.rows),
+                                                gate_tile.cols, device)
+    out = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.float32, device=device)
+    turned = torch.empty((piece, shape.tokens, sizes.width), dtype=torch.bfloat16, device=device)
+    room = None if grouping is None else GroupRoom.allocate(grouping, sizes, piece * sizes.experts_per_head,
+                                                            torch.int8, device)
+
+    def experts(inputs: Tensor, choice: Tensor, share: Tensor, packed: PackedHeads) -> Tensor:
+        weights = packed.whole(table) if room is None else GroupedWeights(packed.inside(), room)
+        experts_int8.run_piece(unpack.turn_inputs(inputs, turned, table), choice, share, weights, buffers, out,
+                               shape=sizes, setting=GATE)
+        return out
+
+    return experts
+
+
+def _experts_int8_groups(grouping: Grouping) -> Build:
+    return functools.partial(_experts_int8_turned, grouping=grouping)
 
 
 def _attention(attend: Callable[..., tuple[Tensor, Tensor]]) -> Build:
@@ -194,25 +220,17 @@ def _card(name: str, part: str, arithmetic: str, twin: str) -> KernelCard:
                       arithmetic=arithmetic, twin=twin, row_multiple=0, settings={})
 
 
-def _tiled(card: KernelCard, name: str, **tiles: Tile) -> KernelCard:
-    """The card as the rig runs it, with the tiles it really uses. Another setting is another name, without a record."""
-    labels = {key: tile.label() for key, tile in tiles.items()}
-    return replace(card, name=name, settings={**card.settings, **labels}, versions={}, record=None, speeds=())
-
-
-_BF16 = (expert_layout.GATE_UP_BF16[0], expert_layout.DOWN_BF16[0])
-_TURNED = (expert_layout.GATE_UP_BF16_TURNED[0], expert_layout.DOWN_BF16[0])
-_INT8 = (expert_layout.GATE_UP_INT8_TURNED[0], expert_layout.DOWN_INT8[0])
-
+# The kernels that unpack a few experts at a time, and how to build one for other groups than the usual ones.
+GROUPED = {experts_bf16.CARD_GROUPS.name: _experts_bf16_groups,
+           experts_int8.CARD_TURNED_GROUPS.name: _experts_int8_groups}
 KERNELS = {kernel.card.name: kernel for kernel in (
     RigKernel(attention_bf16.CARD, _attention(attention_bf16.attend)),
     RigKernel(attention_int8.CARD, _attention(attention_int8.attend)),
-    RigKernel(_tiled(experts_bf16.CARD, "experts-bf16-inside", gate_up_tile=_BF16[0], down_tile=_BF16[1],
-                     gate_up_tile_turned=_TURNED[0]), _experts_bf16(_BF16, _TURNED, False)),
-    RigKernel(_tiled(experts_bf16.CARD, "experts-bf16-pass", gate_up_tile=_BF16[0], down_tile=_BF16[1]),
-              _experts_bf16(_BF16, _TURNED, True)),
-    RigKernel(_tiled(experts_int8.CARD, "experts-int8-turned", gate_up_tile=_INT8[0], down_tile=_INT8[1]),
-              _experts_int8(_INT8)),
+    RigKernel(experts_bf16.CARD_INSIDE, _experts_bf16(first_widen=False)),
+    RigKernel(experts_bf16.CARD_PASS, _experts_bf16(first_widen=True)),
+    RigKernel(experts_bf16.CARD_GROUPS, _experts_bf16_groups(Grouping())),
+    RigKernel(experts_int8.CARD_TURNED, _experts_int8_turned),
+    RigKernel(experts_int8.CARD_TURNED_GROUPS, _experts_int8_groups(Grouping())),
     RigKernel(_card("standin-experts", "experts", "BF16, two torch products per expert, INT8 not turned back",
                     "plain.piece_plain"), _stand_in_experts),
     RigKernel(_card("plain-attention", "attention", "FP32, for small sizes only", "plain.attention_plain"),
@@ -240,3 +258,11 @@ def pick(table: Mapping[str, RigKernel], name: str, part: str) -> RigKernel:
         known = ", ".join(sorted(other for other, found in table.items() if found.card.part == part))
         raise ValueError(f"{name!r} is no kernel for {part}; there are {known}")
     return kernel
+
+
+def regrouped(kernel: RigKernel, grouping: Grouping) -> RigKernel:
+    """The same kernel with other groups of experts."""
+    make = GROUPED.get(kernel.card.name)
+    if make is None:
+        raise ValueError(f"{kernel.card.name!r} does not unpack in groups; there are {', '.join(GROUPED)}")
+    return RigKernel(kernel.card, make(grouping))

@@ -11,9 +11,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ..weights.buffers import pinned_refusal
 from .packing import TURNS
 
-CARD_VERSION = 2  # version 2 names the sign table of turned weights
+# Version 2 names the sign table of turned weights, version 3 says whether a kernel reads packed weights repeatedly.
+CARD_VERSION = 3
 PARTS = ("attention", "experts", "unpack")
 
 
@@ -35,6 +37,8 @@ class KernelCard:
     per call, heads per piece. ``row_multiple`` is the grid on which rows may be
     cut between two Sparks; 0 means that rows may not be cut. ``turn`` names the
     sign table the kernel undoes when its weights are turned, or ``none``.
+    ``rereads_weights`` says that the kernel reads the packed weights again for every
+    tile of rows, so that they may not lie in pinned slots.
     """
 
     name: str
@@ -49,6 +53,7 @@ class KernelCard:
     record: str | None = None
     turn: str = "none"
     speeds: tuple[Speed, ...] = ()
+    rereads_weights: bool = False
 
     def __post_init__(self) -> None:
         if self.part not in PARTS:
@@ -70,6 +75,11 @@ class KernelCard:
     def runs_on(self, versions: Mapping[str, str]) -> bool:
         """Whether ``versions`` are exactly those the card was proven on."""
         return self.proven and all(versions.get(name) == value for name, value in self.versions.items())
+
+    def check_slots(self, memory: str) -> None:
+        """Refuse drive slots in a kind of memory that this kernel reads too slowly. Ask before they are made."""
+        if self.rereads_weights and memory == "pinned":
+            raise pinned_refusal(self.name)
 
     def to_json(self) -> str:
         """The card as JSON text with sorted keys, equal for equal cards."""

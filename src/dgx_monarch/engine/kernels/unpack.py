@@ -5,11 +5,13 @@ the kernels then read as such.
 
 One pass over a whole routing head writes 1.5 GiB of BF16, and the product then
 reads it back. The kernels in ``experts_bf16.py`` and ``experts_int8.py`` can do
-without this pass. It exists to be timed against them.
+without this pass. ``expert_groups.py`` uses the same kernels for a few experts at
+a time: each takes the first row to read, and writes from the start of its buffer.
 """
 from __future__ import annotations
 
 import functools
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +19,7 @@ import torch
 from torch import Tensor
 
 from .packing import FILE_TURN, LEVELS, SCALE_GROUP, TURN_FACTOR, TURN_GROUP, TURNS
-from .triton_parts import launch, parts
+from .triton_parts import Bound, launch, parts
 
 ROW_TILE = 64
 WIDE_TILE = 256  # columns that one block widens
@@ -31,16 +33,17 @@ def _widen_kernel(form: str) -> Any:
 
     weight_tile = parts().tiles[form]
 
-    @triton.jit
-    def widen(weights, block_scales, levels, wide, WIDTH: tl.constexpr, LEVEL_ROWS: tl.constexpr,
+    @triton.jit(do_not_specialize=("start",))
+    def widen(weights, block_scales, levels, wide, start, WIDTH: tl.constexpr, LEVEL_ROWS: tl.constexpr,
               BN: tl.constexpr, BK: tl.constexpr):
         block = tl.program_id(0)
         steps = WIDTH // BK
         first = (block // steps).to(tl.int64) * BN
-        row = first + tl.arange(0, BN)
+        place = first + tl.arange(0, BN)
         k = (block % steps) * BK
-        tile = weight_tile(weights, block_scales, levels + first // LEVEL_ROWS * 16, row, k, WIDTH, BN, BK)
-        tl.store(wide + row[:, None] * WIDTH + k + tl.arange(0, BK)[None, :], tile.to(wide.type.element_ty))
+        tile = weight_tile(weights, block_scales, levels + (start + first) // LEVEL_ROWS * 16, start + place, k, WIDTH,
+                           BN, BK)
+        tl.store(wide + place[:, None] * WIDTH + k + tl.arange(0, BK)[None, :], tile.to(wide.type.element_ty))
 
     return widen
 
@@ -53,13 +56,14 @@ def _kernels() -> Any:
     shared = parts()
     fp4_tile, turn_tile, round_rows = shared.tiles["fp4"], shared.turn_tile, shared.round_rows
 
-    @triton.jit
-    def turn_back(weights, wide, WIDTH: tl.constexpr, TURN: tl.constexpr, BN: tl.constexpr):
+    @triton.jit(do_not_specialize=("start",))
+    def turn_back(weights, wide, start, WIDTH: tl.constexpr, TURN: tl.constexpr, BN: tl.constexpr):
         block = tl.program_id(0)
         groups = WIDTH // 256
-        row = (block // groups).to(tl.int64) * BN + tl.arange(0, BN)
-        cell = row[:, None] * WIDTH + (block % groups) * 256 + tl.arange(0, 256)[None, :]
-        tl.store(wide + cell, turn_tile(tl.load(weights + cell), TURN, BN).to(tl.bfloat16))
+        place = (block // groups).to(tl.int64) * BN + tl.arange(0, BN)
+        column = (block % groups) * 256 + tl.arange(0, 256)[None, :]
+        tile = tl.load(weights + (start + place)[:, None] * WIDTH + column)
+        tl.store(wide + place[:, None] * WIDTH + column, turn_tile(tile, TURN, BN).to(tl.bfloat16))
 
     @triton.jit
     def turn_inputs(values, turned, rows, WIDTH: tl.constexpr, TURN: tl.constexpr, BN: tl.constexpr):
@@ -71,22 +75,45 @@ def _kernels() -> Any:
         tile = tl.load(values + cell, mask=inside, other=0.0)
         tl.store(turned + cell, (turn_tile(tile, TURN, BN) * 0.0625).to(tl.bfloat16), mask=inside)
 
-    @triton.jit
-    def round_fp4(packed, block_scales, whole, row_scale, WIDTH: tl.constexpr, BN: tl.constexpr):
-        row = tl.program_id(0).to(tl.int64) * BN + tl.arange(0, BN)
+    @triton.jit(do_not_specialize=("start",))
+    def round_fp4(packed, block_scales, whole, row_scale, start, WIDTH: tl.constexpr, BN: tl.constexpr):
+        place = tl.program_id(0).to(tl.int64) * BN + tl.arange(0, BN)
+        row = start + place
         value = fp4_tile(packed, block_scales, block_scales, row, 0, WIDTH, BN, WIDTH).to(tl.float32)
         tile, tile_scale = round_rows(value)
-        tl.store(whole + row[:, None] * WIDTH + tl.arange(0, WIDTH)[None, :], tile)
+        tl.store(whole + place[:, None] * WIDTH + tl.arange(0, WIDTH)[None, :], tile)
         tl.store(row_scale + row, tile_scale)
 
     return SimpleNamespace(turn_back=turn_back, turn_inputs=turn_inputs, round_fp4=round_fp4)
 
 
-def _rows(weights: Tensor, tile: int) -> int:
-    rows = weights.shape[:-1].numel()
-    if rows % tile:
-        raise ValueError(f"{rows} output rows are not a multiple of {tile}")
-    return rows
+@dataclass(frozen=True)
+class Pass:
+    """An unpacking kernel with its tensors. A block writes ``rows`` output rows, and ``across`` blocks lie side by side.
+
+    Row 0 of the output is row ``start`` of the packed weights. Output scales that a pass
+    makes lie at the number of the packed row, whatever the start.
+    """
+
+    kernel: Any
+    arguments: dict[str, Any]
+    options: dict[str, Any]
+    rows: int
+    across: int = 1
+
+    def blocks(self, rows: int) -> int:
+        """The blocks for this many output rows."""
+        if rows % self.rows:
+            raise ValueError(f"{rows} output rows are not a multiple of {self.rows}")
+        return rows // self.rows * self.across
+
+    def run(self, rows: int) -> None:
+        """Unpack the first ``rows`` rows."""
+        launch(self.kernel, self.blocks(rows), start=0, **self.arguments, **self.options)
+
+    def bound(self) -> Bound:
+        """The same pass for many starts; each takes its blocks and its first row."""
+        return Bound(self.kernel, ("start",), self.arguments, **self.options)
 
 
 def _check_sizes(**parts: tuple[Tensor | None, int]) -> None:
@@ -97,17 +124,17 @@ def _check_sizes(**parts: tuple[Tensor | None, int]) -> None:
                              f"{'none' if tensor is None else tuple(tensor.shape)}")
 
 
-def widen(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Tensor | None = None) -> Tensor:
-    """Write weights ``[..., N, K]`` into ``out``: FP4 codes with block scales and INT8 as it is into BF16,
-    codes with level tables ``[tables, 16]`` into INT8. The output rows are shared out evenly among the tables."""
-    width, rows = out.shape[-1], _rows(out, ROW_TILE)
+# Each of the next three takes ``rows``, the rows of the packed weights. The output may hold fewer:
+# then a pass is started several times, each time at another row.
+def _widening(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Tensor | None, rows: int) -> Pass:
     form = "w4a8" if levels is not None else "int8" if block_scales is None else "fp4"
-    if out.dtype != (torch.int8 if form == "w4a8" else torch.bfloat16):
+    if out.dtype not in {"w4a8": (torch.int8,), "int8": (torch.int8, torch.bfloat16)}.get(form, (torch.bfloat16,)):
         raise ValueError(f"{form} weights cannot be written as {out.dtype}")
+    width = out.shape[-1]
     if width % WIDE_TILE:
         raise ValueError(f"{width} columns are not a multiple of {WIDE_TILE}")
     cells = rows * width
-    _check_sizes(out=(out, cells), weights=(weights, cells if form == "int8" else cells // 2))
+    _check_sizes(out=(out, out.numel()), weights=(weights, cells if form == "int8" else cells // 2))
     if form != "int8":
         _check_sizes(block_scales=(block_scales, cells // SCALE_GROUP))
     tables = 1 if levels is None else max(levels.numel() // LEVELS, 1)
@@ -115,9 +142,53 @@ def widen(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Ten
         _check_sizes(levels=(levels, tables * LEVELS))
     if rows % tables or rows // tables % ROW_TILE:
         raise ValueError(f"{rows} output rows cannot share {tables} level tables in tiles of {ROW_TILE}")
-    launch(_widen_kernel(form), rows // ROW_TILE * (width // WIDE_TILE), weights,
-           weights if block_scales is None else block_scales, weights if levels is None else levels, out,
-           WIDTH=width, LEVEL_ROWS=max(rows // tables, 1), BN=ROW_TILE, BK=WIDE_TILE, num_warps=4)
+    return Pass(_widen_kernel(form), {
+        "weights": weights, "block_scales": weights if block_scales is None else block_scales,
+        "levels": weights if levels is None else levels, "wide": out, "WIDTH": width,
+        "LEVEL_ROWS": max(rows // tables, 1), "BN": ROW_TILE, "BK": WIDE_TILE}, {"num_warps": 4}, ROW_TILE,
+        width // WIDE_TILE)
+
+
+def _turning_back(weights: Tensor, out: Tensor, table: str, rows: int) -> Pass:
+    width = out.shape[-1]
+    number = _turning(width, table)
+    _check_sizes(out=(out, out.numel()), weights=(weights, rows * width))
+    return Pass(_kernels().turn_back, {"weights": weights, "wide": out, "WIDTH": width, "TURN": number,
+                                       "BN": ROW_TILE}, {"num_warps": 8}, ROW_TILE, width // TURN_GROUP)
+
+
+def _rounding(packed: Tensor, block_scales: Tensor, out: Tensor, out_scale: Tensor, rows: int) -> Pass:
+    width = out.shape[-1]
+    if width % SCALE_GROUP:
+        raise ValueError(f"{width} columns are not a multiple of {SCALE_GROUP}")
+    tile, cells = 32 if width <= NARROW_ROW else 8, rows * width
+    _check_sizes(packed=(packed, cells // 2), block_scales=(block_scales, cells // SCALE_GROUP),
+                 out=(out, out.numel()), out_scale=(out_scale, rows))
+    return Pass(_kernels().round_fp4, {"packed": packed, "block_scales": block_scales, "whole": out,
+                                       "row_scale": out_scale, "WIDTH": width, "BN": tile}, {"num_warps": 4}, tile)
+
+
+def opening(weights: Tensor, block_scales: Tensor | None, levels: Tensor | None, turn: str, out: Tensor,
+            out_scale: Tensor) -> Pass:
+    """The pass that writes packed weights of any form as the type of ``out``.
+
+    BF16 comes out without the turn, so whoever asks for it must use the scales times ``TURN_FACTOR``
+    where there was one. INT8 stays as it is, turned or not, and codes with level tables become it.
+    4-bit weights without level tables are rounded to INT8, and their new scales go to ``out_scale``.
+    """
+    rows = weights.shape[:-1].numel()
+    if out.dtype == torch.int8 and block_scales is not None and levels is None:
+        return _rounding(weights, block_scales, out, out_scale, rows)
+    if out.dtype == torch.bfloat16 and turn != "none" and levels is None:
+        return _turning_back(weights, out, turn, rows)
+    return _widening(weights, block_scales, out, levels, rows)
+
+
+def widen(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Tensor | None = None) -> Tensor:
+    """Write weights ``[..., N, K]`` into ``out``: FP4 codes with block scales into BF16, INT8 as it is into BF16 or
+    INT8, codes with level tables ``[tables, 16]`` into INT8. The tables share the output rows evenly."""
+    rows = out.shape[:-1].numel()
+    _widening(weights, block_scales, out, levels, rows).run(rows)
     return out
 
 
@@ -132,11 +203,8 @@ def _turning(width: int, table: str) -> int:
 
 def turn_back(weights: Tensor, scales: Tensor, out: Tensor, table: str = FILE_TURN) -> Tensor:
     """Write BF16 weights from turned INT8 in one pass and return the output scales to use with them."""
-    width = out.shape[-1]
-    number = _turning(width, table)
-    blocks = _rows(out, ROW_TILE) // ROW_TILE * (width // TURN_GROUP)
-    _check_sizes(out=(out, out.numel()), weights=(weights, out.numel()))
-    launch(_kernels().turn_back, blocks, weights, out, WIDTH=width, TURN=number, BN=ROW_TILE, num_warps=8)
+    rows = out.shape[:-1].numel()
+    _turning_back(weights, out, table, rows).run(rows)
     return scales * TURN_FACTOR
 
 
@@ -154,12 +222,5 @@ def turn_inputs(values: Tensor, out: Tensor, table: str = FILE_TURN) -> Tensor:
 
 def round_fp4(packed: Tensor, block_scales: Tensor, out: Tensor, out_scale: Tensor) -> None:
     """Round 4-bit weights to INT8 with one scale per output row, as the INT8 experts need."""
-    width = out.shape[-1]
-    if width % SCALE_GROUP:
-        raise ValueError(f"{width} columns are not a multiple of {SCALE_GROUP}")
-    tile = 32 if width <= NARROW_ROW else 8
-    rows, cells = _rows(out, tile), out.numel()
-    _check_sizes(packed=(packed, cells // 2), block_scales=(block_scales, cells // SCALE_GROUP), out=(out, cells),
-                 out_scale=(out_scale, rows))
-    launch(_kernels().round_fp4, rows // tile, packed, block_scales, out, out_scale,
-           WIDTH=width, BN=tile, num_warps=4)
+    rows = out.shape[:-1].numel()
+    _rounding(packed, block_scales, out, out_scale, rows).run(rows)

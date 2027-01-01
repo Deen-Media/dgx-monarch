@@ -1,6 +1,7 @@
 """Records, marks and the made-up layer of the kernel experiments, on the CPU."""
 from __future__ import annotations
 
+import argparse
 import json
 import math
 from dataclasses import replace
@@ -15,6 +16,7 @@ from benchmark.engine import (
     a06_experts_int8,
     a09_repeats,
     a10_slot_overwrite,
+    a11_expert_probes,
     expert_layer,
     expert_runs,
     guard,
@@ -120,6 +122,77 @@ def test_a_record_of_experts_names_the_sign_table_of_its_weights() -> None:
     assert expert_layer.LayerCase("fast", 1, 1, "even", 0).settings()["sign_table"] == "none"
 
 
+def _asked(*given: str) -> tuple[list[str], guard.Need]:
+    """The cases that A11 would run for these options, and what it asks the guard for."""
+    asked: list[guard.Need] = []
+    names: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(guard, "run", lambda module, args, argv, need, measure: asked.append(need) or names.extend(
+            probe.name for probe in a11_expert_probes.chosen(args)) or 0)
+        assert a11_expert_probes.main(["--role", "worker", "--out", "x", *given]) == 0
+    return names, asked[0]
+
+
+@pytest.mark.parametrize("session", ("1", "2", "3"))
+def test_a_session_of_the_probes_fits_into_ten_minutes_and_into_a_spark(session: str) -> None:
+    names, need = _asked("--session", session)
+    assert names[0] == "today-start" and names[-1] == "today-end"
+    minutes = (need.limit_s / 60 - 5) / 2  # as kernel_bench.run makes the limit from the plan
+    print(f"session {session}: {minutes:.1f} minutes planned, {need.memory / kernel_bench.GIB:.1f} GiB")
+    assert 1 < minutes < 10 and need.memory < 60 * kernel_bench.GIB
+
+
+def test_the_probes_have_every_case_of_the_plan_and_take_names_and_letters() -> None:
+    first, _ = _asked()
+    assert first[1:-1] == ["a-540p", "a-720p-25fps", "b-540p", "b-720p-25fps", "c-540p", "c-720p-25fps", "d-540p",
+                           "d-720p-25fps", "e-540p", "e-540p-25fps", "e-540p-registered", "e-540p-25fps-registered",
+                           "f-alone", "f-reads"]
+    assert _asked("--cases", "d-540p", "f")[0] == ["today-start", "d-540p", "f-alone", "f-reads", "today-end"]
+    assert _asked("--cases", "n-540p", "e-540p-registered")[0][1:-1] == ["e-540p-registered", "n-540p"]
+    assert _asked("--session", "3")[0] == _asked("--cases", "h")[0] == [
+        "today-start", "h-540p", "h-540p-25fps", "h-720p-25fps", "today-end"]
+    half = a11_expert_probes.PROBES["d-540p"].layer_case(1)
+    assert [tile.label() for tile in half.tiles] == ["128x64x32s4w8", "128x128x32s4w8"] and half.form == "fp4-pass"
+    today, now = (a11_expert_probes.PROBES[name].layer_case(1) for name in ("today-start", "h-540p"))
+    assert [tile.label() for tile in today.tiles] == ["128x64x64s4w8", "128x128x64s4w8"] and today.gathered
+    assert [tile.label() for tile in now.tiles] == ["128x64x32s4w8", "128x128x64s4w8"] and not now.gathered
+    with pytest.raises(SystemExit):
+        _asked("--cases", "z")
+
+
+def test_a_probe_with_wrong_numbers_can_neither_pass_nor_carry_a_digest(tmp_path: Path) -> None:
+    bench = make_bench(tmp_path)
+    timing = kernel_bench.Timing(1.0, (1.0, 1.0), 0.0)
+    for name in ("b-540p", "c-540p", "f-alone", "g-1024-540p"):
+        probe = a11_expert_probes.PROBES[name]
+        for given in ({"marks": [kernel_bench.equal_mark("equal", True)]}, {"digest": "00"}):
+            with pytest.raises(ValueError, match="wrong numbers on purpose"):
+                a11_expert_probes.write(bench, probe, {}, timing, {}, None, **given)
+    assert bench.written == 0
+
+
+def test_the_other_tiles_and_the_sorted_copy_are_options_of_the_grid() -> None:
+    args = a05_args("--tiles", "half-step", "--gathered")
+    case = expert_runs.change_of(args)(expert_runs.LayerCase("int8-inside", 1, 1, "even", 0))
+    assert [tile.label() for tile in case.tiles] == ["32x256x32s3w8", "128x128x32s4w8"] and case.gathered
+    usual = expert_runs.LayerCase("fp4-pass", 1, 1, "even", 0)
+    assert expert_runs.change_of(a05_args())(usual) == usual
+    for form in expert_layer.FORMS:
+        case = expert_runs.LayerCase(form, 1, 1, "even", 0)
+        assert expert_runs.change_of(a05_args("--tiles", "first", "--gathered"))(case) == expert_layer.first_form(case)
+        labels = [[tile.label() for tile in one.tiles] for one in expert_layer.candidates(case)]
+        assert len({tuple(pair) for pair in labels}) == len(labels)
+        assert [tile.label() for tile in case.tiles] in labels
+
+
+def a05_args(*given: str) -> argparse.Namespace:
+    found: list[argparse.Namespace] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(guard, "run", lambda module, args, *rest: found.append(args) or 0)
+        a05_experts_bf16.main(["--role", "worker", "--out", "x", *given])
+    return found[0]
+
+
 def _clips(script: object, *given: str) -> list[kernel_cases.Clip]:
     found: list[list[kernel_cases.Clip]] = []
     with pytest.MonkeyPatch.context() as patch:
@@ -162,7 +235,8 @@ def test_a_pass_and_its_inside_form_are_compared_byte_for_byte(tmp_path: Path,
                                                               monkeypatch: pytest.MonkeyPatch) -> None:
     clip, bench = kernel_cases.CLIPS["540p"], make_bench(tmp_path)
     digests = {"fast-w4a8-pass": "a", "fast-w4a8-inside": "b", "w4a8-pass": "c", "w4a8-inside": "c",
-               "int8-pass": "d", "int8-inside": "e", "fast": "f", "fast-from-fp4": "g"}
+               "int8-pass": "d", "int8-inside": "e", "fast": "f", "fast-from-fp4": "g",
+               "fp4-pass": "h", "fp4-inside": "i"}  # the last two round in another order, which is no fault
     monkeypatch.setattr(expert_runs, "time_case", lambda bench, case, *rest: (1.0, digests[case.form]))
     expert_runs.run_grid(bench, [expert_runs.Target(clip, form, None) for form in digests], [1], ["even"], False, 0)
     assert bench.written == 2 and bench.missed == ["540p fast-w4a8 bytes of pass and inside"]

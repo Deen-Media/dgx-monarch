@@ -16,7 +16,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from dgx_monarch.engine.weights.buffers import HostBuffer
+from dgx_monarch.engine.weights.buffers import SLOT_MEMORY, HostBuffer
 from dgx_monarch.engine.weights.reader import Backend, DirectFile, LayerStream
 from dgx_monarch.engine.weights.slots import SlotPool, record_cuda_event
 
@@ -37,7 +37,7 @@ class RigSetting:
     experts: RigKernel
     load: str = "uneven"
     heads_per_piece: int = 1
-    memory: str = "pinned"
+    memory: str = SLOT_MEMORY
     drive: bool = True
     seed: int = 1
 
@@ -109,6 +109,7 @@ class LayerRig:
                  device: str = "cuda", layers: int | None = None) -> None:
         if shape.heads_each % setting.heads_per_piece:
             raise ValueError(f"{setting.heads_per_piece} heads per piece do not divide {shape.heads_each} heads")
+        setting.experts.card.check_slots(setting.memory)
         self.shape, self.setting, self.link = shape, setting, link
         self.device = torch.device(device)
         self.layers = layers or shape.layers

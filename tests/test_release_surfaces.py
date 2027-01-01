@@ -23,11 +23,14 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/a08_layer_rig.py",
     "benchmark/engine/a09_repeats.py",
     "benchmark/engine/a10_slot_overwrite.py",
+    "benchmark/engine/a11_expert_probes.py",
+    "benchmark/engine/a12_expert_groups.py",
     "benchmark/engine/arguments.py",
     "benchmark/engine/compile_kernels.py",
     "benchmark/engine/env/make_env.sh",
     "benchmark/engine/env/requirements.txt",
     "benchmark/engine/expert_layer.py",
+    "benchmark/engine/expert_probes.py",
     "benchmark/engine/expert_runs.py",
     "benchmark/engine/formats/README.md",
     "benchmark/engine/formats/fetch.py",
@@ -43,6 +46,8 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/formats/samples.py",
     "benchmark/engine/formats/transport.py",
     "benchmark/engine/formats/write_again.py",
+    "benchmark/engine/gathered_rows.py",
+    "benchmark/engine/group_table.py",
     "benchmark/engine/guard.py",
     "benchmark/engine/kernel_bench.py",
     "benchmark/engine/kernel_cases.py",
@@ -52,6 +57,8 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/layer_path.py",
     "benchmark/engine/loads.py",
     "benchmark/engine/machine.py",
+    "benchmark/engine/probe_kernels.py",
+    "benchmark/engine/probe_table.py",
     "benchmark/engine/records.py",
     "benchmark/engine/rig.py",
     "benchmark/engine/shapes.py",
@@ -222,7 +229,7 @@ GATES_OUTSIDE_THE_DEV_EXTRA = {
         "checks real triton nanobind teardown where triton is installed, "
         "and the synthetic freeze-isolation tests beside it run everywhere. "
         "The engine's kernels are compiled and interpreted on the CPU behind "
-        "the same gate, so CI runs both files; a torch without CUDA skips them "
+        "the same gate, so CI runs those files; a torch without CUDA skips them "
         "by name and still runs the plain twins and the row layout"),
 }
 # `importorskip` names the module; the extra names the distribution that ships it.

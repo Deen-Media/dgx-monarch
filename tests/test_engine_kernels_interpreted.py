@@ -6,7 +6,6 @@ tensor cores' rounding order is not the interpreter's.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -26,83 +25,20 @@ from benchmark.engine import (
 )
 from benchmark.engine import kernel_cases as cases
 
+from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels import (
     experts_bf16,
     experts_int8,
     packing,
     plain,
-    triton_parts,
     unpack,
 )
+from engine_interpreter_helpers import interpreted  # noqa: F401 (every test here runs in it)
 
-BUILT = (triton_parts.parts, unpack._kernels, unpack._widen_kernel, experts_bf16.kernels, experts_int8.kernels)
 # The interpreter is slow, so only the test of each form below runs the sizes that are measured.
 LITTLE = replace(cases.EXPERTS, width=256, hidden=512)
 SMALL = replace(LITTLE, experts_per_head=4, chosen=2, heads=2)
 SMALLEST = replace(LITTLE, experts_per_head=2, chosen=1, heads=1)
-
-
-@pytest.fixture(autouse=True)
-def interpreted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Build the kernels for the interpreter, and forget them afterwards."""
-    import numpy as np
-    import triton.language as tl
-    from triton.language.extra import libdevice
-    from triton.runtime import interpreter, jit
-
-    original = interpreter.InterpreterBuilder.create_dot
-
-    def create_dot(self: Any, a: Any, b: Any, d: Any, *rest: Any) -> Any:
-        # Triton 3.9 keeps BF16 as 16-bit patterns and would multiply the patterns.
-        if a.dtype.scalar == tl.bfloat16:
-            first, second = (interpreter._convert_float(part.data, tl.bfloat16, tl.float32, None).view(np.float32)
-                             for part in (a, b))
-            return interpreter.TensorHandle(np.matmul(first, second) + d.data, d.dtype.scalar)
-        return original(self, a, b, d, *rest)
-
-    def rebuild(self: Any, tree: Any) -> Any:
-        # Triton 3.9 rebuilds a kernel without the names it closes over; the real compiler does look them up.
-        closed = {name: cell.cell_contents for name, cell in
-                  zip(self.fn.__code__.co_freevars, self.fn.__closure__ or (), strict=True)}
-        made: dict[str, Any] = dict(self.kwargs)
-        names = {**vars(interpreter), **self.fn.__globals__, **closed}
-        exec(compile(tree, self.filename, "exec", dont_inherit=True), names, made)  # noqa: S102 (our own kernels)
-        return made[self.fn.__name__]
-
-    def call_part(self: Any, *args: Any, **options: Any) -> Any:
-        # Also for Triton's own parts, such as the sum of a tile: they were built before the switch below was set.
-        part = interpreter.InterpretedFunction(self.fn).rewrite()
-        scope = interpreter._patch_lang(part)
-        try:
-            return part(*args, **options)
-        finally:
-            scope.restore()
-
-    cast = interpreter.InterpreterBuilder.cast_impl
-
-    def round_to_nearest(self: Any, value: Any, to: Any) -> Any:
-        # Triton 3.9 cuts the lower bits off here; the chip's instruction rounds to the nearest.
-        # It also takes a whole number for the bits of a BF16.
-        if to.scalar == tl.bfloat16 and value.dtype.scalar in (tl.float32, tl.int8):
-            near = torch.from_numpy(np.array(value.data, dtype=np.float32)).to(torch.bfloat16)
-            return interpreter.TensorHandle(near.view(torch.uint16).numpy(), to.scalar)
-        return cast(self, value, to)
-
-    def whole_number(value: Any) -> Any:  # the interpreter has no device library
-        return tl.tensor(interpreter.TensorHandle(np.rint(value.handle.data), tl.float32), value.type)
-
-    monkeypatch.setenv("TRITON_INTERPRET", "1")
-    monkeypatch.setattr(interpreter.FunctionRewriter, "_compile_and_exec", rebuild)
-    monkeypatch.setattr(interpreter.InterpretedFunction, "__call__", call_part)
-    monkeypatch.setattr(jit.JITFunction, "__call__", call_part)
-    monkeypatch.setattr(interpreter.InterpreterBuilder, "cast_impl", round_to_nearest)
-    monkeypatch.setattr(interpreter.InterpreterBuilder, "create_dot", create_dot)
-    monkeypatch.setattr(libdevice, "rint", whole_number)
-    for build in BUILT:
-        build.cache_clear()
-    yield
-    for build in BUILT:
-        build.cache_clear()
 
 
 def make_bench(tmp_path: Path) -> kernel_bench.Bench:
@@ -113,7 +49,7 @@ def make_bench(tmp_path: Path) -> kernel_bench.Bench:
 @pytest.mark.parametrize("form", ("bf16", "fp4-inside", "int8-inside", "w4a8-inside", "fast", "fast-turned",
                                   "fast-w4a8-inside"))
 def test_each_form_gives_the_numbers_of_its_plain_twin(form: str, tmp_path: Path) -> None:
-    """Experts with 0, 1, 127, 128, 129 and more rows, through sort, gather, both products and the sum."""
+    """Experts with 0, 1, 127, 128, 129 and more rows, through sort, row numbers, both products and the sum."""
     bench = make_bench(tmp_path)
     tiles = expert_layer.LayerCase(form, 1, 1, "even", 0).tiles
     expert_runs.check_numbers(bench, form, *tiles, seed=3)
@@ -126,13 +62,25 @@ def some_top_bits(blocks: torch.Tensor, seed: int) -> torch.Tensor:
     return blocks | (top << 7)
 
 
-def run_layer(form: str, heads_per_piece: int) -> torch.Tensor:
-    case = expert_layer.LayerCase(form, 24, heads_per_piece, "even", 5, shape=SMALL)
+@pytest.mark.parametrize("form", ("bf16", "fp4-inside", "int8-inside", "fast", "fast-turned"))
+def test_the_half_step_tiles_give_the_numbers_of_the_plain_twin(form: str, tmp_path: Path) -> None:
+    """The same experts of 0, 1, 127, 128, 129 and more rows, with half the inputs at each step."""
+    assert {0, 1, 127, 128, 129} <= set(expert_runs.EDGE_ROWS)
+    bench = make_bench(tmp_path)
+    case = expert_layer.half_step(expert_layer.LayerCase(form, 1, 1, "even", 0))
+    assert case.tiles[0].inner == case.tiles[1].inner == 32
+    expert_runs.check_numbers(bench, form, *case.tiles, seed=3)
+    assert bench.written == 1 and not bench.missed
+
+
+def run_layer(form: str, heads_per_piece: int, gate_up_tile: layout.Tile | None = None) -> torch.Tensor:
+    case = expert_layer.LayerCase(form, 24, heads_per_piece, "even", 5, shape=SMALL, gate_up_tile=gate_up_tile)
     return expert_layer.Layer(case, "cpu")().clone()
 
 
 def test_4_bit_gives_the_same_bytes_unpacked_before_or_inside_and_in_any_piece() -> None:
-    first = run_layer("fp4-pass", 1)
+    # The same tile for both: the interpreter, unlike the chip, rounds a sum once a step.
+    first = run_layer("fp4-pass", 1, layout.tiles_bf16("fp4")[0])
     assert torch.isfinite(first).all() and first.abs().sum() > 0
     assert kernel_bench.same_bytes(first, run_layer("fp4-inside", 1))
     assert kernel_bench.same_bytes(first, run_layer("fp4-inside", 2))
@@ -212,7 +160,7 @@ def test_the_last_row_tile_writes_nothing_behind_its_expert(form: str) -> None:
     else:
         buffers = experts_bf16.PieceBuffers.allocate(shape, rows, spare, "cpu")
         written = [buffers.middle, buffers.results]
-    for room in (buffers.gathered, *written):
+    for room in written:
         room.fill_(mark)
     if case.fast:
         experts_int8.run_piece(*given, packed.whole(case.sign_table), buffers, out, *case.tiles, shape=shape,
@@ -232,22 +180,21 @@ def test_a_turned_file_gives_close_numbers_turned_back_or_with_turned_inputs() -
 def _leave_out(patch: pytest.MonkeyPatch, stage: str) -> None:
     """Replace one stage by a function that queues nothing and returns what the caller needs."""
     def nothing(*args: Any, **options: Any) -> Any:
+        if stage == "number_rows":  # what the buffer holds, made into valid numbers: others would end the process
+            args[1].remainder_(args[0].source.numel())
         return args[1] if stage in ("turn_back", "turn_inputs") else None
 
-    if stage == "gather":
-        patch.setattr(torch, "index_select", nothing)
-    else:
-        for module in (experts_bf16, experts_int8, unpack):
-            if hasattr(module, stage):
-                patch.setattr(module, stage, nothing)
+    for module in (experts_bf16, experts_int8, unpack):
+        if hasattr(module, stage):
+            patch.setattr(module, stage, nothing)
 
 
 STAGES = {
-    "bf16": ("gather", "run_gate_up", "run_down", "run_add_up"),
+    "bf16": ("number_rows", "run_gate_up", "run_down", "run_add_up"),
     "fp4-pass": ("widen",),
     "int8-pass": ("turn_back",),
     "int8-inside": ("turn_inputs",),
-    "fast": ("run_to_int8", "gather", "run_gate_up", "run_down", "run_add_up"),
+    "fast": ("run_to_int8", "number_rows", "run_gate_up", "run_down", "run_add_up"),
     "fast-from-fp4": ("round_fp4",),
     "w4a8-pass": ("widen",),
     "w4a8-inside": ("turn_inputs",),
