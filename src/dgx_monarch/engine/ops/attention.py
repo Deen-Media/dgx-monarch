@@ -1,4 +1,4 @@
-"""Attention with a learned sink and grouped queries."""
+"""Attention: with a learned sink and grouped queries, and the plain form with its scores written out."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -50,3 +50,17 @@ def _one_head(keys: torch.Tensor, values: torch.Tensor) -> Callable[[torch.Tenso
         return torch.softmax((queries @ keys.T) * scale, dim=-1) @ values
 
     return run
+
+
+def written_attention(
+    queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor, hidden: torch.Tensor | None
+) -> torch.Tensor:
+    """Let queries [..., rows, width] look at keys and values [..., other rows, width] in one call.
+
+    The softmax runs in FP32, everything else in the type of the queries. ``hidden`` is True where a query must
+    not look. It is the plain twin of torch's joined kernel.
+    """
+    scores = (queries @ keys.mT) * queries.shape[-1] ** -0.5
+    if hidden is not None:
+        scores = scores.masked_fill_(hidden, float("-inf"))
+    return torch.softmax(scores, dim=-1, dtype=torch.float32).to(queries.dtype) @ values
