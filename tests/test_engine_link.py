@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from dgx_monarch.engine.link import CpuLink, LinkError, NoLink, WorldSizeError, check_parts, part_range
+from dgx_monarch.engine.link import CpuLink, LinkError, NoLink, WorldSizeError, any_rank, check_parts, part_range
 from engine_rank_helpers import run_ranks
 
 UNEVEN = {2: ([128, 513], [6, 2]), 4: ([256, 0, 128, 257], [2, 4, 0, 2])}
@@ -48,6 +48,18 @@ def test_wrong_row_counts_are_refused() -> None:
         NoLink().gather_rows(torch.randn(5, 3), (4,))
     with pytest.raises(LinkError, match="rows and heads"):
         NoLink().swap_heads(torch.randn(5, 3), (5,), (4,))
+
+
+def test_a_rank_that_failed_says_so_also_when_the_others_are_gone() -> None:
+    class Alone(NoLink):
+        def gather_notes(self, mine: bytes) -> list[bytes]:
+            raise LinkError("lost the exchange")
+
+    with pytest.raises(OSError, match="the disk is full") as caught:
+        any_rank(Alone(), False, OSError("the disk is full"), "failed to save")
+    assert isinstance(caught.value.__context__, LinkError)
+    with pytest.raises(LinkError, match="lost the exchange"):
+        any_rank(Alone(), False, None, "failed to save")
 
 
 def test_a_missing_rank_ends_in_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

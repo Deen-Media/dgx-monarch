@@ -28,22 +28,33 @@ def clip(link: Link, job: dict) -> dict:
 
     ``stop_in`` [step, layer] makes rank ``stop_rank`` ask for a cancel there,
     and ``stop_after`` asks for one once that step is saved. ``bend`` changes
-    one value of this rank's latent after that step.
+    one value of this rank's latent after that step. ``deaf_at`` makes this
+    rank's ``on_step`` fail at that step, and ``mute_at`` its ``cancelled`` the
+    time it is asked with that number. With ``exits`` they fail by ending the
+    program, which this rank then does not do.
     """
     sheet = {name: tuple(value) if isinstance(value, list) else value for name, value in job.get("sheet", {}).items()}
     model = TinyClip(TinyJob(**job.get("job", {})), TinyConfig(**sheet))
     asked = 0
     heard: list[StepDone] = []
+    failure = SystemExit if job.get("exits") else RuntimeError
 
     def cancelled() -> bool:
         nonlocal asked
         asked += 1
+        if asked == job.get("mute_at"):
+            raise failure("the cancel button is gone")
         if "stop_after" in job:
             return len(heard) >= job["stop_after"]
         if "stop_in" not in job or link.rank != job["stop_rank"]:
             return False
         step, layer = job["stop_in"]
         return asked > step * len(model.sheet.layers) + layer
+
+    def on_step(done: StepDone) -> None:
+        heard.append(done)
+        if done.step == job.get("deaf_at"):
+            raise failure("the page is gone")
 
     if "bend" in job:
         straight = model.advance
@@ -63,11 +74,11 @@ def clip(link: Link, job: dict) -> dict:
     try:
         found["steps"] = run_steps(
             model, link, rows=job["rows"], heads=job["heads"], folder=folder,
-            continue_from=job.get("continue_from", 0), cancelled=cancelled, on_step=heard.append,
+            continue_from=job.get("continue_from", 0), cancelled=cancelled, on_step=on_step,
         )
     except Cancelled as stop:
         found |= {"finished_steps": stop.finished_steps, "layer": stop.layer}
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         found |= {"error": type(error).__name__, "text": str(error)}
     return found | {"received": link.received_bytes - before}
 

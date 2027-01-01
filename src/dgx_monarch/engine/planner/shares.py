@@ -6,18 +6,30 @@ from fractions import Fraction
 
 
 def split(units: int, paces: Sequence[float]) -> tuple[int, ...] | None:
-    """Divide whole units by pace, or None when a machine would get nothing.
+    """Divide whole units by pace, or None when there are fewer units than machines.
 
-    What rounding leaves over goes to the largest remainders, the earlier
-    machine first. Fractions keep the result the same on every computer.
+    A machine whose share is below one unit gets one, and the others share the
+    rest by pace. What rounding leaves over goes to the largest remainders, the
+    earlier machine first. Fractions keep the result the same on every computer.
     """
-    total = sum(Fraction(pace) for pace in paces)
-    exact = [units * Fraction(pace) / total for pace in paces]
-    found = [int(share) for share in exact]
-    by_remainder = sorted(range(len(found)), key=lambda at: (found[at] - exact[at], at))
+    if units < len(paces):
+        return None
+    found = [1] * len(paces)
+    sharing = list(range(len(paces)))
+    while True:
+        rest = units - (len(paces) - len(sharing))
+        total = sum(Fraction(paces[at]) for at in sharing)
+        exact = {at: rest * Fraction(paces[at]) / total for at in sharing}
+        enough = [at for at in sharing if exact[at] >= 1]
+        if enough == sharing:
+            break
+        sharing = enough  # never empty: the rest is at least one unit for each
+    for at in sharing:
+        found[at] = int(exact[at])
+    by_remainder = sorted(sharing, key=lambda at: (found[at] - exact[at], at))
     for at in by_remainder[:units - sum(found)]:
         found[at] += 1
-    return tuple(found) if all(found) else None
+    return tuple(found)
 
 
 def split_rows(tokens: int, block: int, paces: Sequence[float]) -> tuple[int, ...] | None:

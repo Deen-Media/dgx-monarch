@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TypeVar
 
@@ -47,7 +48,8 @@ def run_steps(
     What it was told stays true when the clip fails later. ``cancelled`` is
     asked between layers, and one True on any rank raises ``Cancelled`` on all.
     To stop after a step, let ``on_step`` make ``cancelled`` say True: the next
-    step then ends before its first layer.
+    step then ends before its first layer. When either fails on one rank, the
+    clip ends there with that error and on the others with ``LinkError``.
 
     The saved steps do not depend on the parts, so a clip may continue on
     another number of ranks. The steps before ``continue_from`` come back from
@@ -71,7 +73,7 @@ def run_steps(
             sha256 = _checked_digest(link, step + 1, latent)
             done.append(StepDone(step + 1, sha256, add_up(link, work.routed_rows)))
             _save_on_first(link, folder, model.key, latent, done)
-            on_step(done[-1])
+            _together(link, partial(on_step, done[-1]), f"failed in on_step after step {step + 1}")
     return done
 
 
@@ -134,14 +136,17 @@ def _load_like(folder: Path, step: int, key: str, noise: Latent) -> SavedStep:
 
 
 def _on_first(link: Link, action: Callable[[], _T]) -> _T | None:
-    """Run ``action`` on rank 0; when it fails, every rank stops and none is left waiting."""
+    """Run ``action`` on rank 0 and give the other ranks None; when it fails, every rank stops."""
+    return _together(link, lambda: action() if link.rank == 0 else None, "could not read or write a saved step")
+
+
+def _together(link: Link, action: Callable[[], _T], failed: str) -> _T | None:
+    """Run ``action`` on every rank; when it fails on one, every rank stops and none is left waiting."""
     result: _T | None = None
-    error: Exception | None = None
-    if link.rank == 0:
-        try:
-            result = action()
-        except Exception as caught:
-            error = caught
-    if any_rank(link, error is not None):
-        raise error if error is not None else LinkError("rank 0 could not read or write a saved step")
+    error: BaseException | None = None
+    try:
+        result = action()
+    except BaseException as caught:  # an exit too: the others wait for this rank
+        error = caught
+    any_rank(link, False, error, failed)
     return result

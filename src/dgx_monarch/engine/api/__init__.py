@@ -4,6 +4,7 @@ from __future__ import annotations
 from .calls import EngineCalls
 from .codec import from_json, to_json
 from .description import (
+    TEXT_INPUT,
     EngineDescription,
     InputSpec,
     LevelOption,
@@ -45,6 +46,7 @@ from .plan import (
 )
 
 __all__ = [
+    "TEXT_INPUT",
     "Alternative",
     "Artifact",
     "Basis",

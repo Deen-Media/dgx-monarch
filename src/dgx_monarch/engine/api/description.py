@@ -8,10 +8,16 @@ from dataclasses import dataclass
 
 from .checks import need_above_zero, need_at_least, need_text, need_unique
 
+TEXT_INPUT = "text"
+
 
 @dataclass(frozen=True, slots=True)
 class InputSpec:
-    """One input of a model, such as a text or a start picture."""
+    """One input of a model, such as a text or a start picture.
+
+    The input named ``TEXT_INPUT`` is the job's own text, counted in UTF-8. Every
+    other input is a file of the job with the same name.
+    """
 
     name: str
     media_type: str

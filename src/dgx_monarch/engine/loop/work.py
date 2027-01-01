@@ -62,8 +62,15 @@ class Work:
         return whole[part_range(self._rows, self._link.rank)]
 
     def next_layer(self) -> None:
-        """End the clip on every rank at the same layer when any rank was told to cancel."""
-        if any_rank(self._link, self._cancelled()):
+        """End the clip on every rank at the same layer when any rank was told to cancel or could not say."""
+        stop = False
+        error: BaseException | None = None
+        try:
+            stop = self._cancelled()
+        except BaseException as caught:  # an exit too: the others wait for this rank
+            error = caught
+        failed = f"failed in cancelled before layer {self._layer} of step {self._finished_steps + 1}"
+        if any_rank(self._link, stop, error, failed):
             raise Cancelled(self._finished_steps, self._layer)
         self._layer += 1
 

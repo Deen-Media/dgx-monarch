@@ -137,6 +137,13 @@ def faults(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, li
         "bent": _clip(base / "bent", *parts, sheet=BRIEF, rank1={"bend": 2}),
         "used": _clip(base / "bent", *parts, sheet=BRIEF),
         "unreadable": _clip(base / "bent", *parts, sheet=BRIEF, continue_from=2),
+        "deaf": _clip(base / "deaf", *parts, sheet=BRIEF, rank1={"deaf_at": 1}),
+        "deaf at the end": _clip(base / "deaf2", *parts, sheet=BRIEF, rank1={"deaf_at": 2}),
+        "deaf on rank 0": _clip(base / "deaf0", *parts, sheet=BRIEF, rank0={"deaf_at": 2}),
+        "deaf by exit": _clip(base / "deaf3", *parts, sheet=BRIEF, rank1={"deaf_at": 2, "exits": True}),
+        "mute": _clip(base / "mute", *parts, sheet=BRIEF, rank1={"mute_at": 4}),
+        "mute by exit": _clip(base / "mute2", *parts, sheet=BRIEF, rank1={"mute_at": 4, "exits": True}),
+        "mute in a cancel": _clip(base / "mute3", *parts, sheet=BRIEF, stop_after=1, rank1={"mute_at": 3}),
         "after": _clip(base / "after", *parts, sheet=BRIEF),
     }
     ranks = run_ranks(base / "ranks", 2, list(jobs.values()))
@@ -175,6 +182,29 @@ def test_a_folder_fault_on_rank_0_stops_every_rank_at_once(
     assert second.get("error") == "LinkError" and "rank 0 could not" in second["text"]
     assert max(first["seconds"], second["seconds"]) < 60  # the timeout is 120
     # No rank was left behind in an exchange: the next clip on the same ranks runs.
+    assert all(len(rank["steps"]) == 2 for rank in faults[1]["after"])
+
+
+@pytest.mark.parametrize(("name", "at", "own", "words", "steps"), [
+    ("deaf", 1, "the page is gone", "rank 1 failed in on_step after step 1", [1]),
+    ("deaf at the end", 1, "the page is gone", "rank 1 failed in on_step after step 2", [1, 2]),
+    ("deaf on rank 0", 0, "the page is gone", "rank 0 failed in on_step after step 2", [1, 2]),
+    ("deaf by exit", 1, "the page is gone", "rank 1 failed in on_step after step 2", [1, 2]),
+    ("mute", 1, "the cancel button is gone", "rank 1 failed in cancelled before layer 1 of step 2", [1]),
+    ("mute by exit", 1, "the cancel button is gone", "rank 1 failed in cancelled before layer 1 of step 2", [1]),
+    # Rank 0 asks for a cancel in the same exchange: the failure is what both hear of.
+    ("mute in a cancel", 1, "the cancel button is gone", "rank 1 failed in cancelled before layer 0 of step 2", [1]),
+])
+def test_a_callback_that_fails_on_one_rank_stops_every_rank_at_once(
+    faults: tuple[Path, dict[str, list[dict]]], name: str, at: int, own: str, words: str, steps: list[int]
+) -> None:
+    ranks = faults[1][name]
+    failed, other = ranks[at], ranks[1 - at]
+    assert (failed.get("error"), failed.get("text")) == ("SystemExit" if "exit" in name else "RuntimeError", own)
+    assert (other.get("error"), other.get("text")) == ("LinkError", words)
+    for rank in ranks:
+        assert "steps" not in rank and rank["seconds"] < 60
+        assert [step for step, _, _ in rank["heard"]] == steps
     assert all(len(rank["steps"]) == 2 for rank in faults[1]["after"])
 
 

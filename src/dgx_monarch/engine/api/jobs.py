@@ -10,7 +10,7 @@ from .plan import Count, RunPlan
 
 @dataclass(frozen=True, slots=True)
 class InputFile:
-    """A file given to a job, known by its digest."""
+    """A file given to a job, known by its digest. ``name`` is that of the model's input it fills."""
 
     name: str
     sha256: str

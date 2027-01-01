@@ -141,7 +141,7 @@ class MachinePlan:
 
     @property
     def read_bytes_per_step(self) -> int:
-        """What one step takes from the drive."""
+        """What a step takes from the drive, except at the end of the clip, where no next step is read ahead."""
         return self.layer_bytes * len(self.streamed_layers)
 
 
@@ -173,7 +173,11 @@ class LaneSeconds:
 
 @dataclass(frozen=True, slots=True)
 class StepForecast:
-    """A run of steps that cost the same. The slowest machine sets the pace."""
+    """A run of steps that cost the same. The slowest machine sets the pace.
+
+    ``name`` is the step group. A group comes in several runs when its steps
+    differ in reading, as the last steps of a clip do.
+    """
 
     name: str
     steps: int

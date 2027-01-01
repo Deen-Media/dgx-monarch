@@ -1,7 +1,9 @@
 """Seconds per lane, per step and for the clip, from the sheet's time cards."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from itertools import chain, groupby, islice, repeat
 
 from ..api.plan import Forecast, LaneSeconds, MachinePlan, SecondsRange, StepForecast
 from ..rows import BLOCK_ROWS
@@ -14,7 +16,11 @@ READING = "reading"
 
 def forecast(machines: Sequence[MachineFacts], plans: Sequence[MachinePlan], sheet: ModelSheet,
              level: str, size: Size, job: JobSize) -> Forecast | str:
-    """The expected time, or the reason why there is none yet."""
+    """The expected time, or the reason why there is none yet.
+
+    Each step is timed on its own. A wait between two layers of a step is not
+    seen, nor is reading that a slow step does ahead for a quick one.
+    """
     card = next((row for row in sheet.times if (row.level, row.size, row.machines)
                  == (level, size.name, len(machines))), None)
     if card is None:
@@ -26,8 +32,8 @@ def forecast(machines: Sequence[MachineFacts], plans: Sequence[MachinePlan], she
     if None in after:
         return f"a stage after the last step of size {size.name} has no measured time"
     steps = []
-    for group, count in _groups(card, job.steps):
-        steps.append(_step(machines, plans, sheet, card, group, count, job.tokens))
+    for group, reads, count in _runs(card, plans, job.steps):
+        steps.append(_step(machines, plans, sheet, card, group, reads, count, job.tokens))
     tail = sum(seconds for seconds in after if seconds is not None)
     clip = _total([(row.step, row.steps) for row in steps], tail)
     before = [row.seconds for row in size.stages if row.when is When.BEFORE]
@@ -37,31 +43,33 @@ def forecast(machines: Sequence[MachineFacts], plans: Sequence[MachinePlan], she
     return Forecast(tuple(steps), clip, _total([(clip, 1)], head))
 
 
-def _groups(card: TimeCard, steps: int) -> list[tuple[StepGroup, int]]:
-    """The step groups with their counts, cut to the steps the job has."""
-    found = []
-    left = steps
-    for group in card.groups:
-        count = left if group.steps is None else min(group.steps, left)
-        if count:
-            found.append((group, count))
-        left -= count
-    return found
+def _runs(card: TimeCard, plans: Sequence[MachinePlan], steps: int) -> list[tuple[StepGroup, tuple[int, ...], int]]:
+    """The job's steps in runs that cost the same: the step group, the reads on each machine, the count.
+
+    A read belongs to the step in which its slot comes free. The reads that
+    fill the slots belong to none, and the steps at the end of the clip have
+    fewer, because nothing is read ahead for a step after the last one.
+    """
+    groups = chain.from_iterable(repeat(at, row.steps or steps) for at, row in enumerate(card.groups))
+    freed = [Counter(read.after_step for read in plan.reads) for plan in plans]
+    reads = (tuple(row[step] for row in freed) for step in range(1, steps + 1))
+    return [(card.groups[at], each, len(list(run)))
+            for (at, each), run in groupby(zip(islice(groups, steps), reads, strict=True))]
 
 
 def _step(machines: Sequence[MachineFacts], plans: Sequence[MachinePlan], sheet: ModelSheet, card: TimeCard,
-          group: StepGroup, count: int, tokens: int) -> StepForecast:
+          group: StepGroup, reads: Sequence[int], count: int, tokens: int) -> StepForecast:
     """One step: each machine takes the longer of its work and its reading, the slowest sets the pace."""
     lanes: list[LaneSeconds] = []
     steps: list[tuple[SecondsRange, str, bool]] = []
-    for machine, plan in zip(machines, plans, strict=True):
+    for machine, plan, layers in zip(machines, plans, reads, strict=True):
         work = []
         for lane in group.lanes:
             factor = _factor(lane, machine, plan, sheet, card, tokens)
             quick, slow = lane.quick * factor, lane.slow * factor
             work.append(SecondsRange(quick, quick + (slow - quick) / 2, slow))
             lanes.append(LaneSeconds(plan.machine, lane.name, work[-1]))
-        reading = plan.read_bytes_per_step / machine.read_bytes_per_second
+        reading = plan.layer_bytes * layers / machine.read_bytes_per_second
         lanes.append(LaneSeconds(plan.machine, READING, SecondsRange(reading, reading, reading)))
         planned = sum(row.planned for row in work)
         steps.append((SecondsRange(max(reading, sum(row.quick for row in work)), max(reading, planned),
@@ -92,8 +100,9 @@ def _factor(lane: LaneCost, machine: MachineFacts, plan: MachinePlan, sheet: Mod
 def _first_reads(machines: Sequence[MachineFacts], plans: Sequence[MachinePlan], size: Size) -> float:
     """Reading before the first step: the layers that made room for a stage, and the first filling of the slots."""
     before = {row.name for row in size.stages if row.when is When.BEFORE}
-    return max(plan.layer_bytes * (plan.slots + max((len(row.lent_layers) for row in plan.stages if row.name in before),
-                                                    default=0))
+    return max(plan.layer_bytes * (sum(read.after_step is None for read in plan.reads)
+                                   + max((len(row.lent_layers) for row in plan.stages if row.name in before),
+                                         default=0))
                / machine.read_bytes_per_second for machine, plan in zip(machines, plans, strict=True))
 
 

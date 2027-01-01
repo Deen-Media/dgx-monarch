@@ -9,6 +9,7 @@ from dataclasses import replace
 from math import prod
 
 from ...api import (
+    TEXT_INPUT,
     ExchangeKind,
     InputSpec,
     Job,
@@ -36,14 +37,14 @@ def description() -> ModelDescription:
     return ModelDescription(
         model="tiny", title="Tiny, a test model that shows nothing", licence="Apache-2.0",
         licence_link="https://www.apache.org/licenses/LICENSE-2.0", withdrawn=False,
-        inputs=(InputSpec("text", "text/plain", True, 1_000),),
+        inputs=(InputSpec(TEXT_INPUT, "text/plain", True, 1_000),),
         sizes=(SizeOption(SIZE, (ShapeOption("wide", 14, 12), ShapeOption("tall", 12, 14)),
                           (RateOption(25.0, 3, 1, 9), RateOption(12.5, 3, 1, 9)), usual.steps, 1, 64),),
         levels=(LevelOption(LEVEL, "BF16", True),))
 
 
 def clip_of(job: Job) -> tuple[TinyJob, TinyConfig] | Refusal:
-    """Turn an engine job into what ``TinyClip`` takes, or refuse what Tiny does not offer."""
+    """Turn an engine job into what ``TinyClip`` takes, or give the refusal of ``settle``."""
     chosen = settle(description(), job)
     if isinstance(chosen, Refusal):
         return chosen

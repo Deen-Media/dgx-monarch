@@ -6,14 +6,14 @@ from dataclasses import asdict, replace
 import pytest
 import torch
 
-from dgx_monarch.engine.api import Basis, Count, Job, JobState, Refusal, RunPlan, RunRecord
+from dgx_monarch.engine.api import Basis, Count, InputFile, InputSpec, Job, JobState, Refusal, RunPlan, RunRecord
 from dgx_monarch.engine.link import NoLink
 from dgx_monarch.engine.loop import ExpertHead, Work
 from dgx_monarch.engine.models.tiny import TinyClip, TinyConfig, TinyJob
 from dgx_monarch.engine.models.tiny.planning import LEVEL, ROUTED_ROWS, clip_of, description, planner_sheet
 from dgx_monarch.engine.models.tiny.sampling import euler_step, noise_levels
 from dgx_monarch.engine.models.tiny.weights import TinyWeights
-from dgx_monarch.engine.planner import MachineFacts, make_plan
+from dgx_monarch.engine.planner import MachineFacts, make_plan, settle
 from engine_rank_helpers import run_ranks
 from engine_tiny_reference import one_step
 
@@ -103,6 +103,36 @@ def test_open_choices_get_the_usual_values_and_the_rest_is_refused() -> None:
         refusal = clip_of(replace(JOB, **change))  # type: ignore[arg-type]
         assert isinstance(refusal, Refusal) and refusal.code == code
     assert description().sizes[0].name == JOB.size
+
+
+def test_a_job_that_tiny_cannot_take_as_written_is_refused() -> None:
+    most = description().inputs[0].most_bytes
+    for change, code in (({"model": "another"}, "other_model"),
+                         ({"files": (InputFile("start", "ab" * 32),)}, "unknown_input_file"),
+                         ({"text": "x" * (most + 1)}, "input_too_large"),
+                         ({"text": "\u00e9" * (most // 2) + "x"}, "input_too_large"),  # few letters, many bytes
+                         ({"text": ""}, "missing_input")):
+        refusal = clip_of(replace(JOB, **change))  # type: ignore[arg-type]
+        assert isinstance(refusal, Refusal) and refusal.code == code, change
+    assert not isinstance(clip_of(replace(JOB, text="\u00e9" * (most // 2))), Refusal)
+
+
+def test_the_inputs_of_any_model_are_held_against_its_description() -> None:
+    text, start = InputSpec("text", "text/plain", True, 1_000), InputSpec("start", "image/png", True, 9)
+    sound, named_text = InputFile("sound", "ab" * 32), InputFile("text", "ab" * 32)
+    given = InputFile("start", "ab" * 32)
+    for inputs, change, code in (
+            ((text, start), {"files": (given,)}, None),
+            ((text, start), {}, "missing_input"),
+            ((text, replace(start, required=False)), {}, None),
+            ((text, start), {"files": (given, sound)}, "unknown_input_file"),
+            ((text,), {"files": (named_text,), "text": ""}, "unknown_input_file"),  # a file is not the job's text
+            ((text,), {"text": "  "}, "missing_input"),
+            ((start,), {"files": (given,)}, "unknown_input"),  # a text for a model that takes none
+            ((start,), {"files": (given,), "text": ""}, None),
+            ((replace(text, required=False),), {"text": ""}, None)):
+        found = settle(replace(description(), inputs=inputs), replace(JOB, **change))  # type: ignore[arg-type]
+        assert (found.code if isinstance(found, Refusal) else None) == code, (inputs, change)
 
 
 @pytest.fixture(scope="module")

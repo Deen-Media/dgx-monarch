@@ -7574,7 +7574,7 @@ the engine.
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
-| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
+| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
 | 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. No fast kernel and no off switch exist yet | `tests/test_engine_ops.py` checks the plain side |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
 
@@ -7586,6 +7586,8 @@ light. A test runs that import and looks.
 and different weights, text, parts or starting steps are refused. A rank lost in
 the middle of an exchange ends the others with `LinkError`, at the latest after
 the timeout.
+A callback that fails on one rank (`on_step`, `cancelled`) stops every rank at the same place: that rank
+raises its own error, the others raise `LinkError` with its number.
 
 ---
 

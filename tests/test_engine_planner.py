@@ -5,6 +5,7 @@ Every number comes from the made-up sheets of engine_sheet_helpers.
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -90,12 +91,12 @@ def test_the_clip_time_with_protected_steps():
     card = replace(time_card("middle", "large"), groups=groups)
     forecast = planned(machines(2), sheet(times=(card,)), "middle", job("large")).forecast
     assert forecast is not None
-    assert [(row.name, row.steps) for row in forecast.steps] == [("protected", 3), ("fast", 13)]
+    assert [(row.name, row.steps) for row in forecast.steps] == [("protected", 3), ("fast", 12), ("fast", 1)]
     clip = forecast.clip
     assert (clip.quick, clip.planned, clip.slow) == pytest.approx(
         [clock(text) for text in ("15:20", "18:19", "21:19")], abs=0.6)
     short = planned(machines(2), sheet(times=(card,)), "middle", job("large", steps=2)).forecast
-    assert short is not None and [(row.name, row.steps) for row in short.steps] == [("protected", 2)]
+    assert short is not None and [(row.name, row.steps) for row in short.steps] == [("protected", 1)] * 2
 
 
 def test_slow_reading_sets_the_step_and_is_named():
@@ -310,6 +311,33 @@ def test_shares_are_whole_and_complete():
     assert split(1, (1.0, 1.0)) is None
     assert split_rows(300, 128, (1.0, 1.0)) == (256, 44)
     assert split_rows(128, 128, (1.0,)) == (128,)
+
+
+def test_every_machine_gets_a_unit_when_there_are_enough():
+    assert split(2, (0.25, 1.0)) == (1, 1)
+    assert split(2, (1.0, 0.25)) == (1, 1)
+    assert split(10, (0.01, 1.0, 1.0)) == (1, 5, 4)  # pace decides the other nine
+    # One unit each for the two slowest takes the third below one unit as well.
+    assert split(4, (0.01, 0.01, 0.6, 1.0)) == (1, 1, 1, 1)
+    assert split(3, (0.01, 0.01, 1.0, 1.0)) is None
+    assert split_rows(200, 128, (0.25, 1.0)) == (128, 72)
+    assert split_rows(200, 128, (1.0, 0.25)) == (128, 72)
+    plan = planned([machine("a", pace=0.25), machine("b")], sheet(parts=2), "light", job("small", tokens=200))
+    assert [(row.rows, row.parts) for row in plan.machines] == [(128, 1), (72, 1)]
+
+
+@pytest.mark.parametrize("units", range(1, 13))
+def test_a_split_keeps_the_slowest_machine_near_the_best(units):
+    for paces in ((1.0, 1.0), (0.1, 1.0), (1.0, 0.3, 0.05), (0.2, 0.2, 1.0), (0.5, 0.9, 1.0, 2.5)):
+        found = split(units, paces)
+        if units < len(paces):
+            assert found is None
+            continue
+        assert found is not None and sum(found) == units and min(found) >= 1
+        ways = [way for way in product(range(1, units + 1), repeat=len(paces)) if sum(way) == units]
+        best = min(max(count / pace for count, pace in zip(way, paces, strict=True)) for way in ways)
+        # Rounding may leave one machine with a unit more than the best way gives it, never with two.
+        assert all((count - 1) / pace <= best for count, pace in zip(found, paces, strict=True))
 
 
 def test_exchanges_follow_the_layers_and_cover_what_others_hold():
