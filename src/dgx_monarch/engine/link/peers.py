@@ -4,6 +4,10 @@ A rank that is killed says nothing. The others would then sit in an exchange, wi
 their memory and their GPU, until NCCL's own time limit. So each rank counts a
 number up in the shared store on a thread of its own and watches the numbers of
 the others. A rank that ends in good order says so first.
+
+A call to the store has no time limit of its own. When the machine with rank 0
+stands still or loses its power, such a call never comes back. So the watch says
+when it is in one, and another thread has to look at that.
 """
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from typing import Any
 EVERY_S = 1.0
 SILENT_S = 30.0  # longer than any single call that keeps Python's other threads waiting
 ENDED_S = 60.0  # how much longer than another rank one may need for its last records
+ANSWER_S = 10.0  # how long the end of a rank waits for a store that may not answer any more
 
 
 class PeerWatch:
@@ -31,6 +36,8 @@ class PeerWatch:
         self._others = [other for other in range(world) if other != rank]
         self._every_s, self._silent_s, self._ended_s = every_s, silent_s, ended_s
         self._over = threading.Event()
+        self._looks = 0
+        self.asking: int | None = None  # the number of the look that waits for the store, None between two looks
         self._thread = threading.Thread(target=self._run, name="engine-peer-watch", daemon=True)
 
     def start(self) -> None:
@@ -38,11 +45,18 @@ class PeerWatch:
         self._thread.start()
 
     def stop(self) -> None:
-        """Tell the others that this rank ends in good order, and stop watching."""
+        """Tell the others that this rank ends in good order, and stop watching. A dead store cannot hold it up."""
         if self._over.is_set():
             return
         self._over.set()
-        self._thread.join(timeout=10)
+        last = threading.Thread(target=self._say_goodbye, name="engine-peer-goodbye", daemon=True)
+        last.start()
+        last.join(timeout=ANSWER_S)
+        if last.is_alive():
+            print("the other ranks could not be told of the end: the store of rank 0 does not answer", file=sys.stderr)
+
+    def _say_goodbye(self) -> None:
+        self._thread.join()
         try:
             self._store.add(f"ended/{self._rank}", 1)
             # Rank 0 holds the store. It stays a moment, so that the others can read this.
@@ -59,6 +73,8 @@ class PeerWatch:
         ended: dict[int, float] = {}
         while not self._over.wait(self._every_s):
             reason = None
+            self._looks += 1
+            self.asking = self._looks
             try:
                 self._store.add(f"alive/{self._rank}", 1)
                 for other in self._others:
@@ -70,7 +86,9 @@ class PeerWatch:
                             reason = f"rank {other} ended {self._ended_s:.0f} s ago"
                     elif now - seen[other] > self._silent_s:
                         reason = f"rank {other} has been silent for {self._silent_s:.0f} s"
+                self.asking = None
             except Exception as error:
+                self.asking = None
                 # Rank 0 holds the store: it is gone, or it ended in good order and this rank has to follow soon.
                 if 0 not in ended:
                     reason = f"the store of rank 0 is gone: {error}"

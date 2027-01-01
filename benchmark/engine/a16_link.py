@@ -2,10 +2,10 @@
 
 It checks that exchanges that are only started bring the bytes of the plain link
 of a CPU, also when many are open, when they are waited for in another order or on
-another stream, and when the shares are uneven or empty. Then it times one gather
-of keys and values, one swap to expert heads and one back, at the rows of a clip of
-540p, one note, and each exchange beside a matrix product. Both Sparks run the same
-command with another rank, within half a minute:
+another stream, when their input is dropped at once, and when the shares are uneven
+or empty. Then it times one gather of keys and values, one swap to expert heads and
+one back, at the rows of a clip of 540p, one note, and each exchange beside a matrix
+product. Both Sparks run the same command with another rank, within half a minute:
 
     python -m benchmark.engine.a16_link --role head   --rank 0 --address ADDRESS --out DIR
     python -m benchmark.engine.a16_link --role worker --rank 1 --address ADDRESS --out DIR
@@ -161,7 +161,12 @@ def compare_bytes(link: Any, tokens: int, plain: Sequence[str], products: Produc
     wrong: dict[str, list[str]] = {}
     for way in ("waited for in order", "waited for from the last to the first", "waited for on another stream"):
         products.start()  # the inputs are ready, the stream is not
-        pending = [start(link, case, rows) for case, rows in zip(cases, mine, strict=True)]
+        pending = []
+        for case, rows in zip(cases, mine, strict=True):
+            given = rows.clone()
+            pending.append(start(link, case, given))
+            del given
+            torch.zeros_like(rows)  # takes the place of the input and clears it, if the link let go of it too early
         products.start()
         order = range(len(cases)) if "in order" in way else reversed(range(len(cases)))
         other = torch.cuda.Stream() if device == "cuda" and "stream" in way else None

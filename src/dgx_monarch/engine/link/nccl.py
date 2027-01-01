@@ -32,7 +32,7 @@ import torch.distributed as dist
 from ...config import FABRIC_PROFILES, fixup_fabric_ifaces
 from ...fabric_rails import detect_roce_rails
 from .exchange import Exchange, HostLane, OnItsWay, StreamLane
-from .peers import EVERY_S, SILENT_S, PeerWatch, meet
+from .peers import ANSWER_S, EVERY_S, SILENT_S, PeerWatch, meet
 
 ROUTES = ("pairs", "collective")
 PROFILE = "dgx-spark-pair"
@@ -136,8 +136,9 @@ class NcclLink:
         ``meet``, ``timeout_s`` the limit of one exchange. NCCL counts from the moment
         an exchange is queued, and Python runs ahead of the GPU, so it must cover the
         work that is queued before it. ``gone`` is called on another thread, once, when
-        another rank has said nothing for ``silent_s`` or an exchange is over its
-        limit. The main thread may hang inside CUDA by then and never come back, so
+        another rank has said nothing for ``silent_s``, the store of rank 0 has not
+        answered for as long, or the start or an exchange is over its limit. The main
+        thread may hang inside CUDA or in the store by then and never come back, so
         ``gone`` writes down what it must and ends the process. It is not called when
         a call of this link has already raised for the same loss. Without ``gone``
         nobody watches, and torch aborts the process when NCCL fails.
@@ -151,7 +152,7 @@ class NcclLink:
         self.rank, self.world, self.route = rank, world, route
         self.device = torch.device("cpu") if backend == "gloo" else torch.device("cuda", 0)
         self._meet_s = timeout_s if meet_s is None else meet_s
-        self._timeout_s, self._gone = timeout_s, gone
+        self._timeout_s, self._silent_s, self._gone = timeout_s, silent_s, gone
         self._address, self._port = address, port
         self._watch: PeerWatch | None = None
         self._limit_watch: threading.Thread | None = None
@@ -168,6 +169,10 @@ class NcclLink:
         if backend == "nccl":
             chosen |= WAIT_ON_STREAM | (OWN_WATCH if gone is not None else {})
         os.environ.update(chosen)
+        if gone is not None:  # from the first moment, because the start can hang too
+            self._open = [OnItsWay("meeting the other ranks", (), time.monotonic(), 2 * self._meet_s + ANSWER_S)]
+            self._limit_watch = threading.Thread(target=self._watch_limits, name="engine-limit-watch", daemon=True)
+            self._limit_watch.start()
         try:
             patience = timedelta(seconds=self._meet_s)
             listener = listen_on(address, port) if rank == 0 else None
@@ -180,14 +185,15 @@ class NcclLink:
             if gone is not None:  # before the group, because a rank can also be lost while that is made
                 self._watch = PeerWatch(self.client("peers"), rank, world, self._tell, silent_s=silent_s)
                 self._watch.start()
-                self._limit_watch = threading.Thread(target=self._watch_limits, name="engine-limit-watch", daemon=True)
-                self._limit_watch.start()
+                self._open = [OnItsWay("making the group", (), time.monotonic(), timeout_s + ANSWER_S)]
             dist.init_process_group(backend, store=self._store, rank=rank, world_size=world,
                                     timeout=timedelta(seconds=timeout_s),
                                     device_id=None if backend == "gloo" else self.device)
+            self._open = []
             if self.most(1) != 1:
                 raise CableError("the ranks do not answer each other")
         except BaseException:
+            self._open = []
             self.close()
             raise
 
@@ -242,6 +248,8 @@ class NcclLink:
 
     def meet(self, name: str) -> None:
         """Wait on the host until every rank is here. Use it after work whose length differs, such as filling memory."""
+        if self.lost is not None:
+            raise CableError(f"the link was lost before {name!r}: {self.lost}")
         try:
             meet(self._store, name, self.world, self._meet_s)
         except (TimeoutError, dist.DistError) as error:
@@ -266,21 +274,30 @@ class NcclLink:
         return first
 
     def close(self) -> None:
-        """Leave the group, once the GPU is done with every exchange that was started.
+        """Leave the group and close the port, once the GPU is done with every exchange that was started.
 
         NCCL may still hang on the GPU in a link that was lost, and leaving its group
-        could then wait for ever. So that is left to the end of the process.
+        could then wait for ever. So that is left to the end of the process. The same
+        holds for a link with an exchange that does not end within some seconds, as
+        after a fault on one rank only. Nothing can be started on a closed link.
         """
+        if self._over.is_set():
+            return
         self._over.set()
         if self._limit_watch is not None:
             self._limit_watch.join(timeout=10)
             self._limit_watch = None
         if self._watch is not None:
-            self._watch.stop()
+            self._watch.stop()  # first of all, so that the others do not wait for this rank any longer
             self._watch = None
+        unfinished = self._unfinished()
+        if unfinished is not None:
+            self.lose(f"it was closed before {unfinished} was over")
         if dist.is_initialized() and (self.lost is None or self.device.type == "cpu"):
             dist.destroy_process_group()
             self._open = []
+        self.lose("it was closed")
+        vars(self).pop("_store", None)  # with rank 0's goes the port
 
     def __enter__(self) -> NcclLink:
         return self
@@ -289,6 +306,21 @@ class NcclLink:
                  trace: TracebackType | None) -> None:
         self.close()
 
+    def _unfinished(self) -> str | None:
+        """Give open exchanges a few seconds, and return the name of one that is not over by then."""
+        until = time.monotonic() + ANSWER_S
+        while self.lost is None:
+            try:
+                late = [state.what for state in self._open if not state.passed()]
+            except RuntimeError as error:
+                return f"an exchange that failed ({error})"
+            if not late:
+                return None
+            if time.monotonic() >= until:
+                return late[0]
+            time.sleep(0.01)
+        return None
+
     def _check_world(self, parts: Sequence[int]) -> None:
         if len(parts) != self.world:
             raise CableError(f"the work is laid out for {len(parts)} ranks, but {self.world} are running")
@@ -296,6 +328,7 @@ class NcclLink:
             raise CableError(f"a part cannot be smaller than nothing: {tuple(parts)}")
 
     def _on_device(self, tensor: torch.Tensor) -> torch.Tensor:
+        self._lane.used_here(tensor)
         return tensor if tensor.device.type == self.device.type else tensor.to(self.device)
 
     @contextmanager
@@ -305,7 +338,8 @@ class NcclLink:
             raise CableError(f"the link was lost before {what}: {self.lost}")
         try:
             yield
-        except torch.OutOfMemoryError:
+        except torch.OutOfMemoryError:  # torch may have taken the work or not, so the ranks may be out of step
+            self.lose(f"memory ran out in {what}")
             raise
         except RuntimeError as error:
             self.lose(f"{what} failed: {error}")
@@ -317,11 +351,27 @@ class NcclLink:
             self._gone(reason)
 
     def _watch_limits(self) -> None:
-        """Look every second for an exchange that is over its limit, such as one behind a cable that was pulled."""
+        """Look every second for an exchange that is over its limit, and for a store that does not answer.
+
+        It counts its own looks at the store and not the time, so a moment in which all threads
+        stood still is not taken for a store that is gone.
+        """
+        asked, unanswered = None, 0
         while not self._over.wait(EVERY_S):
+            asking = None if self._watch is None else self._watch.asking
+            unanswered = unanswered + 1 if asking is not None and asking == asked else 0
+            asked = asking
+            if unanswered * EVERY_S > self._silent_s:
+                self._tell(f"the store of rank 0 has not answered for {self._silent_s:.0f} s")
+                return
             for state in self._open:  # other threads replace this list and never change it
-                if time.monotonic() - state.since > self._timeout_s and not state.passed():
-                    self._tell(f"{state.what} was not over {self._timeout_s:g} s after its start")
+                try:
+                    late = time.monotonic() - state.since > state.limit_s and not state.passed()
+                except RuntimeError as error:
+                    self._tell(f"{state.what} failed on the GPU: {error}")
+                    return
+                if late:
+                    self._tell(f"{state.what} was not over {state.limit_s:g} s after its start")
                     return
 
     def _start(self, what: str, start: Callable[[], list[Any]], finish: Callable[[], None], result: torch.Tensor,
@@ -329,10 +379,10 @@ class NcclLink:
         """Call ``start``, which hands the work to torch, and keep ``held`` alive until it cannot be in use any more."""
         with self._lock:  # a measurement may have a lane of its own on this link
             self._calls += 1
-            state = OnItsWay(f"{what} {self._calls}", (*held, result), time.monotonic())
-            # It is in the list before torch has it, because that call can hang too.
-            self._open = [each for each in self._open if not each.passed()] + [state]
+            state = OnItsWay(f"{what} {self._calls}", (*held, result), time.monotonic(), self._timeout_s)
         with self._named_failure(state.what):
+            with self._lock:  # It is in the list before torch has it, because that call can hang too.
+                self._open = [each for each in self._open if not each.passed()] + [state]
             state.event = self._lane.after(start(), finish)
         return Exchange(state, state.event, self._lane, self._named_failure, result, home)
 

@@ -283,7 +283,7 @@ class _Streams:
     """A lane whose exchanges pass late; ``now`` is the current stream."""
 
     def __init__(self):
-        self.now, self.events = "caller", []
+        self.now, self.events, self.used = "caller", [], []
 
     def here(self):
         return self.now
@@ -293,6 +293,9 @@ class _Streams:
         self.events.append(_LateEvent())
         return self.events[-1]
 
+    def used_here(self, tensor):
+        self.used.append((self.now, tensor))
+
 
 def _stand_in(**more):
     """A link of one rank without a group behind it: nothing crosses, but the buffers have the life they have on a GPU."""
@@ -301,7 +304,7 @@ def _stand_in(**more):
     vars(link).update({
         "rank": 0, "world": 1, "route": "pairs", "device": torch.device("cpu"), "lost": None, "_lane": _Streams(),
         "_open": [], "_calls": 0, "_timeout_s": 0.2, "_over": threading.Event(), "_lock": threading.Lock(),
-        "_gone": told.append} | more)
+        "_gone": told.append, "_silent_s": 30.0, "_watch": None, "_limit_watch": None} | more)
     return link, told
 
 
@@ -351,8 +354,9 @@ def test_a_call_into_torch_that_never_comes_back_is_over_its_limit_too():
     assert told == ["gather 1 was not over 0.2 s after its start"]
 
 
-def test_memory_that_runs_out_is_no_lost_rank():
-    link, _ = _stand_in()
+def test_memory_that_runs_out_keeps_its_name_and_ends_the_link():
+    """Nobody knows whether NCCL has the exchange, so the next one could be paired with the wrong one."""
+    link, told = _stand_in()
 
     def full(works, finish):
         raise torch.OutOfMemoryError("no room")
@@ -360,7 +364,9 @@ def test_memory_that_runs_out_is_no_lost_rank():
     link._lane.after = full
     with pytest.raises(torch.OutOfMemoryError):
         link.start_gather(torch.ones(2, 3), (2,))
-    assert link.lost is None
+    with pytest.raises(CableError, match="lost before gather 2: memory ran out in gather 1"):
+        link.start_gather(torch.ones(2, 3), (2,))
+    assert told == []
 
 
 def test_on_a_gpu_all_is_queued_at_once_behind_the_work_before_it(monkeypatch):
@@ -396,7 +402,7 @@ def test_on_a_gpu_all_is_queued_at_once_behind_the_work_before_it(monkeypatch):
     event = lane.after([Work()], lambda: calls.append("last copies"))
     assert calls == ["side waits for caller", "on side", "wait for NCCL", "last copies", "back", "event of side"]
     result = torch.ones(2)
-    exchange = Exchange(OnItsWay("gather 1", (result,), 0.0, event), event, lane, lambda what: contextlib.nullcontext(),
+    exchange = Exchange(OnItsWay("gather 1", (result,), 0.0, 1.0, event), event, lane, lambda what: contextlib.nullcontext(),
                         result, result.device)
     assert exchange.wait() is result and event.waits == 1 and len(calls) == 6
 

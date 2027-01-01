@@ -37,6 +37,10 @@ class Lane(Protocol):
         """Return the event that passes when ``works`` are done and ``finish`` has run."""
         ...
 
+    def used_here(self, tensor: torch.Tensor) -> None:
+        """Say that the current stream uses a tensor that may belong to another one."""
+        ...
+
 
 class _HostEvent:
     """The event of an exchange on the CPU. There is no stream, so here ``wait`` holds up the caller."""
@@ -69,6 +73,9 @@ class HostLane:
         """Return the event; ``finish`` runs in its first ``wait``."""
         return _HostEvent(works, finish)
 
+    def used_here(self, tensor: torch.Tensor) -> None:
+        """Do nothing: memory of a CPU belongs to no stream."""
+
 
 class StreamLane:
     """Ends exchanges on a GPU stream of its own."""
@@ -90,6 +97,11 @@ class StreamLane:
             finish()
         return self._side.record_event()
 
+    def used_here(self, tensor: torch.Tensor) -> None:
+        """Keep the memory from its own stream until the current one is done with it. Costs nothing if they are the same."""
+        if tensor.device.type == self._device.type:
+            tensor.record_stream(torch.cuda.current_stream(self._device))
+
 
 @dataclass
 class OnItsWay:
@@ -98,6 +110,7 @@ class OnItsWay:
     what: str
     held: tuple[torch.Tensor, ...]
     since: float
+    limit_s: float
     event: Event | None = None  # None until torch has taken the work
 
     def passed(self) -> bool:
@@ -111,7 +124,9 @@ class Exchange:
     The buffers belong to the stream on which the exchange was started. Once that
     stream waits, whatever gets their memory next comes behind the exchange, so they
     are let go there. After a wait on another stream only, or none, the link keeps
-    them until the event has passed.
+    them until the event has passed. An input that was made on another stream, and a
+    result that is used on one, are marked for torch, so their memory is not given
+    out again before the stream that uses them is done.
     """
 
     def __init__(self, state: OnItsWay, event: Event, lane: Lane, guard: Callable[[str], AbstractContextManager[None]],
@@ -127,8 +142,10 @@ class Exchange:
         """
         with self._guard(self._state.what):
             self._event.wait()
-        if self._lane.here() == self._stream:
-            self._state.held = ()
-        if self._result.device.type != self._home.type:
-            self._result = self._result.to(self._home)
+            if self._lane.here() == self._stream:
+                self._state.held = ()
+            else:
+                self._lane.used_here(self._result)
+            if self._result.device.type != self._home.type:
+                self._result = self._result.to(self._home)
         return self._result
