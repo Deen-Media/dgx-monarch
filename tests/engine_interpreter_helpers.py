@@ -94,8 +94,8 @@ def interpret(monkeypatch: pytest.MonkeyPatch, built: Sequence[Any]) -> Iterator
     monkeypatch.setattr(jit.JITFunction, "__call__", call_part)
     monkeypatch.setattr(interpreter.InterpreterBuilder, "cast_impl", round_to_nearest)
     monkeypatch.setattr(interpreter.InterpreterBuilder, "create_dot", create_dot)
-    monkeypatch.setattr(libdevice, "rint", by_numpy(np.rint))
-    monkeypatch.setattr(libdevice, "exp", by_numpy(np.exp))
+    for name in ("rint", "exp", "cos", "sin"):
+        monkeypatch.setattr(libdevice, name, by_numpy(getattr(np, name)))
     for build in built:
         build.cache_clear()
     yield

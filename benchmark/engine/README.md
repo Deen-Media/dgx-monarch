@@ -133,6 +133,7 @@ of them changes its speed. Each script names its largest need and its time limit
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
 | after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
+| after 2 | A18 | Are the small passes between the products right, and is each quicker than plain torch a few rows at a time? | under 10 minutes |
 | any time | A15 | How long do the picture and sound decoders take, and do two ranks give the bytes of one? | 3 minutes |
 | after 7 | A16 | Does the engine's own link give the bytes of the plain one, and what does it hide behind other work? | at most 3 minutes |
 | 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
@@ -273,6 +274,35 @@ several sizes over and over, which shows what kinds of memory the GPU's cache ke
 run a14_published_form --file "$NVFP4_FILE"
 run a14_published_form --file "$NVFP4_FILE" --first-head 8 --parts bytes    # the other half of the layer
 ```
+
+A18 needs no file. It takes the passes that stand between the large products: the norm and turn of queries and keys, the head
+gates, the gated activation, the sum of three parts and the choice of experts. Each is compared with FP64 and with the plain
+operations, run on shuffled rows and uneven shares, and timed against plain torch that takes the rows in pieces. A kernel is
+worth its code when it saves 0.1 s in a step of 40 layers. The power stays low in this run, because these passes wait for the
+memory and not for the arithmetic; look at the clock in the records, not at the watts:
+
+```bash
+run a18_small_passes
+```
+
+On 2027-01-01, on one Spark at its full clock, every mark was met. Seconds in a step of 40 layers, each against the best of four
+piece sizes in torch:
+
+| Pass | 15,360 rows | 28,800 rows | 36,352 rows |
+|---|---:|---:|---:|
+| Queries, norm and turn | 0.09, torch 0.66 | 0.17, torch 1.27 | 0.22, torch 1.62 |
+| Keys, norm and turn | 0.01, torch 0.08 | 0.02, torch 0.16 | 0.03, torch 0.20 |
+| Gated activation, shared and class experts | 0.06, torch 0.27 | 0.12, torch 0.51 | 0.15, torch 0.67 |
+| Gated activation, dense layers | 0.03, torch 0.15 | 0.05, torch 0.28 | 0.06, torch 0.35 |
+| Sum of three parts | 0.12, torch 0.17 | 0.23, torch 0.31 | 0.29, torch 0.41 |
+| Choice of experts, 16 heads | 0.07, torch 1.12 | 0.12, torch 2.08 | 0.15, torch 2.64 |
+| Head gates, one call of torch | 0.10 | 0.18 | 0.23 |
+
+The sum is the one close case. Its kernel saves 0.05, 0.09 and 0.12 s against torch in two calls a piece, so only the
+largest size is past the mark. It stays because torch needs 240 calls for the same work in a layer of 15,360 rows, and the one
+thread that makes them has to keep the GPU busy. With a factor for each part, as the engine asks for, torch needs three calls a
+piece and took 0.18, 0.35 and 0.45 s. The kernel's time does not change.
+The head gates need no kernel: torch does them in one pass over the memory when it writes BF16 directly.
 
 A15 needs two real things: the last latents of a clip and the published decoders. It writes a film and shows nothing of
 it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
@@ -434,7 +464,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a16_link.py` | One script for each experiment |
+| `a01_drive.py` to `a18_small_passes.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |

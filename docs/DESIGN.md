@@ -7629,7 +7629,7 @@ page uses the engine.
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py` and `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams has a dated comparison with its twin on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`; `tests/test_engine_part_qwen_text.py` both ways |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins there, in `engine/kernels/plain.py` and in `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams and the small passes between the products have a dated comparison with their twins on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`, `tests/test_engine_small_passes.py`, `tests/test_engine_turned_heads.py`, `tests/test_engine_route.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. A job on one rank writes its record at the start, after each step and at the end, whatever the end is. There is no plan in it yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py`, `tests/test_engine_session.py`, `tests/test_engine_session_ends.py` |
 
 **One job on one rank.** `engine/session/` runs a job file to its film:
@@ -7758,9 +7758,9 @@ raises its own error, the others raise `LinkError` with its number.
 
 ### 12.7 Kernels, slots and measurements
 
-These parts are built and tested on a CPU, and the pass over the streams also on
-a GPU with random numbers. None of them has run a model, and no job uses them
-yet.
+These parts are built and tested on a CPU, and the pass over the streams and the
+small passes also on a GPU with random numbers. None of them has run a model, and
+no job uses them yet.
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7791,6 +7791,19 @@ yet.
   FP32 number for each expert. It multiplies the output rows and never the BF16
   weights, which could not hold the product exactly. When weights are rounded
   to INT8 on the way, the new scale of a row is multiplied by it.
+- **The small passes between the products** hold FP32 in registers and write only
+  BF16: the norm and turn of queries and keys and the head gates in
+  `turned_heads.py`, the gated activation and the sum of three parts in
+  `small_passes.py`. Their plain twins are the operations in `engine/ops/`. In
+  plain torch the numbers between go to memory in FP32. A pass gets a kernel only
+  where torch on a few rows at a time is clearly slower, which A18 measures. The
+  head gates have none.
+- **The choice of experts** in `route.py` gives the lower expert the place
+  between equal scores, as the stable sort of the plain twin does, and returns
+  the experts in rising order. The plain twin refuses a row whose score is no
+  number. A kernel cannot stop, so it marks the row: its shares are no numbers,
+  and its experts are valid ones, so that no later kernel reads from a wrong
+  address. Whoever runs a step must look for that before the result is used.
 - **Rows by number.** Gate and up read each row from the inputs by its number,
   so no sorted copy of the rows is made. The places behind the last row hold
   the number of a real row, because a kernel reads past the end of an expert.
