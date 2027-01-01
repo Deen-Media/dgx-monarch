@@ -7628,9 +7628,33 @@ page uses the engine.
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
 | 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` and `FusedWeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
-| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
+| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_planner_shares.py`, `tests/test_engine_forecast.py`; for MAGI-2 `tests/test_engine_magi2_plans.py`, `tests/test_engine_plan_edges.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
 | 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins there, in `engine/kernels/plain.py` and in `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams and the small passes between the products have a dated comparison with their twins on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`, `tests/test_engine_small_passes.py`, `tests/test_engine_turned_heads.py`, `tests/test_engine_route.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. A job on one rank writes its record at the start, after each step and at the end, whatever the end is. There is no plan in it yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py`, `tests/test_engine_session.py`, `tests/test_engine_session_ends.py` |
+
+**The plan of a clip.** `make_plan` in `engine/planner/plan.py` takes what one or
+more machines say of themselves, the sheet of a model and the size of a clip. It
+answers with a plan or with a refusal. No job calls it yet, and a job on one rank
+counts its memory from the same lines.
+
+- **Shares.** In every layer the expert heads can start only when the rows of all
+  machines are there, and the rows only when all heads are back. So a step is as
+  long as the longest work with rows plus the longest work with heads, and the
+  planner makes each of the two as short as it can be by itself. More rows on a
+  machine cannot make up for fewer heads, because the others would wait for it.
+  Rows are cut where a call begins, and heads are never cut. Each machine has its
+  own pace, and nothing assumes that two are equally fast. Tests try every cut
+  between two and between three machines, and none gives a shorter step.
+- **Memory.** Every line is counted from the sizes of the model or was measured.
+  While one operation is plain, the larger memory of the plain pass is counted.
+  The lines of the kernels also say how those are called: the router scores one
+  expert head at a time, and a dense layer holds the product of all its rows, but
+  only one call of the values behind the activation. Code that holds more has to
+  change the line too.
+- **Time.** A forecast needs measured times. Without them the plan says what is
+  missing, and nothing is guessed.
+- **Refusals** name the machine, the missing amount and who holds the memory. They
+  offer only what would fit, and say where a memory was never measured.
 
 **One job on one rank.** `engine/session/` runs a job file to its film:
 `python -m dgx_monarch.engine.session.command run job.json`. It works like this:
@@ -7797,7 +7821,10 @@ no job uses them yet.
   `small_passes.py`. Their plain twins are the operations in `engine/ops/`. In
   plain torch the numbers between go to memory in FP32. A pass gets a kernel only
   where torch on a few rows at a time is clearly slower, which A18 measures. The
-  head gates have none.
+  head gates have none. The sum is the close case. Its kernel saves 0.05 to
+  0.12 s of a step and stays, because torch needs hundreds of calls for the same
+  work, and the one thread that makes them has to keep the GPU busy. Each pass has
+  a card, the head gates too, and none has a record there yet.
 - **The choice of experts** in `route.py` gives the lower expert the place
   between equal scores, as the stable sort of the plain twin does, and returns
   the experts in rising order. The plain twin refuses a row whose score is no

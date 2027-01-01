@@ -16,7 +16,9 @@ from .packing import TURNS
 
 # Version 2 names the sign table of turned weights, version 3 says whether a kernel reads packed weights repeatedly.
 CARD_VERSION = 3
-PARTS = ("attention", "experts", "streams", "unpack")
+# What a kernel computes. The last five are the small passes between the large products. An operation of a plan can take
+# more than one: ``route`` is a product and then ``choose``, and ``attend`` is ``attention`` and then ``gate_heads``.
+PARTS = ("attention", "experts", "streams", "unpack", "turned", "gated", "add_up", "choose", "gate_heads")
 
 
 @dataclass(frozen=True)

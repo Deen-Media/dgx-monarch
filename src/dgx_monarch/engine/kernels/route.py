@@ -25,7 +25,8 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from .small_passes import check_tensor
+from .card import KernelCard
+from .small_passes import SETTINGS, WARPS, check_tensor
 from .triton_parts import launch
 
 CHOICE_TILE = 8  # pairs of row and head in one block
@@ -97,5 +98,17 @@ def choose(logits: Tensor, bias: Tensor, chosen: int, factor: float, floor: floa
     shares = torch.empty(rows, heads, chosen, dtype=torch.float32, device=logits.device)
     launch(kernels(), -(-rows * heads // CHOICE_TILE), logits, bias, numbers, shares, logits.stride(0), logits.stride(1),
            rows * heads, factor, floor, HEADS=heads, EXPERTS=experts, CHOSEN=chosen, ON_LOGIT=bias_on_logit,
-           BM=CHOICE_TILE, num_warps=4)
+           BM=CHOICE_TILE, num_warps=WARPS)
     return numbers, shares
+
+
+CARD = KernelCard(
+    name="choose-fp32",
+    part="choose",
+    shapes="logits [rows, heads, experts], a power of two of experts, bias [heads, experts]",
+    formats=("fp32 logits and bias",),
+    arithmetic="FP32 scores and shares, the lower expert between equal scores, scores added best first",
+    twin="ops.route_by_logistic",
+    row_multiple=1,
+    settings={**SETTINGS, "pairs_of_row_and_head_per_block": CHOICE_TILE},
+)

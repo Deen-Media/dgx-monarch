@@ -20,9 +20,11 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from .triton_parts import launch
+from .card import KernelCard
+from .triton_parts import FUSE_ROUNDING, launch
 
 VALUE_TILE = 2048  # the most values of one row that one block makes
+WARPS = 4  # of 32 threads in a block, for every small kernel
 PARTS = 3  # that one sum adds
 # Which half of a row holds the gate values and which the up values, by the layouts of ``ops.split_fused``.
 LAYOUTS = {"gate half first": (0, 1), "up half first": (1, 0)}
@@ -95,7 +97,7 @@ def gated(product: Tensor, layout: str, limit: float, slope: float, shift: float
     gate_at, up_at = LAYOUTS[layout]
     tile = tile_of(hidden, VALUE_TILE)
     launch(kernels().gate, rows * (hidden // tile), product, answer, limit, slope, shift, HIDDEN=hidden,
-           GATE_AT=gate_at * hidden, UP_AT=up_at * hidden, BN=tile, num_warps=4)
+           GATE_AT=gate_at * hidden, UP_AT=up_at * hidden, BN=tile, num_warps=WARPS)
     return answer
 
 
@@ -111,5 +113,28 @@ def add_up(parts: Sequence[Tensor], factors: Sequence[float]) -> Tensor:
         check_tensor(f"part {number}", part, size, torch.bfloat16)
     answer = torch.empty(size, dtype=torch.bfloat16, device=parts[0].device)
     tile = tile_of(size[1], VALUE_TILE)
-    launch(kernels().add, answer.numel() // tile, *parts, answer, *map(float, factors), BN=tile, num_warps=4)
+    launch(kernels().add, answer.numel() // tile, *parts, answer, *map(float, factors), BN=tile, num_warps=WARPS)
     return answer
+
+
+SETTINGS: dict[str, int | float | str | bool] = {"warps": WARPS, "enable_fp_fusion": FUSE_ROUNDING}
+CARD_GATED = KernelCard(
+    name="gated-bf16",
+    part="gated",
+    shapes="product [rows, 2 hidden], gate and up in two halves",
+    formats=("bf16",),
+    arithmetic="clamps, logistic function and product in FP32, one rounding to BF16",
+    twin="ops.split_fused and ops.clamped_gate",
+    row_multiple=1,
+    settings={**SETTINGS, "most_values_per_block": VALUE_TILE},
+)
+CARD_ADD_UP = KernelCard(
+    name="add-up-bf16",
+    part="add_up",
+    shapes="three parts [rows, width], a factor for each",
+    formats=("bf16",),
+    arithmetic="FP32 sum from the first part to the last, one rounding to BF16",
+    twin="the FP32 sum of torch in the order of the parts",
+    row_multiple=1,
+    settings={**SETTINGS, "most_values_per_block": VALUE_TILE, "parts": PARTS},
+)

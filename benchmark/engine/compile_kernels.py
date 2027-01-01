@@ -250,10 +250,36 @@ def _stream_builds() -> Iterator[Build]:
                     LARGEST=form == "softmax-rounds", BM=streams.BALANCE_ROWS)
 
 
+def _small_builds() -> Iterator[Build]:
+    """The small passes between the products, in the sizes that a step of 40 layers uses."""
+    from dgx_monarch.engine.kernels import route, small_passes, turned_heads
+    half, number, whole = "*bf16", "fp32", "i32"
+    warps, tile_of, most = small_passes.WARPS, small_passes.tile_of, small_passes.VALUE_TILE
+    for hidden in (2048, 16_384):
+        yield Build(f"small gated {hidden} values", small_passes.kernels().gate,
+                    {**dict.fromkeys(("product", "hidden"), half), **dict.fromkeys(("limit", "slope", "shift"), number)},
+                    {"HIDDEN": hidden, "GATE_AT": 0, "UP_AT": hidden, "BN": tile_of(hidden, most)}, warps)
+    yield Build("small add_up", small_passes.kernels().add,
+                {**dict.fromkeys(("first", "second", "third", "total"), half),
+                 **dict.fromkeys(("first_factor", "second_factor", "third_factor"), number)},
+                {"BN": tile_of(6144, most)}, warps)
+    for heads, scales in itertools.product((8, 64), (1, 3)):
+        yield Build(f"small turned {heads} heads, {scales} scales", turned_heads.kernels(),
+                    {"heads": half, "scales": "*fp32", "classes": "*i32", "angles": "*fp32", "result": half,
+                     "row_step": whole, "small": number},
+                    {"HEADS": heads, "WIDTH": 128, "PAIRS": 48, "APART": 48, "SCALES": scales,
+                     "BH": tile_of(heads, turned_heads.HEAD_TILE)}, warps)
+    for heads, on_logit in itertools.product((1, 8), (False, True)):
+        yield Build(f"small choose for {heads} heads, bias on the {'logit' if on_logit else 'score'}", route.kernels(),
+                    {**dict.fromkeys(("logits", "bias", "shares"), "*fp32"), "experts": "*i32", "factor": number,
+                     "floor": number, **dict.fromkeys(("row_step", "head_step", "count"), whole)},
+                    {"HEADS": heads, "EXPERTS": 256, "CHOSEN": 8, "ON_LOGIT": on_logit, "BM": route.CHOICE_TILE}, warps)
+
+
 def builds(only: str = "") -> list[Build]:
     """Every kernel in every size that the experiments offer, filtered by a part of the name."""
     return [build for source in (_bf16_builds, _int8_builds, _walk_builds, _unpack_builds, _published_builds,
-                                   _probe_builds, _stream_builds)
+                                   _probe_builds, _stream_builds, _small_builds)
             for build in source() if only in build.name]
 
 

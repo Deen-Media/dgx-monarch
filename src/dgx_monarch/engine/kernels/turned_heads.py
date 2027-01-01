@@ -17,7 +17,8 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from .small_passes import check_tensor, tile_of
+from .card import KernelCard
+from .small_passes import SETTINGS, WARPS, check_tensor, tile_of
 from .triton_parts import launch
 
 HEAD_TILE = 16  # the most heads of one row that one block takes
@@ -84,7 +85,7 @@ def turned(heads: Tensor, scales: Tensor, classes: Tensor, small: float, angles:
     answer = torch.empty(rows, count, width, dtype=torch.bfloat16, device=heads.device)
     tile = tile_of(count, HEAD_TILE)
     launch(kernels(), rows * (count // tile), heads, scales, classes, angles, answer, heads.stride(0), small,
-           HEADS=count, WIDTH=width, PAIRS=pairs, APART=apart, SCALES=len(scales), BH=tile, num_warps=4)
+           HEADS=count, WIDTH=width, PAIRS=pairs, APART=apart, SCALES=len(scales), BH=tile, num_warps=WARPS)
     return answer
 
 
@@ -98,3 +99,26 @@ def gate_heads(heads: Tensor, gates: Tensor) -> Tensor:
                          f"of {heads.dtype} and {tuple(gates.shape)} of {gates.dtype}")
     answer = torch.empty(heads.shape, dtype=torch.bfloat16, device=heads.device)
     return torch.mul(heads, torch.sigmoid(gates)[..., None], out=answer)
+
+
+CARD = KernelCard(
+    name="turned-bf16",
+    part="turned",
+    shapes="heads [rows, heads, width], the width a power of two, one scale for all or one for each class",
+    formats=("bf16 heads", "fp32 scales and angles"),
+    arithmetic="FP32 norm with a sum of squares as a tree, sine and cosine of the device library, one rounding to BF16",
+    twin="ops.rms_norm_by_class and ops.rotate_pairs",
+    row_multiple=1,
+    settings={**SETTINGS, "most_heads_per_block": HEAD_TILE},
+)
+# No kernel of ours, but a form that a plan can name like one.
+CARD_GATES = KernelCard(
+    name="gate-heads-torch",
+    part="gate_heads",
+    shapes="heads [rows, heads, width], gates [rows, heads]",
+    formats=("bf16 heads", "fp32 gates"),
+    arithmetic="logistic function and product in FP32 in torch, one rounding to BF16",
+    twin="ops.gate_heads",
+    row_multiple=1,
+    settings={"out": "bf16"},
+)

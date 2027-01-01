@@ -13,7 +13,7 @@ import torch
 
 from dgx_monarch.engine.api import Count, Job, JobState, KernelChoice, NamedText, from_json, to_json
 from dgx_monarch.engine.api.plan import OPERATIONS, PLAIN
-from dgx_monarch.engine.kernels import streams_plain
+from dgx_monarch.engine.kernels import route, small_passes, streams_plain, turned_heads
 from dgx_monarch.engine.kernels.bank_views import weights_of
 from dgx_monarch.engine.link import CpuLink, Link, NoLink, any_rank
 from dgx_monarch.engine.link.cable import CableLink
@@ -25,9 +25,12 @@ from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Sheet
 from dgx_monarch.engine.models.magi2.choices import Choices, open_choices
 from dgx_monarch.engine.models.magi2.decoding import decode_picture, decode_sound
+from dgx_monarch.engine.models.magi2.needs import count_stages
+from dgx_monarch.engine.models.magi2.planning import planner_sheet
 from dgx_monarch.engine.models.tiny import TinyClip, TinyJob
 from dgx_monarch.engine.ops import mixing_tables
 from dgx_monarch.engine.output.mp4 import write_movie
+from dgx_monarch.engine.planner import facts_as_read, make_plan
 from dgx_monarch.engine.planner.reading import fill_order, kept_fills, read_order
 from dgx_monarch.engine.session.rank import RankSpec, run_rank
 from dgx_monarch.engine.session.record import RankRecord, StepRecord
@@ -79,6 +82,15 @@ def test_the_records_of_the_streams_are_those_of_their_kernels_and_choose_nothin
     (mixing_tables, "tables form rounds small rows_first"),
     (CableLink, "rank world address port gone timeout_s meet_s silent_s route backend settings"),
     (any_rank, "link flag error failed"),
+    (route.choose, "logits bias chosen factor floor bias_on_logit"),
+    (turned_heads.turned, "heads scales classes small angles pairs apart"),
+    (turned_heads.gate_heads, "heads gates"),
+    (small_passes.gated, "product layout limit slope shift"),
+    (small_passes.add_up, "parts factors"),
+    (make_plan, "machines sheet level job"),
+    (facts_as_read, "name available_bytes whole_bytes program_bytes read_bytes_per_second pace keep_free_bytes"),
+    (planner_sheet, "clip sheet kernels times stages"),
+    (count_stages, "clip sheet picture sound held piece device"),
     (read_order, "streamed steps slots reads_per_layer"),
     (fill_order, "plan steps"),
     (kept_fills, "plan"),
