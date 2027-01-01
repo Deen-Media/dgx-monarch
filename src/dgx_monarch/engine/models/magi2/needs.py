@@ -43,7 +43,8 @@ def count_needs(
     weights = sum(facts.bytes for facts in tensor_table(sheet).values() if facts.part != BANK)
     return Needs(
         steps=(_line("weights that every row uses", weights), _line("one call of experts", _bank(sheet)),
-               *_rows(clip, sheet), _line("latents", 2 * latents)),
+               _line("matrices of one layer in FP32", _wide_matrices(sheet)), *_rows(clip, sheet),
+               _line("latents", 2 * latents)),
         film=(_line("latents and finished sound", 2 * latents + samples * sound.sides * (HALF + FULL)),
               _line("the larger of both decoders", max(
                   _picture(clip, sheet, picture), _sound(sound, length.sound_rows, held, piece, device)))),
@@ -56,11 +57,25 @@ def _bank(sheet: Magi2Sheet) -> int:
     return COPIES_OF_A_BANK * sheet.piece_heads * (banks // max(1, layers) // sheet.expert_heads)
 
 
+def _wide_matrices(sheet: Magi2Sheet) -> int:
+    """A sum is made in FP32 from a turned copy of its matrix, and a feed-forward keeps both of its copies to its end.
+
+    The dense layers have the largest. Their matrices hold one block for each class, and turning one needs it twice.
+    """
+    both = 3 * sheet.dense_hidden * sheet.width * FULL  # gate and up in one matrix, and the way back
+    return sheet.classes * both + 2 * sheet.dense_hidden * sheet.width * FULL
+
+
 def _rows(clip: Magi2Job, sheet: Magi2Sheet) -> tuple[MemoryLine, ...]:
-    """The buffers that the planner counts, with room for the sums that a plain pass makes of them."""
+    """The buffers that the planner counts, with room for the sums that a plain pass makes of them, and the queries.
+
+    The planner leaves the queries out, because a fast kernel takes them block by block. The plain attention holds
+    them, their turned form and its answers whole.
+    """
     costs, size = planner_sheet(clip, sheet)
-    return tuple(_line(row.name, ROOM_FOR_SUMS * (
-        row.fixed_bytes + (row.bytes_per_row + row.bytes_per_token) * size.tokens)) for row in costs.levels[0].buffers)
+    queries = _line("queries and their answers", 3 * size.tokens * sheet.query_width * FULL)
+    return (queries, *(_line(row.name, ROOM_FOR_SUMS * (
+        row.fixed_bytes + (row.bytes_per_row + row.bytes_per_token) * size.tokens)) for row in costs.levels[0].buffers))
 
 
 def _picture(clip: Magi2Job, sheet: Magi2Sheet, sizes: WindowSizes | CoderSizes) -> int:

@@ -199,3 +199,25 @@ def test_the_key_of_a_clip_names_its_device():
     given = (plain.job, plain._inputs, plain._weights, plain.sheet, plain.choices, plain.around)
     assert Magi2Clip(*given, torch.device("cpu")).key == plain.key
     assert Magi2Clip(*given, torch.device("meta")).key != plain.key
+
+
+def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
+    """The bytes of weights, matrices and banks by hand, for 448 x 256 pixels and 65 frames."""
+    from dgx_monarch.engine.models.magi2 import Magi2Job, Magi2Sheet
+    from dgx_monarch.engine.models.magi2.needs import count_needs
+    from dgx_monarch.engine.parts.picture.published import CODER
+    from dgx_monarch.engine.parts.sound.published import EAR_44K, HELD_NUMBERS, PIECE
+
+    clip = Magi2Job(448, 256, Fraction(25, 2), Fraction(26, 5), 77, 42, 16)
+    needs = count_needs(clip, Magi2Sheet(), CODER, EAR_44K, HELD_NUMBERS, PIECE, "cuda")
+    lines = {row.name: row.bytes for row in needs.steps}
+    gib = 2**30
+    assert needs.weights_held == lines["weights that every row uses"] and 34.8 < needs.weights_held / gib < 34.9
+    assert lines["one call of experts"] == 4 * 256 * 3 * 2048 * 512 * 2
+    assert lines["matrices of one layer in FP32"] == (3 * 3 + 2) * 16384 * 6144 * 4
+    assert lines["queries and their answers"] == 3 * (17 * 16 * 28 + 224 + 77) * 8192 * 4
+    assert needs.saved_step == 4 * (48 * 17 * 16 * 28 + 64 * 224)
+    assert needs.raw_film == 65 * 448 * 256 * 3 + 224 * 1024 * 2 * 2
+    assert sum(row.bytes for row in needs.steps) == needs.steps_bytes < 60 * gib
+    longer = count_needs(replace(clip, seconds=Fraction(10)), Magi2Sheet(), CODER, EAR_44K, HELD_NUMBERS, PIECE, "cuda")
+    assert longer.steps_bytes > needs.steps_bytes and longer.film_bytes > needs.film_bytes

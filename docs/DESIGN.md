@@ -7650,6 +7650,11 @@ the published weights of the network. No node and no Studio page uses the engine
   in main memory; the network and the decoders run on the GPU or, when asked, on
   the CPU. The two round in another order, so their steps do not mix.
 
+The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
+(2027-01-01). Three jobs, one of them stopped after a step and continued, gave
+equal bytes in every step, frame, sample and file. That says nothing yet about
+the real weights.
+
 All operations run plain and the record says so. Several ranks, fast kernels and
 the published weights of the network are refused with the name of what is missing.
 
@@ -7694,8 +7699,8 @@ The published weights of both picture coders and of the sound coder gave the
 stored results of the makers' programs within rounding. The text encoder did so
 with small random weights; its published weights have run from the first layer to
 the last that is used, but have not been compared with another program. All of
-this was on a CPU (2027-01-01). Nothing has run on a GPU, and no real recording
-or clip has been used. The repository's own tests need no weight file: they
+this was on a CPU (2027-01-01). No part has run on a GPU with its published
+weights, and no real recording or clip has been used. The repository's own tests need no weight file: they
 compare each part with a second calculation on small random weights.
 
 **No pickle.** Nothing in the engine unpickles a file, with or without a
