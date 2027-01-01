@@ -53,17 +53,36 @@ def balanced(tables: torch.Tensor, rounds: int, small: float, rows_first: bool) 
     divides every column by its sum plus ``small``, then every row, or the other
     way round when ``rows_first``. What was divided last sums to one.
     """
-    order = (-1, -2) if rows_first else (-2, -1)
 
     def run(block: torch.Tensor) -> torch.Tensor:
         wide = block.float()
-        shares = torch.exp(wide - wide.amax(dim=(-2, -1), keepdim=True))
-        for _ in range(rounds):
-            for dim in order:
-                shares = shares / (shares.sum(dim=dim, keepdim=True) + small)
-        return shares
+        return _rounds(torch.exp(wide - wide.amax(dim=(-2, -1), keepdim=True)), rounds, small, rows_first)
 
     return in_blocks(run, tables)
+
+
+def evened(shares: torch.Tensor, rounds: int, small: float, rows_first: bool) -> torch.Tensor:
+    """The rounds of ``balanced`` on tables [rows, n, n] that are positive shares already, without the exponential."""
+    return in_blocks(lambda block: _rounds(block.float(), rounds, small, rows_first), shares)
+
+
+def row_shares(tables: torch.Tensor) -> torch.Tensor:
+    """The softmax of every row of each table [rows, n, n], in FP32: shares that sum to one in each row."""
+
+    def run(block: torch.Tensor) -> torch.Tensor:
+        wide = block.float()
+        shares = torch.exp(wide - wide.amax(dim=-1, keepdim=True))
+        return shares / shares.sum(dim=-1, keepdim=True)
+
+    return in_blocks(run, tables)
+
+
+def _rounds(shares: torch.Tensor, rounds: int, small: float, rows_first: bool) -> torch.Tensor:
+    """Divide columns and rows by their sums in turn, ``rounds`` times."""
+    for _ in range(rounds):
+        for dim in (-1, -2) if rows_first else (-2, -1):
+            shares = shares / (shares.sum(dim=dim, keepdim=True) + small)
+    return shares
 
 
 def read_streams_by_row(state: torch.Tensor, weights: torch.Tensor, rounded: torch.dtype) -> torch.Tensor:

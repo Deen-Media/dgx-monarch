@@ -117,7 +117,7 @@ def parts() -> Any:
     return SimpleNamespace(tiles=tiles, turn_tile=turn_tile, clamped_gate=clamped_gate, round_rows=round_rows)
 
 
-def launch(kernel: Any, blocks: int, *args: Any, **options: Any) -> None:
+def launch(kernel: Any, blocks: int, *args: Any, fused: bool = FUSE_ROUNDING, **options: Any) -> None:
     """Start ``blocks`` blocks of a Triton kernel on the current stream."""
     if blocks > 0:
-        kernel[(blocks,)](*args, enable_fp_fusion=FUSE_ROUNDING, **options)
+        kernel[(blocks,)](*args, enable_fp_fusion=fused, **options)

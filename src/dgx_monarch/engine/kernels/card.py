@@ -14,7 +14,7 @@ from typing import Any
 from .packing import TURNS
 
 CARD_VERSION = 2  # version 2 names the sign table of turned weights
-PARTS = ("attention", "experts", "unpack")
+PARTS = ("attention", "experts", "streams", "unpack")
 
 
 @dataclass(frozen=True)

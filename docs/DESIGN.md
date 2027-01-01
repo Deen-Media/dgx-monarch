@@ -7609,8 +7609,9 @@ raises its own error, the others raise `LinkError` with its number.
 
 ### 12.7 Kernels, slots and measurements
 
-These parts are built and tested on a CPU. None of them has run a model, and the
-core does not use them yet.
+These parts are built and tested on a CPU, and the pass over the streams also on
+a GPU with random numbers. None of them has run a model, and the core does not
+use them yet.
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7618,6 +7619,18 @@ core does not use them yet.
   them. Sizes and activation constants are arguments, never defaults. Each kernel
   has a card that names what it computes and the record that proved it. A card
   without a record may not be picked by the planner; today no card has one.
+- **`engine/kernels/streams.py`** joins the write after one sublayer and the read
+  before the next into one pass over the residual streams. Its plain twin is
+  `streams_plain.py`. Three designs were timed on the worker Spark on 2027-01-01,
+  without a clock cap, at about 2.5 GHz. The quickest at every size is `again`:
+  10.9 ms for a pass at 540p, 20.3 ms at 540p with 25 frames and 25.5 ms at 720p
+  with 6 seconds, against 172, 324 and 403 ms in plain torch. It makes the
+  numbers from the streams within 7e-6 of FP64 where they have a size of 1 to 6,
+  and 1 in 10,000 normed values differs from the plain twin. For that, each tile
+  starts its own sum in the tensor cores and FP32 adds the tiles. The rounding
+  inside the tensor cores leans one way, and one sum for a whole row was up to
+  1.8e-4 off. The form of the mixing table (`rounds`, `softmax` or
+  `softmax-rounds`) is a named setting of the recipe.
 - **`engine/weights/`** reads from the drive with direct reads only and fills a
   fixed set of slots. A slot becomes free in one place, when the GPU events of
   every stream that used it have passed.

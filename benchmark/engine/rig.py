@@ -1,7 +1,7 @@
 """The Layer Rig: one Spark's share of a step, with real buffers, reading and cable traffic.
 
-Every layer mixes the residual streams, runs its dense products, gathers keys
-and values and runs attention. An expert layer then swaps heads, runs its
+Every layer runs its dense products, gathers keys and values and runs attention.
+One pass over the residual streams lies between any two sublayers. An expert layer then swaps heads, runs its
 experts a few whole heads at a time from a slot or from memory, and swaps back.
 The numbers are random and mean nothing; the amounts of work and memory are real.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -20,12 +20,13 @@ from dgx_monarch.engine.weights.buffers import HostBuffer
 from dgx_monarch.engine.weights.reader import Backend, DirectFile, LayerStream
 from dgx_monarch.engine.weights.slots import SlotPool, record_cuda_event
 
+from . import stream_cases
 from .kernel_table import RigKernel, layer_weights, result_scales
 from .lanes import layer_pieces, no_kernel_event
 from .loads import make_choice, make_share
 from .shapes import WAITING, RigShape
 
-MIX_ROWS, DENSE_ROWS = 4096, 4096  # rows per call
+DENSE_ROWS = 4096  # rows per call
 TAKE_TIMEOUT_S = 600.0
 
 
@@ -35,6 +36,7 @@ class RigSetting:
 
     attention: RigKernel
     experts: RigKernel
+    streams: RigKernel
     load: str = "uneven"
     heads_per_piece: int = 1
     memory: str = "pinned"
@@ -138,8 +140,7 @@ class LayerRig:
         for _ in range(shape.slots):  # one by one, so that ``close`` frees those that were had before an error
             self._buffers.append(HostBuffer(shape.layer_bytes, setting.memory))
         self._on_gpu = {buffer.address: buffer.tensor(str(device)) for buffer in self._buffers}
-        self._streams = torch.randn((shape.streams, own, shape.width), dtype=torch.float32, device=device)
-        self._turn = torch.linalg.qr(torch.randn(shape.streams, shape.streams))[0].to(device)
+        self._streams = self._stream_part(own)
         self._middle = torch.zeros((4, own, shape.inner), dtype=half, device=device)
         self._summed = torch.zeros((shape.tokens, shape.heads_each, shape.expert_width), dtype=torch.float32,
                                    device=device)
@@ -160,6 +161,17 @@ class LayerRig:
             for buffer, piece in zip(self._buffers, self._pieces, strict=False):
                 self._backend.read(self._file, piece.offset, buffer.address, piece.nbytes)
 
+    def _stream_part(self, own: int) -> stream_cases.StreamPart:
+        """The streams of my rows, and a matrix for each sublayer: one for each class in layers without experts."""
+        shape, source = self.shape, torch.Generator(self.device).manual_seed(self.setting.seed)
+        recipe = replace(stream_cases.RECIPE, streams=shape.streams, width=shape.width)
+        wanted = [stream_cases.wanted_by(recipe, 1 if layer in self._plan else stream_cases.CLASSES, source)
+                  for layer in range(self.layers) for _ in range(2)]
+        kernel: stream_cases.StreamKernel = self.setting.streams.build(shape, 1, self.device)
+        return stream_cases.StreamPart(
+            recipe, kernel, stream_cases.normal(source, own, recipe.row, dtype=torch.bfloat16),
+            stream_cases.mixed_classes(own, source), wanted)
+
     def _random_bytes(self, count: int) -> Tensor:
         return torch.empty(count, dtype=torch.uint8, device=self.device).random_(0, 256)
 
@@ -170,18 +182,27 @@ class LayerRig:
         GPU stood still for a read. While the GPU is behind Python it is about zero, however long Python waits.
         """
         clock, waited, before = PartClock(self.device), 0.0, time.perf_counter()
+        clock.mark("streams")
+        source = self._streams.start()
         for layer in range(self.layers):
-            self._attention_half(layer, clock)
+            answer = self._attention_half(layer, source, clock)
+            clock.mark("streams")
+            source = self._streams.cross(answer)
             if layer in self._plan:
-                waited += self._expert_half(layer, clock)
+                answer, seconds = self._expert_half(layer, clock)
+                waited += seconds
+            clock.mark("streams")
+            if layer + 1 < self.layers:
+                source = self._streams.cross(answer)
+            else:
+                self._streams.finish(answer)
         parts = clock.read()
         wall = time.perf_counter() - before
         return {"seconds": wall, "parts": parts, "host_waited_for_reads": waited}
 
-    def _attention_half(self, layer: int, clock: PartClock) -> None:
+    def _attention_half(self, layer: int, source: Tensor, clock: PartClock) -> Tensor:
+        """Attention with all dense products of the layer. Returns an answer for the streams."""
         shape, rows = self.shape, self.shape.rows
-        clock.mark("streams")
-        source = self._mix(0)
         clock.mark("dense")
         for number in range(shape.products_per_layer // 2):
             self._product(source, layer * shape.products_per_layer + number, self._middle[number % 4])
@@ -198,12 +219,12 @@ class LayerRig:
         source = result.reshape(own, shape.inner)[:, :shape.width]
         for number in range(shape.products_per_layer // 2, shape.products_per_layer):
             self._product(source, layer * shape.products_per_layer + number, self._middle[number % 4])
+        return self._middle[(shape.products_per_layer - 1) % 4][:, :shape.width]
 
-    def _expert_half(self, layer: int, clock: PartClock) -> float:
+    def _expert_half(self, layer: int, clock: PartClock) -> tuple[Tensor, float]:
+        """The experts of a layer. Returns their answer, and how long Python waited for the layer's weights."""
         shape, rows = self.shape, self.shape.rows
         heads = (shape.heads_each, shape.heads_each)
-        clock.mark("streams")
-        self._mix(1)
         own = rows[self.link.rank]
         mine = self._middle[2].view(own, shape.expert_heads, shape.expert_width)
         clock.mark("cable")
@@ -225,9 +246,7 @@ class LayerRig:
         rounded = self._summed.to(torch.bfloat16)
         clock.mark("cable")
         returned = self.link.swap_heads(rounded, rows, heads, back=True)
-        clock.mark("streams")
-        self._streams[1].mul_(0.5).add_(returned.reshape(own, shape.inner)[:, :shape.width], alpha=0.5)
-        return waited
+        return returned.reshape(own, shape.inner)[:, :shape.width], waited
 
     def _weights_of(self, layer: int) -> tuple[Tensor, Callable[[], None]]:
         """Return a layer's bytes, and what to call once its last kernel is queued."""
@@ -240,13 +259,6 @@ class LayerRig:
         lease = stream.take(self._pieces[place].key, TAKE_TIMEOUT_S)
         queue = torch.cuda.current_stream() if self.device.type == "cuda" else None
         return self._on_gpu[stream.buffer(lease).address], lambda: stream.release(lease, queue)
-
-    def _mix(self, source: int) -> Tensor:
-        """Turn the residual streams into each other in FP32, and return one of them in BF16."""
-        for start in range(0, self._streams.shape[1], MIX_ROWS):
-            part = self._streams[:, start:start + MIX_ROWS]
-            part.copy_(torch.tensordot(self._turn, part, dims=1))
-        return self._streams[source].to(torch.bfloat16)
 
     def _product(self, source: Tensor, number: int, out: Tensor) -> None:
         weight = self._dense[number % len(self._dense)]

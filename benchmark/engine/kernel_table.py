@@ -11,6 +11,7 @@ pieces of ``heads`` heads, and returns the function the rig calls:
 
     attention(query [R, Hq, D], key [S, Hk, D], value [S, Hk, D], sink [Hq]) -> [R, Hq, D], BF16
     experts(inputs [h, S, W], choice [h, S, top], share [h, S, top], packed) -> [h, S, W], FP32
+    streams: a ``StreamKernel``, the pass between two sublayers and the way to balance its tables
 
 ``packed`` is a ``PackedHeads``: the piece's experts as they lie in a slot. An
 experts function may return the same buffer at every call.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -30,6 +32,7 @@ from dgx_monarch.engine.kernels import (
     expert_layout,
     experts_bf16,
     experts_int8,
+    streams,
     unpack,
 )
 from dgx_monarch.engine.kernels.card import KernelCard, card_table
@@ -37,11 +40,12 @@ from dgx_monarch.engine.kernels.expert_layout import ExpertShape, Tile
 from dgx_monarch.engine.kernels.packing import widen_fp4
 from dgx_monarch.engine.kernels.plain import attention_plain, clamped_gate, piece_plain
 
+from . import stream_cases
 from .kernel_cases import GATE, PackedHeads, WideBuffers
 from .shapes import RigShape
 
 ROWS_PER_PRODUCT = 8192  # keeps the stand-in's middle result small for an expert with very many rows
-Kernel = Callable[..., Tensor]
+Kernel = Any  # a function, or a ``StreamKernel`` for the streams
 Build = Callable[[RigShape, int, torch.device], Kernel]
 
 
@@ -184,6 +188,10 @@ def _attention(attend: Callable[..., tuple[Tensor, Tensor]]) -> Build:
     return build
 
 
+def _streams(name: str) -> Build:
+    return lambda shape, piece, device: stream_cases.KERNELS[name]
+
+
 def _plain_attention(query: Tensor, key: Tensor, value: Tensor, sink: Tensor) -> tuple[Tensor, Tensor]:
     result, log_sum = attention_plain(query, key, value, sink)
     return result.to(torch.bfloat16), log_sum
@@ -218,6 +226,11 @@ KERNELS = {kernel.card.name: kernel for kernel in (
     RigKernel(_card("plain-attention", "attention", "FP32, for small sizes only", "plain.attention_plain"),
               _attention(_plain_attention)),
     RigKernel(_card("plain-experts", "experts", "FP32, for small sizes only", "plain.piece_plain"), _plain_experts),
+    *(RigKernel(card, _streams(card.name)) for card in streams.CARDS.values()),
+    RigKernel(_card("standin-streams", "streams", "FP32 torch products, state in BF16", "streams_plain.cross_plain"),
+              _streams("standin-streams")),
+    RigKernel(_card("plain-streams", "streams", "FP32, for small sizes only", "streams_plain.cross_plain"),
+              _streams("plain-streams")),
 )}
 
 

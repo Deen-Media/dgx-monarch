@@ -46,7 +46,17 @@ def may_be_judged(args: Any) -> str | None:
         return "the load or the memory plan was changed"
     if args.attention != "attention-bf16" or args.experts not in ("experts-bf16-inside", "experts-bf16-pass"):
         return "the table is for BF16 maths with the engine's own kernels"
+    if not args.streams.startswith("streams-"):
+        return "the streams were not passed by a kernel of the engine"
     return None
+
+
+def held_back(power: dict[str, Any]) -> str | None:
+    """Return why the times of a run do not count, if its GPU was busy and got little power, or None."""
+    if not power["held_back"]:
+        return None
+    return (f"the run was held back, its GPU took under {records.HELD_BACK_W:.0f} W while it was busy, "
+            "and its times do not count")
 
 
 def summarize(steps: Sequence[dict[str, Any]], most_used: int | None) -> dict[str, Any]:
@@ -77,8 +87,8 @@ def measure(run: guard.Run) -> None:
     args, shape = run.args, _shape(run.args)
     drive, cable = LANES[args.lanes]
     table = kernel_table(args.table)
-    setting = RigSetting(pick(table, args.attention, "attention"), pick(table, args.experts, "experts"), args.load,
-                         args.heads_per_piece, args.memory, drive)
+    setting = RigSetting(pick(table, args.attention, "attention"), pick(table, args.experts, "experts"),
+                         pick(table, args.streams, "streams"), args.load, args.heads_per_piece, args.memory, drive)
     started, steps, rig = time.time(), [], None
     backend = make_backend(args.backend, args.chunk_mib << 20)
     link = open_link(args) if cable else None
@@ -106,9 +116,10 @@ def measure(run: guard.Run) -> None:
         summary = summarize(steps, _most_used(run, measured_from))
         summary["gpu_memory_reserved"] = torch.cuda.max_memory_reserved()
         summary["dense_flop"], summary["cable_bytes"] = shape.dense_flop(args.rank), shape.cable_bytes(args.rank)
-        reason = may_be_judged(args) or trial
-        summary["not_judged_because"] = reason
-        cards = {"attention": setting.attention.card.to_json(), "experts": setting.experts.card.to_json()}
+        power = records.power_while_busy(records.machine_between(run.log, measured_from, time.time()))
+        reason = held_back(power) or may_be_judged(args) or trial
+        summary["power"], summary["not_judged_because"] = power, reason
+        cards = {part: getattr(setting, part).card.to_json() for part in ("attention", "experts", "streams")}
         run.record("a08-layer-rig", {**records.settings_of(args), "shape_sizes": vars(shape), "cards": cards, **facts},
                    {"steps": steps, "reads": [vars(read) for read in reads]}, summary, measured_from, warm_up)
         _show(summary, reason, args.shape == TABLE_SHAPE and args.tokens is None)
@@ -141,8 +152,19 @@ def _show(summary: dict[str, Any], reason: str | None, table: bool) -> None:
         held = "under" if summary["under_the_memory_limit"] else "OVER"
         print(f"most memory in use: {summary['most_memory_used'] / GIB:.1f} GiB, {held} the limit of {LIMIT / GIB:.0f}")
     print(f"the GPU waited for reads: {summary['gpu_waited_for_reads_s']:.1f} s of each step")
-    print(result_table(summary["step_s"]) if table else
-          f"measured: {summary['step_s']:.1f} s per step; the plan has no mark for this size")
+    power = summary["power"]
+    if power["held_back"]:
+        print(f"HELD BACK: {power['median_busy_w']:.0f} W while busy. The times of this run do not count; run it again.")
+        print(f"measured: {summary['step_s']:.1f} s per step")
+    else:
+        if power["median_busy_w"] is None:
+            print("power while busy: unknown, so nobody can say whether this Spark was held back")
+        else:
+            low = power["samples_under_the_limit"]
+            print(f"power while busy: {power['median_busy_w']:.0f} W"
+                  + (f", but under {records.HELD_BACK_W:.0f} W in {low} of {power['busy_samples']} busy samples" if low else ""))
+        print(result_table(summary["step_s"]) if table else
+              f"measured: {summary['step_s']:.1f} s per step; the plan has no mark for this size")
     if reason is not None:
         print(f"  No verdict: {reason}.")
 
@@ -156,7 +178,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tokens", type=int, help="another token count with the weights and memory of --shape")
     parser.add_argument("--lanes", choices=sorted(LANES), default="all")
     parser.add_argument("--attention", default="attention-bf16", help="name on the kernel's card")
-    parser.add_argument("--experts", default="standin-experts", help="name on the kernel's card")
+    parser.add_argument("--experts", default="experts-bf16-inside", help="name on the kernel's card")
+    parser.add_argument("--streams", default="streams-again", help="name on the kernel's card")
     parser.add_argument("--table", action="append", help="module:name of a table with more kernels; may be repeated")
     parser.add_argument("--load", choices=("even", "uneven"), default="uneven")
     parser.add_argument("--heads-per-piece", type=int, choices=(1, 2, 4, 8), default=1)

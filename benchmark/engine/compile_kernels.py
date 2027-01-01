@@ -43,6 +43,7 @@ class Build:
     values: dict[str, int | bool]
     warps: int
     stages: int = 3
+    fused: bool = True  # whether a product and a sum may share one rounding, as the kernel's launch says it
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,10 @@ class Compiled:
     registers: int
     spilled_bytes: int
     flushes_small_numbers: bool
+    flushing: tuple[str, ...]  # the instructions that take a very small number for zero
     reads_ahead: bool
+    fused_products: int  # instructions that round a product and a sum only once
+    longest_sum: int  # products that the tensor cores add up in one go; each addition loses something
 
 
 def _tiled(tile: Tile) -> dict[str, int | bool]:
@@ -116,9 +120,40 @@ def _unpack_builds() -> Iterator[Build]:
                 {"WIDTH": 512, "TURN": TURN, "BN": 16}, 4)
 
 
+def _stream_builds() -> Iterator[Build]:
+    """Every tile that A13 times, for a layer with one matrix and for one with a matrix for each class."""
+    from dgx_monarch.engine.kernels import streams
+
+    from .stream_cases import CLASSES, RECIPE
+    built, piece = streams.kernels(), RECIPE.width & -RECIPE.width
+    halves, wide, whole = ("state", "answer", "source", "normed"), ("mix", "gains", "bias", "scales", "numbers"), "i32"
+    types = {**dict.fromkeys(halves, "*bf16"), **dict.fromkeys((*wide, "matrices", "raw", "tables"), "*fp32"),
+             "classes": "*i32", "rows": whole, "rounds": whole, "answer_step": whole, "factor": "fp32", "small": "fp32"}
+    sizes = {"WIDTH": RECIPE.width, "STREAMS": RECIPE.streams, "NUMBERS": RECIPE.numbers, "READ_AT": RECIPE.read_at,
+             "ROUNDED": RECIPE.rounded, "KEEP": False, "PIECES": RECIPE.width // piece, "PIECE": piece}
+
+    def build(name: str, kernel: Any, warps: int, stages: int = streams.STAGES, **values: int | bool) -> Build:
+        return Build(f"streams {name}", kernel, types, values, warps, stages=stages, fused=streams.FUSE_ROUNDING)
+
+    for tile in (tile for tiles in streams.TILES.values() for tile in tiles):
+        for blocks, write in ((1, True), (CLASSES, True), (1, False)):
+            both = {**sizes, "MATRICES": blocks, "SCALES": CLASSES, "WRITE": write, "BM": tile.rows}
+            name = f"{'' if write else 'read half of '}{tile.label()}, {blocks} matrices"
+            if tile.design == "held":
+                yield build(name, built.held, tile.warps, **both, READ=True, GROUP=tile.group)
+            else:
+                yield build(name, built.swept, tile.warps, tile.stages, **both, AGAIN=tile.design == "again",
+                            BK=tile.channels, SLOTS=1 << (RECIPE.numbers - 1).bit_length())
+    yield build("write half", built.held, 8, **sizes, MATRICES=1, SCALES=1, WRITE=True, READ=False, BM=1, GROUP=1)
+    yield build("gather", built.gather, 8, **sizes, SCALES=CLASSES)
+    for name, shares in (("rounds alone", False), ("softmax first", True)):
+        yield build(f"balance {name}", built.balance, 4, STREAMS=RECIPE.streams, FIRST=1, SHARES=shares,
+                    BM=streams.BALANCE_ROWS)
+
+
 def builds(only: str = "") -> list[Build]:
     """Every kernel in every size that the experiments offer, filtered by a part of the name."""
-    return [build for source in (_bf16_builds, _int8_builds, _unpack_builds) for build in source()
+    return [build for source in (_bf16_builds, _int8_builds, _unpack_builds, _stream_builds) for build in source()
             if only in build.name]
 
 
@@ -132,13 +167,31 @@ def aligned(names: list[str], types: dict[str, str]) -> dict[tuple[int], list[tu
             if types.get(name, "").startswith("*")}
 
 
+def longest_sum(ptx: str) -> int:
+    """The most tensor core products that the text adds into one register before something else is written there.
+
+    One tile of ``K`` channels takes ``K / 16`` of them for each pair of operands. A sum that goes on into the next
+    tile shows more.
+    """
+    added: dict[str, int] = {}
+    longest = 0
+    for line in ptx.splitlines():
+        code = line.partition("//")[0]
+        if "mma.sync" in code:
+            result, *_, start = (re.findall(r"%r\d+", part) for part in re.findall(r"\{([^}]*)\}", code))
+            added.update({new: added.get(old, 0) + 1 for new, old in zip(result, start, strict=True)})
+            longest = max(longest, *(added[register] for register in result))
+        elif written := re.match(r"\s+(?:@\S+\s+)?[a-z][\w.]*\s+(\{[^}]*\}|%r\d+)", code):
+            for register in re.findall(r"%r\d+", written[1]):
+                added.pop(register, None)
+    return longest
+
+
 def compile_one(build: Build) -> Compiled:
     """Compile one kernel for the chip and read what the assembler reports."""
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
     from triton.compiler import compile as triton_compile
-
-    from dgx_monarch.engine.kernels.triton_parts import FUSE_ROUNDING
 
     names = build.kernel.arg_names
     signature = {name: "constexpr" if name in build.values else build.types[name] for name in names}
@@ -150,7 +203,7 @@ def compile_one(build: Build) -> Compiled:
         with contextlib.redirect_stdout(said):
             done = triton_compile(source, target=GPUTarget("cuda", CAPABILITY, 32),
                                   options={"num_warps": build.warps, "num_stages": build.stages,
-                                           "enable_fp_fusion": FUSE_ROUNDING})
+                                           "enable_fp_fusion": build.fused})
     finally:
         if before is None:
             del os.environ["TRITON_DUMP_PTXAS_LOG"]
@@ -165,7 +218,10 @@ def compile_one(build: Build) -> Compiled:
     return Compiled(name=build.name, shared_bytes=int(done.metadata.shared),
                     registers=number(r"(\d+) registers"), spilled_bytes=number(r"(\d+) bytes spill"),
                     flushes_small_numbers=".ftz" in done.asm["ptx"],
-                    reads_ahead="cp.async" in done.asm["ptx"])
+                    flushing=tuple(sorted(set(re.findall(r"[a-z]\w*[\w.:]*\.ftz[\w.]*", done.asm["ptx"])))),
+                    reads_ahead="cp.async" in done.asm["ptx"],
+                    fused_products=len(re.findall(r"\b(?:fma|mad)\.\S*f32", done.asm["ptx"])),
+                    longest_sum=longest_sum(done.asm["ptx"]))
 
 
 def main(argv: list[str] | None = None) -> int:
