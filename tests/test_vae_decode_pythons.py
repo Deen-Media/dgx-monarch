@@ -127,7 +127,7 @@ def test_ci_decodes_against_a_comfyui_release_on_every_version_of_the_list():
     (setup,) = [step for step in job["steps"] if "setup-python" in step.get("uses", "")]
     assert setup["with"]["python-version"] == "${{ matrix.python }}"
     # What needs no ComfyUI runs in ci.yml, or here where ci.yml has no such Python.
-    ordinary = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["lint-and-unit"]
+    ordinary = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["unit"]
     (rest,) = [step for step in job["steps"] if "tests/test_vae_decode_*.py" in step.get("run", "")]
     there = json.dumps(ordinary["strategy"]["matrix"]["python"])
     assert rest["if"] == ("${{ !cancelled() && steps.install.outcome == 'success' && "

@@ -7273,6 +7273,8 @@ dgx-monarch/
 ├── tools/gen_dgxm_top_image.py # renders docs/media/dgxm-top.svg from a
 │                              #   synthetic recording
 ├── tools/gen_demo_inputs.py   # draws example_workflows/input from code
+├── tools/suite_parts.py       # which test files each part of the CPU suite
+│                              #   runs; scripts/test_cpu.sh and CI use it
 ├── example_workflows/artifacts.toml # the model files each template needs
 │                              #   staged: models subfolder, source, size, sha256
 ├── example_workflows/input/   # the demo images, clips and music the templates'
@@ -7283,7 +7285,8 @@ dgx-monarch/
 ├── docs/                      # DESIGN.md (this), INSTALL, CLUSTER, MODELS,
 │                              #   TROUBLESHOOTING, VALIDATION, ADAPTERS
 ├── skills/                    # §6.2
-└── .github/workflows/         # lint+unit (x86 CPU), daily comfy canary on
+└── .github/workflows/         # lint, and the CPU suite in parts on x86 and
+                               #   ARM64; daily comfy canary on
                                #   master and the newest release tag, weekly
                                #   torchmonarch canary
 ```
