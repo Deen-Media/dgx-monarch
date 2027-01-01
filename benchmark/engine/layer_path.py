@@ -8,7 +8,7 @@ FP32 sums in one agreed order.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import torch
@@ -35,7 +35,7 @@ class PathCase:
     query_heads: int = cases.QUERY_HEADS
     key_heads: int = cases.KEY_HEADS
     head_size: int = cases.HEAD_SIZE
-    shape: ExpertShape = field(default_factory=ExpertShape)
+    shape: ExpertShape = cases.EXPERTS
 
     @property
     def width(self) -> int:
@@ -93,7 +93,7 @@ def triton_head(case: PathCase, device: str) -> RunHead:
 
     def run(inputs: Tensor, choice: Tensor, share: Tensor) -> Tensor:
         out = torch.empty(inputs.shape, dtype=torch.float32, device=device)
-        experts_bf16.run_piece(inputs, choice, share, weights, buffers, out, shape=case.shape)
+        experts_bf16.run_piece(inputs, choice, share, weights, buffers, out, shape=case.shape, setting=cases.GATE)
         return out
     return run
 

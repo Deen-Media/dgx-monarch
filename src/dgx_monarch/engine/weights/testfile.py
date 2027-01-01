@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from .buffers import ALIGN, HostBuffer, round_up
-from .reader import DirectFile, ThreadReader
+from .buffers import ALIGN, BufferMemoryError, HostBuffer, round_up
+from .reader import DirectFile, ReadError, ThreadReader
 
 GIB = 1 << 30
 MARK = "dgx-monarch engine test file"
@@ -146,19 +146,29 @@ class _Writer:
 
     def run(self, threads: int) -> list[int]:
         workers = [threading.Thread(target=self._work, name=f"test-file-{i}") for i in range(threads)]
-        for worker in workers:
-            worker.start()
         try:
             for worker in workers:
-                worker.join()
-        except BaseException as error:  # a signal: let no thread write into a closed file
-            self._errors.append(error)
+                worker.start()
             for worker in workers:
                 worker.join()
+        except BaseException as error:  # a signal, or no more threads: let none write into a closed file
+            self._errors.append(error)
+            self._wait_for(workers)
             raise
         if self._errors:
             raise self._errors[0]
         return self._checksums
+
+    @staticmethod
+    def _wait_for(workers: Sequence[threading.Thread]) -> None:
+        """Wait until no thread runs any more, also when further signals arrive."""
+        while any(worker.is_alive() for worker in workers):
+            try:
+                for worker in workers:
+                    if worker.is_alive():
+                        worker.join()
+            except BaseException:
+                continue  # the first reason to stop is already on its way
 
     def _claim(self) -> int | None:
         with self._lock:
@@ -171,8 +181,9 @@ class _Writer:
         return index
 
     def _work(self) -> None:
-        buffer = HostBuffer(self._block)
+        buffer: HostBuffer | None = None
         try:
+            buffer = HostBuffer(self._block)  # inside, because a file without one writer is no file
             view = buffer.view()
             while (index := self._claim()) is not None:
                 ctypes.memmove(buffer.address, os.urandom(self._block), self._block)
@@ -185,7 +196,8 @@ class _Writer:
         except BaseException as error:
             self._errors.append(error)
         finally:
-            buffer.free()
+            if buffer is not None:
+                buffer.free()
 
 
 def _dump_record(record: FileRecord, out: TextIO) -> None:
@@ -341,7 +353,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{check(args.path, args.every)} blocks of {args.path.name} are whole")
             else:
                 print("removed: " + (", ".join(remove(args.path)) or "nothing was there"))
-    except (TestFileError, OSError) as error:
+    except (TestFileError, ReadError, BufferMemoryError, OSError, ValueError) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
     return 0

@@ -121,7 +121,11 @@ class NcclLink:
         try:
             patience = timedelta(seconds=self._meet_s)
             listener = listen_on(address, port).detach() if rank == 0 else None  # the store closes it
-            self._store = dist.TCPStore(address, port, world, rank == 0, timeout=patience, master_listen_fd=listener)
+            try:  # without waiting for the others, because ``meet`` says how many came
+                self._store = dist.TCPStore(address, port, world, rank == 0, timeout=patience, wait_for_workers=False,
+                                            master_listen_fd=listener)
+            except dist.DistError as error:
+                raise CableError(f"rank 0 did not answer at port {port} within {self._meet_s:.0f} s") from error
             self.meet("the start")
             dist.init_process_group(backend, store=self._store, rank=rank, world_size=world,
                                     timeout=timedelta(seconds=timeout_s),
@@ -196,6 +200,8 @@ class NcclLink:
     def _check_world(self, parts: Sequence[int]) -> None:
         if len(parts) != self.world:
             raise CableError(f"the work is laid out for {len(parts)} ranks, but {self.world} are running")
+        if min(parts) < 0:
+            raise CableError(f"a part cannot be smaller than nothing: {tuple(parts)}")
 
     def _on_device(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor if tensor.device.type == self.device.type else tensor.to(self.device)

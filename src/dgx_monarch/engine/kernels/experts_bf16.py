@@ -38,7 +38,7 @@ from torch import Tensor
 from . import expert_layout as layout
 from .card import KernelCard
 from .expert_layout import ExpertShape, RowPlan, Tile, TileTable
-from .packing import FILE_TURN, LEVELS, TURNS
+from .packing import FILE_TURN, LEVELS, SCALE_GROUP, TURNS
 from .plain import ClampedGate
 from .triton_parts import FORMS, FUSE_ROUNDING, launch, parts
 
@@ -182,6 +182,36 @@ def check_turn(turn: str, form: str, gate_up: Tensor, levels: tuple[Tensor | Non
                 raise ValueError("an expert needs an FP32 table of 16 levels of its own for each of gate, up and down")
 
 
+def check_piece(inputs: Tensor, choice: Tensor, share: Tensor, out: Tensor, weights: Any, shape: ExpertShape) -> None:
+    """Refuse tensors that are not as ``shape`` says: a kernel would read or write past their end without an error."""
+    heads, tokens, _ = choice.shape
+    experts, packed = heads * shape.experts_per_head, 2 if weights.form in ("fp4", "w4a8") else 1
+    gate_rows, down_rows = (experts, 2 * shape.hidden), (experts, shape.width)
+    kind = {"bf16": torch.bfloat16, "int8": torch.int8}.get(weights.form)  # codes may be signed or not
+    wanted = [("inputs", inputs, (heads, tokens, shape.width), torch.bfloat16),
+              ("share", share, tuple(choice.shape), torch.float32),
+              ("out", out, (heads, tokens, shape.width), torch.float32),
+              ("gate_up", weights.gate_up, (*gate_rows, shape.width // packed), kind),
+              ("down", weights.down, (*down_rows, shape.hidden // packed), kind),
+              ("gate_up_scale", weights.gate_up_scale, gate_rows, torch.float32),
+              ("down_scale", weights.down_scale, down_rows, torch.float32)]
+    if packed == 2:
+        wanted += [("gate_up_blocks", weights.gate_up_blocks, (*gate_rows, shape.width // SCALE_GROUP), None),
+                   ("down_blocks", weights.down_blocks, (*down_rows, shape.hidden // SCALE_GROUP), None)]
+    for name, tensor, size, dtype in wanted:
+        if tuple(tensor.shape) != size or not tensor.is_contiguous() or dtype not in (None, tensor.dtype):
+            raise ValueError(f"{name} must be {size} in one run{f' of {dtype}' if dtype else ''}, "
+                             f"not {tuple(tensor.shape)} of {tensor.dtype}")
+
+
+def check_room(buffers: Any, rows: int, spare_rows: int, shape: ExpertShape) -> None:
+    """Refuse the buffers of another shape, or of fewer rows than these and the spare ones."""
+    if (buffers.gathered.shape[1], buffers.middle.shape[1]) != (shape.width, shape.hidden):
+        raise ValueError("the piece buffers were made for experts of another size")
+    if buffers.gathered.shape[0] < rows + spare_rows:
+        raise ValueError("the piece buffers are too small for these rows and their spare rows")
+
+
 @dataclass
 class PieceBuffers:
     """The working memory of one piece, allocated once and used for every piece."""
@@ -250,7 +280,7 @@ def gather(inputs: Tensor, plan: RowPlan, out: Tensor) -> None:
 
 def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Weights, buffers: PieceBuffers, out: Tensor,
               gate_up_tile: Tile = layout.GATE_UP_BF16[0], down_tile: Tile = layout.DOWN_BF16[0],
-              shape: ExpertShape = ExpertShape(), setting: ClampedGate = ClampedGate(),
+              *, shape: ExpertShape, setting: ClampedGate,
               after: Callable[[str], None] = lambda stage: None) -> None:
     """One piece: ``inputs [heads, tokens, width]`` BF16 in, ``out`` of the same shape in FP32.
 
@@ -260,11 +290,11 @@ def run_piece(inputs: Tensor, choice: Tensor, share: Tensor, weights: Weights, b
     is called with the name of each stage once its work has been queued, so that a
     caller can time the stages.
     """
+    check_piece(inputs, choice, share, out, weights, shape)
+    check_room(buffers, choice.numel(), max(gate_up_tile.rows, down_tile.rows), shape)
     plan = layout.order_rows(choice, shape.experts_per_head)
     after("sort")
     rows, experts = plan.source.numel(), plan.offsets.numel() - 1
-    if buffers.gathered.shape[0] < rows + max(gate_up_tile.rows, down_tile.rows):
-        raise ValueError("the piece buffers are too small for these rows and their spare rows")
     gather(inputs, plan, buffers.gathered)
     after("gather")
     table = layout.tile_table(plan.offsets, gate_up_tile.rows, layout.tile_bound(rows, experts, gate_up_tile.rows))

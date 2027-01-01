@@ -85,7 +85,10 @@ class HostBuffer:
 
     def _allocate_mapped(self) -> None:
         size = round_up(self.nbytes, LARGE_PAGE)
-        self._map = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        try:
+            self._map = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        except OSError as error:
+            raise BufferMemoryError(f"{size} bytes of memory cannot be had: {error.strerror}") from error
         anchor = ctypes.c_ubyte.from_buffer(self._map)
         self.address = ctypes.addressof(anchor)
         del anchor  # it would keep the map from closing
@@ -102,7 +105,10 @@ class HostBuffer:
     def _allocate_pinned(self) -> None:
         import torch
 
-        self._pinned = torch.empty(self.nbytes + ALIGN, dtype=torch.uint8, pin_memory=True)
+        try:
+            self._pinned = torch.empty(self.nbytes + ALIGN, dtype=torch.uint8, pin_memory=True)
+        except RuntimeError as error:
+            raise BufferMemoryError(f"CUDA gives no {self.nbytes} bytes of pinned memory: {error}") from error
         self.address = round_up(self._pinned.data_ptr())
 
     def _register(self) -> None:
@@ -110,8 +116,10 @@ class HostBuffer:
 
         try:
             pin_memory(self.address, round_up(self.nbytes, LARGE_PAGE))
-        except BaseException:
+        except BaseException as error:
             self.free()
+            if isinstance(error, RuntimeError):
+                raise BufferMemoryError(f"CUDA does not take {self.nbytes} bytes of ours: {error}") from error
             raise
         self._registered = True
 

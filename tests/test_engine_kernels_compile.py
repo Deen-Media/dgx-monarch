@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("torch")
 pytest.importorskip("triton")
 
 from benchmark.engine import compile_kernels

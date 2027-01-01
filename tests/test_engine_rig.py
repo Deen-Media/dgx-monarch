@@ -4,14 +4,14 @@ from __future__ import annotations
 import functools
 import itertools
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-torch = pytest.importorskip("torch")
+import torch
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -42,7 +42,8 @@ from benchmark.engine.shapes import (  # noqa: E402
 )
 
 from dgx_monarch.engine.weights import testfile  # noqa: E402
-from dgx_monarch.engine.weights.reader import DirectFile, ReadError, make_backend  # noqa: E402
+from dgx_monarch.engine.weights.buffers import BufferMemoryError, HostBuffer  # noqa: E402
+from dgx_monarch.engine.weights.reader import DirectFile, make_backend  # noqa: E402
 
 HIGH, STANDARD = SHAPES["720p6s-high"], SHAPES["540p-standard"]
 
@@ -152,13 +153,17 @@ def _tiny(weights):
 
 @pytest.fixture
 def layers_file(tmp_path):
+    probe = tmp_path / "probe"  # asked once and apart, so that no fault of ours can look like a reason to skip
+    try:
+        os.close(os.open(probe, os.O_RDWR | os.O_CREAT | os.O_DIRECT))
+    except OSError:
+        pytest.skip("this file system has no direct reads")
+    probe.unlink()
+
     def make(shape, count):
         path = tmp_path / "layers.bin"
-        try:
-            testfile.make(path, count * shape.layer_bytes, block=BLOCK, keep=0)
-            return DirectFile(path)
-        except (testfile.TestFileError, ReadError):
-            pytest.skip("this file system has no direct reads")
+        testfile.make(path, count * shape.layer_bytes, block=BLOCK, keep=0)
+        return DirectFile(path)
     return make
 
 
@@ -186,6 +191,27 @@ def test_a_tiny_rig_runs_steps_on_the_cpu(layers_file, weights, experts, drive):
     assert set(steps[0]["parts"]) == {"streams", "dense", "cable", "attention", "experts", WAITING}
     assert all(step["seconds"] > 0 for step in steps)
     assert reads[:6] == ([0, 1] * 3 if drive else [])
+
+
+def test_a_slot_that_cannot_be_had_frees_the_slots_before_it(layers_file, monkeypatch):
+    shape, table, had = _tiny("int8"), kernel_table.kernel_table(), []
+
+    def second_fails(nbytes, memory):
+        if had:
+            raise BufferMemoryError("no more")
+        had.append(HostBuffer(nbytes, memory))
+        return had[0]
+
+    monkeypatch.setattr(rig, "HostBuffer", second_fails)
+    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
+    backend = make_backend("threads-1", BLOCK)
+    try:
+        with layers_file(shape, 2) as file, pytest.raises(BufferMemoryError, match="no more"):
+            rig.LayerRig(shape, setting, rig.NoCable(0), file, backend, device="cpu")
+    finally:
+        backend.close()
+    with pytest.raises(BufferMemoryError, match="freed"):
+        had[0].view()
 
 
 class _SlowBackend:

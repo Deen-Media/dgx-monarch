@@ -15,13 +15,13 @@ from .packing import to_int8_rows, turn_fp16
 
 @dataclass(frozen=True)
 class ClampedGate:
-    """Settings of the experts' activation."""
+    """Settings of the experts' activation. They belong to a model, so neither has a default."""
 
-    slope: float = 1.702
-    limit: float = 7.0
+    slope: float
+    limit: float
 
 
-def clamped_gate(gate: Tensor, up: Tensor, setting: ClampedGate = ClampedGate()) -> Tensor:
+def clamped_gate(gate: Tensor, up: Tensor, setting: ClampedGate) -> Tensor:
     """gate * sigmoid(slope * gate) * (up + 1), with gate clamped above and up clamped on both sides.
 
     The sigmoid sees the clamped gate.
@@ -53,7 +53,7 @@ def attention_plain(query: Tensor, key: Tensor, value: Tensor, sink: Tensor,
     return torch.cat(outputs), torch.cat(sums, dim=1)
 
 
-def expert_plain(rows: Tensor, gate_up: Tensor, down: Tensor, setting: ClampedGate = ClampedGate(),
+def expert_plain(rows: Tensor, gate_up: Tensor, down: Tensor, setting: ClampedGate,
                  turn: str = "none", rounded: bool = False) -> Tensor:
     """One expert in FP32: ``rows [R, D]``, ``gate_up [2 * H, D]`` with the gate first, ``down [D, H]``.
 
@@ -71,7 +71,7 @@ def expert_plain(rows: Tensor, gate_up: Tensor, down: Tensor, setting: ClampedGa
 
 
 def piece_plain(inputs: Tensor, choice: Tensor, share: Tensor, gate_up: Tensor, down: Tensor,
-                setting: ClampedGate = ClampedGate()) -> Tensor:
+                setting: ClampedGate) -> Tensor:
     """A piece of whole routing heads in FP32, one product per expert.
 
     Shapes: inputs ``[heads, S, D]``, choice and share ``[heads, S, top]``,
@@ -94,7 +94,7 @@ def piece_plain(inputs: Tensor, choice: Tensor, share: Tensor, gate_up: Tensor, 
 
 
 def expert_int8_plain(rows: Tensor, gate_up: Tensor, gate_up_scale: Tensor, down: Tensor, down_scale: Tensor,
-                      chunk: int, turn: str, setting: ClampedGate = ClampedGate()) -> Tensor:
+                      chunk: int, turn: str, setting: ClampedGate) -> Tensor:
     """One expert as the INT8 kernels compute it, with whole-number products.
 
     Each input row has one scale. The middle result has one scale per row and

@@ -20,6 +20,8 @@ from .packing import FILE_TURN, LEVELS, SCALE_GROUP, TURN_FACTOR, TURN_GROUP, TU
 from .triton_parts import launch, parts
 
 ROW_TILE = 64
+WIDE_TILE = 256  # columns that one block widens
+NARROW_ROW = 512  # the longest row of which one block rounds 32; of a longer one it rounds 8
 
 
 @functools.cache
@@ -87,6 +89,14 @@ def _rows(weights: Tensor, tile: int) -> int:
     return rows
 
 
+def _check_sizes(**parts: tuple[Tensor | None, int]) -> None:
+    """Refuse tensors that hold another number of values than the kernel will read or write."""
+    for name, (tensor, size) in parts.items():
+        if tensor is None or tensor.numel() != size or not tensor.is_contiguous():
+            raise ValueError(f"{name} must hold {size} values in one run, not "
+                             f"{'none' if tensor is None else tuple(tensor.shape)}")
+
+
 def widen(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Tensor | None = None) -> Tensor:
     """Write weights ``[..., N, K]`` into ``out``: FP4 codes with block scales and INT8 as it is into BF16,
     codes with level tables ``[tables, 16]`` into INT8. The output rows are shared out evenly among the tables."""
@@ -94,12 +104,20 @@ def widen(weights: Tensor, block_scales: Tensor | None, out: Tensor, levels: Ten
     form = "w4a8" if levels is not None else "int8" if block_scales is None else "fp4"
     if out.dtype != (torch.int8 if form == "w4a8" else torch.bfloat16):
         raise ValueError(f"{form} weights cannot be written as {out.dtype}")
-    tables = 1 if levels is None else levels.numel() // LEVELS
+    if width % WIDE_TILE:
+        raise ValueError(f"{width} columns are not a multiple of {WIDE_TILE}")
+    cells = rows * width
+    _check_sizes(out=(out, cells), weights=(weights, cells if form == "int8" else cells // 2))
+    if form != "int8":
+        _check_sizes(block_scales=(block_scales, cells // SCALE_GROUP))
+    tables = 1 if levels is None else max(levels.numel() // LEVELS, 1)
+    if levels is not None:
+        _check_sizes(levels=(levels, tables * LEVELS))
     if rows % tables or rows // tables % ROW_TILE:
         raise ValueError(f"{rows} output rows cannot share {tables} level tables in tiles of {ROW_TILE}")
-    launch(_widen_kernel(form), rows // ROW_TILE * (width // 256), weights,
+    launch(_widen_kernel(form), rows // ROW_TILE * (width // WIDE_TILE), weights,
            weights if block_scales is None else block_scales, weights if levels is None else levels, out,
-           WIDTH=width, LEVEL_ROWS=max(rows // tables, 1), BN=ROW_TILE, BK=256, num_warps=4)
+           WIDTH=width, LEVEL_ROWS=max(rows // tables, 1), BN=ROW_TILE, BK=WIDE_TILE, num_warps=4)
     return out
 
 
@@ -117,6 +135,7 @@ def turn_back(weights: Tensor, scales: Tensor, out: Tensor, table: str = FILE_TU
     width = out.shape[-1]
     number = _turning(width, table)
     blocks = _rows(out, ROW_TILE) // ROW_TILE * (width // TURN_GROUP)
+    _check_sizes(out=(out, out.numel()), weights=(weights, out.numel()))
     launch(_kernels().turn_back, blocks, weights, out, WIDTH=width, TURN=number, BN=ROW_TILE, num_warps=8)
     return scales * TURN_FACTOR
 
@@ -125,16 +144,22 @@ def turn_inputs(values: Tensor, out: Tensor, table: str = FILE_TURN) -> Tensor:
     """Write the turned BF16 inputs ``[..., T, K]``, any number of rows."""
     width, rows = values.shape[-1], values.shape[:-1].numel()
     number = _turning(width, table)
+    if out.shape[-1] != width or out.numel() < values.numel() or not (
+            values.is_contiguous() and out.is_contiguous()):
+        raise ValueError(f"inputs {tuple(values.shape)} cannot be turned into {tuple(out.shape)}")
     launch(_kernels().turn_inputs, -(-rows // 16) * (width // TURN_GROUP), values, out, rows,
            WIDTH=width, TURN=number, BN=16, num_warps=4)
     return out
 
 
 def round_fp4(packed: Tensor, block_scales: Tensor, out: Tensor, out_scale: Tensor) -> None:
-    """Round 4-bit weights to INT8 with one scale per output row, as 540p Fast needs."""
+    """Round 4-bit weights to INT8 with one scale per output row, as the INT8 experts need."""
     width = out.shape[-1]
     if width % SCALE_GROUP:
         raise ValueError(f"{width} columns are not a multiple of {SCALE_GROUP}")
-    tile = 32 if width <= 512 else 8
-    launch(_kernels().round_fp4, _rows(out, tile) // tile, packed, block_scales, out, out_scale,
+    tile = 32 if width <= NARROW_ROW else 8
+    rows, cells = _rows(out, tile), out.numel()
+    _check_sizes(packed=(packed, cells // 2), block_scales=(block_scales, cells // SCALE_GROUP), out=(out, cells),
+                 out_scale=(out_scale, rows))
+    launch(_kernels().round_fp4, rows // tile, packed, block_scales, out, out_scale,
            WIDTH=width, BN=tile, num_warps=4)

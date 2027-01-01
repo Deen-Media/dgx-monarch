@@ -39,7 +39,7 @@ def _never() -> bool:
 
 
 class DirectFile:
-    """A file opened for direct reads. It refuses a file system that only offers buffered ones."""
+    """A file opened for direct reads. It refuses a file system that does not take them."""
 
     def __init__(self, path: str | Path) -> None:
         try:
@@ -118,8 +118,15 @@ class ThreadReader:
                 broken.set()
                 raise
 
-        tasks = [self._pool.submit(work) for _ in range(self.threads)]
-        wait(tasks)  # all of them, so that no thread writes into the slot after an error
+        tasks = []
+        try:
+            for _ in range(self.threads):
+                tasks.append(self._pool.submit(work))
+        except BaseException:  # no further thread could be started; those that run must end first
+            broken.set()
+            raise
+        finally:
+            wait(tasks)  # all of them, so that no thread writes into the slot after an error
         for task in tasks:
             task.result()
 

@@ -8,7 +8,7 @@ used come from ``loads.py``, so that the load is known.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any
 
@@ -54,7 +54,7 @@ class LayerCase:
     seed: int
     gate_up_tile: Tile | None = None
     down_tile: Tile | None = None
-    shape: ExpertShape = field(default_factory=ExpertShape)
+    shape: ExpertShape = cases.EXPERTS
 
     def __post_init__(self) -> None:
         if self.form not in FORMS:
@@ -197,12 +197,12 @@ class Layer:
                 whole = self._whole_weights(packed)
                 after("unpack")
                 experts_int8.run_piece(*given, whole, self.whole_buffers, self.out[heads], *tiles, shape=shape,
-                                       after=after)
+                                       setting=cases.GATE, after=after)
             elif self.buffers is not None:
                 weights = packed.inside()
                 after("unpack")
                 experts_bf16.run_piece(*given, weights, self.buffers, self.out[heads], *tiles, shape=shape,
-                                       after=after)
+                                       setting=cases.GATE, after=after)
         return self.out
 
 

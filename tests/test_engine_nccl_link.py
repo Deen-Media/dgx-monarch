@@ -1,6 +1,7 @@
 """The NCCL link's own logic, run over gloo between CPU processes, and its choice of rails."""
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
@@ -8,8 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-
-torch = pytest.importorskip("torch")
+import torch
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -19,6 +19,7 @@ from benchmark.engine import a07_cable  # noqa: E402
 
 from dgx_monarch.engine.link import nccl, peers  # noqa: E402
 from dgx_monarch.engine.link.nccl import CableError, NcclLink  # noqa: E402
+from rank_exit_helpers import leave  # noqa: E402
 
 CASES = (((5, 3), (2, 2)), ((3, 5), (1, 3)), ((4, 4), (2, 2)), ((6, 0), (4, 0)))
 
@@ -52,9 +53,14 @@ def _work(rank, world, port, route, dtype, results):
                     link.gather_rows(whole[my_rows], wrong)
             with pytest.raises(CableError):
                 link.swap_heads(whole[my_rows], rows, (7, 7))
+            with pytest.raises(CableError, match="smaller than nothing"):
+                link.gather_rows(whole[:3], (3, -1) if rank == 0 else (-1, 3))
         results.put((rank, None))
     except BaseException as error:
         results.put((rank, repr(error)))
+    results.close()
+    results.join_thread()  # the answer is out before the process ends at once
+    leave()
 
 
 def _free_port():
@@ -139,27 +145,56 @@ def test_a_rank_that_ended_in_good_order_gives_the_other_time_to_finish():
 def _rank_that_dies(port):
     NcclLink(0, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={})
     time.sleep(1)
-    import os
-
     os._exit(9)
 
 
+def _rank_that_notices(port, results):
+    told = []
+    with NcclLink(1, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={}, gone=told.append):
+        _until(lambda: told, 20)
+    results.put(told)
+    results.close()
+    results.join_thread()
+    leave()
+
+
 def test_the_death_of_the_rank_that_holds_the_store_is_noticed_at_once():
-    context, port, told = torch.multiprocessing.get_context("spawn"), _free_port(), []
-    other = context.Process(target=_rank_that_dies, args=(port,))
-    other.start()
-    link = NcclLink(1, 2, "127.0.0.1", port, backend="gloo", timeout_s=60, settings={}, gone=told.append)
+    """Both ranks are processes of their own, so no Gloo thread stays behind in the test run."""
+    context, port = torch.multiprocessing.get_context("spawn"), _free_port()
+    results = context.Queue()
+    ranks = [context.Process(target=_rank_that_dies, args=(port,)),
+             context.Process(target=_rank_that_notices, args=(port, results))]
+    for rank in ranks:
+        rank.start()
     try:
-        assert _until(lambda: told, 20) and "store of rank 0 is gone" in told[0]
+        told = results.get(timeout=150)
     finally:
-        link.close()
-        other.join(20)
+        for rank in ranks:
+            rank.join(20)
+            if rank.is_alive():
+                rank.kill()
+    assert len(told) == 1 and "store of rank 0 is gone" in told[0]
 
 
 def test_ranks_that_do_not_come_are_named():
     holder, (store, _) = _stores(_free_port())
     with pytest.raises(TimeoutError, match="1 of 2 ranks came to 'a point'"):
         peers.meet(store, "a point", 2, 0.2)
+    del holder
+
+
+def test_a_rank_that_stays_alone_says_who_is_missing():
+    with pytest.raises(CableError, match="1 of 2 ranks came to 'the start'"):
+        NcclLink(0, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+    with pytest.raises(CableError, match="rank 0 did not answer"):
+        NcclLink(1, 2, "127.0.0.1", _free_port(), backend="gloo", settings={}, meet_s=0.3)
+
+
+def test_a_meeting_has_a_name_of_its_own():
+    holder, (store, _) = _stores(_free_port())
+    peers.meet(store, "a point", 1, 1.0)
+    with pytest.raises(ValueError, match="was met before"):
+        peers.meet(store, "a point", 1, 1.0)
     del holder
 
 

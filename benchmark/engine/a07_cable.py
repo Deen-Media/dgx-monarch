@@ -170,8 +170,10 @@ def _drive_lane(args: Any, clean: list[Callable[[], None]]) -> Any:
     from .lanes import DriveLane, layer_pieces
 
     shape = SHAPES["720p6s-high"]
-    file, backend = DirectFile(args.file), make_backend(args.backend)
-    clean += [file.close, backend.close]
+    file = DirectFile(args.file)
+    clean.append(file.close)
+    backend = make_backend(args.backend)
+    clean.append(backend.close)
     buffers = []
     for _ in range(shape.slots):
         buffers.append(HostBuffer(shape.layer_bytes, "pinned"))

@@ -10,15 +10,15 @@ and its place inside that block, depend only on the rows of the same expert.
 They do not depend on other experts, on the number of heads in the piece, or on
 which Spark runs it. That is what equal bytes on one and two Sparks rest on.
 
-How the tile sizes were chosen (sizes of one expert, 512 in, 2 x 2,048 hidden):
+How the tile sizes were chosen (for an expert with 512 inputs and 2 x 2,048 hidden values):
 
 * Weights: 4 MiB gate and up plus 2 MiB down in BF16, half of that in INT8, a
   little over a quarter in 4-bit. The chip's shared cache has 24 MiB.
 * Blocks run expert by expert, all column tiles of a row tile before the next
-  row tile. The mean expert has 961 rows at 540p and 2,267 at 720p for 6 s.
+  row tile. The mean expert has 961 rows in a small clip and 2,267 in a large one.
   With tiles of 128 rows and 2 x 64 columns that is 256 and 576 blocks, more
-  than the chip's 48 units, so at most two experts are open at once. At 720p
-  they need 2 x (4 MiB weights + 2.2 MiB inputs) = 12.4 MiB. Each weight is then
+  than the chip's 48 units, so at most two experts are open at once. In the large
+  clip they need 2 x (4 MiB weights + 2.2 MiB inputs) = 12.4 MiB. Each weight is then
   read from memory once. The results, 4 KiB a row, only pass through.
 * One very large expert changes nothing: its weights stay, and a row tile's
   input of 128 KiB is shared by the blocks that run side by side.
@@ -46,13 +46,13 @@ THREADS_PER_WARP = 32
 
 @dataclass(frozen=True)
 class ExpertShape:
-    """Sizes of the experts of one layer on one Spark."""
+    """Sizes of the experts of one layer on one Spark. They belong to a model, so none has a default."""
 
-    width: int = 512
-    hidden: int = 2048
-    experts_per_head: int = 256
-    chosen: int = 8
-    heads: int = 8
+    width: int
+    hidden: int
+    experts_per_head: int
+    chosen: int
+    heads: int
 
     def rows(self, tokens: int, heads: int | None = None) -> int:
         """Routed rows of ``heads`` heads (all of this Spark's by default)."""
@@ -60,7 +60,7 @@ class ExpertShape:
 
     @property
     def flop_per_row(self) -> int:
-        """Operations of the three products for one row: 6.291 million at the standard sizes."""
+        """Operations of the three products for one row."""
         return 2 * 3 * self.width * self.hidden
 
 

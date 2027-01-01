@@ -135,7 +135,8 @@ class LayerRig:
                        .normal_(0.0, shape.width ** -0.5) for _ in range(math.ceil(shape.dense_bytes / product))]
         self._resident = {layer: self._random_bytes(shape.layer_bytes)
                           for layer, place in self._plan.items() if place is None}
-        self._buffers = [HostBuffer(shape.layer_bytes, setting.memory) for _ in range(shape.slots)]
+        for _ in range(shape.slots):  # one by one, so that ``close`` frees those that were had before an error
+            self._buffers.append(HostBuffer(shape.layer_bytes, setting.memory))
         self._on_gpu = {buffer.address: buffer.tensor(str(device)) for buffer in self._buffers}
         self._streams = torch.randn((shape.streams, own, shape.width), dtype=torch.float32, device=device)
         self._turn = torch.linalg.qr(torch.randn(shape.streams, shape.streams))[0].to(device)

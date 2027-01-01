@@ -5,13 +5,15 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import zlib
 from pathlib import Path
 
 import pytest
 
 from dgx_monarch.engine.weights import testfile as maker
-from dgx_monarch.engine.weights.buffers import ALIGN
+from dgx_monarch.engine.weights.buffers import ALIGN, BufferMemoryError
 
 BLOCK = 4 * ALIGN
 PLENTY = 1 << 50
@@ -77,6 +79,39 @@ def test_an_interruption_removes_what_was_written(path):
 
     with pytest.raises(KeyboardInterrupt):
         _make(path, progress=stop)
+    assert list(path.parent.iterdir()) == []
+
+
+def test_writers_without_memory_never_make_a_whole_file(path, monkeypatch):
+    def nothing(nbytes):
+        raise BufferMemoryError("no memory")
+
+    monkeypatch.setattr(maker, "HostBuffer", nothing)
+    with pytest.raises(BufferMemoryError, match="no memory"):
+        _make(path, threads=2)
+    assert list(path.parent.iterdir()) == []
+
+
+def test_no_writer_outlives_a_thread_that_cannot_be_started(path, monkeypatch):
+    """The file is closed after the error, and its number may belong to another file by then."""
+    real, seen, late = threading.Thread.start, [], []
+
+    def start(thread):
+        if thread.name == "test-file-2":
+            raise RuntimeError("can't start new thread")
+        seen.append(thread)
+        real(thread)
+
+    def slow(count):
+        time.sleep(0.1)
+
+    unlink = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda name, **options: (
+        late.extend(one for one in seen if one.is_alive()), unlink(name, **options))[1])
+    monkeypatch.setattr(threading.Thread, "start", start)
+    with pytest.raises(RuntimeError, match="new thread"):
+        _make(path, blocks=50, threads=4, progress=slow)
+    assert len(seen) == 2 and late == []
     assert list(path.parent.iterdir()) == []
 
 
@@ -191,5 +226,12 @@ def test_the_command_reports_a_refusal_and_works_from_end_to_end(path, capsys, m
     monkeypatch.setitem(maker.make.__kwdefaults__, "keep", 0)
     assert maker.main(["make", "--path", str(path), "--gib", "0.01"]) == 0
     assert maker.main(["check", "--path", str(path)]) == 0
+    capsys.readouterr()
+    path.rename(path.with_name("elsewhere"))
+    assert maker.main(["check", "--path", str(path)]) == 2  # the record is there and the file is not
+    assert "refused: random.bin cannot be opened" in capsys.readouterr().err
+    path.with_name("elsewhere").rename(path)
+    assert maker.main(["make", "--path", str(path.with_name("none")), "--gib", "0"]) == 2
+    assert "refused: a test file needs a size" in capsys.readouterr().err
     assert maker.main(["remove", "--path", str(path)]) == 0
     assert list(path.parent.iterdir()) == []

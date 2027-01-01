@@ -7255,6 +7255,8 @@ dgx-monarch/
 ├── example_workflows/input/   # the demo images, clips and music the templates'
 │                              #   input nodes name
 ├── benchmark/                 # matrix and sweep harnesses + quality gates
+├── benchmark/engine/          # guarded speed measurements for the engine's parts,
+│                              #   on random numbers; its README has the order
 ├── docs/                      # DESIGN.md (this), INSTALL, CLUSTER, MODELS,
 │                              #   TROUBLESHOOTING, VALIDATION, ADAPTERS
 ├── skills/                    # §6.2

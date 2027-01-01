@@ -86,6 +86,8 @@ class PeerWatch:
 def meet(store: Any, name: str, world: int, timeout_s: float) -> None:
     """Wait until every rank has called this with the same new ``name``. It does not touch the GPU."""
     until, arrived = time.monotonic() + timeout_s, store.add(f"meet/{name}", 1)
+    if arrived > world:
+        raise ValueError(f"{name!r} was met before, so nobody would wait there; every meeting needs a name of its own")
     while arrived < world:
         if time.monotonic() >= until:
             raise TimeoutError(f"{arrived} of {world} ranks came to {name!r} within {timeout_s:.0f} s")
