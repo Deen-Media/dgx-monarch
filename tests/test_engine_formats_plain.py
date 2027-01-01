@@ -283,8 +283,10 @@ def test_a_missing_or_wrong_table_is_refused() -> None:
               "weight_s_channel": torch.ones(1, 1)}
     with pytest.raises(FormatRefusalError, match="16 levels"):
         level_codes.slow(planes, [0], 4)
-    with pytest.raises(FormatRefusalError, match="16 finite"):
+    with pytest.raises(FormatRefusalError, match=r"F32 \[16\]"):
         level_codes.slow({**planes, "weight_codebook": torch.ones(8)}, [0], 4)
+    with pytest.raises(FormatRefusalError, match="16 finite"):
+        level_codes.slow({**planes, "weight_codebook": torch.full((16,), float("nan"))}, [0], 4)
 
 
 # INT8 with smoothing

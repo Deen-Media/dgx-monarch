@@ -71,21 +71,29 @@ def row_of(store: Store, key: str, layer: int, expert: int) -> int:
     return row
 
 
-def lattice_rivals(fields: torch.Tensor, scales: torch.Tensor) -> dict[str, Landing]:
-    """Readings of the same nine fields. The first is the rule."""
+def lattice_rivals(fields: torch.Tensor, scales: torch.Tensor, rule: Landing, parts: int) -> dict[str, Landing]:
+    """Other readings of the same nine fields, made here in FP32.
+
+    ``rule`` is what the reader returned. Its weights must be the ones that the
+    fields give here, rounded as the reader rounds them, or the rivals would
+    start from other numbers.
+    """
     half, z, m = fields[:, :1], fields[:, 1:8], fields[:, 8:]
     odd = z.sum(1, keepdim=True) % 2
 
     def read(last: torch.Tensor, half: torch.Tensor) -> Landing:
         twice = (2 * torch.cat((z, last), 1) + half).reshape(1, len(scales), -1)
         return Landing(Form.BF16_ROW, twice.to(torch.float32), scales[None, :, None] / 2)
-    rule = read(2 * m + odd, half)
-    across = rule.numbers.unflatten(2, (8, -1)).transpose(2, 3).flatten(2)
-    return {"rule": rule, "parity left out": read(2 * m, half), "parity turned round": read(2 * m + 1 - odd, half),
+    base = read(2 * m + odd, half)
+    own = base.weight() if rule.form is Form.INT8_ROW else base.bf16().to(torch.float32)
+    if not torch.equal(rule.weight(), own):
+        raise ValueError("the rivals start from other numbers than the reader")
+    across = base.numbers.unflatten(2, (8, -1)).transpose(2, 3).flatten(2)
+    return {"parity left out": read(2 * m, half), "parity turned round": read(2 * m + 1 - odd, half),
             "half left out": read(2 * m + odd, 0 * half), "half taken off": read(2 * m + odd, -half),
-            "m not doubled": read(m, half), "eighth number first": replace(rule, numbers=rule.numbers.unflatten(
-                2, (-1, 8)).roll(1, -1).flatten(2)), "columns of a vector apart": replace(rule, numbers=across),
-            "numbers one higher": replace(rule, numbers=rule.numbers + 2)}
+            "m not doubled": read(m, half), "eighth number first": replace(base, numbers=base.numbers.unflatten(
+                2, (-1, 8)).roll(1, -1).flatten(2)), "columns of a vector apart": replace(base, numbers=across),
+            "numbers one higher": replace(base, numbers=base.numbers + 2), **close_rivals(base, parts)}
 
 
 def other_lane_order(slab: entropack.Slab, tile: int) -> bool:
@@ -107,7 +115,7 @@ def other_lane_order(slab: entropack.Slab, tile: int) -> bool:
 
 def prove_entropack(store: Store, key: str) -> bool:
     """Six experts and the first rows of a dense matrix."""
-    most: dict[str, tuple[int, int]] = {}
+    most, landed = dict[str, tuple[int, int]](), dict[str, int]()
     report, broken, tried = Report(key), 0, 0
     for layer in samples.LAYERS:
         file = f"{folder(store, key)}/{samples.original_file(layer)}"
@@ -131,24 +139,21 @@ def prove_entropack(store: Store, key: str) -> bool:
             slab = entropack.Slab(read, entry.end - entry.start, f"{name} slab {number}")
             vectors = slab.columns // entropack.VECTOR
             fields = slab.fields(first * vectors, (first + rows) * vectors)
-            readings = lattice_rivals(fields, slab._buffer("scales", first, first + rows))
-            twice = readings["rule"].numbers
-            kept = entropack.doubled(fields).reshape(twice.shape)
-            if not torch.equal(twice, kept.to(torch.float32)):
-                raise ValueError("the rivals start from other numbers than the reader")
+            rule, parts = slab.landing(rows, [first // rows]), PARTS[bank]
+            readings = {"rule": rule, **lattice_rivals(fields, slab._buffer("scales", first, first + rows), rule, len(parts))}
             tile = first * vectors // slab.tile
             broken, tried = broken + other_lane_order(slab, tile), tried + 1
-            readings |= close_rivals(readings["rule"], len(PARTS[bank]))
             weight = {reading: landing.weight()[0] for reading, landing in readings.items()}
             bits = chunks[number]["actual_bpp"]
-            for n, part in enumerate(PARTS[bank]):
+            for n, part in enumerate(parts):
                 report.add(f"layer {layer:2} expert {expert:4} {bits:.2f} bit", part, band_for(bits), weight,
-                           original_of(store, layer, expert, bank), readings["rule"],
-                           lambda w, n=n, count=len(PARTS[bank]): w.chunk(count)[n])
+                           original_of(store, layer, expert, bank), rule,
+                           lambda w, n=n, count=len(parts): w.chunk(count)[n])
             allowed, seen = most.get(bank, (0, 0))
-            most[bank] = (max(allowed, slab.largest_doubled()), max(seen, int(twice.abs().max())))
+            landed[rule.form.value] = landed.get(rule.form.value, 0) + 1
+            most[bank] = (max(allowed, slab.largest_doubled()), max(seen, int(entropack.doubled(fields).abs().max())))
     print(f"{key}: lowest lane first breaks the coder in {broken} of {tried} tiles. Largest doubled number, allowed "
-          f"by the tables and seen: {most}")
+          f"by the tables and seen: {most}. Landings of the reader by form: {landed}")
     return report.end() and broken == tried
 
 

@@ -7,11 +7,12 @@ to the head, the down bank has none. The factor comes after the turn back.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import count_of, need, only_parts, pick, whole_groups
+from .checks import OWN, check_planes, count_of, need, only_parts, pick, same, whole_groups
 from .number_types import e2m1, e4m3, e8m0, nibbles
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
@@ -89,9 +90,9 @@ def _matches(stored: Stored, form: str, block: int, parts: tuple[str, ...]) -> t
         return None
     says = {**SAYS, "block_size": block}
     found = {key: value for key, value in manifest.items() if key not in ("format", "banks")}
-    if found != says:
+    if not same(found, says):
         refuse_damaged(stored.name, f"a manifest with {says}", f"{found}", file=stored.file)
-    only_parts(stored, (*parts, "inv") if "inv" in stored.parts else parts)
+    only_parts(stored, (*parts, "inv") if "inv" in stored.parts else parts, marked=False)
     shape = need(stored, parts[0], ("U8",)).shape
     if len(shape) != 3 or 0 in shape:
         refuse_damaged(f"{stored.name}.{parts[0]}", "codes on three axes", f"{list(shape)}", file=stored.file)
@@ -102,7 +103,7 @@ def _needs_factor(stored: Stored, outputs: int, inputs: int) -> None:
     """Gate and up, the bank with more rows than inputs, has the factor. Down has none."""
     whole_groups(stored, inputs, TURN32[1])
     if ("inv" in stored.parts) != (outputs > inputs):
-        refuse_damaged(stored.name, "input factors in the gate and up bank and only there",
+        refuse_damaged(stored.name, "input factors (inv) in the gate and up bank and only there",
                        f"{'some' if 'inv' in stored.parts else 'none'} with {outputs} rows and {inputs} inputs",
                        file=stored.file)
     if "inv" in stored.parts:
@@ -131,29 +132,26 @@ def matches_nv(stored: Stored) -> bool:
     return True
 
 
+def _manifest(form: str, block: int) -> dict[str, Any]:
+    """What the manifest says of planes that are here without it."""
+    return {"model": OWN, "manifest": {"format": f"{OWN}-{form}", **SAYS, "block_size": block}}
+
+
 def _landing(planes: Planes, code: torch.Tensor, scale: torch.Tensor) -> Landing:
     """Twice the code value as a whole number, half the scale, the turn of 32, the factor of the head."""
     factor = None
     if "inv" in planes:
         factor = planes["inv"]
-        if factor.dtype != torch.bfloat16 or factor.shape != (1, code.shape[2]):
-            refuse_damaged("inv", f"BF16 [1, {code.shape[2]}]", f"{factor.dtype} {list(factor.shape)}")
         count_of(~torch.isfinite(factor) | (factor == 0), "inv", "finite factors other than 0", "others")
         factor = factor.to(torch.float32)
-    elif code.shape[1] > code.shape[2]:
-        refuse_damaged("inv", "the input factors of the gate and up bank", "nothing")
     whole = (2 * e2m1(code)).to(torch.int8)
     return Landing(Form.INT8_GROUP, whole, scale / 2, turn_in=TURN32, input_factor=factor)
 
 
 def slow_mx(planes: Planes, experts: Sequence[int]) -> Landing:
     """Byte [input, r] holds rows 2 r (low) and 2 r + 1 (high). Scale [pair, row, half] covers 32 inputs."""
+    check_planes(planes, experts, matches_mx, "qw", **_manifest(MX_FORMAT, 32))
     raw, small = pick(planes, "qw", experts), pick(planes, "sw", experts)
-    if raw.dtype != torch.uint8 or raw.ndim != 3:
-        refuse_damaged("qw", "bytes [experts, IN, OUT / 2]", f"{raw.dtype} {list(raw.shape)}")
-    count, inputs, outputs = raw.shape[0], raw.shape[1], 2 * raw.shape[2]
-    if small.shape != (count, inputs // 64, outputs, 2):
-        refuse_damaged("sw", f"{[count, inputs // 64, outputs, 2]}", f"{list(small.shape)}")
     code = nibbles(raw, "low").transpose(1, 2)
     scale = e8m0(small, "sw").transpose(1, 2).flatten(2)
     return _landing(planes, code, scale)
@@ -161,14 +159,9 @@ def slow_mx(planes: Planes, experts: Sequence[int]) -> Landing:
 
 def slow_nv(planes: Planes, experts: Sequence[int]) -> Landing:
     """Code value x FP8 scale of its 16 inputs x the number of the expert."""
+    check_planes(planes, experts, matches_nv, "q", **_manifest(NV_FORMAT, 16))
     raw, small = pick(planes, "q", experts), pick(planes, "scale", experts)
     whole = pick(planes, "global_scale", experts)
-    if raw.dtype != torch.uint8 or raw.ndim != 3:
-        refuse_damaged("q", "bytes [experts, OUT, IN / 2]", f"{raw.dtype} {list(raw.shape)}")
-    if small.shape != (*raw.shape[:2], raw.shape[2] // 8):
-        refuse_damaged("scale", "one for 16 inputs", f"{list(small.shape)}")
-    if whole.dtype != torch.float32 or whole.shape != raw.shape[:1] or not bool(torch.isfinite(whole).all()):
-        refuse_damaged("global_scale", "one finite FP32 number per expert", f"{whole.dtype} {list(whole.shape)}")
     return _landing(planes, nibbles(raw, "low"), e4m3(small, "scale") * whole[:, None, None])
 
 

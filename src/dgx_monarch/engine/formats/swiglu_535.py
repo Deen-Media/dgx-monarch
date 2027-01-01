@@ -11,10 +11,20 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import matrix_shape, need, only_parts
+from .checks import (
+    TURN,
+    TURNED,
+    check_planes,
+    marker_keys,
+    matrix_shape,
+    must_turn,
+    need,
+    only_parts,
+    pick,
+    whole_groups,
+)
 from .packing import fields
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import refuse_damaged
 
 GATE_UP, DOWN = "swiglu_53_convrot", "lm5_bp_convrot"
 TYPES = {"weight": "U8", "weight_hi": "U8", "weight_lut5": "I8", "weight_lut3": "I8", "weight_scale": "F32"}
@@ -61,22 +71,24 @@ def matches(stored: Stored) -> bool:
             {"weight_scale": (*lead, rows), "weight_lut5": (32,), "weight_hi": (*lead, rows, inputs // 8)})
     for name, shape in want.items():
         need(stored, name, (TYPES[name],), shape)
-    if inputs % 256 or not marker.get("convrot") or marker.get("convrot_groupsize") != 256:
-        refuse_damaged(stored.name, "inputs in whole turns of 256", f"{inputs} inputs, {dict(marker)}", file=stored.file)
+    marker_keys(stored, TURNED)
+    must_turn(stored, said=True)
+    whole_groups(stored, inputs, TURN[1])
     return True
 
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Code to table value. The value is already the INT8 number."""
-    chosen = list(experts)
-    weight, lut5 = planes["weight"][chosen], planes["weight_lut5"]
+    check_planes(planes, experts, matches, "weight",
+                 marker={"format": DOWN if "weight_hi" in planes else GATE_UP, **TURNED})
+    weight, lut5 = pick(planes, "weight", experts), planes["weight_lut5"]
     if "weight_hi" in planes:
-        code = fields(weight, 4) + 16 * fields(planes["weight_hi"][chosen], 1)
+        code = fields(weight, 4) + 16 * fields(pick(planes, "weight_hi", experts), 1)
         numbers = lut5[code.long()]
     else:
         gate, up = weight & 31, weight >> 5
         numbers = torch.cat([lut5[gate.long()], planes["weight_lut3"][up.long()]], dim=1)
-    return Landing(Form.INT8_ROW, numbers, planes["weight_scale"][chosen].float()[..., None], turn_in=("regular", 256))
+    return Landing(Form.INT8_ROW, numbers, pick(planes, "weight_scale", experts)[..., None], turn_in=TURN)
 
 
 READERS = (Reader(CARD, matches, slow),)

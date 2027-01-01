@@ -8,6 +8,7 @@ from typing import NoReturn
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import check_planes, only_parts, pick
 from .reader import Landing, Part, Planes, Reader, Stored
 from .refusals import refuse_damaged, refuse_unproven
 
@@ -16,6 +17,8 @@ TILE = SIDE * SIDE
 TURN = ("sylvester", 128)
 WORD = 1 << 32
 MCG = 0xCBAC1FED
+# The format has no more bits a weight than this. With more, windows of 16 bits would leave some unread.
+MOST_BITS = 8
 
 CARD = FormatCard(
     name="exl3",
@@ -92,14 +95,15 @@ def matches(stored: Stored) -> bool:
     def refuse(expected: str, found: str) -> NoReturn:
         refuse_damaged(stored.name, expected, found, file=stored.file)
 
-    if set(stored.parts) - {"trellis", "suh", "svh", "mcg", "mul1"} or {"mcg", "mul1"} <= set(stored.parts):
+    only_parts(stored, {"trellis", "suh", "svh", *({"mcg", "mul1"} & set(stored.parts))}, marked=False)
+    if {"mcg", "mul1"} <= set(stored.parts):
         refuse("trellis, suh, svh and at most one marker", str(sorted(stored.parts)))
     if "mul1" in stored.parts:
         refuse_unproven(CARD.name, "No sample with the third formula (mul1) was ever compared.")
     if stored.parts.get("mcg", Part("I32", ())) != Part("I32", ()):
         refuse("mcg as one I32 number", str(stored.parts["mcg"]))
-    if len(trellis.shape) != 4 or 0 in trellis.shape or trellis.shape[3] % SIDE:
-        refuse("a trellis [experts, IN / 16, OUT / 16, 16 K]", str(list(trellis.shape)))
+    if len(trellis.shape) != 4 or 0 in trellis.shape or trellis.shape[3] % SIDE or trellis.shape[3] > SIDE * MOST_BITS:
+        refuse(f"a trellis [experts, IN / 16, OUT / 16, 16 K] with K from 1 to {MOST_BITS}", str(list(trellis.shape)))
     experts, rows, columns, size = trellis.shape
     for name, length in (("suh", rows * SIDE), ("svh", columns * SIDE)):
         part = stored.parts[name]
@@ -121,13 +125,13 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Windows to numbers, each to its place. The two turns stay for the shared tail."""
-    chosen = list(experts)
+    check_planes(planes, experts, matches, "trellis", axes=4)
     kind = "default"
     if "mcg" in planes:
         kind, marker = "mcg", int(planes["mcg"]) % WORD
         if marker != MCG:
             refuse_damaged("mcg", hex(MCG), hex(marker))
-    trellis = planes["trellis"][chosen]
+    trellis = pick(planes, "trellis", experts)
     count, rows, columns, _ = trellis.shape
     numbers = value(windows(trellis), kind).to(torch.float16).to(torch.float32)
     tiles = torch.empty(count, rows, columns, SIDE, SIDE)
@@ -135,10 +139,7 @@ def slow(planes: Planes, experts: Sequence[int]) -> Landing:
         row, column = place(weight)
         tiles[..., row, column] = numbers[..., weight]
     matrix = tiles.permute(0, 1, 3, 2, 4).reshape(count, rows * SIDE, columns * SIDE)  # [experts, IN, OUT]
-    factors = {name: planes[name][chosen].to(torch.float32) for name in ("suh", "svh")}
-    for name, factor in factors.items():
-        if not bool(torch.isfinite(factor).all()):
-            refuse_damaged(name, "finite numbers", "others")
+    factors = {name: pick(planes, name, experts).to(torch.float32) for name in ("suh", "svh")}
     return Landing(Form.BF16_ROW, matrix.mT, torch.ones(count, columns * SIDE, 1),
                    TURN, factors["suh"], TURN, factors["svh"])
 

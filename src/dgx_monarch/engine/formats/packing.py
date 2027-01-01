@@ -8,30 +8,57 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NoReturn
 
 import torch
 
 from .refusals import refuse_damaged
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """The entries of one JSON object. Of two with the same name, one would hide the other."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("the same entry twice")
+    return found
+
+
+def _no_number(text: str) -> NoReturn:
+    raise ValueError(f"{text}, which is no number")
+
+
+def json_of(text: str | bytes, tensor: str, file: str = "") -> Any:
+    """What a piece of JSON in a weight file says. Broken text, a repeated entry and NaN are damage."""
+    try:
+        return json.loads(text, object_pairs_hook=_once, parse_constant=_no_number)
+    except (ValueError, RecursionError) as error:
+        refuse_damaged(tensor, "text in JSON", str(error), file=file)
+
+
+def json_entries(text: str | bytes, tensor: str, file: str = "") -> dict[str, Any]:
+    """The same, where only named entries make sense."""
+    said = json_of(text, tensor, file)
+    if not isinstance(said, dict):
+        refuse_damaged(tensor, "JSON with named entries", type(said).__name__, file=file)
+    return said
+
+
 def marker_of(planes: Mapping[str, torch.Tensor], part: str = "comfy_quant") -> dict[str, Any]:
     """The JSON marker, stored as a row of bytes beside the planes."""
     if part not in planes:
         refuse_damaged(part, "the marker beside the planes", "none")
-    try:
-        said = json.loads(bytes(planes[part].to(torch.uint8).tolist()).rstrip(b"\0"))
-    except ValueError as error:
-        refuse_damaged(part, "a marker in JSON", str(error))
-    if not isinstance(said, dict):
-        refuse_damaged(part, "a marker with named entries", type(said).__name__)
-    return said
+    raw = planes[part]
+    if raw.dtype != torch.uint8 or raw.ndim != 1:
+        refuse_damaged(part, "the marker as one row of bytes", f"{raw.dtype} {list(raw.shape)}")
+    return json_entries(bytes(raw.tolist()).rstrip(b"\0"), part)
 
 
 def fields(raw: torch.Tensor, width: int) -> torch.Tensor:
     """Cut each byte into fields of ``width`` bits. The first field is in the lowest bits."""
-    if raw.dtype != torch.uint8 or width not in (1, 2, 4):
-        raise TypeError(f"expected bytes and a width of 1, 2 or 4, got {raw.dtype} and {width}")
+    if width not in (1, 2, 4):
+        raise ValueError(f"expected a width of 1, 2 or 4, not {width}")
+    if raw.dtype != torch.uint8:
+        refuse_damaged("codes", "bytes", f"{raw.dtype}")
     parts = [raw >> shift & (1 << width) - 1 for shift in range(0, 8, width)]
     return torch.stack(parts, dim=-1).flatten(-2)
 

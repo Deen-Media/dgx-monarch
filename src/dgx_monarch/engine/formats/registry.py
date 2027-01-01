@@ -35,7 +35,7 @@ from . import (
 )
 from .cards import Proof
 from .reader import Reader, Stored
-from .refusals import refuse_damaged, refuse_unclear, refuse_unknown, refuse_unproven
+from .refusals import refuse_unclear, refuse_unknown, refuse_unproven
 
 # Written out, so that the test of the engine's imports can read what is loaded.
 MODULES: Final = (
@@ -56,15 +56,6 @@ def readers() -> Mapping[str, Reader]:
     return dict(sorted(found.items()))
 
 
-def _says_yes(reader: Reader, stored: Stored) -> bool:
-    """Ask one reader. A marker or metadata it cannot even take apart is damage, not a crash."""
-    try:
-        return reader.matches(stored)
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as error:
-        refuse_damaged(stored.name, f"the entries and shapes of `{reader.card.name}`",
-                       f"a file that the reader cannot take apart ({type(error).__name__}: {error})", file=stored.file)
-
-
 def identify(stored: Stored, *, unproven: bool = False) -> Reader:
     """The one reader for a matrix, or a refusal.
 
@@ -72,7 +63,7 @@ def identify(stored: Stored, *, unproven: bool = False) -> Reader:
     weights for a clip may set it.
     """
     known = readers()
-    yes = [reader for reader in known.values() if _says_yes(reader, stored)]
+    yes = [reader for reader in known.values() if reader.matches(stored)]
     if len(yes) == 1:
         card = yes[0].card
         if card.proof is not Proof.REAL_BYTES and not unproven:

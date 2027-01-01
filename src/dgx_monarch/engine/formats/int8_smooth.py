@@ -9,11 +9,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import torch
-
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import matrix_shape, need, only_parts, pick
-from .reader import Landing, Part, Planes, Reader, Stored
+from .checks import check_planes, count_of, matrix_shape, need, only_parts, pick
+from .reader import Landing, Planes, Reader, Stored, part_of
 from .refusals import refuse_damaged
 
 NAMES = ("qweight", "weight_scale", "inverse_smooth")
@@ -51,7 +49,7 @@ CARD = FormatCard(
 def gather(name: str, tensors: Mapping[str, Any], which: str, **more: Any) -> Stored:
     """The bank ``gate``, ``up`` or ``down`` of the expert module ``name``, with the part names of a dense matrix."""
     full = [f"{name}.{rest}" for rest in BANKS[which]]
-    parts = {part: Part(tensors[key].dtype, tuple(tensors[key].shape))
+    parts = {part: part_of(tensors[key])
              for part, key in zip(NAMES, full, strict=True) if key in tensors}
     return Stored(full[0], parts, **more)
 
@@ -75,7 +73,7 @@ def matches(stored: Stored) -> bool:
     """The factor per input is the sign of this format."""
     if "inverse_smooth" not in stored.parts or "qweight" not in stored.parts or stored.marker is not None:
         return False
-    only_parts(stored, NAMES)
+    only_parts(stored, NAMES, marked=False)
     shape = matrix_shape(stored, "qweight", ("I8",))
     if len(shape) != 3:
         refuse_damaged(stored.name, "a bank of matrices", f"{list(shape)}", file=stored.file)
@@ -86,11 +84,9 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """weight(out, in) = code x scale(out) x inverse_smooth(in)."""
+    check_planes(planes, experts, matches, "qweight")
     code, scale, smooth = (pick(planes, name, experts) for name in NAMES)
-    if code.dtype != torch.int8 or scale.dtype != torch.float32 or smooth.dtype != torch.float32:
-        refuse_damaged("qweight", "I8 numbers with FP32 factors", f"{code.dtype}, {scale.dtype}, {smooth.dtype}")
-    if not bool(torch.isfinite(scale).all() and torch.isfinite(smooth).all()):
-        refuse_damaged("inverse_smooth", "finite factors", "a factor that is not a finite number")
+    count_of(smooth == 0, "inverse_smooth", "factors other than 0", "of 0")
     if inputs_first(code.shape, scale.shape, smooth.shape):
         code = code.mT
     return Landing(Form.INT8_ROW, code, scale[:, :, None], input_factor=smooth)

@@ -7,10 +7,21 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
-from .checks import TURN, marker_keys, matrix_shape, must_turn, need, only_parts, pick, row_scale, whole_groups
+from .checks import (
+    TURN,
+    TURNED,
+    check_planes,
+    marker_keys,
+    matrix_shape,
+    must_turn,
+    need,
+    only_parts,
+    pick,
+    row_scale,
+    whole_groups,
+)
 from .number_types import nibbles
 from .reader import Landing, Planes, Reader, Stored
-from .refusals import refuse_damaged
 
 MARK = "convrot_w4a4"
 
@@ -53,9 +64,8 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Split each byte, give the codes their sign, and leave scale and turn to the tail."""
+    check_planes(planes, experts, matches, "weight", marker={"format": MARK, **TURNED})
     raw = pick(planes, "weight", experts)
-    if raw.ndim != 3:
-        refuse_damaged("weight", "[experts, OUT, IN / 2]", f"{list(raw.shape)}")
     code = nibbles(raw, "low").to(torch.int16)
     signed = torch.where(code >= 8, code - 16, code).to(torch.int8)
     return Landing(Form.INT8_ROW, signed, row_scale(planes, "weight_scale", experts, raw.shape[1]), turn_in=TURN)

@@ -222,7 +222,7 @@ def _nested(level: str, down: bool) -> dict[str, torch.Tensor]:
     planes = {f"scale_{level}bit": torch.ones(1, rows)}
     if level == "4":
         planes |= {"codes_2bit": _random_bytes(1, 786432), "codes_4bit": _random_bytes(1, 786432).flip(1),
-                   "table_4bit": torch.randint(-9000, 9000, (2, 4096), dtype=torch.int16, generator=generator),
+                   "table_4bit": torch.randint(-3300, 3300, (2, 4096), dtype=torch.int16, generator=generator),
                    "mix_4bit": _random_bytes(1, rows)}
     else:
         planes |= {f"codes_{level}bit": _random_bytes(1, 393216 * int(level)),

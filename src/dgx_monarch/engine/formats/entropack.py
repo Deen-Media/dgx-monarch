@@ -11,7 +11,6 @@ of a published file.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -22,6 +21,9 @@ from typing import Any, NoReturn
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import as_stored, check_experts, is_whole, need, only_parts, same
+from .number_types import to_bf16
+from .packing import json_entries
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged, refuse_unknown
 
@@ -34,6 +36,8 @@ BUFFERS = {"payload": torch.uint16, "offsets": torch.uint32, "states": torch.uin
 METHOD = "lattice_rans"
 KINDS = ("moe_entropack", "linear_entropack")
 SLAB_NAME = re.compile(r"(?:.*\.)?ep_slab_(\d+)")
+# The largest doubled number that FP32 holds exactly, with every one below it. Good tables stay below 1,000.
+MOST = 1 << 24
 # More than any preamble seen (about 360 bytes), so one read is enough.
 FRONT = 4096
 
@@ -53,15 +57,16 @@ CARD = FormatCard(
     bytes_per_expert="by entropy, from 0.8 to 8 bits a weight, plus 4 x OUT",
     rules=("S-FMT-49", "S-FMT-50", "S-FMT-51", "S-FMT-52", "S-FMT-53"),
     sources=("EntroPack documents and source, Apache-2.0", "file headers"),
-    rounding="once to BF16. A slab whose table allows a doubled number above 127 lands as BF16 instead of INT8",
+    rounding="once to BF16. A slab whose table allows a doubled number above 127 lands as BF16 instead of INT8. The "
+             "public library limits a weight to the BF16 range. A file that needs that limit is refused here",
     golden="fields 1 0 0 0 0 0 0 and m = 1 with h = 1 are 1.5 0.5 0.5 0.5 0.5 0.5 0.5 3.5",
     proof=Proof.REAL_BYTES,
     proof_record="2026-12-31: six experts of layers 2, 20 and 36 and a part of one dense matrix in each of eleven "
                  "weight sets. Every word is used and all 32 lanes end at the lowest state. With the lowest lane "
-                 "first the coder breaks in every tile tried. Error in percent at 8 bits 0.51 to 0.53, 6 bits "
-                 "1.9, 3.4 bits 10.4 to 11.5, 3 bits 13.8 to 15.2, 2 bits 27.7 to 30.4, 0.8 bits 63 to 72. A "
-                 "reading without the parity is 1.08 to 1.4 times worse, without the half 1.15 to 1.6, with the "
-                 "scales of the next row 1.001 or more. The pull rules them out (0.05 at most). Four down parts "
+                 "first the coder breaks in every tile tried. Error in percent of what the reader returns, so with "
+                 "the rounding to BF16 where the tables need it: at 8 bits 0.52 to 0.55, 6 bits 1.9, 3.4 bits "
+                 "10.4 to 11.5, 3 bits 13.8 to 15.2, 2 bits 27.7 to 30.4, 0.8 bits 63 to 72. A reading without the parity is 1.08 to 1.4 times worse, without the half 1.15 to 1.6, with the "
+                 "scales of the next row 1.001 or more. The pull rules them out (0.10 at most). Four down parts "
                  "at 1.4 to 1.7 bits are NOT accepted (bend 0.11 to 0.14): the coder prefers small numbers there. "
                  "The other 205 parts are.",
 )
@@ -126,7 +131,7 @@ def decode_tile(words: Sequence[int], states: Sequence[int], vectors: int,
 
 
 def doubled(fields: torch.Tensor) -> torch.Tensor:
-    """Twice the eight numbers of each vector, so they are whole (S-FMT-52)."""
+    """Twice the eight numbers of each vector, so they are whole (S-FMT-52). ``MOST`` keeps them far inside INT32."""
     h, z, m = fields[:, :1], fields[:, 1:VECTOR], fields[:, VECTOR:]
     last = 2 * m + z.sum(1, keepdim=True) % 2
     return 2 * torch.cat((z, last), dim=1) + h
@@ -143,8 +148,8 @@ class Slab:
             refuse_damaged(name, "a preamble inside the slab", f"a length of {length} in {size} bytes")
         if 8 + length > len(front):
             front = read(0, 8 + length)
+        said = json_entries(front[8:8 + length], name)
         try:
-            said = json.loads(front[8:8 + length])
             shapes = dict(zip(said["buffer_names"], said["buffer_shapes"], strict=True))
             types = dict(zip(said["buffer_names"], said["buffer_dtypes"], strict=True))
             self.method, self.dtype = said["compress_method"], said["dtype"]
@@ -154,7 +159,7 @@ class Slab:
         if self.method != METHOD:
             refuse_unknown(name, [CARD.name], named=f"entropack {self.method}")
         wanted = {key: str(kind).removeprefix("torch.") for key, kind in BUFFERS.items()}
-        if list(shapes) != list(BUFFERS) or types != wanted or self.dtype != "bfloat16":
+        if said["buffer_names"] != list(BUFFERS) or types != wanted or self.dtype != "bfloat16":
             refuse_damaged(name, f"the buffers {wanted} for bfloat16", f"{types} for {self.dtype}")
         sizes = [*(size if isinstance(size, list) else [] for size in shapes.values()), [self.rows, self.columns]]
         if ([len(size) for size in sizes] != [1, 1, 2, 2, 1, 1, 1, 2] or shapes["layout"] != [3]
@@ -189,7 +194,7 @@ class Slab:
         self.tile = max(LANES, tile_size // (1 + VECTOR))
         tiles = math.ceil(self.vectors / self.tile)
         shapes = {key: shape for key, (_, shape) in self.places.items()}
-        if (columns != self.columns or self.columns % VECTOR or not 1 <= self.bits <= 15
+        if (columns != self.columns or self.columns % VECTOR or not 1 <= self.bits <= 15 or tile_size < 1
                 or shapes["offsets"] != [tiles + 1] or shapes["states"] != [tiles, LANES]
                 or shapes["stream_meta"] != [STREAMS, 4] or shapes["scales"] != [self.rows]):
             refuse_damaged(self.name, f"buffers for [{self.rows}, {self.columns}] in {tiles} tiles",
@@ -209,8 +214,12 @@ class Slab:
             place += symbols
         pairs = {self.streams[1 + 2 * d].length + self.streams[2 + 2 * d].length for d in range(VECTOR)}
         if (place != len(counts) or pairs != {self.vectors} or self.streams[0].length != self.vectors
+                or len({stream.length for stream in self.streams[1::2]}) != 1
+                or min(stream.length for stream in self.streams) < 0
                 or self.streams[0].smallest < 0 or self.streams[0].limits()[1] > 1):
-            refuse_damaged(self.name, f"streams for {self.vectors} vectors", f"{pairs}")
+            refuse_damaged(self.name, f"streams for {self.vectors} vectors", f"{[s.length for s in self.streams]}")
+        if self.largest_doubled() > MOST:
+            refuse_damaged(self.name, f"symbols that make doubled numbers up to {MOST}", f"{self.largest_doubled()}")
 
     def symbols(self) -> tuple[int, int]:
         """Smallest and largest symbol in the tables of the eight fields."""
@@ -245,7 +254,7 @@ class Slab:
     def decode(self, first: int, end: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Doubled numbers INT32 [rows, IN] and scales FP32 [rows] of rows ``first`` to ``end``."""
         if not 0 <= first < end <= self.rows:
-            raise IndexError(f"rows {first}:{end} are outside {self.rows}")
+            refuse_damaged(self.name, f"the rows that are asked for, among the {self.rows} of the slab", f"{first} to {end}")
         a_row = self.columns // VECTOR
         scales = self._buffer("scales", first, end)
         if not bool(torch.isfinite(scales).all()):
@@ -253,20 +262,21 @@ class Slab:
         return doubled(self.fields(first * a_row, end * a_row)).reshape(end - first, self.columns), scales
 
     def landing(self, out: int, experts: Sequence[int]) -> Landing:
-        """Some experts of ``out`` rows each, as INT8 if the tables allow it, else as BF16."""
+        """Some experts of ``out`` rows each, as INT8 if the tables allow it, else as BF16.
+
+        A weight that BF16 cannot hold is refused and never limited to the largest one.
+        """
         read = [self.decode(expert * out, (expert + 1) * out) for expert in experts]
         twice, scale = (torch.stack(part) for part in zip(*read, strict=True))
         if self.largest_doubled() <= 127:
             return Landing(Form.INT8_ROW, twice.to(torch.int8), scale[:, :, None] / 2)
-        most = torch.finfo(torch.bfloat16).max
-        weight = (twice.to(torch.float32) / 2 * scale[:, :, None]).clamp(-most, most).to(torch.bfloat16)
+        weight = to_bf16(twice.to(torch.float32) / 2 * scale[:, :, None], self.name)
         return Landing(Form.BF16_ROW, weight, torch.ones(*scale.shape, 1))
 
 
 @lru_cache(maxsize=4)
-def _meta(text: str) -> Mapping[str, Any]:
-    found = json.loads(text)
-    return found if isinstance(found, dict) else {}
+def _meta(text: str, file: str) -> Mapping[str, Any]:
+    return json_entries(text, "entropack_meta", file)
 
 
 def matches(stored: Stored) -> bool:
@@ -278,29 +288,35 @@ def matches(stored: Stored) -> bool:
     def refuse(expected: str, found: str) -> NoReturn:
         refuse_damaged(stored.name, expected, found, file=stored.file)
 
-    try:
-        meta = _meta(stored.metadata.get("entropack_meta", "{}"))
-    except ValueError:
-        meta = {}
-    entry = meta.get(stored.name) or meta.get(f"{stored.name}.weight")
-    if not isinstance(entry, dict):
-        refuse("an entry in the metadata entropack_meta", "none")
+    meta = _meta(stored.metadata.get("entropack_meta", "{}"), stored.file)
+    entries = [meta[name] for name in (stored.name, f"{stored.name}.weight") if name in meta]
+    if len(entries) != 1 or not isinstance(entries[0], dict):
+        refuse("one entry in the metadata entropack_meta", f"{len(entries)}")
+    entry = entries[0]
     if entry.get("kind") not in KINDS:
         return False
-    chunks = entry.get("chunks", [])
+    chunks, shape, place = entry.get("chunks"), entry.get("orig_shape"), 0
+    if not isinstance(chunks, list) or not chunks or not all(isinstance(chunk, dict) for chunk in chunks):
+        refuse("a list of chunks", f"{chunks!r}")
+    if not isinstance(shape, list) or len(shape) not in (2, 3) or not all(is_whole(size) for size in shape):
+        refuse("orig_shape as two or three whole numbers", f"{shape!r}")
     parts = dict(sorted((int(number[1]), part) for number, part
                         in zip(numbers, stored.parts.values(), strict=True) if number))
-    if not all(numbers) or list(parts) != list(range(len(chunks))):
+    if not all(numbers) or len(numbers) != len(chunks) or list(parts) != list(range(len(chunks))):
         refuse(f"slabs 0 to {len(chunks) - 1} and nothing else", f"{sorted(stored.parts)[:4]} and so on")
-    shape, place = entry.get("orig_shape", []), 0
     for number, chunk in enumerate(chunks):
-        if parts[number].dtype != "U8" or parts[number].shape != (chunk.get("bytes"),):
+        if parts[number].dtype != "U8" or not same([chunk.get("bytes")], parts[number].shape):
             refuse(f"slab {number} as U8 [{chunk.get('bytes')}]", f"{parts[number]}")
-        first, end = chunk.get("experts", (0, 1))
+        span = chunk.get("experts", [0, 1])
+        if not isinstance(span, list) or len(span) != 2 or not is_whole(span[0], 0) or not is_whole(span[1], span[0] + 1):
+            refuse(f"the experts of slab {number} as first and end", f"{span!r}")
+        first, end = span
         rows = [(end - first) * shape[1], shape[2]] if len(shape) == 3 else shape
-        if first != place or chunk.get("shape") != rows or chunk.get("dtype") != "bfloat16":
+        if first != place or not same(chunk.get("shape"), rows) or chunk.get("dtype") != "bfloat16":
             refuse(f"slab {number} to go on at expert {place} with shape {rows}", f"{first} and {chunk.get('shape')}")
         place = end
+    if stored.marker is not None:
+        refuse("no marker, because this format has none", f"{stored.marker!r}")
     if place != (shape[0] if len(shape) == 3 else 1):
         refuse(f"slabs for the whole shape {shape}", f"{place} experts")
     return True
@@ -308,8 +324,16 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """Experts of one slab. ``experts`` counts from the first expert of that slab."""
+    stored = as_stored(planes)
+    only_parts(stored, ("ep_slab", "orig_shape"), marked=False)
+    if len(need(stored, "ep_slab", ("U8",)).shape) != 1:
+        refuse_damaged("ep_slab", "one row of bytes", f"{list(stored.parts['ep_slab'].shape)}")
+    need(stored, "orig_shape", ("I64",), (3,))
     raw = bytes(planes["ep_slab"].numpy().tobytes())
-    count, out, columns = (int(x) for x in planes["orig_shape"])
+    count, out, columns = planes["orig_shape"].tolist()
+    if min(count, out, columns) < 1:
+        refuse_damaged("orig_shape", "three numbers from 1 up", f"{[count, out, columns]}")
+    check_experts(experts, count)
     slab = Slab(lambda first, end: raw[first:end], len(raw))
     if (slab.rows, slab.columns) != (count * out, columns):
         refuse_damaged("ep_slab", f"shape {[count * out, columns]}", f"{[slab.rows, slab.columns]}")

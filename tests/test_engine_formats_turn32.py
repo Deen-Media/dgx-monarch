@@ -37,9 +37,9 @@ def test_mx_golden() -> None:
 
 def test_nv_golden_and_factor_after_the_turn() -> None:
     """Byte A2 is 1 and then -1. The factor multiplies the column of the restored weight."""
-    codes = torch.zeros(1, 1, 16, dtype=torch.uint8)
+    codes = torch.zeros(1, 64, 16, dtype=torch.uint8)
     codes[0, 0, 0] = 0xA2
-    scale = torch.tensor([[[0x40, 0x38]]], dtype=torch.uint8)  # 2 and 1
+    scale = torch.tensor([0x40, 0x38], dtype=torch.uint8).repeat(1, 64, 1)  # 2 and 1
     factor = torch.ones(1, 32, dtype=torch.bfloat16)
     factor[0, 3] = 4.0
     planes = {"q": codes, "scale": scale, "global_scale": torch.tensor([0.25]), "inv": factor}

@@ -49,12 +49,15 @@ Some sets cut, sort or drop experts (S-FMT-2, 8, 9). Find the place of experts 1
 
 A format is one new file in `src/dgx_monarch/engine/formats/` that ends with `READERS = (Reader(CARD, matches, slow), ...)`. Add its name to `MODULES` in `registry.py`; a test fails if it is missing there. `bf16.py` is the shortest example.
 
-- `matches(stored)`: True or False, or it calls `refuse_damaged(...)` when the file names this format and breaks its rule. Look at marker, metadata, manifest, names, types and shapes, never at a repository name. `Stored.collect` gathers the parts of a matrix.
-- `slow(planes, experts)`: tensors by part name with the experts on the first axis. Returns a `Landing` with numbers, scales and turns. Write it from the rule text, value by value.
+- `matches(stored)`: True or False, or it calls `refuse_damaged(...)` when the file names this format and breaks its rule. Look at marker, metadata, manifest, names, types and shapes, never at a repository name. `Stored.collect` gathers the parts of a matrix. Compare entries with `checks.same`, `count_in` and `counts_in`, never with `==` or by truth: to Python the text `"false"` is true, and `true` is 1. `checks.only_parts` names the parts, with `marked=False` for a format without a marker, and `checks.marker_keys` names every entry that a marker may have.
+- `slow(planes, experts)`: tensors by part name with the experts on the first axis. Returns a `Landing` with numbers, scales and turns. It starts with `checks.check_planes`, which puts the questions of `matches` to the planes themselves, so types and shapes are written down once. Write the rest from the rule text, value by value.
+- A narrower type comes only from `to_bf16` and `to_int8` in `number_types.py`. They refuse a number that does not fit. JSON in a file is read only by `packing.json_entries` or `marker_of`.
 - Shared already: `turn` and `turn_table` (`regular`, `sylvester`), `Landing.weight()` and `.bf16()`, and in `number_types.py` `e4m3`, `e2m1`, `e8m0` and `nibbles(raw, "low" or "high")`.
-- Tests use made up data and no network: `tests/test_engine_formats_<name>.py`.
+- Tests use made up data and no network: `tests/test_engine_formats_<name>.py`. Add a small good file to `FILES` in `tests/test_engine_formats_damage.py`, where every plane and every entry is spoiled in turn. `tests/test_engine_formats_fuzz.py` takes it from there. It damages sizes, types, parts, bytes and numbers one at a time, and its table `FREE` needs a line if a size is fixed by no other part.
 
 ## 4. Judge
+
+The reading that is judged as the rule is always the landing that the reader returned, and never a second decoder in the script. Only the rivals are made in the script.
 
 Three questions, each on gate, up, down, each tier and the dense matrix **on their own**:
 

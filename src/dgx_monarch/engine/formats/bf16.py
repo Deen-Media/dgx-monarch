@@ -7,6 +7,7 @@ from collections.abc import Sequence
 import torch
 
 from .cards import Form, FormatCard, Plane, Proof
+from .checks import check_planes, pick
 from .reader import Landing, Planes, Reader, Stored
 from .refusals import refuse_damaged
 
@@ -42,9 +43,8 @@ def matches(stored: Stored) -> bool:
 
 def slow(planes: Planes, experts: Sequence[int]) -> Landing:
     """The stored numbers with a row scale of 1."""
-    weight = planes["weight"][list(experts)]
-    if weight.dtype != torch.bfloat16 or weight.ndim != 3:
-        refuse_damaged("weight", "BF16 [experts, OUT, IN]", f"{weight.dtype} {list(weight.shape)}")
+    check_planes(planes, experts, matches, "weight")
+    weight = pick(planes, "weight", experts)
     return Landing(Form.BF16_ROW, weight, torch.ones(*weight.shape[:2], 1))
 
 
