@@ -78,6 +78,15 @@ it in full, and `NOTICE` names it. It is admitted under
 proves its output identical to the kernel it replaces. A change to the file
 keeps its header notice and updates the header's list of changes.
 
+## Published model data in the engine
+
+DGX Monarch Engine is under construction and in no release. Its folder
+`src/dgx_monarch/engine/parts/` holds a few numbers, names and one text pattern
+from published model files: Wan 2.2, Qwen3.5-27B with the transformers library,
+and EAR-VAE, all Apache-2.0. `THIRD-PARTY-NOTICES.txt` lists each with its
+source. No program text and no weights of these projects are included. Weights
+are downloaded by the user under their publisher's terms.
+
 ## Source boundary
 
 dgx-monarch integrates with separately installed projects through their public

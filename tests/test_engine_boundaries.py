@@ -36,8 +36,15 @@ BEHIND_THE_LEAVES = frozenset({
 OUTSIDE = frozenset({"torch", "monarch", "safetensors"})
 # What builds the fast kernels. Only the files under engine/kernels/ may name them.
 KERNEL_LIBRARIES = frozenset({"triton", "sageattention"})
-# The records, the planner and a model's own planning answer without a GPU, so they load nothing heavy.
-PLAIN_PLACES = ("api", "planner", "models/tiny/planning.py")
+# The records, the planner, a model's own planning, and the sizes and costs of a part answer without a GPU,
+# so they load nothing heavy.
+PLAIN_PLACES = (
+    "api", "planner", "models/tiny/planning.py", "rows.py", "parts/shapes.py",
+    *(f"parts/{part}/{name}.py" for part in ("picture", "qwen", "sound") for name in ("costs", "published", "sizes")),
+    *(f"parts/picture/{name}.py" for name in ("chain", "geometry", "names", "windows")),
+)
+# The one module of a part that may name its model and hold its numbers.
+NAMED_PLACES = "parts/*/published.py"
 
 
 def module_name(path: Path, src: Path = SRC) -> str:
@@ -162,9 +169,11 @@ def test_the_records_and_the_planner_need_no_torch(place):
 
 def test_describing_and_planning_a_model_loads_no_torch():
     """The scan above reads files one by one; this runs the import, parent packages included."""
+    plain = [module_name(ENGINE / place) for place in PLAIN_PLACES]
     code = ("import sys\n"
             "from dgx_monarch.engine.models.tiny import TinyJob, TinyConfig, planning\n"
             "planning.description(), planning.planner_sheet(TinyJob(), TinyConfig())\n"
+            f"import {', '.join(sorted(plain))}\n"
             "sys.exit('torch' in sys.modules)\n")
     done = subprocess.run([sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": str(SRC)}, check=False)
     assert done.returncode == 0
@@ -183,6 +192,52 @@ def test_an_operation_has_no_numbers_of_its_own():
             offenders += [f"{path.name}:{value.lineno}" for value in values
                           if isinstance(value, ast.Constant) and type(value.value) in (int, float)]
     assert not offenders
+
+
+def test_no_engine_file_loads_a_pickle():
+    """A downloaded file is read as bytes and never unpickled. A restricted loader is no exception."""
+    for path in engine_files():
+        where = path.relative_to(ENGINE).as_posix()
+        for line, name in imported(path):
+            assert name.partition(".")[0] not in {"pickle", "_pickle", "pickletools", "shelve", "dill"}, f"{where}:{line}"
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                called = ast.unparse(node.func)
+                assert called not in {"torch.load", "torch.jit.load", "eval", "exec"}, f"{where}:{node.lineno}"
+
+
+def foreign_parts(where: str, names: list[tuple[int, str]]) -> list[str]:
+    """The imports that the file ``where`` may not have, because of what it or its target is."""
+    place = where.split("/")
+    found = []
+    for line, name in names:
+        target = name.removeprefix(f"{PACKAGE}.engine.").split(".")
+        if place[0] == "models" or not in_engine(name):
+            continue  # a model folder chooses parts and hands them their published numbers
+        if place[0] == "parts":
+            shared = target in (["rows"], ["parts", "shapes"], ["parts", "weights"]) or target[0] == "ops"
+            own = target[:2] == place[:2] and target[2:] != ["published"]
+            if shared or own:
+                continue
+        elif target[0] != "parts":
+            continue
+        found.append(f"{where}:{line} {name}")
+    return found
+
+
+def test_a_part_stands_alone_and_only_a_model_folder_takes_it():
+    """A part knows the operations and itself: no loop, no link, no other part, and no published number of its own model."""
+    offenders = [entry for path in engine_files()
+                 for entry in foreign_parts(path.relative_to(ENGINE).as_posix(), imported(path))]
+    assert not offenders, "; ".join(offenders)
+    engine = f"{PACKAGE}.engine"
+    for where, name, allowed in (
+            ("parts/sound/coder.py", "parts.sound.sizes", True), ("parts/sound/coder.py", "parts.sound.published", False),
+            ("parts/sound/coder.py", "parts.picture.sizes", False), ("parts/sound/coder.py", "parts.weights", True),
+            ("parts/sound/coder.py", "loop.contract", False), ("parts/sound/coder.py", "ops", True),
+            ("loop/steps.py", "parts.sound.coder", False), ("planner/sheet.py", "parts.sound.costs", False),
+            ("models/some/clip.py", "parts.sound.published", True)):
+        assert (foreign_parts(where, [(1, f"{engine}.{name}")]) == []) is allowed, (where, name)
 
 
 def test_the_import_scan_sees_every_spelling(tmp_path):
@@ -227,8 +282,8 @@ def test_only_the_kernels_may_name_the_kernel_libraries(tmp_path):
 # Names of model families, this package's own and others. A folder under
 # engine/models/ adds its name by itself.
 FAMILIES = frozenset({
-    "chroma", "flux", "hunyuan", "ideogram", "krea", "ltx", "magi", "magihuman", "minimax", "mochi", "qwen", "sana",
-    "wan",
+    "chroma", "ear", "flux", "hunyuan", "ideogram", "krea", "ltx", "magi", "magihuman", "minimax", "mochi", "qwen", "sana",
+    "vaed", "wan",
 })
 # Words that make a number a model's size or step count when it is written into the core.
 SIZE_WORDS = frozenset({
@@ -279,19 +334,19 @@ def _named_values(node: ast.AST) -> list[tuple[str, ast.expr]]:
 
 
 def test_the_core_knows_no_model():
-    """Rule 1 of DESIGN 12.2: names, sizes and step counts of a model live under engine/models/ only."""
+    """Rule 1 of DESIGN 12.2: names, sizes and step counts of a model live under engine/models/ and in a part's published.py."""
     models = ENGINE / "models"
     families = FAMILIES | {path.name for path in models.glob("*") if path.is_dir() and not path.name.startswith("_")}
     offenders = []
     for path in engine_files():
-        if models in path.parents:
+        if models in path.parents or path.relative_to(ENGINE).match(NAMED_PLACES):
             continue
         where = path.relative_to(ENGINE).as_posix()
         offenders += [f"{where}:{entry}" for entry in model_knowledge(path.read_text(encoding="utf-8"), families)]
         # The package engine.models may hand out a model by name; reaching into one folder is knowledge of it.
         offenders += [f"{where}:{line}: {name}" for line, name in imported(path)
                       if name.startswith(f"{PACKAGE}.engine.models.")]
-    assert not offenders, "model knowledge belongs in engine/models/: " + "; ".join(offenders)
+    assert not offenders, "model knowledge belongs in engine/models/ or a part's published.py: " + "; ".join(offenders)
 
 
 def test_the_model_scan_finds_names_and_sizes():

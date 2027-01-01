@@ -7500,7 +7500,8 @@ ComfyUI path, and the engine is no replacement for it.
 ### 12.2 Five rules
 
 1. **The core knows no model.** Model names, sizes and step counts stay in the
-   engine's `models/` folder.
+   engine's `models/` folder. The parts around a network (§12.6) keep theirs in
+   one module each, `published.py`, which only a model folder may import.
 2. **Model code knows no machine.** A forward pass works on the rows it is
    given. It sees no rank, no cable and no disk.
 3. **The plan is data.** What stays in memory, what is read and when, and what
@@ -7575,21 +7576,54 @@ The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
 that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
 weights on the drive exist as parts that the core does not use yet (§12.7), and
-so do plain readers for the published weight formats (§12.8).
-There is no real model. No node, command or Studio page uses
+so do plain readers for the published weight formats (§12.8). The parts around a
+video model's network exist too: text encoder, picture coders and sound coder.
+There is no network of a real model and no common reader of weight files by
+name, so no job can use these parts yet. No node, command or Studio page uses
 the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
-| 1. The core knows no model | In force. Constants too live under `engine/models/` only | `tests/test_engine_boundaries.py` |
-| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py` | `tests/test_engine_ops.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
 | 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py` |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet. The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`; `tests/test_engine_part_qwen_text.py` both ways |
 | 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
 
-**Without torch.** `engine/api/`, `engine/planner/` and the `planning.py` of a
-model folder load no torch, so a process that only describes or plans stays
-light. A test runs that import and looks.
+**The parts around a network.** A part is plain functions over named tensors. It
+asks for its weights by name, layer by layer, each once per pass, so it never has
+to be in memory as a whole. Its `costs.py` gives peak memory and work as formulas.
+
+| Folder in `engine/parts/` | What is there | Number formats |
+|---|---|---|
+| `qwen` | The text encoder of Qwen3.5-27B: tokenizer, chat form, pictures and clips, and the text layers in one pass or in pieces | Computed in BF16 or FP32 |
+| `picture` | The picture coder of Wan 2.2, both directions, and the TurboVAED decoder, whose windows two machines can share out | The caller chooses. FP32 is meant for the encoder and for the slow decoder as a reference, BF16 for TurboVAED |
+| `sound` | The sound coder of EAR-VAE 44k, both directions, WAV files, 16-bit samples and resampling | Always computed in FP32 |
+
+The published weights of both picture coders and of the sound coder gave the
+stored results of the makers' programs within rounding. The text encoder did so
+with small random weights; its published weights have run from the first layer to
+the last that is used, but have not been compared with another program. All of
+this was on a CPU (2027-01-01). Nothing has run on a GPU, and no real recording
+or clip has been used. The repository's own tests need no weight file: they
+compare each part with a second calculation on small random weights.
+
+**No pickle.** Nothing in the engine unpickles a file, with or without a
+restricted loader. The sound coder is published as a torch file with a pickle as
+its list of contents. `parts/sound/opcodes.py` reads that list as text, knows 24
+opcodes and refuses the rest. Before first use the caller compares the file's
+SHA-256 with the published one and calls `checks.check_file`.
+
+**A fault to know about.** torch 2.15.0 on this ARM CPU returns wrong numbers,
+without an error, from a dilated one-dimensional convolution when channels x
+kernel x samples x 4 bytes passes 2^32 for one clip. The sound coder refuses such
+a piece and works in short pieces by default. A reference program that runs there
+in one piece can be wrong.
+
+**Without torch.** `engine/api/`, `engine/planner/`, the `planning.py` of a model
+folder, and the sizes, published numbers and costs of each part load no torch, so
+a process that only describes or plans stays light. A test runs that import and
+looks.
 
 **Between ranks.** Before the first step all ranks compare what they were given,
 and different weights, text, parts or starting steps are refused. A rank lost in

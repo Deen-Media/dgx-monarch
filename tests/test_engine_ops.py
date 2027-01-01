@@ -13,6 +13,7 @@ import torch
 
 from dgx_monarch.engine import ops
 from dgx_monarch.engine.ops import experts as grouped
+from dgx_monarch.engine.rows import spans
 from engine_rank_helpers import AWKWARD, CROWDED, forced_bank, forced_rows
 
 ENGINE = Path(ops.__file__).resolve().parents[1]
@@ -208,6 +209,54 @@ def test_rotary_refuses_a_layout_that_does_not_fit() -> None:
         ops.rotary_angles(torch.zeros(2, 2), (ops.RotaryAxis(4, 10.0),))
     with pytest.raises(ValueError, match="channels to turn"):
         ops.rotate(torch.zeros(2, 1, 4), torch.zeros(2, 3))
+
+
+def test_the_unit_norms_match_the_sums() -> None:
+    values = _random(5, 3, 7, seed=1)
+    for axis in (0, -1):
+        mean = values.double().square().mean(axis, keepdim=True)
+        _close(ops.unit_rms(values, 0.1, axis), values.double() / (mean + 0.1).sqrt())
+    wide = values.double()
+    spread = wide.var(-1, correction=0, keepdim=True)
+    _close(ops.unit_deviation(values, 0.1), (wide - wide.mean(-1, keepdim=True)) / (spread + 0.1).sqrt())
+    assert ops.unit_rms(values.bfloat16(), 0.1, 0).dtype == torch.float32
+
+
+def test_a_turn_by_halves_pairs_a_number_with_the_one_half_a_width_on() -> None:
+    speeds = ops.half_speeds(3, 100.0, torch.device("cpu"))
+    _close(speeds, torch.tensor([1, 100 ** (-1 / 3), 100 ** (-2 / 3)]))
+    rows, angles = _random(4, 2, 8, seed=1), torch.arange(4.0)[:, None] * speeds
+    turned = ops.rotate_halves(rows, angles.cos()[:, None], angles.sin()[:, None])
+    for row in range(4):
+        for pair in range(3):
+            there = torch.complex(rows[row, :, pair].double(), rows[row, :, pair + 3].double())
+            there = there * torch.polar(torch.tensor(1.0).double(), angles[row, pair].double())
+            _close(turned[row][:, [pair, pair + 3]], torch.view_as_real(there))
+    assert torch.equal(turned[..., 6:], rows[..., 6:])
+    with pytest.raises(ValueError, match="10 channels to turn"):
+        ops.rotate_halves(rows, torch.ones(5), torch.ones(5))
+
+
+def test_written_attention_matches_the_joined_kernel_and_hides_what_it_must() -> None:
+    queries, keys, values = _random(2, 5, 6, seed=1), _random(2, 9, 6, seed=2), _random(2, 9, 4, seed=3)
+    hidden = torch.arange(9) > torch.arange(4, 9)[:, None]
+    for hide in (None, hidden):
+        wanted = torch.nn.functional.scaled_dot_product_attention(
+            queries.double(), keys.double(), values.double(), attn_mask=None if hide is None else ~hide)
+        _close(ops.written_attention(queries, keys, values, hide), wanted)
+    changed = values.clone()
+    changed[:, 5:] += 1
+    assert torch.equal(ops.written_attention(queries, keys, values, hidden)[:, 0],
+                       ops.written_attention(queries, keys, changed, hidden)[:, 0])
+
+
+def test_spans_cover_everything_once() -> None:
+    assert list(spans(7, 3)) == [(0, 3), (3, 6), (6, 7)]
+    assert list(spans(6, 3)) == [(0, 3), (3, 6)]
+    assert list(spans(7, 9)) == list(spans(7, None)) == [(0, 7)]
+    for count, size in ((0, 3), (0, None), (5, 0), (5, -1)):
+        with pytest.raises(ValueError, match="cannot cut"):
+            list(spans(count, size))
 
 
 @pytest.mark.parametrize("streams", [1, 4, 5])
