@@ -98,6 +98,7 @@ def measure(run: guard.Run) -> None:
                 while going:
                     steps.append(rig.step())
                     print(_line(len(steps), steps[-1]), flush=True)
+                    rig.raise_error()  # before both Sparks agree to end, so that neither judges a step beside a dead drive
                     going = not rig.link.most(int(time.monotonic() >= end))
                 reads = rig.reads()
             finally:

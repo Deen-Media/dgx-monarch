@@ -89,6 +89,29 @@ def listen_on(address: str, port: int) -> socket.socket:
     return opened
 
 
+def serve_store(listener: socket.socket, address: str, port: int, world: int | None,
+                patience: timedelta) -> dist.TCPStore:
+    """Start the store behind a port that is already open. It does not wait for the other ranks.
+
+    The store closes the socket when it ends. If it cannot start, it has sometimes closed
+    the socket and sometimes not, and it does not say which. So the socket is closed here only
+    if its number still stands for it: by then the number may belong to another file.
+    """
+    opened = os.fstat(listener.fileno())
+    number = listener.detach()
+    try:
+        return dist.TCPStore(address, port, world, True, timeout=patience, wait_for_workers=False,
+                             master_listen_fd=number)
+    except BaseException:
+        try:
+            still_ours = os.path.samestat(os.fstat(number), opened)
+        except OSError:
+            still_ours = False
+        if still_ours:
+            os.close(number)
+        raise
+
+
 class NcclLink:
     """One process per GPU, joined at an address and port that rank 0 opens."""
 
@@ -120,10 +143,10 @@ class NcclLink:
         os.environ.update(chosen)
         try:
             patience = timedelta(seconds=self._meet_s)
-            listener = listen_on(address, port).detach() if rank == 0 else None  # the store closes it
+            listener = listen_on(address, port) if rank == 0 else None
             try:  # without waiting for the others, because ``meet`` says how many came
-                self._store = dist.TCPStore(address, port, world, rank == 0, timeout=patience, wait_for_workers=False,
-                                            master_listen_fd=listener)
+                self._store = (dist.TCPStore(address, port, world, False, timeout=patience, wait_for_workers=False)
+                               if listener is None else serve_store(listener, address, port, world, patience))
             except dist.DistError as error:
                 raise CableError(f"rank 0 did not answer at port {port} within {self._meet_s:.0f} s") from error
             self.meet("the start")

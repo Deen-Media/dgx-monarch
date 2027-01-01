@@ -34,9 +34,10 @@ def minute_rates(samples: Sequence[Any], minute_s: float = 60.0) -> list[float]:
     return [sums.get(place, 0) / minute_s / 1e9 for place in range(whole)]
 
 
-def no_verdict(cable_busy: bool, trial: str | None) -> str | None:
-    """Return why a run cannot pass or fail, or None. The plan asks for a busy GPU and a busy cable."""
-    reasons = ([] if cable_busy else ["the cable was not busy, which needs two Sparks"]) + ([trial] if trial else [])
+def no_verdict(cable_busy: bool, trial: str | None, idle: str | None = None) -> str | None:
+    """Return why a run cannot pass or fail, or None. The plan asks for a GPU and a cable that work all the time."""
+    reasons = ([] if cable_busy else ["the cable was not busy, which needs two Sparks"]) + [
+        reason for reason in (trial, idle) if reason]
     return " and ".join(reasons) or None
 
 
@@ -77,7 +78,7 @@ def measure(run: guard.Run) -> None:
     from dgx_monarch.engine.weights.buffers import HostBuffer
     from dgx_monarch.engine.weights.reader import DirectFile, make_backend
 
-    from .lanes import CableLane, DriveLane, GpuLane, layer_pieces, stop_all
+    from .lanes import CableLane, DriveLane, GpuLane, agreed, layer_pieces, stood_still, stop_all, wait_until_at_work
 
     args, shape = run.args, SHAPES[run.args.shape]
     link: Any = None
@@ -106,14 +107,21 @@ def measure(run: guard.Run) -> None:
                 if cable is not None:
                     lanes.append(cable)
                     cable.start()
+                wait_until_at_work(lanes)
+                if link is not None:
+                    link.meet("every lane is at work")
+                before, begin = len(drive.samples) - 1, time.perf_counter()  # from the end of the last whole layer
                 _wait(args.seconds, lanes)
+                end = time.perf_counter()
                 facts = file_facts(file.nbytes, shape.layer_bytes)
                 trial = trial_file(file.nbytes, shape, machine.memory()["MemTotal"])
             finally:
                 # The cable lane waits for the other Spark's last exchange, so it is asked first.
                 stop_all(lanes)
-        busy = drive.samples[len(alone):]
-        result = compare(rate_of(alone), minute_rates(busy), no_verdict(cable is not None, trial))
+        busy = drive.samples[before:]
+        # The drive is what is measured. If it stands still, that is a result and not a reason to leave it unjudged.
+        idle = agreed(stood_still(lanes[1:], begin, end), link.most if link is not None else int)
+        result = compare(rate_of(alone), minute_rates(busy), no_verdict(cable is not None, trial, idle))
         result.update(facts, slowest_layer_gb_per_s=min(one.nbytes / one.seconds / 1e9 for one in busy))
         result["gpu_tflops"] = statistics.median(gpu.tflops(seconds) for _, seconds in gpu.samples)
         if cable is not None:
