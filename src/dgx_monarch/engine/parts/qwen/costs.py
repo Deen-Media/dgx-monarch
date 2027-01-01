@@ -52,7 +52,10 @@ def layer_numbers(sizes: TextSizes, kind: str) -> int:
 
 
 def handed_on(sizes: TextSizes, layers: int, rows: int, state_bytes: int) -> int:
-    """Bytes of the states that a prompt in several calls keeps between them, after ``rows`` rows."""
+    """Bytes of the states that a prompt in several calls keeps between them, after ``rows`` rows.
+
+    A later call holds those from before it as well until its last layer is done.
+    """
     kinds = sizes.kinds[:layers]
     linear = ((sizes.kernel - 1) * sizes.asked_width * state_bytes
               + sizes.linear_out * sizes.linear_key_width * WIDE)

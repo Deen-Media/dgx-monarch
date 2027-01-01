@@ -27,7 +27,15 @@ def picture_size(height: int, width: int, rule: PictureRule) -> tuple[int, int]:
 
 
 def clip_size(frames: int, height: int, width: int, rule: PictureRule) -> tuple[int, int]:
-    """Return the size the chosen frames of a clip are scaled to. The limits count the area of all of them together."""
+    """Return the size the chosen frames of a clip are scaled to. The limits are for all of them together.
+
+    The published rule (S-QPIC-6) compares the limits with the frame count
+    rounded to whole time steps, a half to the even number, and scales by the
+    true count. ``cells_of`` fills an odd clip up instead. So the limits choose
+    a size and do not bound the cells: 5 frames are compared as 4 and become 6.
+    One frame is compared as none and gets the least area. What a clip costs
+    follows from its grid (``costs.vision_peak``).
+    """
     if min(height, width) < rule.grain:
         larger = max(rule.grain / height, rule.grain / width)
         height, width = int(height * larger), int(width * larger)

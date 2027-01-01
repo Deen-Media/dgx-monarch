@@ -88,7 +88,7 @@ def _imported_files(relative: str, *, root: bool) -> set[str]:
     comfy_seam_contracts.py, for gates.py) and tools/ (template_widget_canary.py
     and benchmark/sweep/convert.py, for gen_templates.py), so a bare name
     resolves there last. The installed package lives under src/, which the
-    filter covers whole, so its imports resolve to nothing here.
+    filter covers whole but for the engine, so its imports resolve to nothing here.
 
     A step root is read whole. In any other file the bodies of its test
     functions are skipped; its module level, helpers and fixtures are still
@@ -152,6 +152,50 @@ def test_every_import_of_a_canary_step_triggers_the_canary():
     assert not missing, (
         "a canary step imports these files, so a change to them can break the "
         f"canary, but the pull-request filter does not list them: {missing}")
+
+
+_ENGINE = "dgx_monarch.engine"
+
+
+def _names_the_engine(path: Path, package: list[str]) -> bool:
+    """Whether a file imports the engine, by its full name or relative to ``package``, or holds its name as a text."""
+    for node in ast.walk(ast.parse(path.read_text())):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            above = package[:len(package) - node.level + 1] if node.level else []
+            stem = ".".join([*above, *([node.module] if node.module else [])])
+            names = [stem, *(f"{stem}.{alias.name}" for alias in node.names)]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names = [node.value]
+        if any(name == _ENGINE or name.startswith(f"{_ENGINE}.") for name in names):
+            return True
+    return False
+
+
+def test_the_canary_leaves_out_the_engine_only_while_nothing_else_imports_it(tmp_path):
+    """A change to the engine alone cannot break a ComfyUI render, so it does not start the
+    canary. Once another part of the pack imports the engine, that line in the filter must go."""
+    workflow = _workflow()
+    patterns = _path_filter(workflow)
+    left_out = [pattern for pattern in patterns if pattern.startswith("!")]
+    assert left_out == ["!src/dgx_monarch/engine/**"]
+    assert patterns.index(left_out[0]) == patterns.index("src/**") + 1  # GitHub lets the last match win
+    source = REPO / "src"
+    files = [path for path in source.rglob("*.py") if not path.is_relative_to(source / "dgx_monarch" / "engine")]
+    assert len(files) > 200, "the scan found too few files; the check would pass vacuously"
+    others = [(path, list(path.parent.relative_to(source).parts)) for path in files]
+    others += [(REPO / path, []) for path in sorted(_closure(_step_files(workflow)) | {"__init__.py"})]
+    users = [path.relative_to(REPO).as_posix() for path, package in others if _names_the_engine(path, package)]
+    assert not users, f"these files use the engine, so a change to it can reach a ComfyUI render: {users}"
+    for line in ("import dgx_monarch.engine", "from dgx_monarch import engine", "from . import engine",
+                 "from .engine.api import jobs", 'load("dgx_monarch.engine.api")'):
+        probe = tmp_path / "probe.py"
+        probe.write_text(line + "\n")
+        assert _names_the_engine(probe, ["dgx_monarch"]), line
+    probe.write_text("from .engines import one\nfrom ..engine import two\n")
+    assert not _names_the_engine(probe, ["dgx_monarch", "nodes", "deep"])
 
 
 def test_every_listed_test_file_is_run_or_imported_by_a_step():
