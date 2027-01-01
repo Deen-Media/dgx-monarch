@@ -28,6 +28,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/a13_streams.py",
     "benchmark/engine/a14_published_form.py",
     "benchmark/engine/a15_decoders.py",
+    "benchmark/engine/a16_link.py",
     "benchmark/engine/arguments.py",
     "benchmark/engine/compile_kernels.py",
     "benchmark/engine/env/make_env.sh",

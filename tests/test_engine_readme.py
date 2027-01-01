@@ -45,7 +45,7 @@ def test_a_run_of_the_guide_is_accepted_and_fits_on_a_spark(line, monkeypatch):
 
 def test_every_experiment_has_a_command_and_every_file_a_line():
     scripts = {path.stem for path in FOLDER.glob("a[0-9][0-9]_*.py")}
-    assert len(scripts) == 15 and scripts == {_arguments(line)[0] for line in RUNS}
+    assert len(scripts) == 16 and scripts == {_arguments(line)[0] for line in RUNS}
     files = TEXT[TEXT.index("## The files"):]
     for path in FOLDER.glob("*.py"):
         assert path.name in files or path.stem in scripts | {"__init__"}, path.name
