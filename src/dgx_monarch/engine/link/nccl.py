@@ -1,8 +1,11 @@
 """The link over NCCL: gather rows and swap heads between GPUs, with unequal parts.
 
-Both calls queue their work and return at once. The result may be used by
-kernels on the stream that was current at the call; the host must not read it
-before that stream has been synchronized.
+Every exchange has a form that only starts it. It returns an ``Exchange`` at once,
+and its ``wait`` makes the stream that is current there wait, never the host. The
+blocking forms do both, so their result may be used by kernels on the current
+stream; the host must not read it before that stream has been synchronized. Any
+number of exchanges may be on their way. Every rank starts the same ones in the
+same order.
 
 Two routes carry a gather. ``pairs`` sends each part straight into its place.
 ``collective`` pads the parts to one size and uses NCCL's own gather, which
@@ -15,7 +18,10 @@ import ipaddress
 import os
 import socket
 import struct
-from collections.abc import Callable, Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import timedelta
 from types import TracebackType
 from typing import Any
@@ -25,15 +31,20 @@ import torch.distributed as dist
 
 from ...config import FABRIC_PROFILES, fixup_fabric_ifaces
 from ...fabric_rails import detect_roce_rails
-from .peers import PeerWatch, meet
+from .exchange import Exchange, HostLane, OnItsWay, StreamLane
+from .peers import EVERY_S, SILENT_S, PeerWatch, meet
 
 ROUTES = ("pairs", "collective")
 PROFILE = "dgx-spark-pair"
+# torch's own answer to a fault of NCCL is to abort the process at once, before anyone could write down why.
+# With ``gone`` this link watches by itself, and ``gone`` ends the process. Waiting must never hold up the host.
+OWN_WATCH = {"TORCH_NCCL_ASYNC_ERROR_HANDLING": "0"}
+WAIT_ON_STREAM = {"TORCH_NCCL_BLOCKING_WAIT": "0"}
 _SIOCGIFADDR, _SIOCGIFNETMASK = 0x8915, 0x891B
 
 
 class CableError(RuntimeError):
-    """The ranks could not meet, or were asked for parts that do not fit."""
+    """The ranks could not meet or lost each other, or were asked for parts that do not fit."""
 
 
 def part_slice(parts: Sequence[int], rank: int) -> slice:
@@ -117,14 +128,19 @@ class NcclLink:
 
     def __init__(self, rank: int, world: int, address: str, port: int, *, timeout_s: float = 120.0,
                  meet_s: float | None = None, route: str = "collective", settings: Mapping[str, str] | None = None,
-                 backend: str = "nccl", gone: Callable[[str], None] | None = None) -> None:
+                 backend: str = "nccl", gone: Callable[[str], None] | None = None,
+                 silent_s: float = SILENT_S) -> None:
         """Join the group. ``settings`` go into this process only; ``gloo`` as backend is for tests on a CPU.
 
         ``meet_s`` is how long the ranks wait for each other at the start and in
         ``meet``, ``timeout_s`` the limit of one exchange. NCCL counts from the moment
         an exchange is queued, and Python runs ahead of the GPU, so it must cover the
-        work that is queued before it. ``gone`` is called on another thread when
-        another rank has disappeared.
+        work that is queued before it. ``gone`` is called on another thread, once, when
+        another rank has said nothing for ``silent_s`` or an exchange is over its
+        limit. The main thread may hang inside CUDA by then and never come back, so
+        ``gone`` writes down what it must and ends the process. It is not called when
+        a call of this link has already raised for the same loss. Without ``gone``
+        nobody watches, and torch aborts the process when NCCL fails.
         """
         if not 0 <= rank < world:
             raise CableError(f"rank {rank} of {world} ranks does not exist")
@@ -135,11 +151,22 @@ class NcclLink:
         self.rank, self.world, self.route = rank, world, route
         self.device = torch.device("cpu") if backend == "gloo" else torch.device("cuda", 0)
         self._meet_s = timeout_s if meet_s is None else meet_s
+        self._timeout_s, self._gone = timeout_s, gone
+        self._address, self._port = address, port
         self._watch: PeerWatch | None = None
+        self._limit_watch: threading.Thread | None = None
+        self._over = threading.Event()
+        self._lock = threading.Lock()
+        self._open: list[OnItsWay] = []
+        self._calls = 0
+        self.lost: str | None = None  # why this link can carry nothing any more
+        self._lane: HostLane | StreamLane = HostLane() if backend == "gloo" else StreamLane(self.device)
         chosen = dict(rail_environment() if settings is None and backend == "nccl" else settings or {})
         interface = chosen.get("NCCL_SOCKET_IFNAME", "")
         if interface:
             check_on_cable(address, interface)
+        if backend == "nccl":
+            chosen |= WAIT_ON_STREAM | (OWN_WATCH if gone is not None else {})
         os.environ.update(chosen)
         try:
             patience = timedelta(seconds=self._meet_s)
@@ -150,31 +177,44 @@ class NcclLink:
             except dist.DistError as error:
                 raise CableError(f"rank 0 did not answer at port {port} within {self._meet_s:.0f} s") from error
             self.meet("the start")
+            if gone is not None:  # before the group, because a rank can also be lost while that is made
+                self._watch = PeerWatch(self.client("peers"), rank, world, self._tell, silent_s=silent_s)
+                self._watch.start()
+                self._limit_watch = threading.Thread(target=self._watch_limits, name="engine-limit-watch", daemon=True)
+                self._limit_watch.start()
             dist.init_process_group(backend, store=self._store, rank=rank, world_size=world,
                                     timeout=timedelta(seconds=timeout_s),
                                     device_id=None if backend == "gloo" else self.device)
             if self.most(1) != 1:
                 raise CableError("the ranks do not answer each other")
-            if gone is not None:
-                own = dist.TCPStore(address, port, None, False, timeout=timedelta(seconds=10), wait_for_workers=False)
-                self._watch = PeerWatch(dist.PrefixStore("peers", own), rank, world, gone)
-                self._watch.start()
         except BaseException:
             self.close()
             raise
 
     def gather_rows(self, mine: torch.Tensor, rows: Sequence[int]) -> torch.Tensor:
         """Return the rows of all ranks in rank order; ``rows`` names how many each rank holds."""
-        self._check_world(rows)
-        if mine.shape[0] != rows[self.rank]:
-            raise CableError(f"rank {self.rank} holds {mine.shape[0]} rows, the parts say {rows[self.rank]}")
-        sent = self._on_device(mine)
-        whole = self._gather_padded(sent, rows) if self.route == "collective" else self._gather_pairs(sent, rows)
-        return whole.to(mine.device)
+        return self.start_gather(mine, rows).wait()
 
     def swap_heads(self, mine: torch.Tensor, rows: Sequence[int], heads: Sequence[int],
                    back: bool = False) -> torch.Tensor:
         """Turn [my rows, all heads, ...] into [all rows, my heads, ...], or ``back`` again."""
+        return self.start_swap(mine, rows, heads, back).wait()
+
+    def start_gather(self, mine: torch.Tensor, rows: Sequence[int]) -> Exchange:
+        """Start ``gather_rows``."""
+        self._check_world(rows)
+        if mine.shape[0] != rows[self.rank]:
+            raise CableError(f"rank {self.rank} holds {mine.shape[0]} rows, the parts say {rows[self.rank]}")
+        sent = self._on_device(mine)
+        if self.route == "collective":
+            return self._gather_padded(sent, rows, mine.device)
+        whole = sent.new_empty((sum(rows), *sent.shape[1:]))
+        places = [whole[part_slice(rows, rank)] for rank in range(self.world)]
+        return self._trade("gather", [sent] * self.world, places, whole, mine.device)
+
+    def start_swap(self, mine: torch.Tensor, rows: Sequence[int], heads: Sequence[int],
+                   back: bool = False) -> Exchange:
+        """Start ``swap_heads``."""
         self._check_world(rows)
         self._check_world(heads)
         wanted = (sum(rows), heads[self.rank]) if back else (rows[self.rank], sum(heads))
@@ -189,29 +229,58 @@ class NcclLink:
             pieces = [sent[:, part_slice(heads, rank)] for rank in range(self.world)]
             result = sent.new_empty((sum(rows), heads[self.rank], *sent.shape[2:]))
             places = [result[part_slice(rows, rank)] for rank in range(self.world)]
-        self._trade(pieces, places)
-        return result.to(mine.device)
+        return self._trade("swap back" if back else "swap", pieces, places, result, mine.device)
 
     def most(self, value: int) -> int:
         """Return the largest ``value`` of all ranks. It waits for the GPU, so use it between steps only."""
         seen = torch.tensor([value], dtype=torch.int64, device=self.device)
-        dist.all_reduce(seen, op=dist.ReduceOp.MAX)
-        return int(seen.item())
+
+        def start() -> list[Any]:
+            return [dist.all_reduce(seen, op=dist.ReduceOp.MAX, async_op=True)]
+
+        return int(self._start("agreement", start, _nothing, seen, (seen,), self.device).wait().item())
 
     def meet(self, name: str) -> None:
         """Wait on the host until every rank is here. Use it after work whose length differs, such as filling memory."""
         try:
             meet(self._store, name, self.world, self._meet_s)
-        except TimeoutError as error:
+        except (TimeoutError, dist.DistError) as error:
             raise CableError(str(error)) from error
 
+    def client(self, prefix: str) -> dist.Store:
+        """Return a connection of its own to the store of rank 0. One that waits for a key keeps all others waiting."""
+        own = dist.TCPStore(self._address, self._port, None, False, timeout=timedelta(seconds=10),
+                            wait_for_workers=False)
+        return dist.PrefixStore(prefix, own)
+
+    def has_ended(self, rank: int) -> bool:
+        """Return whether another rank has closed its link in good order. Only a rank with ``gone`` says so."""
+        return bool(dist.PrefixStore("peers", self._store).add(f"ended/{rank}", 0))
+
+    def lose(self, reason: str) -> bool:
+        """Note why nothing more can cross. Returns False if that was known before."""
+        with self._lock:
+            first = self.lost is None
+            if first:
+                self.lost = reason
+        return first
+
     def close(self) -> None:
-        """Leave the group."""
+        """Leave the group, once the GPU is done with every exchange that was started.
+
+        NCCL may still hang on the GPU in a link that was lost, and leaving its group
+        could then wait for ever. So that is left to the end of the process.
+        """
+        self._over.set()
+        if self._limit_watch is not None:
+            self._limit_watch.join(timeout=10)
+            self._limit_watch = None
         if self._watch is not None:
             self._watch.stop()
             self._watch = None
-        if dist.is_initialized():
+        if dist.is_initialized() and (self.lost is None or self.device.type == "cpu"):
             dist.destroy_process_group()
+            self._open = []
 
     def __enter__(self) -> NcclLink:
         return self
@@ -229,45 +298,97 @@ class NcclLink:
     def _on_device(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor if tensor.device.type == self.device.type else tensor.to(self.device)
 
-    def _gather_pairs(self, mine: torch.Tensor, rows: Sequence[int]) -> torch.Tensor:
-        whole = mine.new_empty((sum(rows), *mine.shape[1:]))
-        self._trade([mine] * self.world, [whole[part_slice(rows, rank)] for rank in range(self.world)])
-        return whole
+    @contextmanager
+    def _named_failure(self, what: str) -> Iterator[None]:
+        """Turn what torch raises inside an exchange into a ``CableError``. After a loss nothing starts or arrives."""
+        if self.lost is not None:
+            raise CableError(f"the link was lost before {what}: {self.lost}")
+        try:
+            yield
+        except torch.OutOfMemoryError:
+            raise
+        except RuntimeError as error:
+            self.lose(f"{what} failed: {error}")
+            raise CableError(f"lost the exchange with the other ranks in {what}: {error}") from error
 
-    def _gather_padded(self, mine: torch.Tensor, rows: Sequence[int]) -> torch.Tensor:
+    def _tell(self, reason: str) -> None:
+        """Pass a loss on from a watching thread, unless it is known already."""
+        if self.lose(reason) and self._gone is not None:
+            self._gone(reason)
+
+    def _watch_limits(self) -> None:
+        """Look every second for an exchange that is over its limit, such as one behind a cable that was pulled."""
+        while not self._over.wait(EVERY_S):
+            for state in self._open:  # other threads replace this list and never change it
+                if time.monotonic() - state.since > self._timeout_s and not state.passed():
+                    self._tell(f"{state.what} was not over {self._timeout_s:g} s after its start")
+                    return
+
+    def _start(self, what: str, start: Callable[[], list[Any]], finish: Callable[[], None], result: torch.Tensor,
+               held: Sequence[torch.Tensor], home: torch.device) -> Exchange:
+        """Call ``start``, which hands the work to torch, and keep ``held`` alive until it cannot be in use any more."""
+        with self._lock:  # a measurement may have a lane of its own on this link
+            self._calls += 1
+            state = OnItsWay(f"{what} {self._calls}", (*held, result), time.monotonic())
+            # It is in the list before torch has it, because that call can hang too.
+            self._open = [each for each in self._open if not each.passed()] + [state]
+        with self._named_failure(state.what):
+            state.event = self._lane.after(start(), finish)
+        return Exchange(state, state.event, self._lane, self._named_failure, result, home)
+
+    def _gather_padded(self, mine: torch.Tensor, rows: Sequence[int], home: torch.device) -> Exchange:
         longest = max(rows)
+        padded = mine.contiguous()
         if mine.shape[0] < longest:
-            padded = mine.new_zeros((longest, *mine.shape[1:]))
+            padded = mine.new_empty((longest, *mine.shape[1:]))
             padded[:mine.shape[0]] = mine
-        else:
-            padded = mine.contiguous()
+            padded[mine.shape[0]:] = 0
         whole = mine.new_empty((longest * self.world, *mine.shape[1:]))
-        dist.all_gather_into_tensor(_as_bytes(whole), _as_bytes(padded))
-        if all(part == longest for part in rows[:-1]):
-            return whole[:sum(rows)]  # only the last part is short, so the rows already lie together
-        return torch.cat([whole[rank * longest:rank * longest + part] for rank, part in enumerate(rows)])
 
-    def _trade(self, pieces: Sequence[torch.Tensor], places: Sequence[torch.Tensor]) -> None:
-        """Send piece r to rank r and fill place r from it. Places that are not in one run get a buffer."""
+        def start() -> list[Any]:
+            return [dist.all_gather_into_tensor(_as_bytes(whole), _as_bytes(padded), async_op=True)] if whole.numel() else []
+
+        if all(part == longest for part in rows[:-1]):  # only the last part is short, so the rows already lie together
+            return self._start("gather", start, _nothing, whole[:sum(rows)], (padded, whole), home)
+        result = mine.new_empty((sum(rows), *mine.shape[1:]))
+
+        def finish() -> None:
+            for rank, part in enumerate(rows):
+                result[part_slice(rows, rank)] = whole[rank * longest:rank * longest + part]
+
+        return self._start("gather", start, finish, result, (padded, whole), home)
+
+    def _trade(self, what: str, pieces: Sequence[torch.Tensor], places: Sequence[torch.Tensor], result: torch.Tensor,
+               home: torch.device) -> Exchange:
+        """Send piece r to rank r and fill place r of ``result``. Places that are not in one run get a buffer."""
         places[self.rank].copy_(pieces[self.rank])
         operations: list[Any] = []
+        held: list[torch.Tensor] = []
         late: list[tuple[torch.Tensor, torch.Tensor]] = []
         for other in range(self.world):
             if other == self.rank:
                 continue
             if pieces[other].numel():
-                operations.append(dist.P2POp(dist.isend, _as_bytes(pieces[other].contiguous()), other))
+                held.append(pieces[other].contiguous())
+                operations.append(dist.P2POp(dist.isend, _as_bytes(held[-1]), other))
             if places[other].numel():
                 arrived = places[other]
                 if not arrived.is_contiguous():
                     arrived = torch.empty_like(arrived, memory_format=torch.contiguous_format)
                     late.append((places[other], arrived))
+                held.append(arrived)
                 operations.append(dist.P2POp(dist.irecv, _as_bytes(arrived), other))
-        if operations:
-            for work in dist.batch_isend_irecv(operations):
-                work.wait()
-        for place, arrived in late:
-            place.copy_(arrived)
+
+        def finish() -> None:
+            for place, arrived in late:
+                place.copy_(arrived)
+
+        return self._start(what, lambda: dist.batch_isend_irecv(operations) if operations else [], finish, result, held,
+                           home)
+
+
+def _nothing() -> None:
+    """The end of an exchange that is complete as it arrives."""
 
 
 def _as_bytes(tensor: torch.Tensor) -> torch.Tensor:

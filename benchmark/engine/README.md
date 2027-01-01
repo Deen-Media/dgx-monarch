@@ -129,6 +129,7 @@ changes its speed. Each script names its largest need and its time limit with `-
 | 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
+| after 7 | A16 | Does the engine's own link give the bytes of the plain one, and what does it hide behind other work? | at most 3 minutes |
 | 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
@@ -274,6 +275,19 @@ measurement, on either Spark, the record gives no verdict and says why. Standing
 of its usual samples and for 3 seconds. Before its last word, the output of A7 shows how much each network adapter carried.
 Both rails must have a similar share.
 
+A16 runs the link that the engine itself uses, with exchanges that are only started while the GPU goes on. Start it on both
+Sparks within half a minute:
+
+```bash
+run a16_link $PAIR
+```
+
+It first compares the bytes of 13 exchanges, all of them open at once, with those of the plain link between two processes of
+the same Spark, and ends with an error on both Sparks if one of them differs. Then it times the three exchanges of a 540p clip
+and a note. `more` is what an exchange adds to the products beside it, and `hidden` how much of the shorter one of the two
+costs no time. `host held` is how long Python stood still to start an exchange and to wait for it behind a full queue. It
+has a `MISS` when that is more than half of the queue, because then the wait is one of the host and not of the stream.
+
 The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
 works, then name the real kernel. Those kernels have the cards, the tiles and the rows by number of the engine, so their
 times are those of the product:
@@ -348,7 +362,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a12_expert_groups.py` | One script for each experiment |
+| `a01_drive.py` to `a12_expert_groups.py`, `a16_link.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `group_table.py` | The table of A12 and its verdicts |

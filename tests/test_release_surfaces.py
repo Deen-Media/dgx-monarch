@@ -25,6 +25,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/a10_slot_overwrite.py",
     "benchmark/engine/a11_expert_probes.py",
     "benchmark/engine/a12_expert_groups.py",
+    "benchmark/engine/a16_link.py",
     "benchmark/engine/arguments.py",
     "benchmark/engine/compile_kernels.py",
     "benchmark/engine/env/make_env.sh",

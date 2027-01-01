@@ -2,7 +2,8 @@
 
 Reads jobs.json from its folder, runs every job in order, and writes what each
 one gave to rank<N>.json. Started by tests/engine_rank_helpers.py as a script;
-it runs its ranks as soon as it is loaded, so nothing imports it.
+it runs its ranks as soon as it is loaded, so nothing imports it. The ranks meet
+over ``CpuLink``, or with ENGINE_TEST_LINK over the link of the cable.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from dgx_monarch.engine import ops
 from dgx_monarch.engine.link import CpuLink, Link, NoLink, part_range
 from dgx_monarch.engine.loop import Cancelled, ExpertHead, StepDone, Work, run_steps
 from dgx_monarch.engine.models.tiny import TinyClip, TinyConfig, TinyJob
+from engine_cable_helpers import join_as_told
 from engine_rank_helpers import forced_bank, forced_rows, seeded
 from rank_exit_helpers import leave
 
@@ -196,7 +198,7 @@ def main() -> None:
     folder, rank, world = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
     torch.set_num_threads(1)
     results = []
-    meet = partial(CpuLink, rank, world, f"file://{folder / 'meeting'}")
+    meet = join_as_told(folder, rank, world) or partial(CpuLink, rank, world, f"file://{folder / 'meeting'}")
     with NoLink() if world == 1 else meet() as link:
         for job in json.loads((folder / "jobs.json").read_text()):
             job |= job.pop(f"rank{rank}", {})
