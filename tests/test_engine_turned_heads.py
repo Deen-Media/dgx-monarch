@@ -50,7 +50,7 @@ def in_fp64(case: dict[str, Any], rule: TurnRule) -> torch.Tensor:
 
 
 @pytest.mark.parametrize("name", RULES)
-@pytest.mark.parametrize(("heads", "classes"), ((8, 1), (64, 3), (3, 3)))
+@pytest.mark.parametrize(("heads", "classes"), ((8, 1), (64, 3), (8, 2), (3, 3)))
 def test_the_kernel_follows_the_formulas_and_the_plain_operations(name: str, heads: int, classes: int) -> None:
     rule = RULES[name]
     case = make(21, heads, rule, classes, beside=32)
@@ -60,6 +60,33 @@ def test_the_kernel_follows_the_formulas_and_the_plain_operations(name: str, hea
     for other in (in_fp64(case, rule).to(torch.bfloat16), plain):
         said = distance(found, other)
         assert said["differs in"] < 1e-3 and said["far"] < 1e-5 and said["finite in one only"] == 0
+
+
+def test_a_quarter_turn_moves_the_second_channel_into_the_first_with_the_other_sign() -> None:
+    """The turn by hand: first = A cos - B sin, second = B cos + A sin, and what has no partner stays."""
+    first, second = 3, 9
+    heads = torch.zeros(4, 1, WIDTH, dtype=torch.bfloat16)
+    heads[:, 0, first], heads[:, 0, second], heads[:, 0, 14] = 1.0, 2.0, 3.0
+    angles = torch.zeros(4, 6)
+    angles[:, 3] = torch.tensor([0.0, torch.pi / 2, -torch.pi / 2, torch.pi])
+    found = turned(heads, torch.ones(1, WIDTH), torch.zeros(4, dtype=torch.int32), SMALL, angles, 6, 6)[:, 0]
+    over = (14.0 / WIDTH) ** -0.5
+    wanted = torch.zeros(4, WIDTH)
+    wanted[:, first] = over * torch.tensor([1.0, -2.0, 2.0, -1.0])
+    wanted[:, second] = over * torch.tensor([2.0, 1.0, -1.0, -2.0])
+    wanted[:, 14] = over * 3.0
+    assert torch.allclose(found.float(), wanted, rtol=2.0**-8, atol=1e-6)
+
+
+@pytest.mark.parametrize("size", (1e-30, 1e-20, 1e-7, 1e-3, 1e5, 1e15))
+def test_very_small_and_very_large_heads_and_one_huge_channel_follow_the_formulas(size: float) -> None:
+    """Small heads stay small because of the number added below the root. None may leave FP32 on the way."""
+    rule = RULES["two halves"]
+    case = make(5, 8, rule, 3, seed=6)
+    case["heads"] = (case["heads"].float() * size).to(torch.bfloat16)
+    case["heads"][4, :, 2] = 1e18
+    said = distance(run(case, rule), in_fp64(case, rule).to(torch.bfloat16))
+    assert said["differs in"] < 1e-2 and said["far"] < 1e-5 and said["finite in one only"] == 0
 
 
 def test_a_row_has_the_same_bytes_in_any_place_and_any_share() -> None:

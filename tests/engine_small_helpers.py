@@ -1,4 +1,9 @@
-"""The interpreter with what the small kernels need besides, for the tests that import ``small_kernels``."""
+"""The interpreter with what the small kernels need besides, for the tests that import ``small_kernels``.
+
+The chip may return any of several equal largest places unless a kernel asks for the
+leftmost. The interpreter always returns the leftmost, which would hide a kernel that
+forgot to ask. Here it returns the last one then.
+"""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -28,6 +33,19 @@ def small_kernels(interpreted: None, monkeypatch: pytest.MonkeyPatch) -> Iterato
             return tl.tensor(interpreter.TensorHandle(found, tl.float32), value.type)
         return run
 
+    reduce = interpreter.ReduceOps.apply_impl
+
+    def last_when_free(self: Any, given: Any) -> Any:
+        if self.combine_fn is not tl.standard._argmax_combine_tie_break_fast:
+            return reduce(self, given)
+        value, places = (part.handle.data for part in given)
+        turned = np.flip(value, self.axis)
+        place = np.expand_dims(value.shape[self.axis] - 1 - np.argmax(turned, axis=self.axis), self.axis)
+        found = [np.take_along_axis(part, place, self.axis) for part in (value, np.broadcast_to(places, value.shape))]
+        return tuple(self.to_tensor(part if self.keep_dims else part.squeeze(self.axis), one.dtype)
+                     for part, one in zip(found, given, strict=True))
+
+    monkeypatch.setattr(interpreter.ReduceOps, "apply_impl", last_when_free)
     for name in ("exp", "cos", "sin"):
         monkeypatch.setattr(libdevice, name, by_numpy(getattr(np, name)))
     for build in BUILT:

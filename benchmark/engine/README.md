@@ -254,13 +254,14 @@ piece sizes in torch:
 | Keys, norm and turn | 0.01, torch 0.08 | 0.02, torch 0.16 | 0.03, torch 0.20 |
 | Gated activation, shared and class experts | 0.06, torch 0.27 | 0.12, torch 0.51 | 0.15, torch 0.67 |
 | Gated activation, dense layers | 0.03, torch 0.15 | 0.05, torch 0.28 | 0.06, torch 0.35 |
-| Sum of three parts | 0.12, torch 0.17 | 0.23, torch 0.33 | 0.29, torch 0.41 |
+| Sum of three parts | 0.12, torch 0.17 | 0.23, torch 0.31 | 0.29, torch 0.41 |
 | Choice of experts, 16 heads | 0.07, torch 1.12 | 0.12, torch 2.08 | 0.15, torch 2.64 |
 | Head gates, one call of torch | 0.10 | 0.18 | 0.23 |
 
-The sum is the one close case. Its kernel saves 0.05, 0.10 and 0.13 s, measured twice, so only the largest size is past the
-mark. It stays because torch needs 360 calls for the same work in a layer of 15,360 rows, and the one thread that makes them
-has to keep the GPU busy. With a factor for each part, as the engine asks for, torch was slower still: 0.21, 0.40 and 0.49 s.
+The sum is the one close case. Its kernel saves 0.05, 0.09 and 0.12 s against torch in two calls a piece, so only the
+largest size is past the mark. It stays because torch needs 240 calls for the same work in a layer of 15,360 rows, and the one
+thread that makes them has to keep the GPU busy. With a factor for each part, as the engine asks for, torch needs three calls a
+piece and took 0.18, 0.35 and 0.45 s. The kernel's time does not change.
 The head gates need no kernel: torch does them in one pass over the memory when it writes BF16 directly.
 
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:

@@ -179,9 +179,13 @@ def adding() -> SmallPass:
         return rows["routed"].to(dtype) + rows["shared"].to(dtype) + rows["of_class"].to(dtype)
 
     def in_torch(rows: Rows, size: int) -> tuple[Tensor, ...]:
+        """Two calls a piece. The FP32 number 1 makes the first one add two BF16 parts in FP32, without a copy of either."""
         answer = new(len(rows["routed"]), WIDTH, like=rows["routed"])
+        one, room = torch.ones(1, 1, device=answer.device), new(min(size, len(answer)), WIDTH, like=answer, dtype=FP32)
         for part in pieces(len(answer), size):
-            torch.add(rows["routed"][part].float().add_(rows["shared"][part]), rows["of_class"][part], out=answer[part])
+            out = answer[part]
+            both = torch.addcmul(rows["routed"][part], rows["shared"][part], one, out=room[:len(out)])
+            torch.add(both, rows["of_class"][part], out=out)
         return (answer,)
 
     return SmallPass(36, make, lambda rows: (small_passes.add_up([rows[name] for name in names], (1.0,) * 3),),
@@ -244,7 +248,7 @@ def routing() -> SmallPass:
 
 
 def tied_logits(source: torch.Generator) -> dict[str, Tensor]:
-    """Logits [EXPERT_HEADS, EXPERTS] with every kind of tie. Minus zero, and one that the last place decides, are two."""
+    """Logits [EXPERT_HEADS, EXPERTS] with every kind of tie, and some that only look like one."""
     size, line = (EXPERT_HEADS, EXPERTS), torch.arange(EXPERTS, device=source.device)
     step = torch.nextafter(torch.ones((), device=source.device), torch.tensor(2.0, device=source.device))
     found = {
@@ -252,6 +256,8 @@ def tied_logits(source: torch.Generator) -> dict[str, Tensor]:
         "both zeros": torch.where(line % 3 == 0, 0.0, -0.0), "every second": (line % 2).float(),
         "seven and the rest": torch.where(line % 37 == 5, 2.0 + line, 1.0), "last place": torch.where(line % 2 == 0, 1.0, step),
         "all scores one": 30.0 + line, "all scores zero": -200.0 - line, "rising": line / 64.0, "falling": -line / 64.0,
+        # Scores below the smallest normal number, which a kernel that flushes them would take for equal.
+        "very small scores": -88.5 + line / 256.0, "equal after rounding only": 14.0 + line * 2.0**-20,
     }
     made = {name: logits.to(source.device).expand(size).clone() for name, logits in found.items()}
     return made | {"steps of a half": torch.round(4.0 * normal(source, *size)) / 2.0,

@@ -42,6 +42,13 @@ def test_the_limits_hold_and_what_is_no_number_stays_visible() -> None:
     assert same_bytes(found[2:4], wanted)
 
 
+def test_the_activation_gives_the_check_values_of_the_rule() -> None:
+    """Worked out by hand from g * logistic(1.702 g) * (u + 1), with g at most 7 and u between -7 and 7."""
+    pairs = torch.tensor([[1.0, 1.0], [-1.0, 0.5], [0.5, 0.0], [2.0, -3.0], [9.0, 9.0], [-20.0, 1.0]])
+    found = gated(pairs.to(BF16), "gate half first", *NUMBERS)[:, 0].float().tolist()
+    assert found == pytest.approx([1.691592, -0.231306, 0.350388, -3.871317, 55.999625, -6.6e-14], rel=2.0**-8, abs=1e-12)
+
+
 def test_a_row_of_hidden_values_has_the_same_bytes_in_any_place_and_any_share() -> None:
     product = product_of(37, 64, seed=2)
     whole = gated(product, "gate half first", *NUMBERS)
