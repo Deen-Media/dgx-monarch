@@ -1562,6 +1562,17 @@
       "test_sylvester_table_and_sizes": "ec8902ad2ae661fb",
       "test_weak_columns_do_not_look_like_a_wrong_edge": "e1baa5c71edb7b36"
     },
+    "tests/test_engine_formats_fuzz.py": {
+      "test_a_marker_or_a_text_that_speaks_of_something_else": "caef2af0ec351a82",
+      "test_a_part_that_is_missing_doubled_or_not_known": "315aea6415e79aaf",
+      "test_a_plane_of_another_size_or_type": "31af387d3c3b841a",
+      "test_a_size_in_the_header": "92ee02c948176746",
+      "test_a_type_in_the_header": "3c557737dba8d210",
+      "test_each_byte_of_a_marker": "4397c832853d85a0",
+      "test_each_byte_of_a_slab": "a88618a8dde68c25",
+      "test_numbers_at_the_limits": "9d38fe4bf708077d",
+      "test_sizes_that_agree_with_each_other": "a0183055707a1eac"
+    },
     "tests/test_engine_planner.py": {
       "test_a_model_that_fits_whole_reads_nothing_in_the_steps": "6928ff08ebf5da90",
       "test_a_model_without_banks_is_planned_too": "14ef3419c21bc166",
