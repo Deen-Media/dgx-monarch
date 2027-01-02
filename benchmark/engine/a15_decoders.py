@@ -9,6 +9,10 @@ weights and the scale of the sound latent. It runs on one Spark and does this:
 3. say how far the 8-bit frames of the decoders are from each other;
 4. decode the sound, write the film and count its frames and samples.
 
+The sound latent may lie as [channels, rows], as the engine saves its steps, or as
+[rows, channels]. The side with 64 numbers is the channels. When both sides have 64,
+only ``--sound-layout`` can say which is which, and without it the run is refused.
+
 It shows no frame to anyone. The records hold numbers and digests only.
 """
 from __future__ import annotations
@@ -21,6 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import torch
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import load_file
 
 from dgx_monarch.engine.models.magi2.decoding import decode_sound_counted, open_picture_decoder
@@ -28,13 +33,41 @@ from dgx_monarch.engine.output.mp4 import frames_digest, write_movie
 from dgx_monarch.engine.parts.picture.latents import undo
 from dgx_monarch.engine.parts.picture.published import STATISTICS
 from dgx_monarch.engine.parts.sound.coder import read_scale
-from dgx_monarch.engine.parts.sound.published import RATE
+from dgx_monarch.engine.parts.sound.published import EAR_44K, RATE
 
 from . import kernel_bench as kb
 
 MEMORY = 16 * kb.GIB  # the slow decoder in FP32 at the largest size, and finished frames
 MINUTES = 5
 CASES = ("fp32", "slow", "film")
+CHANNELS_FIRST, ROWS_FIRST = LAYOUTS = ("channels-first", "rows-first")
+
+
+def sound_layout(shape: Sequence[int], named: str | None = None) -> str:
+    """Say how a sound latent of this shape lies. ``named`` is what the user said of it. ValueError says what does not fit."""
+    channels = EAR_44K.latent
+    fitting = [layout for layout, side in zip(LAYOUTS, shape, strict=False) if side == channels] if len(shape) == 2 else []
+    if not fitting or not all(shape):
+        raise ValueError(f"the sound latent has the shape {list(shape)}. It must be [{channels}, rows] or [rows, {channels}]")
+    if named is None and len(fitting) > 1:
+        raise ValueError(f"the sound latent has the shape {list(shape)}, so its channels can be either side. Say which with "
+                         f"--sound-layout {CHANNELS_FIRST} (a saved step of the engine) or --sound-layout {ROWS_FIRST}")
+    if named is not None and named not in fitting:
+        raise ValueError(f"the sound latent has the shape {list(shape)}, and that is {fitting[0]}, not {named}")
+    return named or fitting[0]
+
+
+def layout_in(file: Path, named: str | None) -> str:
+    """The same for the clip in a file, of which this reads the header only."""
+    with safe_open(file, framework="pt") as clip:
+        if missing := sorted({"picture", "sound"} - set(clip.keys())):
+            raise ValueError(f"{file.name} has no tensor named {' or '.join(missing)}")
+        return sound_layout(clip.get_slice("sound").get_shape(), named)
+
+
+def channels_first(sound: torch.Tensor, layout: str) -> torch.Tensor:
+    """Return the sound latent as [channels, rows], which the decoder takes."""
+    return sound if layout == CHANNELS_FIRST else sound.T
 
 
 def decibels(one: torch.Tensor, other: torch.Tensor) -> float:
@@ -110,7 +143,11 @@ def film_case(bench: kb.Bench, path: Path, frames: torch.Tensor, rate: Fraction,
 def main(argv: Sequence[str] | None = None) -> int:
     """Command line entry."""
     parser = kb.parser("a15", __doc__)
-    parser.add_argument("--clip", type=Path, required=True, help="safetensors with normalized picture and sound latents")
+    parser.add_argument("--clip", type=Path, required=True,
+                        help="safetensors with the normalized latents: picture as [channels, slices, height, width], and "
+                             "sound as [channels, rows], as in a saved step of the engine, or as [rows, channels]")
+    parser.add_argument("--sound-layout", choices=LAYOUTS,
+                        help="how the sound latent lies; needed only when it has as many rows as channels")
     parser.add_argument("--fast", type=Path, required=True, help="folder of MAGI-2-TurboVAED")
     parser.add_argument("--slow", type=Path, help="folder of the Wan 2.2 picture coder, for the case slow")
     parser.add_argument("--sound", type=Path, required=True, help="ear_vae_44k.pyt")
@@ -123,11 +160,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     rate = Fraction(args.rate)
     if "slow" in args.cases and args.slow is None:
         parser.error("the case slow needs --slow, or leave it out of --cases")
+    try:
+        layout = layout_in(args.clip, args.sound_layout)
+    except (OSError, SafetensorError, ValueError) as error:
+        parser.error(f"--clip cannot be used: {error}")
 
     def body(bench: kb.Bench) -> None:
         clip = load_file(args.clip)
         picture = undo(clip["picture"], STATISTICS)
-        sound = read_scale(load_file(args.scale)).undone(clip["sound"].T[None])[0]
+        sound = read_scale(load_file(args.scale)).undone(channels_first(clip["sound"], layout)[None])[0]
         seen: dict[str, torch.Tensor] = {}
         frames = picture_case(bench, args.fast, torch.bfloat16, picture, args.repeats, seen)
         if "fp32" in args.cases:

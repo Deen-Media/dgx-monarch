@@ -13,13 +13,15 @@ from benchmark.engine import kernel_bench as kb
 
 from dgx_monarch.engine.models.magi2.source import AskedBanks, StreamedBanks
 from dgx_monarch.engine.weights.reader import DirectFile, ReadError
-from engine_source_helpers import SHEET, make_files, save
+from engine_source_helpers import IN_PAIRS, SHEET, make_files, save
 
 
 def test_the_plan_names_the_heads_of_this_machine_and_the_layers_that_stay() -> None:
     plan = a19.plan_of(SHEET, 7, 9, 8, 3, 1)
     assert (plan.resident_layers, plan.streamed_layers, plan.reads_per_layer) == ((1,), (2, 3), 2)
     assert a19.fills_of(plan)[:3] == [(1, range(7, 15)), (1, range(15, 16)), (2, range(7, 15))]
+    with pytest.raises(ValueError, match="in single heads, and a part of this model's plans has 2"):
+        a19.plan_of(IN_PAIRS, 0, 8, 4, 3, 1)
 
 
 def test_it_times_steps_and_finds_equal_and_wrong_bytes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

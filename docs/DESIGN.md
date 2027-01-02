@@ -7936,8 +7936,10 @@ served a model: the plain reader of MAGI-2's files uses them, without the slots
   refuses pinned slots, since the GPU's cache does not keep what it reads from
   there. A pass that reads every byte once may take them.
 - **A clip's weights come in fills.** A fill is one layer and one run of
-  neighbouring heads (`weights/fills.py`). Each plane keeps the odd start that it
-  has in the file, and no block of a slot serves two planes. `FillStream` in
+  neighbouring heads (`weights/fills.py`). A plan counts in parts, and a part is
+  one piece of heads, so each model turns the parts of a plan into the heads of
+  its fills in one place (`heads_of_fills` of MAGI-2). Each plane keeps the odd
+  start that it has in the file, and no block of a slot serves two planes. `FillStream` in
   `weights/fill_stream.py` reads the fills ahead on one thread, in the order of
   the plan, clip after clip. A fill that stays is read once and needs a slot of
   its own beside those that the others take turns in. A file that changes while

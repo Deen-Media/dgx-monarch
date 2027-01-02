@@ -144,7 +144,8 @@ def test_the_random_weights_fill_the_table() -> None:
 def test_a_sheet_that_does_not_fit_together_is_refused() -> None:
     for change, words in (({"key_heads": 7}, "do not group"), ({"turned_pairs": 66}, "need more than"),
                           ({"turned_pairs": 42}, "over 4 axes"), ({"time_channels": 63}, "time channels"),
-                          ({"chosen": 257}, "cannot choose"), ({"dense_layers": (40,)}, "beyond")):
+                          ({"chosen": 257}, "cannot choose"), ({"dense_layers": (40,)}, "beyond"),
+                          ({"piece_heads": 3}, "16 expert heads do not divide"), ({"piece_heads": 0}, "into pieces of 0")):
         with pytest.raises(ValueError, match=words):
             Magi2Sheet(**change)
 

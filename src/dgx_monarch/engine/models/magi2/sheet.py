@@ -73,6 +73,8 @@ class Magi2Sheet:
             raise ValueError(f"{self.time_channels} time channels do not fit the width {self.width}")
         if not 1 <= self.chosen <= self.experts:
             raise ValueError(f"cannot choose {self.chosen} of {self.experts} experts")
+        if self.piece_heads < 1 or self.expert_heads % self.piece_heads:
+            raise ValueError(f"{self.expert_heads} expert heads do not divide into pieces of {self.piece_heads}")
         if any(not 0 <= layer < self.layers for layer in self.dense_layers):
             raise ValueError(f"a dense layer of {self.dense_layers} is beyond the {self.layers} layers")
 

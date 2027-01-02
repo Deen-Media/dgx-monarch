@@ -36,6 +36,8 @@ BANK_BYTES_PER_HEAD = 453_000_000  # of one layer, a little more than it is
 
 def plan_of(sheet: Magi2Sheet, first: int, heads: int, each: int, slots: int, keep: int) -> MachinePlan:
     """What one machine reads: the first ``keep`` layers with experts stay, and the others take turns in the slots."""
+    if sheet.piece_heads != 1:
+        raise ValueError(f"A19 counts a plan in single heads, and a part of this model's plans has {sheet.piece_heads}")
     layers = tuple(layer for layer in range(sheet.layers) if not sheet.is_dense(layer))
     return MachinePlan(machine="here", first_row=0, rows=1, first_part=first, parts=heads, limit_bytes=1, memory=(),
                        resident_layers=layers[:keep], streamed_layers=layers[keep:], layer_bytes=heads * BANK_BYTES_PER_HEAD,

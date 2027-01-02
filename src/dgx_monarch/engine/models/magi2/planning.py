@@ -25,6 +25,7 @@ from ...api import (
     Job,
     KernelChoice,
     LevelOption,
+    MachinePlan,
     ModelDescription,
     RateOption,
     Refusal,
@@ -195,6 +196,17 @@ def planner_sheet(
             stored.slots, buffers, tuple(kernels), Basis.ESTIMATED, max(1, HEADS_PER_READ // sheet.piece_heads),
             2 * PLANES * BLOCK) for name, stored in LEVELS.items()),
         sizes=sizes, times=tuple(times), rows_per_call=ROWS_PER_CALL), size
+
+
+def heads_of_fills(plan: MachinePlan, sheet: Magi2Sheet) -> tuple[range, ...]:
+    """The expert heads of each fill of a layer, the lowest first.
+
+    A plan counts in parts, and a part is a piece of ``piece_heads`` heads. Here
+    parts become heads, and everything that reads weights counts in heads.
+    """
+    piece, end = sheet.piece_heads, plan.first_part + plan.parts
+    each = plan.parts_per_read or plan.parts
+    return tuple(range(first * piece, min(first + each, end) * piece) for first in range(plan.first_part, end, each))
 
 
 def kernel_lines(sheet: Magi2Sheet) -> tuple[BufferLine, ...]:

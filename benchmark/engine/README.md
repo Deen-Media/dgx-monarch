@@ -313,7 +313,8 @@ The head gates need no kernel: torch does them in one pass over the memory when 
 
 A15 needs two real things: the last latents of a clip and the published decoders. It writes a film and shows nothing of
 it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
-picture coder; this run leaves it out:
+picture coder; this run leaves it out. `--clip` takes a saved step of the engine, whose sound lies as [channels, rows], or
+a file that holds it as [rows, channels]. With as many rows as channels, `--sound-layout` has to say which it is:
 
 ```bash
 run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4 --cases fp32 film

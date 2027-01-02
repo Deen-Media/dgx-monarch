@@ -31,6 +31,7 @@ from ...weights.fill_stream import FillCounts, FillStream
 from ...weights.fills import Fill, fill_of
 from ...weights.reader import make_backend
 from ...weights.slots import GpuEvent, SlotPool, record_cuda_event
+from .planning import heads_of_fills
 from .published import PublishedWeights
 from .published_set import Found, Place, PublishedSet
 from .sheet import Magi2Sheet
@@ -141,7 +142,7 @@ class StreamedBanks(PublishedBanks):
     one clip after the other. ``start`` begins each clip, also one that goes on
     after a saved step or after a cancel. Then the banks are asked for as
     ``plan`` orders them: every layer with experts in every step, and in it every
-    part of this machine's heads, the lowest first.
+    fill of this machine's heads, the lowest first. ``heads_of_fills`` names them.
     """
 
     def __init__(self, folder: str | os.PathLike[str], sheet: Magi2Sheet | None, device: str | torch.device,
@@ -243,15 +244,14 @@ class StreamedBanks(PublishedBanks):
 
     def _take_plan(self, plan: MachinePlan) -> None:
         """Make the fills of a plan, and refuse one that cannot be read or that the slots cannot hold."""
-        layers, heads = self._expert_layers(), range(plan.first_part, plan.first_part + plan.parts)
+        layers, in_order = self._expert_layers(), heads_of_fills(plan, self._sheet)
         if sorted(plan.resident_layers + plan.streamed_layers) != layers:
             raise ValueError(f"the plan reads the layers {sorted(plan.resident_layers + plan.streamed_layers)}, and the "
                              f"layers with experts are {layers}")
-        if heads.stop > self._sheet.expert_heads:
-            raise ValueError(f"the plan gives this machine the heads {heads.start} to {heads.stop - 1}, and a layer has "
-                             f"{self._sheet.expert_heads}")
-        each = plan.parts_per_read or plan.parts
-        parts = {heads[first:first + each]: part for part, first in enumerate(range(0, len(heads), each))}
+        if in_order[-1].stop > self._sheet.expert_heads:
+            raise ValueError(f"the plan gives this machine the heads {in_order[0].start} to {in_order[-1].stop - 1}, and a "
+                             f"layer has {self._sheet.expert_heads}")
+        parts = {heads: part for part, heads in enumerate(in_order)}
         fills = {(layer, part): self._fill(layer, part, some) for layer in layers for some, part in parts.items()}
         kept = kept_fills(plan)
         room = (len(self._buffers) or plan.slots + len(kept)) - len(kept)  # slots for the fills that take turns

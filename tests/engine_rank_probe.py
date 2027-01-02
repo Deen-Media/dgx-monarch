@@ -35,6 +35,11 @@ def _model(job: dict, rank: int) -> tuple:
         heads = job["heads"]
         model = streamed_clip(job["streamed"], sum(heads[:rank]), heads[rank], job["steps"], job["each"], job["kept"])
         return model, model.sheet.layers
+    if "planned" in job:  # the same, with the share that the planner gives this rank
+        from engine_source_helpers import planned_clip
+
+        model = planned_clip(job["planned"], rank, len(job["heads"]), job["tight"])
+        return model, model.sheet.layers
     if "two_sequences" in job:
         from engine_border_model import TwoSequences
 
