@@ -202,7 +202,7 @@ def test_a_failing_check_reaches_the_caller(content):
 
     def check(piece, view):
         if piece.key == 1:
-            used.wait(10)  # the thread reads ahead, and a failure ends piece 0 too if nobody has taken it yet
+            assert used.wait(10)  # the thread reads ahead, and a failure ends piece 0 too if nobody has taken it yet
             raise ValueError("damaged")
 
     parts = _stream(content[0], 2, check=check)

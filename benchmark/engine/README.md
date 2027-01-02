@@ -3,6 +3,9 @@
 These scripts find out how fast two DGX Sparks can run the engine's work. Everything uses random numbers. No model, no
 weights and no clip is involved. The result is a table of our own numbers that replaces the estimates in the engine plan.
 
+Two folders beside them are not part of the campaign and do use real files: [`formats/`](formats/README.md) proves how a
+published weight file is read, and [`magi2/`](magi2/README.md) scores one step of MAGI-2 on a real clip.
+
 ## What every script does for safety
 
 A script is started once and becomes two processes: a small one that watches, and one that measures.

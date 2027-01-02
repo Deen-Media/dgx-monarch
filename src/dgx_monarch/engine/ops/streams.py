@@ -84,7 +84,7 @@ def mixing_tables(tables: torch.Tensor, form: str, rounds: int, small: float, ro
 
     ``rounds`` is ``balanced`` and ``softmax`` is ``row_shares``, which uses none
     of the last three arguments. ``softmax-rounds`` is the softmax of each row
-    and then the rounds: twenty rounds do not wash out how they start.
+    and then the rounds, which keep a trace of how they start.
     """
     if form not in MIXINGS:
         raise ValueError(f"unknown mixing {form!r}; there are {', '.join(MIXINGS)}")

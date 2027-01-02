@@ -7606,23 +7606,62 @@ The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
 that proves the core on a CPU. Fast kernels, a link over NCCL and a stream of
 weights from the drive exist as parts that no job uses yet (§12.7). The plain
-readers for the published weight formats (§12.8) are in use. The parts around a
-video model's network exist too: text encoder, picture coders and sound coder.
+readers for the published weight formats (§12.8) serve MAGI-2's weight source and
+nothing else. The parts around a video model's network exist too: text encoder,
+picture coders and sound coder.
 
 Of MAGI-2, the first real model, these parts
 exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
-plain forward pass, the sampler, the noise rule, the clip sizes and lengths with
-their limits, the layout of the prompt rows, the preparation of given pictures
-and sounds, its description and sheet for the planner, and the cards of its
-published weight sets. Whole clips have run
-on a small copy with random weights only, from the job file to the film, never
-with the real weights of the network. What is still unknown stands in two tables there, `choices.py`,
-which are no setting. No size of it is called tested, and none of its levels is
-installed. The published decoders and the reader of the published weights are
-joined to it. The fast kernels, the link over NCCL, the stream of weights, the
-text encoder and the picture encoder are not. So a job runs on one machine,
-brings finished text features and takes no given picture. No node and no Studio
-page uses the engine.
+plain forward pass, a weight source that reads the published files, the sampler,
+the noise rule, the clip sizes and lengths with their limits, the layout of the
+prompt rows, the preparation of given pictures and sounds, its description and
+sheet for the planner, and the cards of its published weight sets.
+
+**What has met the real weights.** The plain forward pass, one step at a time, on
+one GPU, with the published NVFP4 set, since 2027-01-01. It gets the last latents
+of a clip, mixed with known noise at a known level, and its answer is compared
+with noise minus clean. A score of 0 is perfect, and an answer of zero scores 1.
+The mark to beat is the noisy input itself, times the one factor that fits best.
+
+| Noise level of the picture | Clips | Picture, answer | Picture, input alone | Sound, answer | Sound, input alone |
+|---|---|---|---|---|---|
+| 0.81, 0.50 and 0.32 | four | 0.06 to 0.19 | 0.50 to 1.00 | 0.15 to 0.53 | 0.54 to 1.00 |
+| 0.98, 0.95 and 0.92 | four at 0.95, two at the others | 0.12 to 0.36 | 0.37 to 0.67 | 0.43 to 0.83 | 0.63 to 0.83 |
+| 0.81, one clip at its full size, 32 by 56 cells | one | 0.06 | 0.58 | 0.17 | 0.99 |
+
+The answer wins in every picture, and in every sound but one: a clip with speech
+at 0.95 scored 0.83 there, against 0.63 for its input. That is not explained.
+
+Both readings of the files agree bit for bit in the tensors that were compared,
+and three layers of a real run, two dense ones and one with experts, agree with a
+second version in FP64 to the rounding of the BF16 state. The measuring tool is
+`benchmark/engine/magi2/`; its [README](../benchmark/engine/magi2/README.md)
+explains every mark.
+
+That run found one fault. The mixing table of the hyper-connections was balanced
+in twenty rounds that began with the columns. In the trained tables that start
+still shows after twenty rounds, and the picture was hardly better than the noisy
+input. Every row is now a softmax first, and then come the same twenty rounds.
+
+**What has not.**
+
+- No whole clip: no two steps in a row have run on the real weights. Whole clips
+  have run on a small copy with random weights only, from the job file to the
+  film.
+- No clip from elsewhere. All four were made by MAGI-2 in another program, so they
+  cannot settle the quiet conventions that this program chose too. All are wide,
+  at 12.5 frames per second, and all but one score come from a piece of 16 by 28
+  cells. No given picture and no reference has run.
+- No other stored format than NVFP4, and only with the slow readers.
+- The sound is weaker than the picture, and its scores move by several percent when
+  an input changes in its last bit. They settle little on their own.
+
+What is still unknown stands in two tables in `choices.py`, which are no setting.
+No size of it is called tested, and none of its levels is installed. The
+published decoders and the reader of the published weights are joined to it. The
+fast kernels, the link over NCCL, the stream of weights, the text encoder and the
+picture encoder are not. So a job runs on one machine, brings finished text
+features and takes no given picture. No node and no Studio page uses the engine.
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
@@ -7783,8 +7822,9 @@ raises its own error, the others raise `LinkError` with its number.
 ### 12.7 Kernels, slots and measurements
 
 These parts are built and tested on a CPU, and the pass over the streams and the
-small passes also on a GPU with random numbers. None of them has run a model, and
-no job uses them yet.
+small passes also on a GPU with random numbers. No job uses them yet. Only the
+direct reads have served a model: MAGI-2's weight source reads its files with
+them, without the slots (§12.6).
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
