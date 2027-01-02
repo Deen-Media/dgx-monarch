@@ -266,7 +266,7 @@ def test_the_memory_of_a_whole_clip_is_counted_from_the_published_sizes():
     lines = {row.name: row.bytes for row in needs.steps}
     gib = 2**30
     bank = lines["expert bank that the source of the weights keeps"]
-    assert bank == 256 * 3 * 2048 * 512 * 2 and lines["one call of experts"] == 3 * bank
+    assert bank == 256 * 3 * 2048 * 512 * 2 and lines["one call of experts"] == 2 * bank
     assert needs.weights_held == lines["weights that every row uses"] + bank and 36.3 < needs.weights_held / gib < 36.4
     assert lines["matrices of one layer in FP32"] == (3 * 3 + 2) * 16384 * 6144 * 4
     reading = 9 * 3 * 2 * 16384 * 6144 * 2  # a dense layer's gate and up for all classes, unpacked whole

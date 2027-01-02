@@ -68,7 +68,7 @@ class CountedWeights:
 
     def close(self) -> None:
         """Close the source if it can be closed, and forget it. A second call does nothing."""
-        source, self._source = self._source, None
+        source, self._source, self._kept = self._source, None, lambda: 0
         self._named.clear()
         self._held.clear()
         if hasattr(source, "close"):

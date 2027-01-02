@@ -20,4 +20,4 @@ def maths_of(
     ``measuring``, which is how a card gets its first record.
     """
     raise NotBuiltYet("the choice between plain and fast maths", "Fast maths",
-                      "a model calls the functions of engine/ops")
+                      "open the clip with plain_maths of maths/plain.py, which runs every operation")

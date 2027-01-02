@@ -7655,8 +7655,9 @@ input. Every row is now a softmax first, and then come the same twenty rounds.
 
 - No second whole clip: one prompt, one size, one length and one seed, judged by
   one person. Since then the model calls its operations through
-  `maths/plain.py`. A small copy with random weights gives equal bytes before and
-  after that, and no whole clip with the real weights has run since.
+  `maths/plain.py`. The first step of the same clip was run again after that, on
+  the same Spark, and gave the same bytes. So did small copies with random
+  weights. No whole clip with the real weights has run since.
 - No clip from elsewhere. The four behind the scores were made by MAGI-2 in
   another program, so they cannot settle the quiet conventions that this program
   chose too. All are wide, at 12.5 frames per second, and all but one score come
@@ -7745,8 +7746,8 @@ counts its memory from the same lines.
 
 The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
 (2027-01-01). Three jobs, one of them stopped after a step and continued, gave
-equal bytes in every step, frame, sample and file. With the real weights one job
-has run, so nothing says yet that a second one gives its bytes.
+equal bytes in every step, frame, sample and file. With the real weights a
+second job repeated the first step, with equal bytes. No other step has run twice.
 
 The published weights of the network are read through one function,
 `published_weights` in `engine/models/magi2/opening.py`. It looks at every header
@@ -7902,10 +7903,11 @@ served a model: the plain reader of MAGI-2's files uses them, without the slots
   as its record yet.
 - **The choice of experts** in `route.py` gives the lower expert the place
   between equal scores, as the stable sort of the plain twin does, and returns
-  the experts in rising order. The plain twin refuses a row whose score is no
-  number. A kernel cannot stop, so it marks the row: its shares are no numbers,
-  and its experts are valid ones, so that no later kernel reads from a wrong
-  address. Whoever runs a step must look for that before the result is used.
+  the experts in rising order. A kernel cannot stop at a row whose score is no
+  number, so it marks the row: its shares are no numbers, and its experts are
+  valid ones, so that no later kernel reads from a wrong address. The plain twin
+  marks it alike when it is asked to, as plain maths do, and refuses it otherwise.
+  The count of lost rows ends the clip before that step is saved (§12.6).
 - **Rows by number.** Gate and up read each row from the inputs by its number,
   so no sorted copy of the rows is made. The places behind the last row hold
   the number of a real row, because a kernel reads past the end of an expert.

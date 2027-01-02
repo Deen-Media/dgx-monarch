@@ -327,7 +327,7 @@ def test_a_job_opens_only_files_of_its_own_level(tmp_path: Path, kind: str) -> N
 
 def test_a_job_reads_each_named_tensor_once_and_has_one_bank_out(opened: tuple[Files, PublishedWeights]) -> None:
     _, source = opened
-    weights = CountedWeights(source, source.identity)
+    weights = CountedWeights(source, source.identity, lambda: source.kept_bytes)
     assert all(weights[name] is weights[name] for name in MATRICES if name not in BANKS)
     given = weights.given_bytes
     with weights.bank(1, range(1, 3)) as bank:
@@ -343,7 +343,14 @@ def test_a_job_reads_each_named_tensor_once_and_has_one_bank_out(opened: tuple[F
         assert weights.given_bytes == given + 3 * sum(part.nbytes for part in kept)
     with weights.bank(1, range(0, 1)) as bank:
         assert bank.plain(0).gate_up is first.gate_up  # the memory of the last head came back with the loan
+    named = sum(weights[name].nbytes for name in MATRICES if name not in BANKS)
+    assert weights.held_bytes == named + sum(part.nbytes for part in kept)  # with the one bank that the source keeps
     weights.close()
+    assert weights.held_bytes == 0
+    other = CountedWeights(object(), "a source that never lets go", lambda: 5)
+    assert other.held_bytes == 5
+    other.close()
+    assert other.held_bytes == 0  # a closed source is forgotten, and nothing asks it any more
     with pytest.raises(ValueError, match="closed"):
         source.fused_expert_head(1, 0)
     with pytest.raises(ValueError, match="closed"), weights.bank(1, range(1)):

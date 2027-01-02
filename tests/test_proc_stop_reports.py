@@ -484,13 +484,18 @@ def test_every_proc_stop_the_pack_issues_is_registered():
 
     The one that stops a ProcMesh is mesh_stop.stop_procs' own, which registers
     first. The fetched one stops the actors on that mesh before it. The others stop
-    a thread or a watcher and take no reason, or, in qwen_image21.py, raise the
-    refusal that ends a render. A new one of either form fails this.
+    a thread, a watcher or ffmpeg and take no reason, or, in qwen_image21.py, raise
+    the refusal that ends a render. A new one of either form fails this.
     """
     assert sorted(_stop_calls_in_source()) == sorted([
         ("adapters/qwen_image21.py", "agree_prefix_cache", "cache_agreement.stop()"),
         # The thread that watches the engine's other ranks. The engine's link starts no ProcMesh.
         ("engine/link/nccl.py", "close", "self._watch.stop()"),
+        # The thread that reads weights, the ffmpeg that writes a film, and the word that ends a job after a step.
+        ("engine/models/magi2/source.py", "close", "self._stream.stop()"),
+        ("engine/output/mp4.py", "_encode", "coder.stop()"),
+        ("engine/output/mp4.py", "_hung", "self.stop()"),
+        ("engine/session/run.py", "on_step", "watch.stop()"),
         ("mesh_stop.py", "stop_with_reason", "getattr(workers, 'stop', None)"),
         ("mesh_stop.py", "stop_procs", "procs.stop(reason)"),
         ("monarch_diagnostics.py", "configure", "_EXPORTER.stop()"),

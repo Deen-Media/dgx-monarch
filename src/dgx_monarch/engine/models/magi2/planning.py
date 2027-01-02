@@ -75,15 +75,14 @@ UNPACKED_EXPERTS, SPARE_ROWS = 2 * 4, 256
 NUMBER = 8  # bytes of the number of a row, and of a router key
 
 # The plain pass. An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, and once in
-# BF16. Measured with the published files on a CPU, a read takes 2.0 GiB beside its bank of 1.5 GiB. The fourth copy was
-# one of a head put side by side with others, which the pass no longer makes. It is still counted, because the first real
-# step was measured with it, and no step without it has been measured.
-COPIES_OF_A_BANK = 4
+# BF16. Measured with the published files on a CPU, a read takes 2.0 GiB beside its bank of 1.5 GiB.
+COPIES_OF_A_BANK = 3
 # The reader unpacks a matrix whole. Measured in the same way, the widest one, 1.1 GiB in BF16, took up to 9.5 GiB.
 COPIES_OF_A_MATRIX = 9
-# What torch keeps of freed memory for later. The first real step, 448 x 256 pixels on a GPU (2027-01-01), took 2.72 GiB
-# more than all lines together, though what is alive at one time is less than they say: tensors of many sizes come and go.
-KEPT_BY_TORCH = 3 * 2**30
+# What torch keeps of freed memory for later. Real steps of 448 x 256 pixels on a GPU (2027-01-01) took 2.72 GiB more than
+# all lines together, and 4.00 GiB more since the pass runs on ``Maths``. What is alive at one time is less than the lines
+# say and did not grow with that: tensors of many sizes come and go.
+KEPT_BY_TORCH = 9 * 2**29
 # The plain pass makes each sum in FP32 from rows in BF16, and holds a few results of a layer at the same time.
 ROOM_FOR_SUMS = 2
 ALL_PLAIN = tuple(KernelChoice(name, PLAIN) for name in OPERATIONS)

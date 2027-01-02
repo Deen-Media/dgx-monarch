@@ -9,10 +9,12 @@ choice and is in no share.
   kernel looks for the largest eight times over, each time among those that are left.
 * The chosen stand in rising order, because their answers are added in this order.
   Their scores are added best first.
-* A row and head with a score plus bias that is no finite number has no choice. The
-  plain twin refuses it. A kernel cannot, so it marks them: experts 0, 1, 2 and so on,
-  which are safe to read, and shares that are no numbers. Their answer is then no number
-  either, and the check at the end of the step finds it.
+* A row and head with a score plus bias that is no finite number has no choice. A
+  kernel cannot refuse it, so it marks them: experts 0, 1, 2 and so on, which are safe
+  to read, and shares that are no numbers. The plain twin does the same with
+  ``mark_lost``, as plain maths ask it to. Their answer is then no number either, and
+  ``RowWork.need_finite`` finds it. A logit without an end has a score of 0 or 1, which
+  is a number. So whoever calls this looks at the vectors before the product too.
 """
 # Triton builds a longer tuple by adding only, and its tuples change their length.
 # ruff: noqa: RUF005

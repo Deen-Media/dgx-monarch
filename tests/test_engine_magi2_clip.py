@@ -33,7 +33,7 @@ def _plan() -> tuple[Magi2Job, RunPlan]:
     clip = clip_of(JOB)
     assert isinstance(clip, Magi2Job)
     sheet, size = planner_sheet(clip, SMALL)
-    machines = [MachineFacts(name, 2**32, 2**32, 2**20, Basis.ASSUMED, 1e9, pace) for name, pace in (("a", 1.0), ("b", 2.5))]
+    machines = [MachineFacts(name, 2**33, 2**33, 2**20, Basis.ASSUMED, 1e9, pace) for name, pace in (("a", 1.0), ("b", 2.5))]
     plan = make_plan(machines, sheet, JOB.level, size)
     assert isinstance(plan, RunPlan), plan
     return clip, plan

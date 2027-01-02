@@ -13,7 +13,10 @@ from benchmark.engine import a18_small_passes as a18
 from benchmark.engine import guard, kernel_bench
 from benchmark.engine.kernel_bench import same_bytes
 
+from dgx_monarch.engine import ops
 from dgx_monarch.engine.kernels.route import choose
+from dgx_monarch.engine.maths.contract import MathsSizes, RouteRule
+from dgx_monarch.engine.maths.plain import plain_maths
 from engine_small_helpers import interpreted, small_kernels, watch_memory  # noqa: F401 (every test here runs in them)
 
 FACTOR, FLOOR = a18.FACTOR, a18.FLOOR
@@ -90,6 +93,24 @@ def test_a_row_without_a_number_is_marked_and_the_others_stay_as_they_are(on_log
     bias[1, 3] = float("nan")
     shares = choose(logits[5:], bias, 4, FACTOR, FLOOR, on_logit)[1]
     assert shares[:, 1].isnan().all() and shares[:, 0].isfinite().all()
+
+
+@pytest.mark.parametrize("on_logit", (False, True), ids=("bias on the score", "bias on the logit"))
+def test_the_plain_twin_marks_the_same_rows_and_plain_maths_also_those_that_came_in_lost(on_logit: bool) -> None:
+    source = torch.Generator().manual_seed(6)
+    rows, router, bias = (torch.randn(shape, generator=source) for shape in ((9, 2, 16), (2, 16, 16), (2, 16)))
+    rows[1, 0, 3], rows[2, 1, 5] = float("nan"), float("inf")
+    logits = torch.stack([rows[:, head] @ router[head].T for head in range(2)], dim=1)
+    found, parts = choose(logits, bias, 4, FACTOR, FLOOR, on_logit)
+    rule = RouteRule(4, FACTOR, FLOOR, on_logit)
+    experts, shares = ops.route_by_logistic(rows, router, bias, *rule, mark_lost=True)
+    lost = torch.zeros(9, 2, dtype=torch.bool)
+    lost[1, 0], lost[2, 1] = True, on_logit  # every score of the second one is 0 or 1, and that is a number
+    assert torch.equal(found, experts.sort(dim=-1).values.int())
+    assert torch.equal(parts.isnan().all(dim=-1), lost) and torch.equal(shares.isnan().all(dim=-1), lost)
+    lost[2, 1] = True
+    plain = plain_maths(MathsSizes(9, 9, 0, 128, 2, 16, 16, 1)).route(rows, router, bias, rule)
+    assert torch.equal(plain.experts, found) and torch.equal(plain.shares.isnan().all(dim=-1), lost)
 
 
 def test_a_row_has_the_same_bytes_in_any_place_any_share_and_either_order_in_memory() -> None:

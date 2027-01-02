@@ -125,6 +125,7 @@ def test_what_is_not_built_names_the_work_that_brings_it() -> None:
     """It reads the source, so the code that takes the place of such an error needs no change here."""
     for place, texts in unbuilt_calls():
         assert len(texts) == 3 and texts[1] in TASKS and texts[2], place
+        assert not place.startswith("maths/") or "plain_maths" in texts[2], place  # a model calls no other operations
     with pytest.raises(NotBuiltYet, match="A wing does not exist yet"):
         raise NotBuiltYet("A wing", "Fills", "walk")
 

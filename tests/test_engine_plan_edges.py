@@ -44,18 +44,19 @@ def tight(count: int) -> list[MachineFacts]:
 
 # The measured run
 
-def test_the_plan_covers_the_first_real_step() -> None:
+def test_the_plan_covers_every_real_step_that_was_measured() -> None:
     """One Spark, 448 x 256, 65 frames, 7,917 rows, plain operations, published 4-bit weights (2027-01-01).
 
     The weights held 1.5 GiB more than every row uses: that is one bank in BF16, which the
     source keeps until the next one is asked for. The GPU's memory is that which torch had
-    reserved, and the whole step took the machine from 113 GiB available to 57.57.
+    reserved: first in the whole clip, then in one step since the pass runs on ``Maths``, with
+    equal bytes. The clip took the machine from 113 GiB available to 57.57.
     """
     from dgx_monarch.engine.models.magi2.needs import count_needs
     from dgx_monarch.engine.parts.picture.published import CODER
     from dgx_monarch.engine.parts.sound.published import EAR_44K, HELD_NUMBERS, PIECE
 
-    weights, gpu, machine_wide = 38_983_796_224, 57_323_552_768, 113 * GIB - 61_818_843_136
+    weights, gpu, machine_wide = 38_983_796_224, max(57_323_552_768, 58_699_284_480), 113 * GIB - 61_818_843_136
     made = replace(CLIP, width=448, height=256)
     needs = count_needs(made, REAL, CODER, EAR_44K, HELD_NUMBERS, PIECE, "cuda")
     assert made.rows(REAL) == 7_917
