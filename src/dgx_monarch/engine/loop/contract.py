@@ -3,29 +3,25 @@
 Model code imports this module, ``maths/contract.py`` and ``ops`` only. It sees
 its own rows and never a rank, a cable, a disk or a kernel.
 
-Two ways stand side by side here. ``attention``, ``experts``, ``look_at_all``
-and ``expert_pieces`` with the sources ``WeightSource`` and
-``FusedWeightSource`` are the slow path, which runs. ``all_rows``, ``to_heads``,
-``from_heads``, ``fills`` and ``count`` with ``BankSource`` and ``Maths`` are
-what streamed weights and fast kernels need.
+``RowWork`` moves rows between ranks and counts. ``Maths`` does the sums, and
+``BankSource`` lends the weights. A small model may add its own sums with ``ops``
+and take its weights from a ``WeightSource``.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import NamedTuple, Protocol
 
 import torch
 
-from ..maths.contract import ExpertBank, FusedExpertHead, Weight
-from ..ops import GroupedRows
+from ..maths.contract import ExpertBank, FusedExpertHead, MathsSizes, Weight
 from ..pending import Pending
 
 __all__ = [
+    "ROUTED_ROWS",
     "BankSource",
     "ExpertHead",
     "FusedExpertHead",
-    "FusedWeightSource",
     "Latent",
     "Pending",
     "RowWork",
@@ -33,6 +29,9 @@ __all__ = [
     "Weight",
     "WeightSource",
 ]
+
+# The counter of the rows that experts worked on, one for every chosen expert of every head. Each finished step keeps it.
+ROUTED_ROWS = "routed rows"
 
 # Everything that goes from one step to the next, by name: the parts of a clip that are being denoised, for example a
 # picture and a sound part, and what a sampler remembers. Saved steps hold all of it.
@@ -49,9 +48,9 @@ class ExpertHead(NamedTuple):
 
 
 class WeightSource(Protocol):
-    """Where a clip's weights come from: random numbers here, prepared files later.
+    """Where a clip's weights come from when gate and up of an expert are two matrices.
 
-    The forward asks by name or by head and never learns which it was.
+    The forward asks by name or by head and never learns what stands behind it.
     """
 
     @property
@@ -68,28 +67,8 @@ class WeightSource(Protocol):
         ...
 
 
-class FusedWeightSource(Protocol):
-    """A ``WeightSource`` for a model with fused experts."""
-
-    @property
-    def identity(self) -> str:
-        """Which weights these are. It goes into the clip's key."""
-        ...
-
-    def __getitem__(self, name: str) -> torch.Tensor:
-        """Return a tensor that every rank holds whole."""
-        ...
-
-    def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
-        """Return the expert weights of one head of one layer."""
-        ...
-
-
 class BankSource(Protocol):
-    """Where a clip's weights come from when its experts are read as they lie in the file.
-
-    It takes the place of ``FusedWeightSource``.
-    """
+    """Where a clip's weights come from when its experts are lent bank by bank, as they lie in the file or unpacked."""
 
     @property
     def identity(self) -> str:
@@ -100,9 +79,10 @@ class BankSource(Protocol):
         """Return a weight that every rank holds whole.
 
         It is good until the next ``next_layer()`` and not longer, so a forward
-        asks again in every layer and keeps nothing. What goes into ``linear`` or
-        ``gated`` comes as [1 or classes, width out, width in] and is passed on
-        unseen. Every other tensor has the shape that it has in the file.
+        asks again in every layer and keeps nothing. Inside the layers, a matrix
+        for ``linear``, ``gated`` or the walk comes as [1 or classes, width out,
+        width in], and a scale of a norm as [1 or classes, width]. They are passed
+        on unseen. Every other tensor has the shape that it has in the file.
         """
         ...
 
@@ -126,53 +106,13 @@ class RowWork(Protocol):
         """Mark the start of a layer; a cancelled clip ends here."""
         ...
 
-    def attention(
-        self,
-        queries: torch.Tensor,
-        keys: torch.Tensor,
-        values: torch.Tensor,
-        sink_key: torch.Tensor,
-        sink_value: torch.Tensor,
-    ) -> torch.Tensor:
-        """Let my rows look at all rows; every input but the sink is [my rows, heads, width]."""
-        ...
-
-    def experts(
-        self, rows: torch.Tensor, bank: Callable[[int], ExpertHead], k: int, limit: float
-    ) -> torch.Tensor:
-        """Route my rows [my rows, heads, width] through ``k`` experts per head; ``bank`` gives a head's weights."""
-        ...
-
-    def look_at_all(
-        self,
-        queries: torch.Tensor,
-        keys: torch.Tensor,
-        values: torch.Tensor,
-        look: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
-    ) -> torch.Tensor:
-        """Return ``look(my queries, keys of all rows, values of all rows)``.
-
-        For a model whose attention is not the one above. ``look`` must treat each query row alone.
-        """
-        ...
-
-    def expert_pieces(
-        self, rows: torch.Tensor, piece: Callable[[range, torch.Tensor], GroupedRows]
-    ) -> torch.Tensor:
-        """Send my rows [my rows, heads, width] to where their expert heads are, and bring the answers back.
-
-        ``piece`` gets some heads and all rows of these heads, [all rows, heads,
-        width], and returns as many rows with the loads that it counted. For a
-        model whose experts are not the ones above.
-        """
-        ...
-
     def all_rows(self, mine: torch.Tensor) -> Pending:
         """Start to gather [my rows, ...] to [all rows, ...].
 
         This exchange and the two below keep the number type that they are given
         and round nothing. The model rounds before it hands a tensor over, and it
         does so on one rank too: where nothing crosses, the bytes must be the same.
+        A rank without rows or heads starts every one of them as well.
         """
         ...
 
@@ -190,6 +130,18 @@ class RowWork(Protocol):
 
     def count(self, name: str, number: torch.Tensor) -> None:
         """Add to a counter of this step. The CPU reads it once, at the end of the step."""
+        ...
+
+    def need_finite(self, place: str, rows: torch.Tensor) -> None:
+        """Count the rows that hold a number that is not finite. One of them on any rank ends the clip with this step.
+
+        ``place`` names what the rows come out of, for example a layer. The first
+        place in a step that lost a row is the one that the error names.
+        """
+        ...
+
+    def sizes(self, experts: int, expert_width: int, expert_hidden: int) -> MathsSizes:
+        """Return the sizes that the maths of this clip is made for: my rows, the calls, the borders, and these three."""
         ...
 
 

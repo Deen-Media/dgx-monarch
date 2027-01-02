@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 import torch
 
-from dgx_monarch.engine.loop import FusedWeightSource
+from dgx_monarch.engine.loop import BankSource
 from dgx_monarch.engine.models.magi2.latents import picture_statistics, sound_statistics
 from dgx_monarch.engine.models.magi2.published import PublishedWeights
 from dgx_monarch.engine.models.magi2.sheet import Magi2Sheet, SamplerSheet
@@ -141,7 +141,7 @@ def _measure(run: guard.Run, prepared: Prepared) -> bool:
 
 
 def _walk_and_write(
-    run: guard.Run, prepared: Prepared, source: FusedWeightSource, device: torch.device, started: float
+    run: guard.Run, prepared: Prepared, source: BankSource, device: torch.device, started: float
 ) -> bool:
     args, runs = run.args, prepared.runs
     log = LayerLog(prepared.sheet.layers)

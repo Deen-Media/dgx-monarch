@@ -97,7 +97,7 @@ def test_a_job_becomes_a_film_and_its_record_says_how(job):
     if magi2:
         assert measured["memory of the weights"].planned == measured["memory of the weights"].measured  # with one bank
         (weights,) = StandIn.used()
-        assert weights.closed and weights.most_out == SMALL.piece_heads and weights.out == 0
+        assert weights.closed and weights.most_out == 1 and weights.out == 0
         assert weights.given == 16 * 2 * SMALL.expert_heads
         assert len(weights.names) == len(set(weights.names))  # the reader of files would read them again in each step
         assert settings["picture decoder"] == "TurboVAED" and settings["text rows"] == "29"
@@ -237,7 +237,7 @@ def test_the_key_of_a_clip_names_its_device():
     from engine_magi2_clip_helpers import small_clip
 
     plain = small_clip("bare")
-    given = (plain.job, plain._inputs, plain._weights, plain.sheet, plain.choices, plain.around)
+    given = (plain.job, plain._inputs, plain._weights, plain._make_maths, plain.sheet, plain.choices, plain.around)
     assert Magi2Clip(*given, torch.device("cpu")).key == plain.key
     assert Magi2Clip(*given, torch.device("meta")).key != plain.key
 

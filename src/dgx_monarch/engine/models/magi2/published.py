@@ -1,8 +1,8 @@
-"""The weights of a published set as a ``FusedWeightSource``: read when asked for, unpacked by the plain readers.
+"""The weights of a published set as a ``BankSource``: read when asked for, unpacked by the plain readers.
 
-Nothing is kept between two requests but the memory of the reads. So the
-source is slow and small: one expert head needs its packed bytes, its answer
-and the work of a few experts.
+Nothing is kept between two requests but the memory: that of the reads, and that
+of the expert heads that were given back. So the source is slow and small: one
+expert head needs its packed bytes, its answer and the work of a few experts.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from ...weights.reader import DirectFile, ReadError, ThreadReader
 from .published_set import Found, Place, PublishedSet, open_set
 from .sheet import Magi2Sheet
 from .tensors import BANK, layer_name
+from .unpacked import UnpackedBank
 
 # How the bytes of each stored type are handed to a reader. FP8 numbers stay bytes: the readers take them apart.
 _TYPES = {
@@ -79,20 +80,30 @@ class PublishedWeights:
         """The format of every tensor, by name."""
         return {name: found.form for name, found in self._set.tensors.items()}
 
+    @property
+    def kept_bytes(self) -> int:
+        """The expert heads that were given back. Their memory waits for the next one, and plain maths need only one."""
+        return sum(part.nbytes for bank in self._free for part in bank)
+
     def __getitem__(self, name: str) -> torch.Tensor:
         """Return a tensor that is not part of an expert bank. It is read and unpacked anew each time."""
         found = self._set.tensors[name]
         if found.facts.part == BANK:
-            raise KeyError(f"{name} is an expert bank; ask for one head of it")
+            raise KeyError(f"{name} is an expert bank; ask for some heads of it with bank()")
         with self._lock:
             if found.reader is None:
-                return self._plain(found)
+                return self._plain(found).view(found.facts.asked)
             planes = self._load({part: _all(place) for part, place in found.parts.items()}, found.parts)
             card = found.reader.card
             # A reader counts experts on the first axis. A table for the whole matrix has no such axis.
             planes = {part: plane[None] if part in card.planes and card.planes[part].by_expert else plane
                       for part, plane in planes.items()}
-            return self._unpack(found, found.reader, planes, range(1))[0].to(_LANDS[found.facts.stored])
+            matrix = self._unpack(found, found.reader, planes, range(1))[0]
+            return matrix.to(_LANDS[found.facts.stored]).reshape(found.facts.asked)
+
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        """Lend some heads of one layer. They are read and unpacked one at a time, all into the same memory."""
+        return UnpackedBank(layer, heads, self.fused_expert_head, self.give_back)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         """Return the experts of one head of one layer, in memory that ``give_back`` takes again."""

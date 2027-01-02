@@ -1,10 +1,10 @@
 """The step loop: runs any model that fits loop/contract.py, step by step, and saves every step."""
 
 from .contract import (
+    ROUTED_ROWS,
     BankSource,
     ExpertHead,
     FusedExpertHead,
-    FusedWeightSource,
     Latent,
     Pending,
     RowWork,
@@ -24,15 +24,14 @@ from .saved import (
     step_path,
 )
 from .steps import run_steps
-from .work import CARRIED, Cancelled, Work
+from .work import Cancelled, Work
 
 __all__ = [
-    "CARRIED",
+    "ROUTED_ROWS",
     "BankSource",
     "Cancelled",
     "ExpertHead",
     "FusedExpertHead",
-    "FusedWeightSource",
     "Latent",
     "OtherClipError",
     "Pending",

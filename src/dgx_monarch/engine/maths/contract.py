@@ -11,7 +11,7 @@ know. It never goes over to the plain side by itself.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import NamedTuple, Protocol, TypeAlias
@@ -126,13 +126,19 @@ class ExpertBank(Protocol):
         ...
 
     def plain(self, head: int) -> FusedExpertHead:
-        """Decode one head of the bank with the slow reader of its format."""
+        """Decode one head of the bank with the slow reader of its format.
+
+        The answer is good until the next call and until the ``with`` block ends,
+        so that one head at a time takes memory.
+        """
         ...
 
 
 class Maths(Protocol):
     """Every operation of a forward pass. One object serves one clip, because calls are cut by the clip's rows.
 
+    What is not finite stays so in every answer. A rank then still makes all its
+    exchanges, and ``RowWork.need_finite`` ends the clip on every rank at once.
     ``classes`` names the class of each of my rows. ``layout`` says how gate and
     up share their matrix, in the words of ``ops.split_fused``.
     """
@@ -192,6 +198,8 @@ class Maths(Protocol):
     def route(self, rows: torch.Tensor, router: torch.Tensor, bias: torch.Tensor, rule: RouteRule) -> Routed:
         """Choose the experts of [rows, heads, width]. Between equal scores the lower expert wins.
 
+        A row and head with a score that is not finite is not refused. It gets
+        the experts 0, 1, 2 and so on, and shares that are not numbers.
         ``router`` is [heads, experts, width] and ``bias`` [heads, experts].
         """
         ...
@@ -241,3 +249,21 @@ class MathsSizes:
         if self.rows and (self.first_row - begin) % self.rows_per_call:
             raise ValueError(f"row {self.first_row} lies inside a call; cut at a border, or a multiple of "
                              f"{self.rows_per_call} rows behind one or behind row 0")
+
+    def sequences(self, whole: bool = False) -> tuple[range, ...]:
+        """Return my rows from border to border, counted from my first row, or with ``whole`` those of the clip.
+
+        There is always one. It is empty when I hold no rows.
+        """
+        first, end = (0, self.all_rows) if whole else (self.first_row, self.first_row + self.rows)
+        edges = (first, *(border for border in self.borders if first < border < end), end)
+        return tuple(range(start - first, stop - first) for start, stop in pairwise(edges))
+
+    def calls(self, whole: bool = False) -> tuple[range, ...]:
+        """Return the same rows call by call. Each call holds the rows that it would hold on one rank."""
+        return tuple(range(start, min(start + self.rows_per_call, part.stop)) for part in self.sequences(whole)
+                     for start in range(part.start, part.stop, self.rows_per_call))
+
+
+# What a clip gets when it is opened. It asks for its maths when it knows which rows are its own.
+MakeMaths: TypeAlias = Callable[[MathsSizes], Maths]

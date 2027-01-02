@@ -19,6 +19,7 @@ from dgx_monarch.engine.models.magi2 import decoding, opening
 from dgx_monarch.engine.models.magi2.encoder_files import EncoderFiles
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
 from dgx_monarch.engine.models.magi2.text_features import TextAsk, TextFeatures, facts_of, lay_out, save_features
+from dgx_monarch.engine.models.magi2.unpacked import UnpackedBank
 from dgx_monarch.engine.ops import half_speeds
 from dgx_monarch.engine.parts.picture.chain import window_tensors
 from dgx_monarch.engine.parts.picture.published import WINDOW_EPS
@@ -50,7 +51,7 @@ class StandIn:
 
     def __init__(self, folder: Path, sheet: Any, device: torch.device, level: str) -> None:
         self._weights, self._device = RandomWeights(sheet, 1), device
-        self.out = self.most_out = self.given = 0
+        self.out = self.most_out = self.given = self.kept_bytes = 0
         self.names: list[str] = []
         self.closed = False
         self.opened.append(self)
@@ -69,6 +70,9 @@ class StandIn:
         self.names.append(name)
         return self._weights[name].to(self._device)
 
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        return UnpackedBank(layer, heads, self.fused_expert_head, self.give_back)
+
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         assert not self.closed
         self.out, self.given = self.out + 1, self.given + 1
@@ -77,7 +81,7 @@ class StandIn:
 
     def give_back(self, bank: FusedExpertHead) -> None:
         assert not self.closed
-        self.out -= 1
+        self.out, self.kept_bytes = self.out - 1, sum(part.nbytes for part in bank)
 
     def close(self) -> None:
         self.closed = True

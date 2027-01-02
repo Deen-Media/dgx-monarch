@@ -6,13 +6,19 @@ from typing import Any, NamedTuple
 
 import torch
 
+from dgx_monarch.engine.kernels import streams_plain
 from dgx_monarch.engine.link import NoLink
 from dgx_monarch.engine.loop import FusedExpertHead, Work
+from dgx_monarch.engine.maths import plain
+from dgx_monarch.engine.maths.contract import MakeMaths, MathsSizes, Row
+from dgx_monarch.engine.maths.plain import PlainMaths, plain_maths
 from dgx_monarch.engine.models.magi2 import feed_forward, forward, network, sublayers
 from dgx_monarch.engine.models.magi2.choices import FIRST, Choices
 from dgx_monarch.engine.models.magi2.positions import ClipShape, Reference
 from dgx_monarch.engine.models.magi2.rows import PICTURE, SOUND, ClipRows, latent_rows, lay_out
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
+from dgx_monarch.engine.models.magi2.tensors import tensor_table
+from dgx_monarch.engine.models.magi2.unpacked import UnpackedBank
 from engine_rank_helpers import seeded
 
 # Three slices at 25 frames per second: 9 decoded and 10 written frames. 641 rows fill five blocks and start a sixth.
@@ -23,6 +29,7 @@ REFERENCES = (
     Reference("picture", 1, 2, 4), Reference("video", 2, 4, 2, sound=5), Reference("sound", sound=6),
     Reference("picture", 1, 3, 3),
 )
+TABLE = tensor_table(SMALL)
 LEVELS = (0.8077, 0.6429)  # picture and sound at grid point 10, S-SAMP-3
 
 
@@ -44,41 +51,39 @@ def make_clip(shape: ClipShape, references: tuple[Reference, ...] = (), choices:
     return Clip(rows, latent_rows(SMALL, rows, picture, sound), text, rows.times(*LEVELS))
 
 
-def run_on(work: Any, clip: Clip, weights: Any, choices: Choices = FIRST) -> torch.Tensor:
+def work_for(count: int, **more: Any) -> Work:
+    """Return the services of one process for a clip of so many rows."""
+    return Work(NoLink(), (count,), (SMALL.expert_heads,), SMALL.piece_heads, lambda: False, **more)
+
+
+def maths_for(work: Work, make: MakeMaths = plain_maths) -> Any:
+    """Return the maths for the small network and the rows of ``work``."""
+    return make(work.sizes(SMALL.experts, SMALL.expert_width, SMALL.expert_hidden))
+
+
+def run_on(work: Any, clip: Clip, weights: Any, choices: Choices = FIRST, make: MakeMaths = plain_maths) -> torch.Tensor:
     """Run the forward pass for the rows that belong to ``work``."""
     with torch.inference_mode():
-        return forward(SMALL, weights, work, clip.rows.mine(work), work.mine(clip.features), clip.text,
-                       work.mine(clip.times), choices)
+        return forward(SMALL, weights, maths_for(work, make), work, clip.rows.mine(work), work.mine(clip.features),
+                       clip.text, work.mine(clip.times), choices)
 
 
-def run(clip: Clip, choices: Choices = FIRST, weights: Any = None) -> torch.Tensor:
+def run(clip: Clip, choices: Choices = FIRST, weights: Any = None, make: MakeMaths = plain_maths) -> torch.Tensor:
     """Run the forward pass in one process, with the number types of the real one."""
-    work = Work(NoLink(), (len(clip.features),), (SMALL.expert_heads,), SMALL.piece_heads, lambda: False)
-    return run_on(work, clip, weights or RandomWeights(SMALL, 1), choices)
-
-
-class WholeWork:
-    """One process that rounds nothing on the way, for comparisons finer than BF16."""
-
-    def mine(self, whole: torch.Tensor) -> torch.Tensor:
-        return whole
-
-    def next_layer(self) -> None:
-        pass
-
-    def look_at_all(self, queries: torch.Tensor, keys: torch.Tensor, values: torch.Tensor, look: Callable) -> torch.Tensor:
-        return look(queries, keys, values)
-
-    def expert_pieces(self, rows: torch.Tensor, piece: Callable) -> torch.Tensor:
-        return piece(range(rows.shape[1]), rows).rows
+    return run_on(work_for(len(clip.features)), clip, weights or RandomWeights(SMALL, 1), choices, make)
 
 
 def run_fine(monkeypatch: Any, clip: Clip, choices: Choices = FIRST, weights: Any = None) -> torch.Tensor:
     """Run the same code with FP32 in every place where the real one rounds to BF16."""
     with monkeypatch.context() as patch:
-        for module in (network, sublayers, feed_forward):
-            patch.setattr(module, "STATE", torch.float32)
-        return run_on(WholeWork(), clip, weights or RandomWeights(SMALL, 1), choices)
+        round_nothing(patch)
+        return run(clip, choices, weights)
+
+
+def round_nothing(patch: Any) -> None:
+    """Keep FP32 in every place where the network or its plain maths round to BF16."""
+    for module in (network, sublayers, feed_forward, plain, streams_plain):
+        patch.setattr(module, "STATE", torch.float32)
 
 
 class EditedWeights:
@@ -93,11 +98,15 @@ class EditedWeights:
         self.identity = "edited"
 
     def __getitem__(self, name: str) -> torch.Tensor:
-        return self._edit(name, self._from[name])
+        given = self._from[name]  # an edit speaks of the rows as they lie in the file
+        return self._edit(name, given.reshape(TABLE[name].shape)).reshape(given.shape)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         gate_up, down = self._from.fused_expert_head(layer, head)
         return FusedExpertHead(self._edit("W_gate_up", gate_up), down)
+
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        return UnpackedBank(layer, heads, self.fused_expert_head)
 
     def _edit(self, name: str, tensor: torch.Tensor) -> torch.Tensor:
         for end, edit in self._edits.items():
@@ -109,3 +118,46 @@ class EditedWeights:
 def gap(got: torch.Tensor, wanted: torch.Tensor) -> float:
     """The largest difference, as a share of the typical size of ``wanted``."""
     return float((got.double() - wanted.double()).abs().max() / wanted.double().square().mean().sqrt())
+
+
+class WatchedMaths(PlainMaths):
+    """Plain maths that notes the state before the first sublayer and after each one."""
+
+    def __init__(self, sizes: MathsSizes, states: list[torch.Tensor]) -> None:
+        super().__init__(sizes)
+        self._states = states
+
+    def walk(self, *given: Any) -> Any:
+        return _WatchedWalk(super().walk(*given), self._states)
+
+
+class _WatchedWalk:
+    def __init__(self, walk: Any, states: list[torch.Tensor]) -> None:
+        self._walk, self._states = walk, states
+
+    def start(self, wanted: Any) -> Row:
+        return self._noted(self._walk.start(wanted))
+
+    def cross(self, answer: torch.Tensor, wanted: Any) -> Row:
+        return self._noted(self._walk.cross(answer, wanted))
+
+    def finish(self, answer: torch.Tensor) -> torch.Tensor:
+        return self._noted(self._walk.finish(answer))
+
+    def _noted(self, found: Any) -> Any:
+        self._states.append(self._walk.state)
+        return found
+
+
+def states_of(clip: Clip, choices: Choices = FIRST) -> list[torch.Tensor]:
+    """Run the network and return the state before its first sublayer and after each one."""
+    states: list[torch.Tensor] = []
+    run(clip, choices, make=lambda sizes: WatchedMaths(sizes, states))
+    return states
+
+
+def here_for(clip: Clip, choices: Choices = FIRST, weights: Any = None) -> sublayers.Pass:
+    """Return what the sublayers of one pass over the whole clip need."""
+    work = work_for(len(clip.features))
+    return sublayers.Pass(SMALL, choices, weights or RandomWeights(SMALL, 1), work, maths_for(work), clip.rows.classes,
+                          network.turning_angles(SMALL, clip.rows.places, choices))

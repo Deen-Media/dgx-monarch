@@ -74,9 +74,10 @@ BLOCK, PLANES = 4096, 4
 UNPACKED_EXPERTS, SPARE_ROWS = 2 * 4, 256
 NUMBER = 8  # bytes of the number of a row, and of a router key
 
-# The plain pass. An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, once in
-# BF16, and once more where the heads of a call are put side by side. Measured with the published files on a CPU, a read
-# takes 2.0 GiB beside its bank of 1.5 GiB.
+# The plain pass. An expert head while it is read: once in FP32 as the format gives it, that is two times BF16, and once in
+# BF16. Measured with the published files on a CPU, a read takes 2.0 GiB beside its bank of 1.5 GiB. The fourth copy was
+# one of a head put side by side with others, which the pass no longer makes. It is still counted, because the first real
+# step was measured with it, and no step without it has been measured.
 COPIES_OF_A_BANK = 4
 # The reader unpacks a matrix whole. Measured in the same way, the widest one, 1.1 GiB in BF16, took up to 9.5 GiB.
 COPIES_OF_A_MATRIX = 9
@@ -253,9 +254,9 @@ def plain_lines(sheet: Magi2Sheet) -> tuple[BufferLine, ...]:
 
 
 def bank_bytes(sheet: Magi2Sheet) -> int:
-    """The expert weights of one call in BF16: a piece of heads of one layer."""
+    """The weights of one expert head of one layer in BF16. Plain maths have one head out at a time."""
     banks = sum(facts.bytes for facts in tensor_table(sheet).values() if facts.part == BANK)
-    return sheet.piece_heads * (banks // max(1, sheet.layers - len(sheet.dense_layers)) // sheet.expert_heads)
+    return banks // max(1, sheet.layers - len(sheet.dense_layers)) // sheet.expert_heads
 
 
 def held_bytes(sheet: Magi2Sheet) -> int:

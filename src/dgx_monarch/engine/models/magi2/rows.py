@@ -35,7 +35,7 @@ class ClipRows(NamedTuple):
     """Everything about the rows that stays the same in every step; the rows are the first dimension of each."""
 
     kinds: torch.Tensor  # PICTURE, SOUND or TEXT: the input matrix
-    classes: torch.Tensor  # the class block inside the layers
+    classes: torch.Tensor  # the class block inside the layers, INT32 as the kernels read it
     places: torch.Tensor  # [rows, 4], FP64
     words: torch.Tensor  # the row of the text features, or NO_WORD
     levels: torch.Tensor  # PICTURE or SOUND for a row with that noise level, else CLEAN
@@ -103,7 +103,7 @@ def _part(
 ) -> ClipRows:
     """Rows that differ in their places only."""
     same = [torch.full((len(places),), value) for value in (kind, its_class, NO_WORD, level, head)]
-    return ClipRows(same[0], same[1], places, same[2] if words is None else words, same[3], same[4])
+    return ClipRows(same[0], same[1].int(), places, same[2] if words is None else words, same[3], same[4])
 
 
 def _reference_parts(

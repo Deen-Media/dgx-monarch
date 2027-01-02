@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     import torch
 
     from ..loop.contract import Latent
+    from ..maths.contract import MakeMaths
     from .whole_clip import WholeClip
 
 
@@ -129,8 +130,12 @@ class OpenJob(Protocol):
         """Open the weights of the network for the clips of this model."""
         ...
 
-    def open_clip(self, weights: OpenWeights, device: torch.device) -> WholeClip:
-        """Make the clip with weights that ``open_weights`` gave, for this job or for an earlier one."""
+    def open_clip(self, weights: OpenWeights, device: torch.device, maths: MakeMaths) -> WholeClip:
+        """Make the clip with weights that ``open_weights`` gave, for this job or for an earlier one.
+
+        The clip calls ``maths`` itself, when it knows which rows are its own. A
+        model that adds its own sums with ``ops`` leaves it alone.
+        """
         ...
 
     def film(self, latent: Latent, device: torch.device) -> Film:

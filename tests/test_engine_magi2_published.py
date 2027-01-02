@@ -133,12 +133,12 @@ def test_every_tensor_is_the_one_in_the_file(opened: tuple[Files, PublishedWeigh
     files, weights = opened
     for name, facts in TABLE.items():
         if facts.part == BANK:
-            with pytest.raises(KeyError, match="one head"):
+            with pytest.raises(KeyError, match="some heads"):
                 weights[name]
             continue
         found = weights[name]
         assert found.dtype == (torch.bfloat16 if facts.stored == "BF16" else torch.float32)
-        assert torch.equal(found, alone(files, name)), name
+        assert found.shape == facts.asked and torch.equal(found.reshape(facts.shape), alone(files, name)), name
     assert {weights.forms[name] for name in MATRICES} == {{"bf16": "bf16 1", "nvfp4": "nvfp4_tiled 1"}[kind]}
 
 
@@ -157,10 +157,13 @@ def test_memory_is_used_again_only_when_it_is_given_back(opened: tuple[Files, Pu
     _, weights = opened
     first, second = weights.fused_expert_head(1, 0), weights.fused_expert_head(1, 1)
     kept = second.down.clone()
+    before = weights.kept_bytes
     weights.give_back(first)
+    assert weights.kept_bytes == before + first.gate_up.nbytes + first.down.nbytes
     with pytest.raises(ValueError, match="already"):
         weights.give_back(first)
     third = weights.fused_expert_head(1, 2)
+    assert weights.kept_bytes == before
     assert third.gate_up is first.gate_up and torch.equal(second.down, kept)
     assert weights.fused_expert_head(1, 2).gate_up is not third.gate_up
 
@@ -324,17 +327,27 @@ def test_a_job_opens_only_files_of_its_own_level(tmp_path: Path, kind: str) -> N
 
 def test_a_job_reads_each_named_tensor_once_and_has_one_bank_out(opened: tuple[Files, PublishedWeights]) -> None:
     _, source = opened
-    weights = CountedWeights(source, source.identity, 1)
+    weights = CountedWeights(source, source.identity)
     assert all(weights[name] is weights[name] for name in MATRICES if name not in BANKS)
-    first = weights.fused_expert_head(1, 0)
-    kept = [part.clone() for part in first]
-    second = weights.fused_expert_head(1, 1)
-    assert second.gate_up is first.gate_up and not torch.equal(second.gate_up, kept[0])
-    again = weights.fused_expert_head(1, 0)
-    assert all(map(torch.equal, again, kept))
+    given = weights.given_bytes
+    with weights.bank(1, range(1, 3)) as bank:
+        assert (bank.layer, bank.heads, bank.form, len(bank.planes)) == (1, range(1, 3), "unpacked", 0)
+        first = bank.plain(0)
+        kept = [part.clone() for part in first]
+        second = bank.plain(1)
+        assert second.gate_up is first.gate_up and not torch.equal(second.gate_up, kept[0])
+        again = bank.plain(0)
+        assert all(map(torch.equal, again, kept))
+        with pytest.raises(IndexError, match="head 2 is not one of the 2"):
+            bank.plain(2)
+        assert weights.given_bytes == given + 3 * sum(part.nbytes for part in kept)
+    with weights.bank(1, range(0, 1)) as bank:
+        assert bank.plain(0).gate_up is first.gate_up  # the memory of the last head came back with the loan
     weights.close()
     with pytest.raises(ValueError, match="closed"):
         source.fused_expert_head(1, 0)
+    with pytest.raises(ValueError, match="closed"), weights.bank(1, range(1)):
+        pass
 
 
 def test_a_number_that_is_not_finite_is_refused_when_it_is_read(tmp_path: Path) -> None:

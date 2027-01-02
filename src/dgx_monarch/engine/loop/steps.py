@@ -10,8 +10,8 @@ from typing import TypeVar
 import torch
 
 from ..link import Link, LinkError, add_up, any_rank, from_first, same_on_all
-from ..unbuilt import NotBuiltYet
-from .contract import Latent, StepModel
+from ..rows import BLOCK_ROWS
+from .contract import ROUTED_ROWS, Latent, StepModel
 from .saved import (
     SavedStep,
     SavedStepError,
@@ -23,7 +23,7 @@ from .saved import (
     steps_from_text,
     steps_to_text,
 )
-from .work import CARRIED, Work
+from .work import Work, need_no_lost_row
 
 _T = TypeVar("_T")
 
@@ -38,6 +38,8 @@ def run_steps(
     continue_from: int = 0,
     cancelled: Callable[[], bool] = lambda: False,
     on_step: Callable[[StepDone], None] = lambda done: None,
+    rows_per_call: int = BLOCK_ROWS,
+    heads_per_fill: int | None = None,
 ) -> list[StepDone]:
     """Run the clip's steps after ``continue_from`` and return what every step of the clip gave.
 
@@ -52,37 +54,43 @@ def run_steps(
     step then ends before its first layer. When either fails on one rank, the
     clip ends there with that error and on the others with ``LinkError``.
 
+    ``rows_per_call`` is the grid of the kernels' calls, and ranks are cut on it
+    or at a border of the model. ``heads_per_fill`` is how many heads one bank of
+    weights holds, those of one piece without it. A rank that lost a row to a
+    number that is not finite ends the clip on all of them, with the name of the
+    layer, before that step is saved.
+
     The saved steps do not depend on the parts, so a clip may continue on
     another number of ranks. The steps before ``continue_from`` come back from
     the saved file, so a continued clip returns as complete a list as any other.
     """
-    _need_same_work(model, link, rows, heads, continue_from)
+    _need_same_work(model, link, rows, heads, continue_from, rows_per_call)
     if sum(rows) != model.rows or sum(heads) != model.heads:
         raise ValueError(
             f"the parts hold {sum(rows)} rows and {sum(heads)} heads, the clip has {model.rows} and {model.heads}"
         )
     if not 0 <= continue_from <= model.steps:
         raise ValueError(f"cannot continue after step {continue_from} of {model.steps}")
-    if model.borders:
-        raise NotBuiltYet("cutting the calls of a clip at borders", "Plain maths, and the model on the contract",
-                          "only a model with one numbering of its rows can run")
-    work = Work(link, rows, heads, model.piece_heads, cancelled)
+    work = Work(link, rows, heads, model.piece_heads, cancelled, borders=model.borders, rows_per_call=rows_per_call,
+                heads_per_fill=heads_per_fill)
     with torch.inference_mode():
         latent, before = _start(model, link, folder, continue_from)
         done = list(before)
         for step in range(continue_from, model.steps):
             work.begin_step(step)
             prediction = link.gather_rows(model.predict(work, latent, step), rows)
+            counts = add_up(link, work.counts())
+            need_no_lost_row(counts, step + 1)
             latent = model.advance(latent, prediction, step)
             sha256 = _checked_digest(link, step + 1, latent)
-            done.append(StepDone(step + 1, sha256, add_up(link, work.routed_rows)))
+            done.append(StepDone(step + 1, sha256, counts.get(ROUTED_ROWS, 0)))
             _save_on_first(link, folder, model.key, latent, done)
             _together(link, partial(on_step, done[-1]), f"failed in on_step after step {step + 1}")
     return done
 
 
 def _need_same_work(model: StepModel, link: Link, rows: Sequence[int], heads: Sequence[int], continue_from: int,
-                    ) -> None:
+                    rows_per_call: int) -> None:
     """Refuse ranks that were given different work, before anything else crosses between them.
 
     Later checks cannot see it: after a gather every rank holds the same
@@ -92,7 +100,7 @@ def _need_same_work(model: StepModel, link: Link, rows: Sequence[int], heads: Se
         "key": model.key, "clip rows": model.rows, "clip heads": model.heads, "heads per piece": model.piece_heads,
         "borders": list(model.borders),
         "steps": model.steps, "rows": list(rows), "heads": list(heads), "continue from": continue_from,
-        "number format": str(CARRIED),
+        "rows per call": rows_per_call,
     }
     notes = [json.loads(note) for note in link.gather_notes(json.dumps(mine).encode())]
     if unequal := [name for name in mine if any(note[name] != notes[0][name] for note in notes)]:

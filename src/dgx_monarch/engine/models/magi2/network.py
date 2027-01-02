@@ -4,12 +4,13 @@ from __future__ import annotations
 import torch
 
 from ... import ops
-from ...loop.contract import FusedWeightSource, RowWork
+from ...loop.contract import BankSource, RowWork
+from ...maths.contract import Maths
 from .choices import FIRST, Choices
 from .feed_forward import dense, expert_layer
 from .rows import NO_WORD, PICTURE, SOUND, TEXT, ClipRows
 from .sheet import AXES, Magi2Sheet
-from .sublayers import STATE, Pass, attention, connect
+from .sublayers import ATTENTION, FEED_FORWARD, STATE, Pass, attention, needs_source, stream_recipe
 
 # The bands of O19: the constant, and whether the last band reaches one over that constant.
 _BANDS = {
@@ -21,7 +22,8 @@ _TOP_FACTOR = 112.0  # its base 2 logarithm is the 6.807 of S-ROPE-2
 
 def forward(
     sheet: Magi2Sheet,
-    weights: FusedWeightSource,
+    weights: BankSource,
+    maths: Maths,
     work: RowWork,
     rows: ClipRows,
     features: torch.Tensor,
@@ -35,19 +37,28 @@ def forward(
     ``times`` are my share. ``text`` holds all text features, [text rows,
     channels]; ``rows.words`` names the one of each row. Text and reference
     rows have no output and give 0, as do channels that a kind does not have.
+    ``maths`` is made for this clip and this share.
     """
-    state = first_state(sheet, weights, rows, features, text, times, choices)
-    here = Pass(sheet, choices, weights, work, rows.classes, turning_angles(sheet, rows.places, choices))
+    here = Pass(sheet, choices, weights, work, maths, rows.classes, turning_angles(sheet, rows.places, choices))
+    walk = maths.walk(stream_recipe(sheet, choices), first_state(sheet, weights, rows, features, text, times, choices),
+                      rows.classes, needs_source(choices))
+    answer: torch.Tensor | None = None
     for layer in range(sheet.layers):
         work.next_layer()
-        state = connect(here, layer, "mhc_attn", state, attention)
-        state = connect(here, layer, "mhc_mlp", state, dense if sheet.is_dense(layer) else expert_layer)
-    return velocity(sheet, weights, rows, state, choices)
+        wanted = here.wanted(layer, ATTENTION)
+        row = walk.start(wanted) if answer is None else walk.cross(answer, wanted)
+        row = walk.cross(attention(here, layer, row), here.wanted(layer, FEED_FORWARD))
+        answer = (dense if sheet.is_dense(layer) else expert_layer)(here, layer, row)
+    if answer is None:
+        raise ValueError("a network needs at least one layer")
+    found = velocity(sheet, weights, rows, walk.finish(answer), choices)
+    work.need_finite(f"layer {sheet.layers - 1} or in the output heads", found)
+    return found
 
 
 def first_state(
     sheet: Magi2Sheet,
-    weights: FusedWeightSource,
+    weights: BankSource,
     rows: ClipRows,
     features: torch.Tensor,
     text: torch.Tensor,
@@ -94,7 +105,7 @@ def frequencies(form: str, count: int) -> list[float]:
 
 
 def velocity(
-    sheet: Magi2Sheet, weights: FusedWeightSource, rows: ClipRows, state: torch.Tensor, choices: Choices
+    sheet: Magi2Sheet, weights: BankSource, rows: ClipRows, state: torch.Tensor, choices: Choices
 ) -> torch.Tensor:
     """Normalize the whole state of each generated row and apply its output head, S-OUT-1 to S-OUT-3."""
     widest = max(sheet.picture_channels, sheet.sound_channels)

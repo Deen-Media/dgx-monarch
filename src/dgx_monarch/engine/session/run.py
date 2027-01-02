@@ -12,6 +12,7 @@ import torch
 from ..api.jobs import Artifact, JobState, Measurement, NamedText
 from ..api.plan import OPERATIONS, PLAIN, Count, KernelChoice
 from ..loop import (
+    ROUTED_ROWS,
     Cancelled,
     Latent,
     OtherClipError,
@@ -22,6 +23,7 @@ from ..loop import (
     saved_steps,
     step_path,
 )
+from ..maths.plain import plain_maths
 from ..models import OpenJob, OpenWeights
 from ..output.mp4 import MovieError, write_movie
 from . import machine
@@ -36,7 +38,6 @@ if TYPE_CHECKING:
     from ..models import WholeClip
     from .rank import RankSpec
 
-ROUTED = "routed rows"
 FILM_TYPE = "video/mp4"
 _log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def run(
 
 def _open_clip(opened: OpenJob, weights: OpenWeights, device: torch.device) -> WholeClip:
     """Make the clip. This is the one place where a job does so."""
-    return opened.open_clip(weights, device)
+    return opened.open_clip(weights, device, plain_maths)
 
 
 def _steps_before(spec: RankSpec, ready: Ready, clip: WholeClip) -> tuple[StepRecord, ...]:
@@ -83,7 +84,7 @@ def _steps_before(spec: RankSpec, ready: Ready, clip: WholeClip) -> tuple[StepRe
 
 
 def _step_record(done: StepDone, seconds: float | None) -> StepRecord:
-    return StepRecord(done.step, done.sha256, (Count(ROUTED, done.routed_rows),), seconds)
+    return StepRecord(done.step, done.sha256, (Count(ROUTED_ROWS, done.routed_rows),), seconds)
 
 
 class _Run:

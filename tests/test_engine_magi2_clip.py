@@ -11,6 +11,7 @@ import torch
 
 from dgx_monarch.engine.api import Basis, Job, RunPlan
 from dgx_monarch.engine.loop import load_step, saved_steps
+from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Clip, Magi2Job, forward
 from dgx_monarch.engine.models.magi2.choices import FIRST, Around, open_choices
 from dgx_monarch.engine.models.magi2.noise import OUR_RULE
@@ -20,6 +21,7 @@ from dgx_monarch.engine.models.magi2.rows import lay_out
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
 from dgx_monarch.engine.planner import MachineFacts, make_plan
 from engine_magi2_clip_helpers import BARE, FULL, one_step, small_clip, small_inputs, whole_work
+from engine_magi2_helpers import maths_for
 from engine_rank_helpers import run_ranks
 
 STOP = 9
@@ -128,7 +130,7 @@ def test_a_job_runs_as_planned_to_its_final_latents(runs: dict[str, list[dict]],
         assert len(rank["steps"]) == plan.steps == 16
         assert rank["received"] == plan.steps * sum(entry.receive_bytes for entry in machine.exchanges) > 0
         assert sum(routed for _, _, routed in rank["steps"]) == plan.counts[0].number
-    model = Magi2Clip(job, small_inputs(job), RandomWeights(SMALL, 1), SMALL)
+    model = Magi2Clip(job, small_inputs(job), RandomWeights(SMALL, 1), plain_maths, SMALL)
     final = load_step(base / "planned", 16, model.key).latent
     assert final["picture"].shape == (10, 1, 45, 45) and final["sound"].shape == (14, 4)
 
@@ -168,7 +170,8 @@ def test_two_steps_written_out_by_hand() -> None:
         features[504 + 18 + 75 : 504 + 18 + 75 + 11] = torch.stack(sounds)
         features[504 + 18 + 75 + 11 :, :10] = torch.stack(cells)
         with torch.inference_mode():
-            velocity = forward(SMALL, RandomWeights(SMALL, 1), whole_work(model), rows, features, given.text, times)
+            work = whole_work(model)
+            velocity = forward(SMALL, RandomWeights(SMALL, 1), maths_for(work), work, rows, features, given.text, times)
         for row in range(168, 504):
             k, y, x = row // 168, row // 14 % 12, row % 14
             picture[:, k, y, x] -= velocity[row, :10] * (levels[0][step] - levels[0][step + 1])
@@ -201,7 +204,7 @@ def test_the_clip_lays_references_out_in_the_order_of_the_sequence() -> None:
                 continue
             references = list(base._inputs.references)
             references[at] = replace(each, **{part: tensor + 1})
-            other = Magi2Clip(base.job, replace(base._inputs, references=tuple(references)), RandomWeights(SMALL, 1), SMALL)
+            other = Magi2Clip(base.job, replace(base._inputs, references=tuple(references)), RandomWeights(SMALL, 1), plain_maths, SMALL)
             assert other.key != base.key
             changed = [(mine != its).any(1).nonzero().flatten().tolist()
                        for mine, its in zip(base._given, other._given, strict=True)]
@@ -247,7 +250,7 @@ def test_everything_that_decides_the_result_is_in_the_key() -> None:
     others = [replace(given, text=given.text + 1), replace(given, slot=TextSlot("x")),
               replace(given, picture_statistics=numbers._replace(mean=numbers.mean + 1)),
               replace(given, sound_statistics=given.sound_statistics._replace(deviation=given.sound_statistics.deviation * 2))]
-    assert len({base.key, *(Magi2Clip(BARE, each, RandomWeights(SMALL, 1), SMALL).key for each in others)}) == 5
+    assert len({base.key, *(Magi2Clip(BARE, each, RandomWeights(SMALL, 1), plain_maths, SMALL).key for each in others)}) == 5
 
 
 def test_the_record_names_our_own_rules_and_the_slot() -> None:
@@ -273,4 +276,4 @@ def test_inputs_that_do_not_fit_the_job_are_refused() -> None:
             (replace(BARE, width=56), bare, "multiples of 16"),
             (replace(BARE, seconds=Fraction(31)), bare, "at most 30 seconds")):
         with pytest.raises(ValueError, match=says):
-            Magi2Clip(job, given, weights, SMALL, FIRST)
+            Magi2Clip(job, given, weights, plain_maths, SMALL, FIRST)

@@ -13,6 +13,7 @@ import torch
 from ....refusal import RefusalClass
 from ...api import Basis, Job, MemoryLine, Refusal
 from ...loop.contract import Latent, WeightSource
+from ...maths.contract import MakeMaths
 from ..contract import Film, Needs, OpenWeights
 from ..counted import CountedWeights
 from .clip import TinyClip
@@ -79,7 +80,8 @@ class OpenTiny:
         source = TinyWeights(self._sheet, self._clip.weight_seed)
         return CountedWeights(source, source.identity)
 
-    def open_clip(self, weights: OpenWeights, device: torch.device) -> TinyClip:
+    def open_clip(self, weights: OpenWeights, device: torch.device, maths: MakeMaths) -> TinyClip:
+        """Tiny adds its own sums, which are always plain, so it asks for no maths."""
         return TinyClip(self._clip, self._sheet, cast(WeightSource, weights))
 
     def film(self, latent: Latent, device: torch.device) -> Film:

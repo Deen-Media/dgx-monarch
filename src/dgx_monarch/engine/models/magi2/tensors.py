@@ -13,7 +13,11 @@ STORED_BYTES = {"FP32": 4, "BF16": 2}
 
 @dataclass(frozen=True)
 class TensorFacts:
-    """One tensor. ``blocks`` is the number of classes when it is a class block (1.3), else 1."""
+    """One tensor. ``blocks`` is the number of classes when it is a class block (1.3), else 1.
+
+    ``by_class`` marks the matrices and norms of a layer that a forward pass
+    takes with the classes in front, also where all classes share one.
+    """
 
     shape: tuple[int, ...]
     stored: str  # the type in the original files: FP32 or BF16
@@ -21,6 +25,13 @@ class TensorFacts:
     role: str
     rule: str
     blocks: int = 1
+    by_class: bool = False
+
+    @property
+    def asked(self) -> tuple[int, ...]:
+        """The shape in which a source hands it to a forward pass, S-NORM-3 and S-LIN-1."""
+        first, *rest = self.shape
+        return (self.blocks, first // self.blocks, *rest) if self.by_class else self.shape
 
     @property
     def count(self) -> int:
@@ -76,7 +87,7 @@ def _every_layer(sheet: Magi2Sheet, blocks: int) -> dict[str, TensorFacts]:
     """Chapter 26.2. ``blocks`` counts the class blocks of all but the last norm, which always has one per class."""
 
     def row(size: int, *rest: int, stored: str = "FP32", role: str, rule: str) -> TensorFacts:
-        return TensorFacts((blocks * size, *rest), stored, LAYER, role, rule, blocks)
+        return TensorFacts((blocks * size, *rest), stored, LAYER, role, rule, blocks, True)
 
     table = {}
     for part, what in (("mhc_attn", "attention"), ("mhc_mlp", "the feed-forward")):
@@ -98,7 +109,7 @@ def _every_layer(sheet: Magi2Sheet, blocks: int) -> dict[str, TensorFacts]:
         "attention.linear_proj.weight": row(
             sheet.width, sheet.query_width, stored="BF16", role="joined heads to stream width", rule="S-ATT-10"),
         "mlp.pre_norm.weight": TensorFacts(
-            (sheet.classes * sheet.width,), "FP32", LAYER, "norm before the feed-forward", "S-NORM-3", sheet.classes),
+            (sheet.classes * sheet.width,), "FP32", LAYER, "norm before the feed-forward", "S-NORM-3", sheet.classes, True),
     }
 
 
@@ -140,4 +151,4 @@ def _experts(sheet: Magi2Sheet) -> dict[str, TensorFacts]:
 
 def _matrix(out: int, into: int, role: str, rule: str, blocks: int = 1) -> TensorFacts:
     """A BF16 matrix [out, in], once or once per class."""
-    return TensorFacts((blocks * out, into), "BF16", LAYER, role, rule, blocks)
+    return TensorFacts((blocks * out, into), "BF16", LAYER, role, rule, blocks, True)

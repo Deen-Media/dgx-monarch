@@ -1,7 +1,6 @@
 """A small published 4-bit set with numbers that a whole clip can run on, and plans that stream it."""
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -9,11 +8,10 @@ from typing import Any
 import torch
 
 from dgx_monarch.engine.api import MachinePlan
-from dgx_monarch.engine.loop import FusedExpertHead
-from dgx_monarch.engine.maths.contract import ExpertBank
+from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import Magi2Clip, Magi2Sheet, tensor_table
 from dgx_monarch.engine.models.magi2.small import RandomWeights
-from dgx_monarch.engine.models.magi2.source import AskedBanks, StreamedBanks
+from dgx_monarch.engine.models.magi2.source import StreamedBanks
 from dgx_monarch.engine.planner.reading import read_order
 from engine_magi2_clip_helpers import BARE, small_inputs
 from test_engine_magi2_published import Files, Raw, marker, write
@@ -71,44 +69,14 @@ def plan_for(first: int = 0, heads: int = 16, each: int | None = 8, kept: tuple[
 
 
 def fills_of(plan: MachinePlan) -> list[range]:
-    """The heads of each fill of a layer, as ``RowWork.fills`` will name them."""
+    """The heads of each fill of a layer, as ``RowWork.fills`` names them."""
     each, end = plan.parts_per_read or plan.parts, plan.first_part + plan.parts
     return [range(first, min(first + each, end)) for first in range(plan.first_part, end, each)]
 
 
-class AsOneHead:
-    """A ``BankSource`` for the forward pass that asks for one expert head after the other.
-
-    It holds a bank for as long as the heads of its fill are asked for.
-    """
-
-    def __init__(self, source: StreamedBanks | AskedBanks, fills: list[range]) -> None:
-        self._source, self._fills = source, fills
-        self._lent: AbstractContextManager[ExpertBank] | None = None
-        self._bank: ExpertBank | None = None
-
-    @property
-    def identity(self) -> str:
-        return self._source.identity
-
-    def __getitem__(self, name: str) -> torch.Tensor:
-        return self._source[name].reshape(TABLE[name].shape)
-
-    def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
-        heads = next(each for each in self._fills if head in each)
-        if head == heads.start:
-            self._lent = self._source.bank(layer, heads)
-            self._bank = self._lent.__enter__()
-        assert self._bank is not None and self._lent is not None
-        found = self._bank.plain(head - heads.start)
-        if head == heads[-1]:
-            self._lent.__exit__(None, None, None)
-        return found
-
-
 def clip_on(weights: Any) -> Magi2Clip:
     """A whole small clip of three steps on these weights."""
-    return Magi2Clip(JOB, small_inputs(JOB), weights, SHEET)
+    return Magi2Clip(JOB, small_inputs(JOB), weights, plain_maths, SHEET)
 
 
 def streamed_clip(folder: str, first: int, heads: int, steps: int, each: int, kept: list[int]) -> Magi2Clip:
@@ -116,4 +84,4 @@ def streamed_clip(folder: str, first: int, heads: int, steps: int, each: int, ke
     plan = plan_for(first, heads, each, tuple(kept), slots=2)
     source = StreamedBanks(folder, SHEET, "cpu", plan)
     source.start(steps)
-    return clip_on(AsOneHead(source, fills_of(plan)))
+    return clip_on(source)

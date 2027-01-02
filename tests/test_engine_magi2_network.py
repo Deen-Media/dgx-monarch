@@ -12,11 +12,25 @@ import pytest
 import torch
 
 from dgx_monarch.engine import ops
+from dgx_monarch.engine.kernels.streams_plain import coefficients_plain
 from dgx_monarch.engine.loop import FusedExpertHead
 from dgx_monarch.engine.models.magi2 import network, sublayers
 from dgx_monarch.engine.models.magi2.choices import FIRST, Choices, open_choices
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
-from engine_magi2_helpers import LONG, REFERENCES, RICH, Clip, EditedWeights, gap, make_clip, run, run_fine
+from dgx_monarch.engine.models.magi2.unpacked import UnpackedBank
+from engine_magi2_helpers import (
+    LONG,
+    REFERENCES,
+    RICH,
+    Clip,
+    EditedWeights,
+    gap,
+    here_for,
+    make_clip,
+    run,
+    run_fine,
+    states_of,
+)
 from engine_magi2_reference import velocity
 from engine_rank_helpers import run_ranks, seeded
 
@@ -46,8 +60,8 @@ def test_bf16_on_the_way_costs_little_unless_it_changes_a_choice_of_experts(
     choices: list[torch.Tensor] = []
     straight = ops.route_by_logistic
 
-    def noted(*given):
-        experts, shares = straight(*given)
+    def noted(*given, **more):
+        experts, shares = straight(*given, **more)
         choices.append(experts.sort(-1).values)
         return experts, shares
 
@@ -148,16 +162,11 @@ def test_the_small_number_of_the_mixing_rounds_hardly_matters() -> None:
     for rounds, least, most in ((1, 0.1, 1.0), (20, 0.0, 1e-5)):
         sheet = replace(SMALL, mixing_rounds=rounds)
         tables = [
-            sublayers.split_coefficients(sheet, Choices(mixing_form="rounds", mixing_small=small, mixing_first="rows"), numbers)[2]
+            coefficients_plain(sublayers.stream_recipe(
+                sheet, Choices(mixing_form="rounds", mixing_small=small, mixing_first="rows")), numbers)[0]
             for small in (1e-12, 0.0, 1e-8)]
         for one, other in ((0, 1), (0, 2), (1, 2)):
             assert least <= float((tables[one] - tables[other]).abs().max()) <= most
-
-
-def _here(choices: Choices, weights, rows, classes: torch.Tensor) -> sublayers.Pass:
-    from engine_magi2_helpers import WholeWork
-
-    return sublayers.Pass(SMALL, choices, weights, WholeWork(), classes, network.turning_angles(SMALL, rows, choices))
 
 
 @pytest.mark.parametrize("gate_input", open_choices()["gate_input"].options)
@@ -168,11 +177,16 @@ def test_the_attention_gate_reads_the_row_that_its_rule_names(
     read, norms, straight = [], [], sublayers.Pass.linear
     monkeypatch.setattr(sublayers.Pass, "linear", lambda here, layer, name, rows: (
         (read if "linear_g" in name else norms).append(rows), straight(here, layer, name, rows))[1])
-    rows = seeded(6, len(rich.features), SMALL.width).to(torch.bfloat16)
-    here = _here(Choices(gate_input=gate_input), RandomWeights(SMALL, 1), rich.rows.places, rich.rows.classes)
-    sublayers.attention(here, 0, rows)
-    assert torch.equal(read[0], norms[0] if gate_input == "after the norm" else rows)
-    assert not torch.equal(norms[0], rows)
+    here = here_for(rich, Choices(gate_input=gate_input))
+    state = seeded(6, len(rich.features), SMALL.state_width).to(torch.bfloat16)
+    recipe = sublayers.stream_recipe(SMALL, here.choices)
+    row = here.maths.walk(recipe, state, rich.rows.classes, sublayers.needs_source(here.choices)).start(
+        here.wanted(0, sublayers.ATTENTION))
+    sublayers.attention(here, 0, row)
+    whole = here.maths.walk(recipe, state, rich.rows.classes, True).start(here.wanted(0, sublayers.ATTENTION))
+    assert whole.source is not None and not torch.equal(whole.source, whole.normed)
+    assert torch.equal(read[0], whole.normed if gate_input == "after the norm" else whole.source)
+    assert torch.equal(norms[0], whole.normed)
 
 
 def test_the_size_of_the_attention_pieces_changes_no_byte(rich: Clip, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -198,6 +212,9 @@ class OnGpu:
 
     def __getitem__(self, name: str) -> torch.Tensor:
         return self._from[name].cuda()
+
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        return UnpackedBank(layer, heads, self.fused_expert_head)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         return FusedExpertHead(*(part.cuda() for part in self._from.fused_expert_head(layer, head)))
@@ -255,12 +272,10 @@ def test_the_output_norm_can_be_left_out(rich: Clip) -> None:
         assert gap(grown, factor * once) < 1e-5
 
 
-def test_the_types_of_the_state_and_the_result(rich: Clip, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_types_of_the_state_and_the_result(rich: Clip) -> None:
     """S-TYPE-1 and chapter 3, step 4: BF16 between the sublayers, FP32 at the end."""
-    seen, straight = [], network.connect
-    monkeypatch.setattr(network, "connect", lambda *given: (seen.append((given[1:3], given[3].dtype)), straight(*given))[1])
     assert run(rich).dtype == torch.float32
-    assert seen == [((layer, part), torch.bfloat16) for layer in range(4) for part in ("mhc_attn", "mhc_mlp")]
+    assert [state.dtype for state in states_of(rich)] == [torch.bfloat16] * 9
 
 
 OTHERS = {

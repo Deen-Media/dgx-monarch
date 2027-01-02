@@ -45,7 +45,7 @@ from .stored_banks import (
     read_bytes,
     why_not,
 )
-from .tensors import LAYER, TensorFacts, layer_name, tensor_table
+from .tensors import layer_name
 
 BACKEND = "threads-8"
 
@@ -59,7 +59,6 @@ class PublishedBanks(ABC):
     def __init__(self, folder: str | os.PathLike[str], sheet: Magi2Sheet | None, device: str | torch.device) -> None:
         """Open and check the set. This reads headers and no weight, and may refuse."""
         self._sheet, self._device = sheet or Magi2Sheet(), torch.device(device)
-        self._table = tensor_table(self._sheet)
         self._plain = PublishedWeights(folder, self._sheet, self._device)
         self._files: PublishedSet = self._plain.files
         self._named: dict[str, torch.Tensor] = {}
@@ -100,7 +99,7 @@ class PublishedBanks(ABC):
         """
         self._need_open()
         if name not in self._named:
-            self._named[name] = self._plain[name].reshape(_asked(name, self._table[name]))
+            self._named[name] = self._plain[name]
         found = self._named[name]
         self._given += found.nbytes
         return found
@@ -355,14 +354,6 @@ class AskedBanks(PublishedBanks):
         found = read_bytes(place.file, start, count)
         self._need_unchanged(place.file)
         return found.view(-1, *place.entry.shape[1:]).to(self._device)
-
-
-def _asked(name: str, facts: TensorFacts) -> tuple[int, ...]:
-    """The shape in which a forward pass takes a tensor: the matrices and norms of a layer with the classes in front."""
-    if facts.part != LAYER or not name.endswith(".weight") or name.endswith("router.weight"):
-        return facts.shape
-    first, *rest = facts.shape
-    return (facts.blocks, first // facts.blocks, *rest)
 
 
 class _Passed:

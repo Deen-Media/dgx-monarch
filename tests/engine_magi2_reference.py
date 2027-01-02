@@ -65,10 +65,9 @@ class _Layer:
 
     def __call__(self, name: str, its_class: int | None = None) -> torch.Tensor:
         whole = self.weights[f"block.layers.{self.layer}.{name}"].double()
-        if its_class is None:
+        if name.endswith((".bias", "sinks", "router.weight", "expert_bias")):
             return whole
-        size = len(whole) // 3
-        return whole[its_class * size : (its_class + 1) * size]
+        return whole[its_class or 0]  # the classes stand in front, and there is one when they share it
 
 
 def _over_rms(v: torch.Tensor) -> torch.Tensor:

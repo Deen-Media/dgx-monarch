@@ -333,11 +333,11 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     The files of the published weights are weight sources, which a forward gets through the contracts. They open
     files, so opening.py alone may import a source, and nothing else of a model may.
     """
-    allowed = {"__future__", "collections.abc", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
+    allowed = {"__future__", "collections.abc", "contextlib", "dataclasses", "enum", "fractions", "functools", "hashlib", "itertools",
                "json", "math", "torch", "typing", "unicodedata"}
     refusal = "dgx_monarch.refusal"  # the class of a refusal, which the whole package shares
     apart = {"planning.py": {"api", "planner", refusal}, "prompt.py": {"api", refusal}, "given.py": {"api", refusal},
-             "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract"}}
+             "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract", "maths.contract"}}
     around = {"decoding.py", "source.py", "text_features.py", "encoder_files.py", "opening.py", "needs.py"}
     one, files_of, banks, stored = (
         f"models.magi2.{name}" for name in ("published", "published_set", "source", "stored_banks"))

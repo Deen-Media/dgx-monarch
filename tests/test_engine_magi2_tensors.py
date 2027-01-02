@@ -127,11 +127,16 @@ def test_the_random_weights_fill_the_table() -> None:
     table, weights = tensor_table(SMALL), RandomWeights(SMALL, 1)
     for name, facts in table.items():
         if facts.part != "bank":
-            assert tuple(weights[name].shape) == facts.shape
+            assert tuple(weights[name].shape) == facts.asked
             assert str(weights[name].dtype) == {"BF16": "torch.bfloat16", "FP32": "torch.float32"}[facts.stored]
         else:
-            with pytest.raises(KeyError, match="one head"):
+            with pytest.raises(KeyError, match="some heads"):
                 weights[name]
+    shapes = {name.removeprefix("block.layers.1."): facts.asked for name, facts in table.items() if ".layers.1." in name}
+    assert weights["block.layers.0.attention.linear_qkv.weight"].shape[0] == 3 and shapes["mlp.split_linear.weight"][0] == 1
+    assert weights["block.layers.0.attention.pre_norm.weight"].shape == (3, SMALL.width)
+    for name in ("attention.sinks", "mhc_attn.bias", "mlp.moe_mlp.router.weight", "mlp.moe_mlp.router.expert_bias"):
+        assert shapes[name] == table[f"block.layers.1.{name}"].shape
     both, down = weights.fused_expert_head(1, 3)
     assert (tuple(both.shape), tuple(down.shape)) == ((12, 32, 12), (12, 12, 16))
 

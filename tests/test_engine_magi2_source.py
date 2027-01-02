@@ -24,7 +24,7 @@ from dgx_monarch.engine.weights.slots import SlotError
 from dgx_monarch.safetensors_header import read_safetensors_header
 from engine_fill_helpers import LateGpu
 from engine_rank_helpers import run_ranks
-from engine_source_helpers import JOB, LAYERS, ROWS, SHEET, AsOneHead, clip_on, fills_of, make_files, plan_for, save
+from engine_source_helpers import JOB, LAYERS, ROWS, SHEET, clip_on, fills_of, make_files, plan_for, save
 from test_engine_magi2_published import Raw
 
 BANK = "block.layers.{}.mlp.moe_mlp.{}"
@@ -137,8 +137,8 @@ def steps_of_the_plain_source(folder: Path, tmp_path_factory: pytest.TempPathFac
         return run(plain, tmp_path_factory.mktemp("plain"))
 
 
-def run(weights: Any, steps: Path, **how: Any) -> list[Any]:
-    return run_steps(clip_on(weights), NoLink(), rows=(ROWS,), heads=(16,), folder=steps, **how)
+def run(weights: Any, steps: Path, each: int | None = 8, **how: Any) -> list[Any]:
+    return run_steps(clip_on(weights), NoLink(), rows=(ROWS,), heads=(16,), folder=steps, heads_per_fill=each or 16, **how)
 
 
 @pytest.mark.parametrize("plan", [{}, {"kept": (2,), "slots": 2}, {"kept": LAYERS, "slots": 0}, {"each": None, "slots": 1}])
@@ -146,7 +146,7 @@ def test_a_clip_on_streamed_banks_equals_one_on_the_plain_source_in_every_step(
         opened: Any, plain_steps: list[Any], tmp_path: Path, plan: dict[str, Any]) -> None:
     source = opened(**plan)
     source.start(JOB.steps)
-    assert run(AsOneHead(source, fills_of(plan_for(**plan))), tmp_path) == plain_steps
+    assert run(source, tmp_path, plan.get("each", 8)) == plain_steps
     reads = len(fills_of(plan_for(**plan)))
     kept = len(plan.get("kept", ())) * reads
     assert source.counts.fills_read == JOB.steps * (3 * reads - kept) + kept
@@ -154,12 +154,12 @@ def test_a_clip_on_streamed_banks_equals_one_on_the_plain_source_in_every_step(
 
 def test_a_clip_on_banks_that_are_asked_for_equals_it_too(folder: Path, plain_steps: list[Any], tmp_path: Path) -> None:
     asked = AskedBanks(folder, SHEET)
-    assert run(AsOneHead(asked, WHOLE), tmp_path) == plain_steps
+    assert run(asked, tmp_path) == plain_steps
     asked.close()
 
 
 def test_two_machines_with_unequal_heads_give_the_same_steps(folder: Path, plain_steps: list[Any], tmp_path: Path) -> None:
-    job = {"kind": "clip", "streamed": str(folder), "rows": [128, ROWS - 128], "steps": JOB.steps, "each": 8}
+    job = {"kind": "clip", "streamed": str(folder), "rows": [128, ROWS - 128], "steps": JOB.steps, "each": 8, "fill": 8}
     given = run_ranks(tmp_path / "ranks", 2, [
         {**job, "folder": str(tmp_path / "a"), "heads": [7, 9], "kept": [2]},
         {**job, "folder": str(tmp_path / "b"), "heads": [9, 7], "kept": []}])
@@ -179,12 +179,12 @@ def test_a_clip_that_was_cancelled_goes_on_and_a_second_one_reads_no_kept_fill_a
 
     source.start(JOB.steps)
     with pytest.raises(Cancelled):
-        run(AsOneHead(source, WHOLE), tmp_path / "a", cancelled=cancelled)
+        run(source, tmp_path / "a", cancelled=cancelled)
     source.start(JOB.steps - 1)
-    assert run(AsOneHead(source, WHOLE), tmp_path / "a", continue_from=1) == plain_steps
+    assert run(source, tmp_path / "a", continue_from=1) == plain_steps
     assert source.counts.fills_read == (JOB.steps - 1) * 4
     source.start(JOB.steps)
-    assert run(AsOneHead(source, WHOLE), tmp_path / "b") == plain_steps
+    assert run(source, tmp_path / "b") == plain_steps
     assert source.counts.fills_read == JOB.steps * 4
 
 

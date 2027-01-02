@@ -7,6 +7,7 @@ from typing import Any
 
 import torch
 
+from dgx_monarch.engine.maths.plain import plain_maths
 from dgx_monarch.engine.models.magi2 import ClipInputs, Magi2Clip, Magi2Job
 from dgx_monarch.engine.models.magi2.choices import Around, Choices
 from dgx_monarch.engine.models.magi2.clip import GivenReference
@@ -46,7 +47,8 @@ def small_clip(
     change |= {name: Fraction(change[name]) for name in ("seconds", "frames_per_second") if name in change}
     wanted = replace({"full": FULL, "bare": BARE}[job], **change)
     inputs = small_inputs(wanted, REFERENCES if wanted.reference_rows else ())
-    return Magi2Clip(wanted, inputs, RandomWeights(SMALL, weights), SMALL, Choices(**choices or {}), Around(**around or {}))
+    return Magi2Clip(wanted, inputs, RandomWeights(SMALL, weights), plain_maths, SMALL, Choices(**choices or {}),
+                     Around(**around or {}))
 
 
 def whole_work(model: Magi2Clip) -> Any:

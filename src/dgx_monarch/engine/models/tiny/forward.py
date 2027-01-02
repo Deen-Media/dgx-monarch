@@ -1,15 +1,14 @@
 """Tiny's forward pass, written once, for my rows only."""
 from __future__ import annotations
 
-from functools import partial
-
 import torch
 
 from ... import ops
-from ...loop.contract import RowWork, WeightSource
+from ...loop.contract import ROUTED_ROWS, ExpertHead, RowWork, WeightSource
 from .sheet import DENSE, TinyConfig
 
 PICTURE, SOUND, TEXT = range(3)
+CARRIED = torch.bfloat16  # keys, values, expert rows and their answers are rounded to it before they leave a rank
 
 
 def forward(
@@ -44,6 +43,7 @@ def forward(
             else:
                 answer = _experts(sheet, weights, work, index, rows)
             state = ops.write_streams(state, answer, weights[f"{name}.mix"], weights[f"{name}.write"])
+        work.need_finite(f"layer {index}", state)
     rows = ops.rms_norm(ops.read_streams(state, weights["out.streams"]), weights["out.norm"], sheet.eps)
     return _velocity(weights, rows, kinds, features.shape[1])
 
@@ -51,24 +51,30 @@ def forward(
 def _attention(
     sheet: TinyConfig, weights: WeightSource, work: RowWork, name: str, rows: torch.Tensor, angles: torch.Tensor
 ) -> torch.Tensor:
-    """The attention part: products, positions on queries and keys, attention, product."""
+    """The attention part: products, positions on queries and keys, attention over all rows, product."""
     queries = ops.linear(rows, weights[f"{name}.query"]).unflatten(1, (sheet.query_heads, sheet.head_width))
     keys = ops.linear(rows, weights[f"{name}.key"]).unflatten(1, (sheet.key_heads, sheet.head_width))
     values = ops.linear(rows, weights[f"{name}.value"]).unflatten(1, (sheet.key_heads, sheet.head_width))
-    seen = work.attention(
-        ops.rotate(queries, angles),
-        ops.rotate(keys, angles),
-        values,
-        weights[f"{name}.sink_key"],
-        weights[f"{name}.sink_value"],
-    )
+    travelling = work.all_rows(torch.cat([ops.rotate(keys, angles), values], dim=1).to(CARRIED))
+    turned = ops.rotate(queries, angles)
+    all_keys, all_values = travelling.wait().split(sheet.key_heads, dim=1)
+    seen = ops.attention(turned, all_keys, all_values, weights[f"{name}.sink_key"], weights[f"{name}.sink_value"])
     return ops.linear(seen.flatten(1), weights[f"{name}.out"])
 
 
 def _experts(sheet: TinyConfig, weights: WeightSource, work: RowWork, index: int, rows: torch.Tensor) -> torch.Tensor:
-    """The expert part: each head carries its own share of the width."""
-    split = rows.unflatten(1, (sheet.expert_heads, sheet.expert_width))
-    return work.experts(split, partial(weights.expert_head, index), sheet.chosen, sheet.limit).flatten(1)
+    """The expert part: each head carries its own share of the width, and answers where its weights are."""
+    here = work.to_heads(rows.unflatten(1, (sheet.expert_heads, sheet.expert_width)).to(CARRIED)).wait()
+    answers, done = [here[:, :0]], 0
+    for heads in work.fills():
+        some = here[:, done : done + len(heads)]
+        done += len(heads)
+        bank = ExpertHead(*map(torch.stack, zip(*(weights.expert_head(index, head) for head in heads), strict=True)))
+        experts, shares = ops.route(some, bank.router, sheet.chosen, mark_lost=True)
+        found = ops.grouped_experts(some, experts, shares, bank.gate, bank.up, bank.down, sheet.limit)
+        work.count(ROUTED_ROWS, found.loads.sum())
+        answers.append(found.rows.to(CARRIED))
+    return work.from_heads(torch.cat(answers, dim=1)).wait().float().flatten(1)
 
 
 def _embed(

@@ -11,6 +11,7 @@ import torch
 from ...loop.contract import FusedExpertHead
 from .sheet import Magi2Sheet
 from .tensors import BANK, TensorFacts, layer_name, tensor_table
+from .unpacked import UnpackedBank
 
 # As in the real model: 3 classes, 4 streams, 8 query heads per key head, 16 expert heads, 8 chosen experts.
 SMALL = Magi2Sheet(
@@ -21,7 +22,7 @@ SMALL = Magi2Sheet(
 
 
 class RandomWeights:
-    """Makes a tensor when it is first asked for, each from its own seed. A ``FusedWeightSource`` without a disk."""
+    """Makes a tensor when it is first asked for, each from its own seed. A ``BankSource`` without a disk."""
 
     def __init__(self, sheet: Magi2Sheet, seed: int) -> None:
         self._sheet = sheet
@@ -38,8 +39,12 @@ class RandomWeights:
         """Return a tensor that is not part of an expert bank."""
         facts = self._table[name]
         if facts.part == BANK:
-            raise KeyError(f"{name} is an expert bank; ask for one head of it")
-        return self._get(name, facts, facts.shape)
+            raise KeyError(f"{name} is an expert bank; ask for some heads of it with bank()")
+        return self._get(name, facts, facts.shape).view(facts.asked)
+
+    def bank(self, layer: int, heads: range) -> UnpackedBank:
+        """Lend the expert weights of some heads of one layer."""
+        return UnpackedBank(layer, heads, self.fused_expert_head)
 
     def fused_expert_head(self, layer: int, head: int) -> FusedExpertHead:
         """Return the expert weights of one head of one layer."""
