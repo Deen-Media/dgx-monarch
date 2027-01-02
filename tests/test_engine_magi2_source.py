@@ -205,6 +205,23 @@ def test_the_next_clip_may_come_with_another_plan(folder: Path, opened: Any) -> 
         source.start(1, plan_for(heads=16, kept=(1, 2), slots=1))
 
 
+def test_a_plan_that_counted_its_slots_too_small_is_refused_before_any_slot_is_made(folder: Path, opened: Any) -> None:
+    source = opened()
+    largest = max(fill.slot_bytes for fill in source._fills.values())
+    exact, short = (replace(plan_for(), slot_bytes=size) for size in (largest, largest - 1))
+    source.start(1, exact)
+    wanted = rf"needs a slot of {largest} bytes, and the plan counted {largest - 1} for each.* Make the plan again"
+    with pytest.raises(ValueError, match=wanted):
+        source.start(1, short)
+    StreamedBanks(folder, SHEET, "cpu", exact).close()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_module, "HostBuffer", None)  # so a slot that is made all the same is a fault of its own
+        with pytest.raises(ValueError, match=wanted):
+            StreamedBanks(folder, SHEET, "cpu", short)
+    source.start(1)
+    assert len(read_step(source, WHOLE)) == 48  # the plan before still holds
+
+
 def test_no_slot_is_filled_while_a_late_gpu_still_reads_it(opened: Any, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gpu = LateGpu(3)
     monkeypatch.setattr(source_module, "_done_already", lambda stream: gpu.event("maths"))

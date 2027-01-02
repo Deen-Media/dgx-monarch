@@ -7604,7 +7604,8 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. Fast kernels, a link over NCCL and a source that
+that proves the core on a CPU. MAGI-2 has made one whole clip with its real
+weights, on one Spark. Fast kernels, a link over NCCL and a source that
 streams weights from the drive exist as parts that no job uses yet (§12.7). The
 plain readers for the published weight formats (§12.8) serve MAGI-2's weight
 sources and nothing else. The parts around a video model's network exist too: text
@@ -7618,8 +7619,14 @@ prompt rows, the stage that turns a prompt into text rows with the published tex
 encoder, the preparation of given pictures and sounds, its description and sheet
 for the planner, and the cards of its published weight sets.
 
-**What has met the real weights.** The plain forward pass, one step at a time, on
-one GPU, with the published NVFP4 set, since 2027-01-01. It gets the last latents
+**What has met the real weights.** One whole job, from its file to the film, since
+2027-01-01. It ran on one Spark with the published NVFP4 set and all operations
+plain: 448 by 256 pixels, 65 frames at 12.5 frames per second, 16 steps. The last
+15 steps continued from the saved first one. The user who asked for the clip
+confirmed that the scene, the spoken sentence and the sounds match the prompt.
+
+The plain forward pass was also measured one step at a time, on one GPU, with the
+same set and since the same day. It gets the last latents
 of a clip, mixed with known noise at a known level, and its answer is compared
 with noise minus clean. A score of 0 is perfect, and an answer of zero scores 1.
 The mark to beat is the noisy input itself, times the one factor that fits best.
@@ -7646,13 +7653,14 @@ input. Every row is now a softmax first, and then come the same twenty rounds.
 
 **What has not.**
 
-- No whole clip: no two steps in a row have run on the real weights. Whole clips
-  have run on a small copy with random weights only, from the job file to the
-  film.
-- No clip from elsewhere. All four were made by MAGI-2 in another program, so they
-  cannot settle the quiet conventions that this program chose too. All are wide,
-  at 12.5 frames per second, and all but one score come from a piece of 16 by 28
-  cells. No given picture and no reference has run.
+- No second whole clip: one prompt, one size, one length and one seed, judged by
+  one person. Since then the model calls its operations through
+  `maths/plain.py`. A small copy with random weights gives equal bytes before and
+  after that, and no whole clip with the real weights has run since.
+- No clip from elsewhere. The four behind the scores were made by MAGI-2 in
+  another program, so they cannot settle the quiet conventions that this program
+  chose too. All are wide, at 12.5 frames per second, and all but one score come
+  from a piece of 16 by 28 cells. No given picture and no reference has run.
 - No other stored format than NVFP4, and only with the slow readers.
 - The sound is weaker than the picture, and its scores move by several percent when
   an input changes in its last bit. They settle little on their own.
@@ -7737,14 +7745,14 @@ counts its memory from the same lines.
 
 The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
 (2027-01-01). Three jobs, one of them stopped after a step and continued, gave
-equal bytes in every step, frame, sample and file. That says nothing yet about
-the real weights.
+equal bytes in every step, frame, sample and file. With the real weights one job
+has run, so nothing says yet that a second one gives its bytes.
 
 The published weights of the network are read through one function,
 `published_weights` in `engine/models/magi2/opening.py`. It looks at every header
 and every file length before anything starts, and refuses files that are stored
 in another way than the level of the job says. On a CPU it gave the same bytes as
-the reader alone (2027-01-01). No whole job has run with them yet.
+the reader alone (2027-01-01), and the whole clip above came through it.
 
 All operations run plain and the record says so. Several ranks and fast kernels
 are refused with the name of what is missing.
@@ -7846,9 +7854,10 @@ raises its own error, the others raise `LinkError` with its number.
 
 These parts are built and tested on a CPU, and the pass over the streams and the
 small passes also on a GPU with random numbers. The streamed weights ran on a GPU
-with the published files, and with no maths behind them. No job uses any of it
-yet. Only the direct reads have served a model: the plain reader of MAGI-2's
-files uses them, without the slots (§12.6).
+with the published files, and with no maths behind them. The link ran between two
+GPUs, with no model on it. No job uses any of it yet. Only the direct reads have
+served a model: the plain reader of MAGI-2's files uses them, without the slots
+(§12.6).
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7953,7 +7962,11 @@ files uses them, without the slots (§12.6).
   the order of the exchanges so far. Ranks that started different ones refuse at
   the next note, because NCCL would pair them without an error. A lost rank ends
   the others; while the main thread hangs inside CUDA, another one is told. The
-  tests run it over gloo on a CPU. A16 is for two GPUs and has no record yet.
+  tests run it over gloo on a CPU. On 2027-01-01 it ran over the cable between two
+  GPUs, with the gathers and swaps of a clip, and every byte was right. A gather can
+  go straight from each GPU to the other (`pairs`) or through NCCL's own gather of
+  equal parts (`collective`). Both gave the same bytes. `pairs` was the quicker one
+  and is used unless a caller names the other. Swaps go the same way with both.
 - **`benchmark/engine/`** measures all of this on random numbers, behind a guard
   for memory, time, other GPU programs and a clock cap. It is no part of the
   installed package. Its [README](../benchmark/engine/README.md) has the order.

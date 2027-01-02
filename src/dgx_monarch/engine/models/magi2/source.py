@@ -262,7 +262,12 @@ class StreamedBanks(PublishedBanks):
         if 0 < turning < room:
             raise ValueError(f"{turning} fills cannot take turns in {room} slots: a fill would be due again before its "
                              f"slot is free. Plan at most {turning} slots, or keep every layer")
-        if self._buffers and (size := max(fill.slot_bytes for fill in fills.values())) > self._buffers[0].nbytes:
+        size = max(fill.slot_bytes for fill in fills.values())
+        if plan.slot_bytes is not None and size > plan.slot_bytes:  # a plan of an older version does not say it
+            raise ValueError(f"the largest fill of these files needs a slot of {size} bytes, and the plan counted "
+                             f"{plan.slot_bytes} for each. So its memory is counted too small. Make the plan again for "
+                             "the level in which these files are stored")
+        if self._buffers and size > self._buffers[0].nbytes:
             raise ValueError(f"a fill of this plan needs a slot of {size} bytes, and the slots have "
                              f"{self._buffers[0].nbytes}. Open the weights with this plan")
         self._plan, self._parts, self._fills = plan, parts, fills

@@ -32,7 +32,7 @@ import torch.distributed as dist
 
 from ..pending import Pending
 from .base import Link, LinkError
-from .nccl import CableError, NcclLink
+from .nccl import ROUTE, CableError, NcclLink
 from .peers import SILENT_S
 
 SOON_S, LATER_S = 0.0005, 0.005  # how long a rank rests between two looks for a note, at first and in the end
@@ -64,7 +64,7 @@ class CableLink(Link):
 
     def __init__(self, rank: int, world: int, address: str, port: int, *, gone: Callable[[LinkError], None],
                  timeout_s: float = 300.0, meet_s: float | None = None, silent_s: float = SILENT_S,
-                 route: str = "collective", backend: str = "nccl", settings: Mapping[str, str] | None = None) -> None:
+                 route: str = ROUTE, backend: str = "nccl", settings: Mapping[str, str] | None = None) -> None:
         """Join ``world`` ranks at a port that rank 0 opens on ``address``, its address on the cable.
 
         ``timeout_s`` is the limit of one note and of one exchange. An exchange counts
@@ -79,7 +79,8 @@ class CableLink(Link):
         for the loss, but the two can come at almost the same time, so whatever handles
         them takes the first one and holds up the second.
 
-        ``gloo`` as ``backend`` is for tests on a CPU.
+        ``route`` is the way of a gather, one of ``nccl.ROUTES``. Every way gives the same
+        bytes. ``gloo`` as ``backend`` is for tests on a CPU.
         """
         super().__init__(rank, world)
         self._thread = threading.get_ident()

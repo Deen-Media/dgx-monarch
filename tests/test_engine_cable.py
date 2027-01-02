@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import signal
 import sys
@@ -34,9 +35,14 @@ PARTS = {2: ([129, 512], [6, 2]), 3: ([257, 0, 128], [0, 5, 3])}
 def _over_the_cable():
     """The ranks of every test here meet over the cable's link, also those of tests from other files."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv(LINK, CABLE + "collective")
+        patch.setenv(LINK, CABLE + nccl.ROUTE)
         patch.setenv("GLOO_SOCKET_IFNAME", "lo")
         yield
+
+
+def test_both_links_send_a_gather_in_pairs_unless_told_otherwise():
+    for link in (NcclLink, CableLink):
+        assert inspect.signature(link).parameters["route"].default == nccl.ROUTE == "pairs"
 
 
 @pytest.mark.parametrize(("world", "route"), [(2, "collective"), (2, "pairs"), (3, "collective"), (4, "pairs")])

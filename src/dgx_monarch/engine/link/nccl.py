@@ -7,9 +7,11 @@ stream; the host must not read it before that stream has been synchronized. Any
 number of exchanges may be on their way. Every rank starts the same ones in the
 same order.
 
-Two routes carry a gather. ``pairs`` sends each part straight into its place.
-``collective`` pads the parts to one size and uses NCCL's own gather, which
-spreads over both rails by itself. The cable measurement times both.
+Two routes carry a gather. ``pairs`` sends each part straight into its place. It is
+the one that is used unless another is named, because it was the quicker one over
+the cable. ``collective`` pads the parts to one size and uses NCCL's own gather,
+which spreads over both rails by itself. The cable measurement times both. A swap
+always goes in pairs.
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ from .exchange import Exchange, HostLane, OnItsWay, StreamLane
 from .peers import ANSWER_S, EVERY_S, SILENT_S, PeerWatch, meet
 
 ROUTES = ("pairs", "collective")
+ROUTE = ROUTES[0]  # unless a caller names another
 PROFILE = "dgx-spark-pair"
 # torch's own answer to a fault of NCCL is to abort the process at once, before anyone could write down why.
 # With ``gone`` this link watches by itself, and ``gone`` ends the process. Waiting must never hold up the host.
@@ -127,7 +130,7 @@ class NcclLink:
     """One process per GPU, joined at an address and port that rank 0 opens."""
 
     def __init__(self, rank: int, world: int, address: str, port: int, *, timeout_s: float = 120.0,
-                 meet_s: float | None = None, route: str = "collective", settings: Mapping[str, str] | None = None,
+                 meet_s: float | None = None, route: str = ROUTE, settings: Mapping[str, str] | None = None,
                  backend: str = "nccl", gone: Callable[[str], None] | None = None,
                  silent_s: float = SILENT_S) -> None:
         """Join the group. ``settings`` go into this process only; ``gloo`` as backend is for tests on a CPU.
@@ -412,7 +415,7 @@ class NcclLink:
                home: torch.device) -> Exchange:
         """Send piece r to rank r and fill place r of ``result``. Places that are not in one run get a buffer."""
         places[self.rank].copy_(pieces[self.rank])
-        operations: list[Any] = []
+        crossing: list[tuple[Callable[..., Any], torch.Tensor, int]] = []
         held: list[torch.Tensor] = []
         late: list[tuple[torch.Tensor, torch.Tensor]] = []
         for other in range(self.world):
@@ -420,21 +423,24 @@ class NcclLink:
                 continue
             if pieces[other].numel():
                 held.append(pieces[other].contiguous())
-                operations.append(dist.P2POp(dist.isend, _as_bytes(held[-1]), other))
+                crossing.append((dist.isend, held[-1], other))
             if places[other].numel():
                 arrived = places[other]
                 if not arrived.is_contiguous():
                     arrived = torch.empty_like(arrived, memory_format=torch.contiguous_format)
                     late.append((places[other], arrived))
                 held.append(arrived)
-                operations.append(dist.P2POp(dist.irecv, _as_bytes(arrived), other))
+                crossing.append((dist.irecv, arrived, other))
+
+        def start() -> list[Any]:  # torch asks for the group as soon as it gets an operation, and a closed link has none
+            operations = [dist.P2POp(act, _as_bytes(tensor), other) for act, tensor, other in crossing]
+            return dist.batch_isend_irecv(operations) if operations else []
 
         def finish() -> None:
             for place, arrived in late:
                 place.copy_(arrived)
 
-        return self._start(what, lambda: dist.batch_isend_irecv(operations) if operations else [], finish, result, held,
-                           home)
+        return self._start(what, start, finish, result, held, home)
 
 
 def _nothing() -> None:

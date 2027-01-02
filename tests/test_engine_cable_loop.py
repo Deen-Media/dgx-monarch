@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from dgx_monarch.engine.link.nccl import ROUTE
 from engine_cable_helpers import CABLE, LINK
 from test_engine_loop import (  # noqa: F401  (pytest finds the tests and their fixtures here by these names)
     faults,
@@ -22,5 +23,5 @@ from test_engine_loop import (  # noqa: F401  (pytest finds the tests and their 
 @pytest.fixture(scope="module", autouse=True)
 def _over_the_cable():
     with pytest.MonkeyPatch.context() as patch:
-        patch.setenv(LINK, CABLE + "collective")
+        patch.setenv(LINK, CABLE + ROUTE)
         yield

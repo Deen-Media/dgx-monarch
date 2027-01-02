@@ -124,8 +124,11 @@ def _again_on_the_same_port(folder, rank, world):
         assert link.gather_notes(bytes([number])) == [bytes([number])] * world
         link.close()
         link.close()  # a second time does nothing
-        with pytest.raises(LinkError, match="it was closed"):
-            link.start_gather(torch.ones(1, 1), (1, 1))
+        for start, *given in ((link.start_gather, torch.ones(1, 1), (1, 1)),
+                              (link.start_swap, torch.ones(1, 2), (1, 1), (1, 1)),
+                              (link.start_swap, torch.ones(2, 1), (1, 1), (1, 1), True)):
+            with pytest.raises(LinkError, match="it was closed"):
+                start(*given)
         with pytest.raises(LinkError, match="it was closed"):
             link.gather_notes(b"")
         with pytest.raises(CableError, match="it was closed"):

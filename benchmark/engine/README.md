@@ -381,7 +381,7 @@ Then, on both, one after the other:
 
 ```bash
 run a07_cable $PAIR                                                             # the cable alone
-run a07_cable $PAIR --route pairs --cases gather                                # the other way to gather
+run a07_cable $PAIR --route collective --cases gather                           # the other way to gather
 run a07_cable $PAIR --busy drive,gpu --file "$FILE" --backend "$BEST"           # with drive and GPU at work
 run a02_drive_busy $PAIR --file "$FILE" --backend "$BEST"                       # half an hour with everything at work
 ```
