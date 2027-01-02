@@ -7604,15 +7604,15 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. Fast kernels, a link over NCCL and a stream of
-weights from the drive exist as parts that no job uses yet (§12.7). The plain
-readers for the published weight formats (§12.8) serve MAGI-2's weight source and
-nothing else. The parts around a video model's network exist too: text encoder,
-picture coders and sound coder.
+that proves the core on a CPU. Fast kernels, a link over NCCL and a source that
+streams weights from the drive exist as parts that no job uses yet (§12.7). The
+plain readers for the published weight formats (§12.8) serve MAGI-2's weight
+sources and nothing else. The parts around a video model's network exist too: text
+encoder, picture coders and sound coder.
 
 Of MAGI-2, the first real model, these parts
 exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
-plain forward pass, a weight source that reads the published files, the sampler,
+plain forward pass, the sources that read the published files, the sampler,
 the noise rule, the clip sizes and lengths with their limits, the layout of the
 prompt rows, the stage that turns a prompt into text rows with the published text
 encoder, the preparation of given pictures and sounds, its description and sheet
@@ -7660,7 +7660,7 @@ input. Every row is now a softmax first, and then come the same twenty rounds.
 What is still unknown stands in two tables in `choices.py`, which are no setting.
 No size of it is called tested, and none of its levels is installed. The
 published decoders and the reader of the published weights are joined to it. The
-fast kernels, the link over NCCL, the stream of weights, the text stage and the
+fast kernels, the link over NCCL, the streamed weights, the text stage and the
 picture encoder are not. So a job runs on one machine, brings finished text
 features and takes no given picture. No node and no Studio page uses the engine.
 
@@ -7835,9 +7835,10 @@ raises its own error, the others raise `LinkError` with its number.
 ### 12.7 Kernels, slots and measurements
 
 These parts are built and tested on a CPU, and the pass over the streams and the
-small passes also on a GPU with random numbers. No job uses them yet. Only the
-direct reads have served a model: MAGI-2's weight source reads its files with
-them, without the slots (§12.6).
+small passes also on a GPU with random numbers. The streamed weights ran on a GPU
+with the published files, and with no maths behind them. No job uses any of it
+yet. Only the direct reads have served a model: the plain reader of MAGI-2's
+files uses them, without the slots (§12.6).
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7920,8 +7921,20 @@ them, without the slots (§12.6).
   the plan, clip after clip. A fill that stays is read once and needs a slot of
   its own beside those that the others take turns in. A file that changes while
   the model is open, a short file, a failed read, an order that cannot work and
-  a wait past its limit each end the clip with one named error. The stream ran
-  on a CPU only, with small files, and no weight source uses it yet.
+  a wait past its limit each end the clip with one named error.
+- **`StreamedBanks`** in `engine/models/magi2/source.py` is the weight source on
+  top of it, for published 4-bit sets that the kernels can read in place. It
+  lends one fill for a `with` block, as the planes that the kernels take and as
+  single heads from the slow reader, and gives the slot back once, also after an
+  error. What it cannot stream it refuses when it opens, by name. `AskedBanks`
+  beside it reads each bank when it is asked for. It is slow, takes every format
+  that has a reader, and is there for comparison. Both have the same identity.
+  On a CPU, heads of several layers of the real set came out of the slots bit for
+  bit as the slow reader gives them, and small clips gave equal steps with both.
+  A19 runs the source alone on a GPU. On one Spark (2027-01-01), with 8 heads a
+  fill and three slots, the 36 fills of a step came in 23.5 s, which is 5.55 GB/s.
+  With 0.8 s of other work for each bank the clip waited for its first fill only.
+  All 36 banks were equal to ordinary reads of the files. No job opens it yet.
 - **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
   parts. It refuses an address that is not on the cable, and a watcher notices
   a rank that has died. `CableLink` in `engine/link/cable.py` is the `Link` over
@@ -7960,17 +7973,19 @@ way a published file stores a matrix. The readers are the slow, simple side: a
 fast path for a format is compared with its reader. One thing loads a model
 through them: `PublishedWeights` in `engine/models/magi2/published.py`. It
 checks a whole set from its headers, then reads and unpacks each tensor when it
-is asked for, and keeps none. A job keeps what is no expert bank, so it reads
-those tensors once. The kernels have fast paths for the three layouts of 4-bit
-numbers with FP8 block scales (§12.7). Their tests compare every bit with
+is asked for, and keeps none. The two sources in `source.py` stand on it: they
+take the headers and the tensors by name from there. A job keeps what is no expert
+bank, so it reads those tensors once. The kernels have fast paths for the three
+layouts of 4-bit numbers with FP8 block scales (§12.7). Their tests compare every bit with
 `nvfp4.py`, and A14 does so on a real file with scales in tiles. A fast path
 cannot refuse a scale byte that is no number, as the reader does. It writes no
 number there, but the clamps behind gate and up turn that into their limit, and
-the clip is then wrong without an error. So the code that fills the slots must
-look for the bytes 7F and FF: `weights/fill_stream.py`, as soon as a fill has
-arrived and before a kernel may read it. It must refuse the file by name. Only
-the weight source knows which bytes of a fill are scales, so it marks their
-ranges when it makes the fill. This check does not exist yet.
+the clip is then wrong without an error. So the code that fills the slots looks
+for the bytes 7F and FF as soon as a fill has arrived and before a kernel may
+read it (`weights/scale_bytes.py`). It refuses the file by name, with the layer,
+the part and the byte. Only the weight source knows which bytes of a fill are
+scales, so it marks their ranges when it makes the fill. The look is on the CPU,
+on the thread that reads, and once for each range while the file is open.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a

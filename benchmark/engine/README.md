@@ -1,8 +1,8 @@
 # Engine measurements: campaign A
 
 These scripts find out how fast two DGX Sparks can run the engine's work. Everything uses random numbers. No model, no
-weights and no clip is involved, except in A14, A15 and A17, which read published files and say so below. The result is a
-table of our own numbers that replaces the estimates in the engine plan.
+weights and no clip is involved, except in A14, A15, A17 and A19, which read published files and say so below. The result is
+a table of our own numbers that replaces the estimates in the engine plan.
 
 Two folders beside them are not part of the campaign and do use real files: [`formats/`](formats/README.md) proves how a
 published weight file is read, and [`magi2/`](magi2/README.md) scores one step of MAGI-2 on a real clip.
@@ -140,6 +140,7 @@ of them changes its speed. Each script names its largest need and its time limit
 | after 2 | A18 | Are the small passes between the products right, and is each quicker than plain torch a few rows at a time? | under 10 minutes |
 | any time | A15 | How long do the picture and sound decoders take, and do two ranks give the bytes of one? | 3 minutes |
 | any time | A17 | How long does the text stage take, and how near is it to features made elsewhere? | under 5 minutes |
+| any time | A19 | Does the engine's weight source bring every bank in time and unchanged, with no maths behind it? | at most 4 minutes |
 | after 7 | A16 | Does the engine's own link give the bytes of the plain one, and what does it hide behind other work? | at most 3 minutes |
 | 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
 | 9 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
@@ -326,6 +327,17 @@ top of the script, and were written there before the first comparison:
 run a17_text --encoder text_encoder --clips test-clips
 ```
 
+A19 opens a whole published 4-bit set as a job does, and takes the banks of some steps in the order of a plan. The GPU only
+sums their bytes, so the times are those of the drive, the slots and the order. Each step has its seconds, how long it
+waited and its longest wait. The first step is shown apart, since the source looks at every block scale in it. Then every
+bank of one more step goes through the GPU and is compared with an ordinary read. `--pace-ms` holds each bank for as long as the
+maths would, and then the waits should go to zero:
+
+```bash
+run a19_weight_source --weights "$NVFP4_FOLDER"
+run a19_weight_source --weights "$NVFP4_FOLDER" --parts times --pace-ms 900
+```
+
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
 ```bash
@@ -478,7 +490,7 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a18_small_passes.py` | One script for each experiment |
+| `a01_drive.py` to `a19_weight_source.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
 | `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |

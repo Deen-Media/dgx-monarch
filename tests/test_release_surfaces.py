@@ -31,6 +31,7 @@ COMMITTED_BENCHMARK_FILES = {
     "benchmark/engine/a16_link.py",
     "benchmark/engine/a17_text.py",
     "benchmark/engine/a18_small_passes.py",
+    "benchmark/engine/a19_weight_source.py",
     "benchmark/engine/arguments.py",
     "benchmark/engine/compile_kernels.py",
     "benchmark/engine/env/make_env.sh",
