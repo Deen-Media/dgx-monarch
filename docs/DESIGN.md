@@ -7614,8 +7614,9 @@ Of MAGI-2, the first real model, these parts
 exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
 plain forward pass, a weight source that reads the published files, the sampler,
 the noise rule, the clip sizes and lengths with their limits, the layout of the
-prompt rows, the preparation of given pictures and sounds, its description and
-sheet for the planner, and the cards of its published weight sets.
+prompt rows, the stage that turns a prompt into text rows with the published text
+encoder, the preparation of given pictures and sounds, its description and sheet
+for the planner, and the cards of its published weight sets.
 
 **What has met the real weights.** The plain forward pass, one step at a time, on
 one GPU, with the published NVFP4 set, since 2027-01-01. It gets the last latents
@@ -7659,9 +7660,21 @@ input. Every row is now a softmax first, and then come the same twenty rounds.
 What is still unknown stands in two tables in `choices.py`, which are no setting.
 No size of it is called tested, and none of its levels is installed. The
 published decoders and the reader of the published weights are joined to it. The
-fast kernels, the link over NCCL, the stream of weights, the text encoder and the
+fast kernels, the link over NCCL, the stream of weights, the text stage and the
 picture encoder are not. So a job runs on one machine, brings finished text
 features and takes no given picture. No node and no Studio page uses the engine.
+
+**From a prompt to text rows.** `text_features.py` reads the layers of the
+published text encoder one after the other from the drive, runs each and lets it
+go, so the encoder is never in memory as a whole. Several ranks can share the
+layers out, and the cut changes no byte. Finished features can be saved and read
+again. Both ways give the same type, and its record says which encoder, settings
+and prompt the rows were made from. A job that brings a file of features also
+names the folder of the encoder. It is refused when the file was made for another
+prompt, by another encoder or from other tokens, or when its numbers are not
+those that were written. On one GPU the published encoder gave rows that lie
+about 0.01 from the same calculation in FP32, as its BF16 rounding lets expect
+(A17, 2027-01-01).
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
@@ -7789,8 +7802,8 @@ repeat gave equal bytes, and so did the windows when two ranks shared them out.
 Both ranks were played by one machine. A window of TurboVAED took 2.7 GiB in BF16
 and 3.5 GiB in FP32, and the decoder of Wan 2.2 took 9.8 GiB. That is more than
 the slices that the formulas in `costs.py` count, so the memory plan of a job
-adds room for it. The encoders and the text encoder have not run on a GPU with
-their published weights.
+adds room for it. The picture encoder and the sound encoder have not run on a GPU
+with their published weights.
 
 The repository's own tests need no weight file: they compare each part with a
 second calculation on small random weights.

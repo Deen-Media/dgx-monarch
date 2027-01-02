@@ -100,7 +100,8 @@ def test_a_job_becomes_a_film_and_its_record_says_how(job):
         assert weights.closed and weights.most_out == SMALL.piece_heads and weights.out == 0
         assert weights.given == 16 * 2 * SMALL.expert_heads
         assert len(weights.names) == len(set(weights.names))  # the reader of files would read them again in each step
-        assert settings["picture decoder"] == "TurboVAED" and settings["text rows"] == "5"
+        assert settings["picture decoder"] == "TurboVAED" and settings["text rows"] == "29"
+        assert [row.name for row in record.weights] == ["network", "picture decoder", "sound decoder", "text encoder"]
         assert "gate input" in {row.name for row in record.choices}
 
 

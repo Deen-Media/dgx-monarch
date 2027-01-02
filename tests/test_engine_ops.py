@@ -327,9 +327,9 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     A model's planning.py is no forward: it may use the records and the planner, and no operations. Nor are
     prompt.py and given.py, which may answer with a refusal. latents.py takes safetensors apart, but opens no file.
     decoding.py runs after the last step: it opens the decoders' files and runs the parts. Nor is a forward in
-    source.py, where a clip's weights come from, or in text_features.py, which runs the text encoder before it.
-    opening.py opens a whole job around the steps, with stored_text.py for its text and needs.py for its costs, and
-    the package itself only hands a model out by its name.
+    source.py, where a clip's weights come from, or in text_features.py and encoder_files.py, which run the text
+    encoder before it. opening.py opens a whole job around the steps, with needs.py for its costs, and the package
+    itself only hands a model out by its name.
     The two files of the published weights are a weight source, which a forward gets through the contract. They open
     files, so opening.py alone may import the source, and nothing else of a model may.
     """
@@ -338,7 +338,7 @@ def test_operations_and_models_know_no_rank_cable_or_disk() -> None:
     refusal = "dgx_monarch.refusal"  # the class of a refusal, which the whole package shares
     apart = {"planning.py": {"api", "planner", refusal}, "prompt.py": {"api", refusal}, "given.py": {"api", refusal},
              "latents.py": {"safetensors.torch"}, "contract.py": {"api", "loop.contract"}}
-    around = {"decoding.py", "source.py", "text_features.py", "opening.py", "stored_text.py", "needs.py"}
+    around = {"decoding.py", "source.py", "text_features.py", "encoder_files.py", "opening.py", "needs.py"}
     sources = {"models.magi2.published", "models.magi2.published_set"}
     may_open = {"models/magi2/opening.py": {"models.magi2.published"}, "models/magi2/published.py": sources}
     for_sources = {"bisect", "os", "pathlib", "threading", "types", "dgx_monarch.safetensors_header", "loop.contract", "weights.buffers",

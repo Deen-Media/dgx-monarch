@@ -20,6 +20,7 @@ from dgx_monarch.engine.api import InputFile, JobState, from_json
 from dgx_monarch.engine.loop import saved_steps
 from dgx_monarch.engine.models import open_job
 from dgx_monarch.engine.models.magi2 import opening
+from dgx_monarch.engine.models.magi2.small import SMALL
 from dgx_monarch.engine.output.mp4 import UNFINISHED
 from dgx_monarch.engine.session import before, command, journal, machine, rank
 from dgx_monarch.engine.session.record import RankRecord
@@ -146,10 +147,14 @@ REFUSALS: list[tuple[str, str, list[str], Callable[[Path, pytest.MonkeyPatch], o
      lambda _, patch: patch.setattr(machine, "free_on_drive", lambda folder: 2**30 + 100)),
     ("memory_short", "weights that every row uses", [],
      lambda _, patch: patch.setattr(machine, "memory", lambda: (9 * 2**30, 120 * 2**30))),
-    ("file_not_fit", "text.safetensors was made for the prompt", [],
+    ("text_file_other_prompt", "text.safetensors was made with another prompt", [],
      lambda path, _: write_features(path / "text.safetensors", "another prompt")),
-    ("file_not_fit", "the network takes FP32", [],
+    ("text_file_damaged", "the prompt gives FP32", [],
      lambda path, _: write_features(path / "text.safetensors", TEXT, channels=7)),
+    ("encoder_files_incomplete", "tokenizer.json cannot be read", [],
+     lambda path, _: (path / "text_encoder/tokenizer.json").unlink()),
+    ("encoder_other_model", "gives rows of 20 numbers", [],
+     lambda _, patch: patch.setattr(opening, "SHEET", replace(SMALL, text_channels=24))),
     ("file_not_fit", "holds 0 safetensors files", [], lambda path, _: (path / "picture/model.safetensors").unlink()),
     ("file_not_fit", "Fetch ear_vae_44k.pyt again", [],
      lambda path, _: (path / "sound.pyt").write_bytes((path / "sound.pyt").read_bytes() + b"\0")),
@@ -233,10 +238,7 @@ def test_the_steps_of_another_clip_are_not_continued(changed, tmp_path, monkeypa
     if changed == "weights":
         monkeypatch.setattr(StandIn, "identity", "other numbers")
     else:
-        file = tmp_path / "text.safetensors"
-        data = bytearray(file.read_bytes())
-        data[-1] ^= 1
-        file.write_bytes(data)
+        write_features(tmp_path / "text.safetensors", TEXT, seed=12)
     assert command.main(["run", str(job), "--device", "cpu", "--continue"]) == 2
     said = capsys.readouterr().err
     assert "refused (step_of_another_clip)" in said and changed in said
@@ -300,7 +302,8 @@ def test_kernels_are_refused_until_they_are_there(tmp_path, capsys):
 def test_a_model_says_what_it_does_not_take(tmp_path, monkeypatch):
     put_small_magi2_in_place(monkeypatch.setattr)
     small_magi2(tmp_path)
-    weights = {"network": tmp_path / "network", "picture": tmp_path / "picture", "sound": tmp_path / "sound.pyt"}
+    weights = {"network": tmp_path / "network", "picture": tmp_path / "picture", "sound": tmp_path / "sound.pyt",
+               "text_encoder": tmp_path / "text_encoder"}
     text = {"text": tmp_path / "text.safetensors"}
     for job, given, files, code in (
             (replace(TINY, model="other"), {}, {}, "unknown_model"), (TINY, weights, {}, "file_not_taken"),

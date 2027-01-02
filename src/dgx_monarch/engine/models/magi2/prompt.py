@@ -61,7 +61,12 @@ def lay_out_prompt(
     """Return the token row and the kept places, or refuse a prompt that is too long. Nothing is cut.
 
     Each field is turned into tokens alone, so the prompt's own rows are the same whatever stands around it.
+    A turn of the chat form has no white space at its two ends, S-QCHAT-1. The bare forms keep it.
     """
+    if choices.prompt_form.startswith("user turn"):
+        slot = TextSlot(slot.before.lstrip(), slot.after.rstrip())
+        prompt = prompt if slot.before else prompt.lstrip()
+        prompt = prompt if slot.after else prompt.rstrip()
     words = _ids(prompt, tokens, choices)
     if len(words) > MOST_PROMPT_TOKENS:
         return Refusal(

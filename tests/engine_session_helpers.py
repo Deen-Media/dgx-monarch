@@ -5,6 +5,7 @@ import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import replace
+from functools import partial
 from math import prod, sqrt
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,9 @@ from safetensors.torch import save_file
 from dgx_monarch.engine.api import Job, NamedText, to_json
 from dgx_monarch.engine.loop import FusedExpertHead
 from dgx_monarch.engine.models.magi2 import decoding, opening
+from dgx_monarch.engine.models.magi2.encoder_files import EncoderFiles
 from dgx_monarch.engine.models.magi2.small import SMALL, RandomWeights
+from dgx_monarch.engine.models.magi2.text_features import TextAsk, TextFeatures, facts_of, lay_out, save_features
 from dgx_monarch.engine.ops import half_speeds
 from dgx_monarch.engine.parts.picture.chain import window_tensors
 from dgx_monarch.engine.parts.picture.published import WINDOW_EPS
@@ -24,6 +27,7 @@ from dgx_monarch.engine.parts.sound.published import EAR_44K
 from dgx_monarch.engine.parts.sound.sizes import stored_shapes
 from dgx_monarch.engine.session.job_file import JobFile
 from engine_rank_helpers import seeded
+from engine_text_helpers import LAYERS, SIZES, opened, tensors, write_encoder
 
 TEXT = "a small boat on a quiet lake"
 CONFIG = {
@@ -33,6 +37,7 @@ CONFIG = {
     "decoder_spatio_only": [False, True, False, False], "decoder_is_dw_conv": [False] * 5,
     "spatial_compression_ratio": 16, "temporal_compression_ratio": 4, "first_chunk_size": 7, "step_size": 7,
     "use_unpatchify": True}
+ENCODER = replace(SIZES, width=SMALL.text_channels)
 SOUND = replace(EAR_44K, latent=SMALL.sound_channels, wave=(2, 2, 3, 4), strides=(2, 2, 4), head=2, inner=6)
 TINY = Job("tiny", "random", "small", TEXT, 7, steps=3)
 SMALL_JOB = Job("magi2", "nvfp4", "64x48", TEXT, 7, frames=9, frames_per_second=12.5)
@@ -86,6 +91,7 @@ def put_small_magi2_in_place(patch: Any) -> None:
     patch(opening, "STATISTICS", Statistics(tuple(0.1 * each for each in numbers), tuple(0.5 + 0.1 * each for each in numbers)))
     patch(opening, "SOUND_FILE_SHA256", hashlib.sha256(_sound_statistics()).hexdigest())
     patch(opening, "published_weights", StandIn)
+    patch(opening, "EncoderFiles", partial(EncoderFiles, layers=LAYERS))
     patch(decoding, "EAR_44K", SOUND)
     patch(decoding, "FILE_SHA256", SoundFile.sha256())
 
@@ -100,15 +106,19 @@ def small_magi2(folder: Path, job: Job = SMALL_JOB, name: str = "job.json") -> P
                for at, (name, shape) in enumerate(shapes.items())}, folder / "picture" / "model.safetensors")
     (folder / "picture" / "config.json").write_text(json.dumps(CONFIG))
     SoundFile.write(folder / "sound.pyt")
+    write_encoder(folder / "text_encoder", tensors(ENCODER, 30), sizes=ENCODER)  # no job runs it, so a short table will do
     write_features(folder / "text.safetensors", TEXT)
     return write_job(folder / name, job, "out", {
-        "network": "network", "picture": "picture", "sound": "sound.pyt"}, {"text": "text.safetensors"})
+        "network": "network", "picture": "picture", "sound": "sound.pyt", "text_encoder": "text_encoder"},
+        {"text": "text.safetensors"})
 
 
-def write_features(path: Path, text: str, channels: int = SMALL.text_channels) -> None:
-    """Write text features as the encoder's own tool does: one tensor for each reading, and the digest of the prompt."""
-    save_file({"bare, closed | 2": seeded(11, 5, channels), "bare | 0": seeded(12, 3, channels)}, path,
-              metadata={"record": json.dumps({"caption_sha256": hashlib.sha256(text.encode()).hexdigest()})})
+def write_features(path: Path, text: str, channels: int = SMALL.text_channels, seed: int = 11) -> None:
+    """Write random text features as the text stage writes its own, for the encoder that lies beside the file."""
+    ask, encoder = TextAsk(text), opened(path.parent / "text_encoder")
+    layout = lay_out(ask, encoder)
+    rows = seeded(seed, len(layout.kept), channels).bfloat16().float()
+    save_features(path, TextFeatures(rows, layout.ids, layout.kept, facts_of(ask, encoder)))
 
 
 def write_job(path: Path, job: Job, folder: str, weights: dict[str, str] | None = None,

@@ -30,7 +30,7 @@ class RankSpec:
 
     ``weights`` names the folder or file of each part that has weights, and
     ``files`` what was prepared for this job. Known names there are ``text``, the
-    finished text features, which then replace the text encoder, and
+    finished text features, which then replace the work of the text encoder, and
     ``first_picture``. ``address`` is where the ranks meet, None for one rank.
     ``plain`` lists the operations that shall run without their kernel, or
     ``all``. ``measuring`` lets kernels run that have no record yet. ``device``

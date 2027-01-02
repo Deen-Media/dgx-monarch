@@ -2,8 +2,9 @@
 
 Everything that can be wrong with the files is found in ``open_job``, before
 anything large is read. The weights of the network come through the one function
-``published_weights``. The text features come finished from a file until the text
-model is connected.
+``published_weights``. The text features come finished from a file until a job
+runs the text encoder itself. The encoder's files are needed all the same: they say
+which tokens the prompt gives, and so whether the features belong to it.
 """
 from __future__ import annotations
 
@@ -33,19 +34,21 @@ from ..counted import CountedWeights
 from . import decoding
 from .choices import AROUND_FIRST, FIRST
 from .clip import ClipInputs, Magi2Clip
+from .encoder_files import EncoderFiles, TextRefused, refuse
 from .latents import SOUND_FILE_SHA256, sound_statistics, statistics
 from .needs import count_needs
 from .planning import FIRST_PICTURE, LEVELS, MOST_SEED, description
 from .published import PublishedWeights
 from .sheet import Magi2Sheet
 from .sizes import Magi2Job, Standing, judge
-from .stored_text import features_name, read_features
 from .tensors import BANK, tensor_table
+from .text_features import TextAsk, TextFeatures, features_name, stored_features
 
 SHEET = Magi2Sheet()
 WEIGHTS = {"network": "the folder with the weight files of the network",
            "picture": "the folder of a picture decoder, with its config.json",
-           "sound": "the file ear_vae_44k.pyt"}
+           "sound": "the file ear_vae_44k.pyt",
+           "text_encoder": "the folder of the published text encoder"}
 TEXT, PICTURE_FILE = "text", "first_picture"
 SOUND_STATISTICS = "audio_latent_stats.safetensors"  # beside the weights of the network, S-LAT-3
 # The cards of ``formats`` that a stored form of ``planning.LEVELS`` means. Each of them is read the same way in every set.
@@ -96,10 +99,21 @@ def open_job(job: Job, weights: Mapping[str, Path], files: Mapping[str, Path]) -
     if isinstance(settled, Refusal):
         return settled
     try:
-        text = read_features(files[TEXT], job.text, SHEET, AROUND_FIRST)
-        return OpenMagi2(replace(settled, text_rows=len(text)), text, weights, job.level)
+        text = _stored_text(files[TEXT], job.text, weights["text_encoder"])
+        return OpenMagi2(replace(settled, text_rows=len(text.rows)), text, weights, job.level)
+    except TextRefused as error:
+        return error.refusal
     except (OSError, ValueError, KeyError) as error:
         return Refusal(RefusalClass.PHYSICS, "file_not_fit", f"A file of this job cannot be used: {error}")
+
+
+def _stored_text(file: Path, prompt: str, folder: Path) -> TextFeatures:
+    """Return the finished features of this prompt, or raise TextRefused."""
+    encoder = EncoderFiles(folder)
+    if encoder.sizes.width != SHEET.text_channels:
+        refuse("encoder_other_model", f"The text encoder in {folder.name} gives rows of {encoder.sizes.width} numbers, and "
+                                      f"MAGI-2 takes {SHEET.text_channels}. Use the published folder.")
+    return stored_features(file, TextAsk(prompt), encoder)
 
 
 def settle_job(job: Job) -> Magi2Job | Refusal:
@@ -138,7 +152,7 @@ def _wrong_files(job: Job, weights: Mapping[str, Path], files: Mapping[str, Path
                        "Leave the picture out.")
     if TEXT not in files:
         return Refusal(RefusalClass.PHYSICS, "text_encoder_missing",
-                       "The text model is not connected yet. Give finished text features as the file named text.")
+                       "A job cannot run the text encoder yet. Give finished text features as the file named text.")
     if unknown := sorted(set(weights) - set(WEIGHTS)):
         return Refusal(RefusalClass.PHYSICS, "file_not_taken",
                        f"MAGI-2 has no weights named {', '.join(unknown)}. It takes: {', '.join(WEIGHTS)}.")
@@ -152,7 +166,7 @@ class OpenMagi2:
 
     devices = ("cuda", "cpu")
 
-    def __init__(self, clip: Magi2Job, text: torch.Tensor, weights: Mapping[str, Path], level: str) -> None:
+    def __init__(self, clip: Magi2Job, text: TextFeatures, weights: Mapping[str, Path], level: str) -> None:
         """Check every file that a later stage needs. ValueError and OSError say which one does not fit."""
         self.clip, self._text, self._weights, self._level = clip, text, dict(weights), level
         folder = weights["network"]
@@ -191,7 +205,9 @@ class OpenMagi2:
 
     @property
     def other_weights(self) -> dict[str, str]:
-        return {"picture decoder": self._picture_sha256, "sound decoder": decoding.FILE_SHA256}
+        made = self._text.record
+        return {"picture decoder": self._picture_sha256, "sound decoder": decoding.FILE_SHA256,
+                "text encoder": made.get("files_sha256") or f"list of files {made['index_sha256']}"}  # old files lack the first
 
     def needs(self, device: str) -> Needs:
         return count_needs(self.clip, SHEET, self._decoder, decoding.EAR_44K, HELD_NUMBERS, PIECE, device)
@@ -202,7 +218,7 @@ class OpenMagi2:
         return CountedWeights(source, source.identity, SHEET.piece_heads)
 
     def open_clip(self, weights: OpenWeights, device: torch.device) -> Magi2Clip:
-        inputs = ClipInputs(self._text, self._picture, self._sound)
+        inputs = ClipInputs(self._text.rows, self._picture, self._sound)
         return Magi2Clip(self.clip, inputs, cast(FusedWeightSource, weights), SHEET, FIRST, AROUND_FIRST, device)
 
     def film(self, latent: Latent, device: torch.device) -> Film:
