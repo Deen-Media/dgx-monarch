@@ -251,7 +251,7 @@ def _stream_builds() -> Iterator[Build]:
 
 
 def _small_builds() -> Iterator[Build]:
-    """The small passes between the products, in the sizes that a step of 40 layers uses."""
+    """The small passes between the products, in the sizes of a step of 40 layers and in those that A18 times."""
     from dgx_monarch.engine.kernels import route, small_passes, turned_heads
     half, number, whole = "*bf16", "fp32", "i32"
     warps, tile_of, most = small_passes.WARPS, small_passes.tile_of, small_passes.VALUE_TILE
@@ -269,7 +269,8 @@ def _small_builds() -> Iterator[Build]:
                      "row_step": whole, "small": number},
                     {"HEADS": heads, "WIDTH": 128, "PAIRS": 48, "APART": 48, "SCALES": scales,
                      "BH": tile_of(heads, turned_heads.HEAD_TILE)}, warps)
-    for heads, on_logit in itertools.product((1, 8), (False, True)):
+    # The plan counts the router for one head at a time. One Spark has all 16 heads, which A18 times, and 8 are an even half.
+    for heads, on_logit in itertools.product((1, 8, 16), (False, True)):
         yield Build(f"small choose for {heads} heads, bias on the {'logit' if on_logit else 'score'}", route.kernels(),
                     {**dict.fromkeys(("logits", "bias", "shares"), "*fp32"), "experts": "*i32", "factor": number,
                      "floor": number, **dict.fromkeys(("row_step", "head_step", "count"), whole)},

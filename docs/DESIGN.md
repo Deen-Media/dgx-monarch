@@ -7823,8 +7823,10 @@ no job uses them yet.
   where torch on a few rows at a time is clearly slower, which A18 measures. The
   head gates have none. The sum is the close case. Its kernel saves 0.05 to
   0.12 s of a step and stays, because torch needs hundreds of calls for the same
-  work, and the one thread that makes them has to keep the GPU busy. Each pass has
-  a card, the head gates too, and none has a record there yet.
+  work, and the one thread that makes them has to keep the GPU busy. On 2027-01-01
+  A18 compared all of them with FP64 and with their twins on one Spark, and every
+  mark was met. Each pass has a card, the head gates too, and none names that run
+  as its record yet.
 - **The choice of experts** in `route.py` gives the lower expert the place
   between equal scores, as the stable sort of the plain twin does, and returns
   the experts in rising order. The plain twin refuses a row whose score is no

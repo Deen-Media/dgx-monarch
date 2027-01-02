@@ -299,9 +299,10 @@ piece sizes in torch:
 | Head gates, one call of torch | 0.10 | 0.18 | 0.23 |
 
 The sum is the one close case. Its kernel saves 0.05, 0.09 and 0.12 s against torch in two calls a piece, so only the
-largest size is past the mark. It stays all the same: torch needs 240 calls for the same work in a layer of 15,360 rows, and the one
-thread that makes them has to keep the GPU busy. The kernel does it in one call and frees that thread. With a factor for each part, as the engine asks for, torch needs three calls a
-piece and took 0.18, 0.35 and 0.45 s. The kernel's time does not change.
+largest size is past the mark. It stays all the same: torch needs 240 calls for the same work in a layer of 15,360 rows,
+and the one thread that makes them has to keep the GPU busy. The kernel does it in one call and frees that thread. With a
+factor for each part, as the engine asks for, torch needs three calls a piece and took 0.18, 0.35 and 0.45 s. The
+kernel's time does not change.
 The head gates need no kernel: torch does them in one pass over the memory when it writes BF16 directly.
 
 A15 needs two real things: the last latents of a clip and the published decoders. It writes a film and shows nothing of
