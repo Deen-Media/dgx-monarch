@@ -7699,7 +7699,8 @@ used until then. These rules bind every model:
 - **Counters are read once a step.** They add up where the numbers lie, and all
   ranks sum them at the end of a step. One of them counts rows that hold a
   number that is not finite. Such a row ends the clip on every rank, with the
-  name of the first layer that lost one, and the step is not saved.
+  name of the first place that saw one, and the step is not saved. So no
+  operation of `Maths` may refuse such a row in the middle of a layer.
 - **The life of a model is not the life of a clip.** Link, weight source, slots
   and kept layers may stay open from one job to the next. The maths belongs to
   one clip, because calls are cut by its rows.

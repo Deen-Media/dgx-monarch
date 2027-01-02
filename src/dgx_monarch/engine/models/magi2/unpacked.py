@@ -12,7 +12,8 @@ class UnpackedBank:
     """Implements ``ExpertBank``, and is the ``with`` block that lends it.
 
     It has no packed planes, so no kernel can read it. Each head is read when it
-    is asked for. The one before goes back then, and the last one at the end.
+    is asked for. The one before goes back then, and the last one at the end. After
+    that the bank is closed.
     """
 
     form = "unpacked"
@@ -27,9 +28,12 @@ class UnpackedBank:
         self.layer, self.heads = layer, heads
         self._read, self._give_back = read, give_back
         self._out: FusedExpertHead | None = None
+        self._closed = False
 
     def plain(self, head: int) -> FusedExpertHead:
         """Read one head of the bank."""
+        if self._closed:
+            raise ValueError(f"this bank of layer {self.layer} was given back; ask the weights for another one")
         if not 0 <= head < len(self.heads):
             raise IndexError(f"head {head} is not one of the {len(self.heads)} in this bank")
         self._take_back()
@@ -40,6 +44,7 @@ class UnpackedBank:
         return self
 
     def __exit__(self, *error: object) -> None:
+        self._closed = True
         self._take_back()
 
     def _take_back(self) -> None:

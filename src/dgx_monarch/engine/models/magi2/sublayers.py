@@ -78,8 +78,10 @@ def attention(here: Pass, layer: int, row: Row) -> torch.Tensor:
     travelling = here.work.all_rows(torch.cat([keys, values.unflatten(1, (sheet.key_heads, sheet.head_width))], dim=1))
     queries = _turned(here, layer, "attention.q_norm.weight", queries)
     gates = here.linear(layer, "attention.linear_g.weight", row.normed if row.source is None else row.source)
-    # A gate reads the whole row, so this small table shows every number in the state that is not finite.
-    here.work.need_finite(f"layer {layer - 1}" if layer else "the input rows", gates)
+    # A gate reads the whole row, so this small table shows every number in the state that is not finite. It may also
+    # have been lost since: in the crossing to this layer, or in the gates themselves.
+    before = f"layer {layer - 1}" if layer else "the input rows"
+    here.work.need_finite(f"{before} or on the way into layer {layer}", gates)
     all_keys, all_values = travelling.wait().split(sheet.key_heads, dim=1)
     seen = maths.attend(queries, all_keys, all_values, here.weight(layer, "attention.sinks"), gates)
     return here.linear(layer, "attention.linear_proj.weight", seen.to(STATE).flatten(1)).to(STATE)

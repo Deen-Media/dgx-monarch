@@ -70,7 +70,7 @@ def _experts(sheet: TinyConfig, weights: WeightSource, work: RowWork, index: int
         some = here[:, done : done + len(heads)]
         done += len(heads)
         bank = ExpertHead(*map(torch.stack, zip(*(weights.expert_head(index, head) for head in heads), strict=True)))
-        experts, shares = ops.route(some, bank.router, sheet.chosen)
+        experts, shares = ops.route(some, bank.router, sheet.chosen, mark_lost=True)
         found = ops.grouped_experts(some, experts, shares, bank.gate, bank.up, bank.down, sheet.limit)
         work.count(ROUTED_ROWS, found.loads.sum())
         answers.append(found.rows.to(CARRIED))

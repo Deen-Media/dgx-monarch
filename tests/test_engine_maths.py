@@ -10,7 +10,7 @@ import torch
 
 from dgx_monarch.engine import ops
 from dgx_monarch.engine.link import NoLink, check_parts
-from dgx_monarch.engine.loop import Work, load_step, run_steps
+from dgx_monarch.engine.loop import ROUTED_ROWS, Work, load_step, run_steps
 from dgx_monarch.engine.loop.work import need_no_lost_row
 from dgx_monarch.engine.maths.contract import MathsSizes, RouteRule, TurnRule
 from dgx_monarch.engine.maths.plain import plain_maths
@@ -60,6 +60,29 @@ def test_a_clip_with_borders_gives_the_bytes_of_each_sequence_alone(tmp_path: Pa
         assert torch.equal(load_step(tmp_path / name, 2, TwoSequences().key).latent["state"], whole), name
 
 
+# Every operation that plain maths run on rows, for a layer with experts.
+ROW_WORK = ("read_streams_by_row", "write_streams_by_row", "rms_linear_by_class", "rms_norm_by_class", "logistic",
+            "mixing_tables", "linear_by_class", "rotate_pairs", "scored_sink_attention", "gate_heads", "fused_dense_by_class",
+            "route_by_logistic", "grouped_fused_experts")
+
+
+def test_no_call_holds_rows_of_two_sequences(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a CPU the place of a row in a block rarely shows in its bytes, so this counts the rows of every call."""
+    seen: dict[str, list[int]] = {name: [] for name in ROW_WORK}
+    for name in ROW_WORK:
+        def noted(rows, *given, name=name, straight=getattr(ops, name), **more):
+            seen[name].append(len(rows))
+            return straight(rows, *given, **more)
+
+        monkeypatch.setattr(ops, name, noted)
+    model = TwoSequences()
+    work = Work(NoLink(), (ROWS,), (model.heads,), model.piece_heads, lambda: False, borders=(BORDER,))
+    with torch.inference_mode():
+        model.predict(work, model.first_latent(), 0)
+    assert {name: set(rows) for name, rows in seen.items()} == {name: {BORDER, ROWS - BORDER} for name in ROW_WORK}
+    assert work.counts()[ROUTED_ROWS] == ROWS * SMALL.expert_heads * SMALL.chosen
+
+
 def test_a_cut_inside_a_call_behind_a_border_is_refused() -> None:
     work = partial(Work, NoLink(), heads=(4,), piece_heads=2, cancelled=lambda: False)
     with pytest.raises(ValueError, match="behind one of the borders"):
@@ -67,6 +90,9 @@ def test_a_cut_inside_a_call_behind_a_border_is_refused() -> None:
     for heads in (0, 3):
         with pytest.raises(ValueError, match="choose a multiple of 2"):
             work(rows=(300,), heads_per_fill=heads)
+    for call in (0, 100, 192):  # also for a model that never asks for its sizes
+        with pytest.raises(ValueError, match=f"{call} rows per call; choose a multiple of 128"):
+            work(rows=(300,), rows_per_call=call)
 
 
 @pytest.mark.parametrize(("per_fill", "fills"), [
@@ -98,14 +124,27 @@ def test_the_first_place_that_lost_a_row_is_named() -> None:
         need_no_lost_row(work.counts(), 4)
 
 
-def test_a_row_lost_on_one_rank_ends_the_clip_on_both_with_the_name_of_the_layer(tmp_path: Path) -> None:
+# A tensor of layers, the rank that has a number in it that is not finite, and what the error says of the place.
+LOST = (
+    ("2.mlp.split_linear.weight", 1, "layer 2 or on the way into layer 3"),
+    ("0.mlp.down_proj.weight", 1, "layer 0 or on the way into layer 1"),
+    ("3.attention.linear_proj.weight", 1, "layer 3 or in the output heads"),
+    ("2.attention.linear_g.weight", 1, "layer 1 or on the way into layer 2"),
+    ("0.mhc_attn.proj.weight", 1, "the input rows or on the way into layer 0"),
+    ("1.mlp.moe_mlp.router.weight", 0, "layer 1 or on the way into layer 2"),  # the rows are sound, their scores are not
+    ("2.mlp.moe_mlp.router.expert_bias", 0, "layer 2 or on the way into layer 3"),
+)
+
+
+def test_a_row_lost_on_one_rank_ends_the_clip_on_both_with_the_name_of_the_place(tmp_path: Path) -> None:
     jobs = [{"kind": "clip", "magi2": {"job": "full"}, "folder": str(tmp_path / str(at)), "rows": [384, 257],
-             "heads": [8, 8], "rank1": {"spoiled": f"block.layers.{name}.weight"}}
-            for at, name in enumerate(("2.mlp.split_linear", "0.mlp.down_proj", "3.attention.linear_proj"))]
+             "heads": [8, 8], f"rank{rank}": {"spoiled": f"block.layers.{name}"}} for at, (name, rank, _) in enumerate(LOST)]
+    jobs.append({"kind": "clip", "folder": str(tmp_path / "tiny"), "rows": [384, 257], "heads": [8, 0],
+                 "rank1": {"spoiled": "layer0.dense.down"}})  # Tiny, and rank 1 holds no head
     for rank in run_ranks(tmp_path / "ranks", 2, jobs):
-        for found, layer in zip(rank, (2, 0, 3), strict=True):
-            assert found.get("error") == "FloatingPointError", found
-            assert f"step 1 went wrong in layer {layer}: " in found["text"] and found["heard"] == []
+        for found, (name, _, place) in zip(rank, (*LOST, ("tiny", 1, "layer 0")), strict=True):
+            assert found.get("error") == "FloatingPointError", (name, found)
+            assert f"step 1 went wrong in {place}: " in found["text"] and found["heard"] == []
 
 
 def test_experts_rise_and_keep_their_own_share() -> None:
@@ -120,9 +159,47 @@ def test_experts_rise_and_keep_their_own_share() -> None:
     table, wanted = torch.zeros(300, 4, 8), torch.zeros(300, 4, 8)
     table.scatter_(2, found.experts.long(), found.shares)
     wanted.scatter_(2, experts, shares)
-    assert bool(table[7, 2].isnan().sum() == 3)
+    assert bool(table[7, 2].isnan().sum() == 3) and found.experts[7, 2].tolist() == [0, 1, 2]
     table[7, 2] = wanted[7, 2]
     assert torch.equal(table, wanted)
+
+
+@pytest.mark.parametrize("on_logit", [False, True])
+def test_a_score_that_is_not_finite_is_marked_and_not_refused(on_logit: bool) -> None:
+    """The rank goes on to its exchanges. Every other row and head keeps its choice."""
+    maths, rule = plain_maths(SIZES), RouteRule(3, 2.0, 1e-12, on_logit)
+    rows, router, bias = seeded(1, 300, 4, 16), seeded(2, 4, 8, 16), seeded(3, 4, 8)
+    straight = maths.route(rows, router, bias, rule)
+    for value in (torch.nan, torch.inf):
+        spoiled = bias.clone()
+        spoiled[1, 6] = value
+        endless = router.index_fill(0, torch.tensor(1), value)  # its products with a row are sums of both endless signs
+        for found in (maths.route(rows, router, spoiled, rule), maths.route(rows, endless, bias, rule)):
+            assert found.shares[:, 1].isnan().all() and (found.experts[:, 1] == torch.arange(3)).all()
+            others = [0, 2, 3]
+            assert torch.equal(found.shares[:, others], straight.shares[:, others])
+            assert torch.equal(found.experts[:, others], straight.experts[:, others])
+    rows[9, 2, 0] = torch.inf  # the logistic function makes a number of it again
+    assert maths.route(rows, router, bias, rule).shares[9, 2].isnan().all()
+    with pytest.raises(ValueError, match="not a finite number"):
+        ops.route_by_logistic(rows, router, spoiled, *rule)
+
+
+def test_one_matrix_of_a_gated_product_may_be_shared_while_the_other_has_its_classes() -> None:
+    maths, numbers = plain_maths(SIZES), ops.Activation(7.0, 1.702, 1.0)
+    rows, classes = seeded(1, 300, 16), torch.arange(300) * 7 % 3
+    up, down = seeded(2, 3, 24, 16), seeded(3, 3, 16, 12)
+    for shared in ((up[:1], down), (up, down[:1])):
+        whole = [part.expand(3, -1, -1).contiguous() for part in shared]
+        assert torch.equal(maths.gated(rows, *shared, classes, FIRST.gate_up_layout, numbers),
+                           maths.gated(rows, *whole, classes, FIRST.gate_up_layout, numbers))
+
+
+def test_a_bank_gives_no_head_after_it_was_given_back() -> None:
+    with RandomWeights(SMALL, 1).bank(1, range(2, 4)) as bank:
+        assert bank.plain(1).gate_up.shape[0] == SMALL.experts
+    with pytest.raises(ValueError, match="bank of layer 1 was given back"):
+        bank.plain(1)
 
 
 def test_the_expert_answers_do_not_depend_on_the_heads_of_a_bank() -> None:
@@ -146,6 +223,7 @@ def test_the_expert_answers_do_not_depend_on_the_heads_of_a_bank() -> None:
 def test_parts_add_up_from_the_first_to_the_last() -> None:
     parts = (torch.tensor([1e8]), torch.tensor([-1e8]), torch.tensor([1.0]))
     assert plain_maths(SIZES).add_up(parts, (1.0, 1.0, 0.5)).tolist() == [0.5]
+    assert plain_maths(SIZES).add_up(parts[2:] * 2, (3.0, 0.5)).tolist() == [3.5]
     with pytest.raises(ValueError, match=r"shorter|longer"):
         plain_maths(SIZES).add_up(parts, (1.0, 1.0))
 
@@ -166,6 +244,8 @@ def test_a_walk_has_one_order_and_maths_take_only_the_rows_of_their_clip() -> No
     with pytest.raises(RuntimeError, match="has started"):
         walk.start(wanted)
     assert not torch.equal(walk.finish(answer), before) and torch.equal(state, before)
+    with pytest.raises(RuntimeError, match="begin with start"):
+        walk.finish(answer)
     with pytest.raises(ValueError, match="6"):
         maths.linear(torch.zeros(6, SMALL.width), here.weight(1, "mlp.split_linear.weight"), torch.zeros(6, dtype=torch.int64))
     with pytest.raises(ValueError, match="6"):

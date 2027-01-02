@@ -60,8 +60,8 @@ def test_bf16_on_the_way_costs_little_unless_it_changes_a_choice_of_experts(
     choices: list[torch.Tensor] = []
     straight = ops.route_by_logistic
 
-    def noted(*given):
-        experts, shares = straight(*given)
+    def noted(*given, **more):
+        experts, shares = straight(*given, **more)
         choices.append(experts.sort(-1).values)
         return experts, shares
 

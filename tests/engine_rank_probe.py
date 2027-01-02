@@ -37,12 +37,17 @@ def _model(job: dict) -> tuple:
         from engine_magi2_clip_helpers import small_clip
 
         model = small_clip(**job["magi2"])
-        if spoiled := job.get("spoiled"):  # on this rank only, which its key does not say
-            model._weights = SpoiledWeights(model._weights, spoiled)
-        return model, model.sheet.layers
+        return _spoiled(model, job), model.sheet.layers
     sheet = {name: tuple(value) if isinstance(value, list) else value for name, value in job.get("sheet", {}).items()}
     tiny = TinyClip(TinyJob(**job.get("job", {})), TinyConfig(**sheet))
-    return tiny, len(tiny.sheet.layers)
+    return _spoiled(tiny, job), len(tiny.sheet.layers)
+
+
+def _spoiled(model, job: dict):
+    """Put a number that is not finite into the tensor that ``spoiled`` names, on this rank only. The key does not say so."""
+    if name := job.get("spoiled"):
+        model._weights = SpoiledWeights(model._weights, name)
+    return model
 
 
 class SpoiledWeights:

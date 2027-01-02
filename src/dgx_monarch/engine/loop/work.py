@@ -45,6 +45,8 @@ class Work:
         """
         link.check_world(rows)
         link.check_world(heads)
+        if rows_per_call < 1 or rows_per_call % BLOCK_ROWS:
+            raise ValueError(f"{rows_per_call} rows per call; choose a multiple of {BLOCK_ROWS}")
         check_parts(rows, sum(rows), rows_per_call, borders)
         check_parts(heads, sum(heads), piece_heads)
         self._heads_per_fill = piece_heads if heads_per_fill is None else heads_per_fill

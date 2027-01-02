@@ -198,6 +198,8 @@ class Maths(Protocol):
     def route(self, rows: torch.Tensor, router: torch.Tensor, bias: torch.Tensor, rule: RouteRule) -> Routed:
         """Choose the experts of [rows, heads, width]. Between equal scores the lower expert wins.
 
+        A row and head with a score that is not finite is not refused. It gets
+        the experts 0, 1, 2 and so on, and shares that are not numbers.
         ``router`` is [heads, experts, width] and ``bias`` [heads, experts].
         """
         ...

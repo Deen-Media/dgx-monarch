@@ -55,7 +55,12 @@ class PlainMaths:
         self, rows: torch.Tensor, gate_up: Weight, down: Weight, classes: torch.Tensor, layout: str,
         numbers: ops.Activation,
     ) -> torch.Tensor:
-        """Products and activation in FP32; the hidden values and the answer are rounded to BF16."""
+        """Products and activation in FP32; the hidden values and the answer are rounded to BF16.
+
+        All rows may share one of the two matrices while the other one has its classes.
+        """
+        blocks = max(len(gate_up), len(down))
+        gate_up, down = gate_up.expand(blocks, -1, -1), down.expand(blocks, -1, -1)
         return self._mine(lambda some, block: ops.fused_dense_by_class(some, gate_up, down, block, layout, numbers, STATE),
                           rows, block_of(classes, gate_up))
 
@@ -92,12 +97,12 @@ class PlainMaths:
     def route(self, rows: torch.Tensor, router: torch.Tensor, bias: torch.Tensor, rule: RouteRule) -> Routed:
         """Choose in FP32. The sum under the shares runs from the best expert to the last one, before they are sorted.
 
-        A vector that is not finite has no best experts. Its shares say so, and then its answer does.
+        A vector or a score that is not finite leaves no best experts. The shares say so, and then the answer does.
         """
         _need_rows(self._sizes.all_rows, rows)
         lost = ~torch.isfinite(rows).all(dim=-1, keepdim=True)
-        sound = rows.masked_fill(lost, 0.0)
-        found = [ops.route_by_logistic(sound[part], router, bias, *rule) for part in map(_cut, self._sizes.sequences(True))]
+        found = [ops.route_by_logistic(rows[part], router, bias, *rule, mark_lost=True)
+                 for part in map(_cut, self._sizes.sequences(True))]
         experts, shares = (_joined(column) for column in zip(*found, strict=True))
         experts, order = experts.sort(dim=-1)
         return Routed(experts.to(torch.int32), shares.gather(-1, order).masked_fill(lost, torch.nan))

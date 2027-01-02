@@ -52,7 +52,7 @@ def forward(
     if answer is None:
         raise ValueError("a network needs at least one layer")
     found = velocity(sheet, weights, rows, walk.finish(answer), choices)
-    work.need_finite(f"layer {sheet.layers - 1}", found)
+    work.need_finite(f"layer {sheet.layers - 1} or in the output heads", found)
     return found
 
 
