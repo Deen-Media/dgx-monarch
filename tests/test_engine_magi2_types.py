@@ -18,14 +18,15 @@ from engine_magi2_helpers import REFERENCES, RICH, gap, here_for, make_clip, rou
 from engine_magi2_reference import exact, next_state, to_bf16, velocity
 from engine_rank_helpers import seeded
 
+# A value may lie right between two BF16 numbers. FP32 and FP64 part there, and so do two kinds of processor. One turned
+# digit before an expert layer changes a whole row, which is 0.009 of the numbers here, and one in a key reaches all rows.
+# The right version keeps 0.993 or more on ARM and on x86. One rounding too few or too many leaves at most 0.94 in every
+# sublayer that it touches.
+LEAST_EQUAL = 0.97
 
-# In BF16 the products of coefficients and states are short enough to lie right between two BF16 numbers now and
-# then. FP32 and FP64 part there, and one turned digit in a key reaches every row of that sublayer.
-@pytest.mark.parametrize(("choices", "coefficient", "least"), [
-    (FIRST, exact, 0.995), (Choices(coefficient_type="BF16"), to_bf16, 0.97)])
-def test_every_rounding_point_is_where_the_table_says(
-    choices: Choices, coefficient, least: float
-) -> None:
+
+@pytest.mark.parametrize(("choices", "coefficient"), [(FIRST, exact), (Choices(coefficient_type="BF16"), to_bf16)])
+def test_every_rounding_point_is_where_the_table_says(choices: Choices, coefficient) -> None:
     """S-TYPE-1, S-ATT-4, S-ATT-10, S-EXP-4 and S-HC-6: with the same input, nearly every BF16 number is the same one."""
     clip, weights = make_clip(RICH, REFERENCES), RandomWeights(SMALL, 1)
     states = states_of(clip, choices)
@@ -34,7 +35,7 @@ def test_every_rounding_point_is_where_the_table_says(
         layer, part = at // 2, ("mhc_attn", "mhc_mlp")[at % 2]
         wanted = next_state(weights, clip.rows, layer, part, before.double(), to_bf16, coefficient)
         equal = float((after.double() == wanted).double().mean())
-        assert equal > least, (layer, part, equal)
+        assert equal > LEAST_EQUAL, (layer, part, equal)
 
 
 @pytest.mark.parametrize("change", [

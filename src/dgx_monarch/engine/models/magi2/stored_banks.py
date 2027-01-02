@@ -110,7 +110,7 @@ def in_place(layer: int, found: dict[str, Found], sheet: Magi2Sheet, device: tor
 def read_bytes(path: Path, start: int, count: int) -> torch.Tensor:
     """Read some bytes with ordinary reads."""
     held = torch.empty(count, dtype=torch.uint8)
-    view, done = memoryview(held.numpy()), 0
+    view, done = held.numpy().data, 0
     with open(path, "rb", buffering=0) as file:
         file.seek(start)
         while done < count:

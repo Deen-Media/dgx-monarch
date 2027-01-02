@@ -163,7 +163,7 @@ def _check(frame: torch.Tensor, size: tuple[int, int] | None) -> None:
 
 
 def _raw(frame: torch.Tensor) -> memoryview:
-    return memoryview(frame.cpu().contiguous().reshape(-1).numpy())
+    return frame.cpu().contiguous().reshape(-1).numpy().data
 
 
 def _interleaved(sound: torch.Tensor) -> memoryview:
