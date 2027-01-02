@@ -189,10 +189,13 @@ class PublishedWeights:
             starts[part] = size
             size += round_up(cut.start % ALIGN + cut.nbytes)
         self._need_buffer(size)
+        self._need_unchanged(cuts)
+        for part, cut in cuts.items():
+            self._read(cut, starts[part])
+        self._need_unchanged(cuts)  # so no byte of this answer was written after the headers were read
         found = {}
         for part, cut in cuts.items():
             entry = places[part].entry
-            self._read(cut, starts[part])
             begin = starts[part] + cut.start % ALIGN
             raw = self._bytes[begin:begin + cut.nbytes]
             kind = _TYPES.get(entry.dtype)
@@ -219,16 +222,15 @@ class PublishedWeights:
             if got < cut.start + cut.nbytes - begin:
                 raise ReadError(f"`{cut.file.name}` ended early at {begin + got}")
 
-    def _file(self, path: Path) -> DirectFile:
-        """Open a file once, and make sure it is the one that was checked."""
-        if path not in self._files:
-            file, header = DirectFile(path), self._set.headers[path]
-            now = os.fstat(file.fd)
-            if (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != (
-                    header.file_dev, header.file_ino, header.file_size, header.file_mtime_ns):
-                file.close()
+    def _need_unchanged(self, cuts: Mapping[str, _Cut]) -> None:
+        for path in {cut.file for cut in cuts.values()}:
+            if not self._set.is_unchanged(path):
                 refuse_damaged("header", "the file that was checked", "a file that has changed since", file=path.name)
-            self._files[path] = file
+
+    def _file(self, path: Path) -> DirectFile:
+        """Open a file once."""
+        if path not in self._files:
+            self._files[path] = DirectFile(path)
         return self._files[path]
 
     def _need_open(self) -> None:

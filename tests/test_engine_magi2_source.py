@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -20,6 +21,7 @@ from dgx_monarch.engine.models.magi2.published import PublishedWeights
 from dgx_monarch.engine.models.magi2.source import AskedBanks, StreamedBanks
 from dgx_monarch.engine.weights.reader import DirectFile, ReadError
 from dgx_monarch.engine.weights.slots import SlotError
+from dgx_monarch.safetensors_header import read_safetensors_header
 from engine_fill_helpers import LateGpu
 from engine_rank_helpers import run_ranks
 from engine_source_helpers import JOB, LAYERS, ROWS, SHEET, AsOneHead, clip_on, fills_of, make_files, plan_for, save
@@ -243,6 +245,66 @@ def test_an_error_inside_the_block_gives_the_bank_back_once_and_the_next_clip_ru
     assert len(read_step(source, WHOLE)) == 48
 
 
+def test_an_error_before_the_bank_is_lent_gives_its_slot_back_too(opened: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = opened(slots=1)
+    source.start(1)
+    with monkeypatch.context() as broken, pytest.raises(RuntimeError, match="no view"):
+        broken.setattr(source, "_bank_in", lambda *given: (_ for _ in ()).throw(RuntimeError("no view")))
+        with source.bank(1, WHOLE[0]):
+            pass
+    source.start(1)
+    assert len(read_step(source, WHOLE)) == 48
+
+
+def test_banks_in_another_order_twice_or_never_end_that_clip_alone(opened: Any) -> None:
+    source = opened()
+
+    def ask(layer: int, part: int) -> None:
+        with source.bank(layer, WHOLE[part]):
+            pass
+
+    for asked, says in {
+        ((1, 1),): "layer 1 part 1 was asked for, but layer 1 part 0 is next",
+        ((1, 0), (1, 0)): "layer 1 part 0 was asked for, but layer 1 part 1 is next",
+        ((1, 0), (1, 1), (3, 0)): "layer 3 part 0 was asked for, but layer 2 part 0 is next",
+    }.items():
+        source.start(2)
+        for key in asked[:-1]:
+            ask(*key)
+        for key in (asked[-1], (1, 0)):  # afterwards the right one comes no more either
+            with pytest.raises(SlotError, match=says):
+                ask(*key)
+    source.start(2)
+    with source.bank(1, WHOLE[0]), pytest.raises(SlotError, match="layer 1 part 1 is next"):
+        ask(1, 0)
+    source.start(2)  # and nobody asks
+    source.start(1)
+    assert len(read_step(source, WHOLE)) == 48
+    with pytest.raises(SlotError, match="after the last of 6 fills"):
+        ask(1, 0)
+
+
+def test_after_an_error_the_slot_waits_for_the_whole_gpu_and_so_does_the_end(
+        opened: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No GPU is there: what the source asks of one is written down."""
+    source, said = opened(), []
+    source.start(1)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: said.append("wait for the GPU"))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda device: "the caller's stream")
+    monkeypatch.setattr(source._stream._pool, "_event_source", lambda stream: said.append(stream) or source_module._Passed())
+    monkeypatch.setattr(source, "_device", torch.device("cuda"))
+    with source.bank(1, WHOLE[0]):
+        assert said == []
+    assert said == ["the caller's stream"]
+    with pytest.raises(RuntimeError, match="the kernel failed"), source.bank(1, WHOLE[1]):
+        raise RuntimeError("the kernel failed")
+    assert said[1:] == ["wait for the GPU", "the caller's stream"]
+    for buffer in source._buffers:
+        monkeypatch.setattr(buffer, "free", lambda free=buffer.free: (said.append("free"), free()))
+    source.close()
+    assert said[3:] == ["wait for the GPU", "free", "free", "free"]
+
+
 def test_a_bank_gives_nothing_after_its_block_and_nothing_closes_under_it(opened: Any) -> None:
     source = opened()
     with pytest.raises(SlotError, match="call start first"), source.bank(1, WHOLE[0]):
@@ -323,6 +385,67 @@ def test_a_scale_that_is_no_number_ends_the_clip_with_its_place(
         bank.plain(expert // SHEET.experts - WHOLE[part].start)
 
 
+def poke(path: Path, place: int, byte: int) -> int:
+    """Write one byte into a file, set the time of the last writing back, and return the byte that was there."""
+    before = path.stat()
+    with path.open("r+b") as file:
+        file.seek(place)
+        was = file.read(1)[0]
+        file.seek(place)
+        file.write(bytes([byte]))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    return was
+
+
+@pytest.mark.parametrize("matrix", ["W_gate_up", "W_down"])
+def test_the_look_covers_every_scale_of_a_fill_to_its_ends_and_no_code(
+        folder: Path, tmp_path: Path, opened: Any, matrix: str) -> None:
+    here = shutil.copytree(folder, tmp_path / "set")
+    path = here / "layer-2.safetensors"
+    tensors = read_safetensors_header(path).tensors
+    scales, codes = (tensors[f"{BANK.format(2, matrix)}.{part}"] for part in ("weight_scale", "weight"))
+    half = scales.nbytes // 2  # the heads 0 to 7 end here
+    for place, part in {0: 0, half // 2 + 1: 0, half - 1: 0, half: 1, half + half // 2: 1, 2 * half - 1: 1}.items():
+        for byte in (0x7F, 0xFF):
+            was = poke(path, scales.start + place, byte)
+            source = opened(here)
+            source.start(1)
+            says = rf"layer 2 part {part} cannot .* byte {scales.start + place} of layer-2.* holds {byte:02X}"
+            with pytest.raises(ReadError, match=says):
+                read_step(source, WHOLE)
+            source.close()
+            poke(path, scales.start + place, was)
+    for place in (0, codes.nbytes // 2 - 1, codes.nbytes // 2, codes.nbytes - 1):
+        poke(path, codes.start + place, 0x7F if place % 2 else 0xFF)
+    source = opened(here)
+    source.start(1)
+    assert len(read_step(source, WHOLE)) == 48
+
+
+def test_a_file_that_was_written_to_and_dated_back_is_noticed_everywhere(folder: Path, tmp_path: Path, opened: Any) -> None:
+    here = shutil.copytree(folder, tmp_path / "set")
+    path = here / "layer-3.safetensors"
+    place = read_safetensors_header(path).tensors[f"{BANK.format(3, 'W_down')}.weight"].start
+    source, asked, plain = opened(here), AskedBanks(here, SHEET), PublishedWeights(here, SHEET)
+    norm, other = "block.layers.3.attention.q_norm.weight", "block.layers.3.attention.k_norm.weight"
+    source.start(1)
+    plain.fused_expert_head(3, 0)
+    for weights in (source, asked, plain):
+        assert weights[norm].isfinite().all()
+    poke(path, place, poke(path, place, 0) ^ 1)
+    for weights in (source, asked, plain):  # the file is open already, and a tensor of it was read
+        with pytest.raises(FormatRefusalError, match="changed since"):
+            weights[other]
+    with pytest.raises(FormatRefusalError, match="changed since"):
+        plain.fused_expert_head(3, 0)
+    with asked.bank(3, range(1)) as bank, pytest.raises(ValueError, match=r"layer-3.safetensors has changed"):
+        assert bank.planes
+    with pytest.raises(ValueError, match=r"layer-3.safetensors has changed"):
+        source.start(1)
+    asked.close()
+    plain.close()
+
+
 def test_a_file_that_changed_since_the_opening_ends_the_use_of_the_weights(tmp_path: Path, opened: Any) -> None:
     source = opened(save(tmp_path, make_files()))
     path = tmp_path / "layer-3.safetensors"
@@ -340,6 +463,22 @@ def test_every_way_to_read_a_set_gives_it_the_same_identity(folder: Path, opened
         assert opened().identity == asked.identity == plain.identity
         assert opened().forms == plain.forms
     asked.close()
+
+
+def test_the_identity_sees_no_single_byte_of_a_weight(folder: Path, tmp_path: Path) -> None:
+    """It is made of the headers and sizes. Only a hash of the whole files tells two such sets apart."""
+    here = shutil.copytree(folder, tmp_path / "set")
+    path = here / "layer-3.safetensors"
+    place = read_safetensors_header(path).tensors[f"{BANK.format(3, 'W_down')}.weight"].start
+    poke(path, place, poke(path, place, 0) ^ 1)
+    found = []
+    for each in (folder, here):
+        asked = AskedBanks(each, SHEET)
+        with asked.bank(3, range(1)) as bank:
+            found.append((asked.identity, bank.planes["down"]))
+        asked.close()
+    (first, mine), (second, theirs) = found
+    assert first == second and int((mine != theirs).sum()) == 1
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")

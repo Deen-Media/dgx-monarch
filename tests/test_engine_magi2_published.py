@@ -5,7 +5,7 @@ import json
 import struct
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 import torch
@@ -280,6 +280,29 @@ def test_a_cut_file_and_a_changed_file_are_refused(tmp_path: Path) -> None:
     path.write_bytes(whole[:-1])
     with pytest.raises(FormatRefusalError, match="whole safetensors file"):
         PublishedWeights(folder, SHEET)
+
+
+def test_a_file_that_changes_behind_the_first_read_or_during_one_is_refused(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = save(tmp_path, make("bf16"))
+    path, names = folder / "a.safetensors", ("pre_adapter.video_embedder.weight", "pre_adapter.video_embedder.bias")
+    whole = path.read_bytes()
+    with PublishedWeights(folder, SHEET) as weights:
+        assert weights[names[0]].isfinite().all()
+        path.write_bytes(whole[:10])
+        with pytest.raises(FormatRefusalError, match="changed since"):  # and not a word about a read that failed
+            weights[names[1]]
+    path.write_bytes(whole)
+    with PublishedWeights(folder, SHEET) as weights:
+        read = weights._read
+
+        def late(*given: Any) -> None:
+            read(*given)
+            path.touch()
+
+        monkeypatch.setattr(weights, "_read", late)
+        with pytest.raises(FormatRefusalError, match="changed since"):
+            weights[names[0]]
 
 
 def test_a_job_opens_only_files_of_its_own_level(tmp_path: Path, kind: str) -> None:

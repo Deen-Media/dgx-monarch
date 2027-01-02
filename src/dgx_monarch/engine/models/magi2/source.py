@@ -69,7 +69,11 @@ class PublishedBanks(ABC):
 
     @property
     def identity(self) -> str:
-        """Which weights these are, whatever way they are read."""
+        """Which weights these are, whatever way they are read.
+
+        It is made of the headers and the sizes of the files. Only a hash of the whole files tells two sets apart
+        that differ in their numbers alone.
+        """
         return self._plain.identity
 
     @property
@@ -126,14 +130,7 @@ class PublishedBanks(ABC):
 
     def _need_unchanged(self, path: Path) -> None:
         """Refuse a file that is no longer the one whose header was read: its weights would lie in other places."""
-        header = self._files.headers[path]
-        try:
-            now = os.stat(path)
-            same = (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (
-                header.file_dev, header.file_ino, header.file_size, header.file_mtime_ns)
-        except OSError:
-            same = False
-        if not same:
+        if not self._files.is_unchanged(path):
             raise ValueError(f"{path.name} has changed since these weights were opened. Open them again and start the "
                              "clip from the beginning")
 
@@ -355,7 +352,9 @@ class AskedBanks(PublishedBanks):
 
     def _plane(self, place: Place, start: int, count: int) -> torch.Tensor:
         self._need_unchanged(place.file)
-        return read_bytes(place.file, start, count).view(-1, *place.entry.shape[1:]).to(self._device)
+        found = read_bytes(place.file, start, count)
+        self._need_unchanged(place.file)
+        return found.view(-1, *place.entry.shape[1:]).to(self._device)
 
 
 def _asked(name: str, facts: TensorFacts) -> tuple[int, ...]:

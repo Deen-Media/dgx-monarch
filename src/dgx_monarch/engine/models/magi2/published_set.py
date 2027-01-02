@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ....safetensors_header import (
+    SafetensorsFileIdentity,
     SafetensorsHeader,
     SafetensorsHeaderError,
     TensorDescriptor,
@@ -62,6 +63,17 @@ class PublishedSet:
     headers: Mapping[Path, SafetensorsHeader]
     tensors: Mapping[str, Found]
     identity: str
+
+    def is_unchanged(self, path: Path) -> bool:
+        """Whether a file is still the one whose header was read.
+
+        A program that writes can set the time of the last writing back. The system's own time of the last change,
+        which is a part of this identity, it cannot.
+        """
+        try:
+            return SafetensorsFileIdentity.from_stat(os.stat(path)) == self.headers[path].file_identity
+        except OSError:
+            return False
 
 
 def open_set(folder: str | os.PathLike[str], sheet: Magi2Sheet) -> PublishedSet:
