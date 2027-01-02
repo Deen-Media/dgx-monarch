@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
+from safetensors.torch import save_file
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -30,9 +32,12 @@ def _arguments(line: str) -> list[str]:
 
 
 @pytest.mark.parametrize("line", RUNS)
-def test_a_run_of_the_guide_is_accepted_and_fits_on_a_spark(line, monkeypatch):
+def test_a_run_of_the_guide_is_accepted_and_fits_on_a_spark(line, monkeypatch, tmp_path):
     script, *given = _arguments(line)
     assert "$" not in " ".join(given)
+    monkeypatch.chdir(tmp_path)
+    # A15 reads the header of its clip before the guard starts anything.
+    save_file({"picture": torch.zeros(48, 1, 2, 2), "sound": torch.zeros(64, 3)}, "latents.safetensors")
     asked = []
     monkeypatch.setattr(guard, "run", lambda module, args, argv, need, measure: asked.append((module, need)) or 0)
     module = importlib.import_module(f"benchmark.engine.{script}")
