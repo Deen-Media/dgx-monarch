@@ -73,7 +73,7 @@ def split_coefficients(
     if choices.mixing_form == "softmax over n":
         mix = ops.row_shares(table)
     else:
-        if choices.mixing_form == "softmax then 20 rounds":  # twenty rounds do not wash out how they start
+        if choices.mixing_form == "softmax then 20 rounds":  # the rows once before the rounds, which keep a trace of it
             table = ops.row_logs(table)
         mix = ops.balanced(table, sheet.mixing_rounds, choices.mixing_small, choices.mixing_first == "rows")
     if choices.mixing_direction == "column is output":

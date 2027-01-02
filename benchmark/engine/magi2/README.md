@@ -85,6 +85,11 @@ most of it is noise. A network that only passes its input on can reach that. So 
 **Raw and normalized latents have different targets.** Their scores are shares of different sums. Compare each with its
 own `input_at_best_factor`, and not with the other score.
 
+**A small difference means nothing, least of all in the sound.** One clip with the same
+noise and level was run twice, with inputs that differed by rounding only. The picture scored 0.1059 and 0.1061, the
+sound 0.1529 and 0.1593. A likely reason, not measured, is that a row close to a tie then takes another expert. Compare only variants of one clip, seed and level, and ask for the
+same winner on other clips and seeds.
+
 `expert_loads` says how evenly the rows went over the experts of a head: `evenness` is 1 for equal loads and 0 when one
 expert took everything, `fullest` is the largest load over the mean one.
 

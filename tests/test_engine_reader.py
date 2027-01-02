@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import platform
+import threading
 
 import pytest
 
@@ -197,14 +198,19 @@ def test_the_stream_starts_again_at_the_front(content, slots):
 
 
 def test_a_failing_check_reaches_the_caller(content):
+    taken = threading.Event()
+
     def check(piece, view):
         if piece.key == 1:
+            assert taken.wait(10)  # a failure ends every later wait, so the first piece has to be out before it
             raise ValueError("damaged")
 
     parts = _stream(content[0], 2, check=check)
     try:
         parts[-1].start()
-        parts[-1].release(parts[-1].take(0, 10), "stream")
+        first = parts[-1].take(0, 10)
+        taken.set()
+        parts[-1].release(first, "stream")
         with pytest.raises(SlotError) as caught:
             parts[-1].take(1, 10)
         assert "damaged" in str(caught.value.__cause__)
