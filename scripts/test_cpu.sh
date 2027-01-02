@@ -12,7 +12,7 @@
 # skips them under GitHub Actions, and DGXM_SKIP_GATES=1 skips them here.
 # No gate writes a tracked file: each compares in memory or works in its
 # run's own scratch folder, so two runs side by side cannot cross.
-# A part such as 1/3 as the first argument runs that share of the test files;
+# A part such as 1/5 as the first argument runs that share of the test files;
 # tools/suite_parts.py decides the parts, and CI runs each as its own job.
 # Without one the whole suite runs. Further arguments go to pytest.
 # The gate helper calls the check functions below by name. ShellCheck 0.9.0,

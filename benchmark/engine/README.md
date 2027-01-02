@@ -1,7 +1,11 @@
 # Engine measurements: campaign A
 
 These scripts find out how fast two DGX Sparks can run the engine's work. Everything uses random numbers. No model, no
-weights and no clip is involved. The result is a table of our own numbers that replaces the estimates in the engine plan.
+weights and no clip is involved, except in A14, A15, A17 and A19, which read published files and say so below. The result is
+a table of our own numbers that replaces the estimates in the engine plan.
+
+Two folders beside them are not part of the campaign and do use real files: [`formats/`](formats/README.md) proves how a
+published weight file is read, and [`magi2/`](magi2/README.md) scores one step of MAGI-2 on a real clip.
 
 ## What every script does for safety
 
@@ -56,7 +60,10 @@ the settings, and the memory, temperatures and clock during the measurement. It 
 
 Compare digests only between records with the same `record_version`. Up to version 1 turned INT8 weights used the sign
 table `sylvester`, since version 2 they use `regular`, so the forms `int8-pass`, `int8-inside` and `fast-turned` give other
-bytes. The records of A5 and A6 also name the table, as `sign_table`.
+bytes. The records of A5 and A6 also name the table, as `sign_table`. Up to version 2 the streams were mixed in the form
+`rounds`, since version 3 in the form `softmax-rounds`, so A13 and the whole path of A3 with `--streams` give other bytes.
+Their records also name all settings of the pass, as `recipe`. Since version 4 the rounds after the
+softmax begin with shares over the largest of them, as in the network itself. That changes the last digits of the tables.
 
 `PASS` and `MISS` are about a mark of the plan. `INFO` has no mark. `NO VERDICT` means that the run could not show what it
 was meant to show, and says why; it does not count as passed.
@@ -115,8 +122,8 @@ the first results are in, so for them only speed, time and memory are reported. 
 ## The order
 
 A3 and A5 decide the shape of the engine, so they come first. A10 comes before every 8-bit run with other lanes at work.
-Write `head` or `worker` for `ROLE`. Steps 1 to 6 need one Spark. Run them on both, because a clock cap on one of them
-changes its speed. Each script names its largest need and its time limit with `--check-only`.
+Write `head` or `worker` for `ROLE`. Steps 1 to 6 and step 8 need one Spark. Run them on both, because a clock cap on one
+of them changes its speed. Each script names its largest need and its time limit with `--check-only`.
 
 | Step | Experiment | Question | Time |
 |---:|---|---|---|
@@ -129,7 +136,14 @@ changes its speed. Each script names its largest need and its time limit with `-
 | 7 | A2, A7 | Do drive and cable keep their speed when everything works? | 35 and 15 minutes |
 | after 2 | A11 | What do the 16-bit experts wait for, and what can each way to make them quicker save? | under 10 minutes |
 | after 2 | A12 | How many experts should be unpacked at a time, and does that beat unpacking a whole head? | three sessions, each under 10 minutes |
-| 8 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
+| after 2 | A14 | What does it cost to read a published 4-bit file where the drive put it? | under 10 minutes |
+| after 2 | A18 | Are the small passes between the products right, and is each quicker than plain torch a few rows at a time? | under 10 minutes |
+| any time | A15 | How long do the picture and sound decoders take, and do two ranks give the bytes of one? | 3 minutes |
+| any time | A17 | How long does the text stage take, and how near is it to features made elsewhere? | under 5 minutes |
+| any time | A19 | Does the engine's weight source bring every bank in time and unchanged, with no maths behind it? | at most 4 minutes |
+| after 7 | A16 | Does the engine's own link give the bytes of the plain one, and what does it hide behind other work? | at most 3 minutes |
+| 8 | A13 | How long is one pass over the streams, and which design is the quickest? | 10 minutes at most |
+| 9 | A8 | How long is one step? | 30 minutes for each setting, and up to 40 more for warm-up and the last step |
 
 ### One Spark
 
@@ -145,7 +159,40 @@ run a06_experts_int8
 run a09_repeats
 run a11_expert_probes
 run a12_expert_groups
+run a13_streams
 ```
+
+A13 times the pass between two sublayers: it writes the four streams after one and reads them for the next. It first
+compares each design with the plain twin, then asks for equal bytes with shuffled rows and with very uneven shares, and
+only then times the designs beside a version in plain torch. Its times have no marks. The record `choice` of a shape names
+the quickest design. The first design in `TILES` (`engine/kernels/streams.py`) is the one that the Layer Rig takes when you
+do not name one with `--streams`, and a test holds the two together. Today that is `streams-again`.
+
+Measured on the worker Spark on 2027-01-01, without a clock cap, at 2,509 MHz in the median, in ms for one pass with one
+matrix for all rows (the median of 3 seconds):
+
+| Design | `540p-standard` | `540p-25fps` | `720p6s-high` | Numbers from FP64, at most | Normed values unlike the plain twin |
+|---|---:|---:|---:|---:|---:|
+| `again`, 8 rows, 64 channels | 10.9 | 20.3 | 25.5 | 2.5e-6 | 1.0 in 10,000 |
+| `two`, 16 rows, 32 channels | 13.9 | 26.1 | 33.0 | 5.9e-6 | 1.4 in 10,000 |
+| `held`, 1 row | 24.1 | 44.5 | 57.2 | 6.4e-7 | 0.8 in 10,000 |
+| plain torch | 172.1 | 323.9 | 402.5 | | |
+| `again`, a matrix for each class | 12.5 | 23.5 | 29.6 | 2.5e-6 | 1.0 in 10,000 |
+| `again`, only the read | 6.8 | 12.9 | 16.2 | | |
+| only the write | 7.8 | 14.8 | 18.6 | | |
+
+The two columns on the right are the largest distances in this session, on rows of normal random numbers. Another seed, a
+few very large channels or a matrix that follows the rows gave up to 6.2e-6 for `again`, 7.4e-6 for `two` and 1.0e-6 for
+`held`. The distance follows the size of what is added up: with positive numbers only, where the results have a size of
+117, `again` was 1.9e-4 away and the plain twin 5e-5. So the mark of 1e-5 is one for numbers of size 1 to 6.
+
+The mixing tables have three forms, named by `mixing` in the recipe: `rounds` (the exponentials, then the rounds over
+columns and rows), `softmax` (the softmax of each row and nothing more) and `softmax-rounds` (the rounds on those shares).
+Tests with the real weights chose `softmax-rounds` for MAGI-2 (2027-01-01). A13 and the rig take the recipe at the top of
+`stream_cases.py`, so `mixing="..."` there is the one place to change for both. The times above were taken with `rounds`.
+All tables of a pass take under 0.1 ms, so the form does not change the times. The rounds alone and the rounds after
+a softmax run towards the same table, because a softmax only divides each row by a number. What is left between them is
+what 20 rounds have not evened out.
 
 A5 and A6 print a second time beside the median. The router in them is a stand-in, one product and a top 8, and the marks
 of the plan contain an allowance for a real one. The second time has that allowance in place of the stand-in. Compare it
@@ -164,8 +211,11 @@ run a09_repeats --kernels experts-w4a8-pass experts-w4a8-inside experts-fast-w4a
 Weights of this form, and turned INT8, use the sign table called `regular`. The kernels also know `sylvester`; a file can be
 read only with its own table, and the wrong one gives noise without an error.
 
-The kernels read the low half of a byte first, in both 4-bit forms. NVFP4 files have the high half first, so a loader must
-swap the halves of their bytes before the form `fp4` can read them. Nothing here does that, because all weights are made up.
+The forms `fp4` and `w4a8` have the low half of a byte first and their scales row by row. Published NVFP4 files have the
+high half first, and most keep their block scales in tiles. The kernels have forms of their own for them (`nvfp4_tiled`,
+`nvfp4_plain` and `nvfp4_parts`), which read the file where the drive put it, from any byte on. Reading one order as the
+other gives noise without an error. A5 times made-up weights in the published order with `--forms nvfp4-pass nvfp4-inside`,
+and A14 reads a real file.
 
 A5 and A6 time what the engine runs: the tiles fixed for each form, and rows that gate and up read
 from the inputs by their number. `--tiles first` takes the tiles that were timed first, `--tiles half-step` those with
@@ -220,6 +270,75 @@ three sessions, today's form included. It comes with a second figure that has th
 `--groups` and `--buffers` also work for A5 and A6, with the forms that have a separate unpacking, and for the expert
 kernels of A8 whose names end in `-groups`. No choice here is the engine's default yet.
 
+A14 needs a file of a published 4-bit set with one expert layer in it. It reads 8 heads with direct reads into a slot, where
+every plane keeps the odd start that it has in the file. Then it compares every unpacked weight with the slow reader of
+`formats/nvfp4.py`, and times the expert layer on the slot as it lies, on aligned copies in both orders, and with a copy
+of each group to an aligned GPU buffer. All ways run in turn and must give the same bytes. The last part reads regions of
+several sizes over and over, which shows what kinds of memory the GPU's cache keeps.
+
+```bash
+run a14_published_form --file "$NVFP4_FILE"
+run a14_published_form --file "$NVFP4_FILE" --first-head 8 --parts bytes    # the other half of the layer
+```
+
+A18 needs no file. It takes the passes that stand between the large products: the norm and turn of queries and keys, the head
+gates, the gated activation, the sum of three parts and the choice of experts. Each is compared with FP64 and with the plain
+operations, run on shuffled rows and uneven shares, and timed against plain torch that takes the rows in pieces. A kernel is
+worth its code when it saves 0.1 s in a step of 40 layers. The power stays low in this run, because these passes wait for the
+memory and not for the arithmetic; look at the clock in the records, not at the watts:
+
+```bash
+run a18_small_passes
+```
+
+On 2027-01-01, on one Spark at its full clock, every mark was met. Seconds in a step of 40 layers, each against the best of four
+piece sizes in torch:
+
+| Pass | 15,360 rows | 28,800 rows | 36,352 rows |
+|---|---:|---:|---:|
+| Queries, norm and turn | 0.09, torch 0.66 | 0.17, torch 1.27 | 0.22, torch 1.62 |
+| Keys, norm and turn | 0.01, torch 0.08 | 0.02, torch 0.16 | 0.03, torch 0.20 |
+| Gated activation, shared and class experts | 0.06, torch 0.27 | 0.12, torch 0.51 | 0.15, torch 0.67 |
+| Gated activation, dense layers | 0.03, torch 0.15 | 0.05, torch 0.28 | 0.06, torch 0.35 |
+| Sum of three parts | 0.12, torch 0.17 | 0.23, torch 0.31 | 0.29, torch 0.41 |
+| Choice of experts, 16 heads | 0.07, torch 1.12 | 0.12, torch 2.08 | 0.15, torch 2.64 |
+| Head gates, one call of torch | 0.10 | 0.18 | 0.23 |
+
+The sum is the one close case. Its kernel saves 0.05, 0.09 and 0.12 s against torch in two calls a piece, so only the
+largest size is past the mark. It stays all the same: torch needs 240 calls for the same work in a layer of 15,360 rows,
+and the one thread that makes them has to keep the GPU busy. The kernel does it in one call and frees that thread. With a
+factor for each part, as the engine asks for, torch needs three calls a piece and took 0.18, 0.35 and 0.45 s. The
+kernel's time does not change.
+The head gates need no kernel: torch does them in one pass over the memory when it writes BF16 directly.
+
+A15 needs two real things: the last latents of a clip and the published decoders. It writes a film and shows nothing of
+it. The fast decoder always runs. The case `slow` also needs `--slow`, the folder of the Wan 2.2
+picture coder; this run leaves it out. `--clip` takes a saved step of the engine, whose sound lies as [channels, rows], or
+a file that holds it as [rows, channels]. With as many rows as channels, `--sound-layout` has to say which it is:
+
+```bash
+run a15_decoders --clip latents.safetensors --fast turbo_vae --sound ear_vae_44k.pyt --scale audio_latent_stats.safetensors --film film.mp4 --cases fp32 film
+```
+
+A17 needs the published folder of the text encoder and a folder of test clips: `clips.json` with a caption for each name,
+and `text-NAME.safetensors` with the stored features. It reads each text once. Its bounds and their reason stand at the
+top of the script, and were written there before the first comparison:
+
+```bash
+run a17_text --encoder text_encoder --clips test-clips
+```
+
+A19 opens a whole published 4-bit set as a job does, and takes the banks of some steps in the order of a plan. The GPU only
+sums their bytes, so the times are those of the drive, the slots and the order. Each step has its seconds, how long it
+waited and its longest wait. The first step is shown apart, since the source looks at every block scale in it. Then every
+bank of one more step goes through the GPU and is compared with an ordinary read. `--pace-ms` holds each bank for as long as the
+maths would, and then the waits should go to zero:
+
+```bash
+run a19_weight_source --weights "$NVFP4_FOLDER"
+run a19_weight_source --weights "$NVFP4_FOLDER" --parts times --pace-ms 900
+```
+
 Take the quickest backend of A1 for everything below, for example `threads-8` or `queue-32`:
 
 ```bash
@@ -263,7 +382,7 @@ Then, on both, one after the other:
 
 ```bash
 run a07_cable $PAIR                                                             # the cable alone
-run a07_cable $PAIR --route pairs --cases gather                                # the other way to gather
+run a07_cable $PAIR --route collective --cases gather                           # the other way to gather
 run a07_cable $PAIR --busy drive,gpu --file "$FILE" --backend "$BEST"           # with drive and GPU at work
 run a02_drive_busy $PAIR --file "$FILE" --backend "$BEST"                       # half an hour with everything at work
 ```
@@ -275,12 +394,26 @@ measurement, on either Spark, the record gives no verdict and says why. Standing
 of its usual samples and for 3 seconds. Before its last word, the output of A7 shows how much each network adapter carried.
 Both rails must have a similar share.
 
-The Layer Rig starts with a slow stand-in for the experts that needs no kernel of ours. Use it to see that everything
-works, then name the real kernel. Those kernels have the cards, the tiles and the rows by number of the engine, so their
-times are those of the product:
+A16 runs the link that the engine itself uses, with exchanges that are only started while the GPU goes on. Start it on both
+Sparks within half a minute:
 
 ```bash
-run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --layers 8 --seconds 60                 # a short trial
+run a16_link $PAIR
+```
+
+It first compares the bytes of 13 exchanges, all of them open at once and with their input dropped at once, with those of
+the plain link between two processes of the same Spark, and ends with an error on both Sparks if one of them differs. Then
+it times the three exchanges of a 540p clip and a note. `more` is what an exchange adds to the products beside it, and
+`hidden` how much of the shorter one of the two costs no time. `host held` is how long Python stood still to start an exchange and to wait for it behind a full queue. It
+has a `MISS` when that is more than half of the queue, because then the wait is one of the host and not of the stream.
+
+The Layer Rig runs the engine's own kernels: `--attention`, `--experts` and `--streams` take the name on a card. Those
+kernels have the cards, the tiles and the rows by number of the engine, so their times are those of the product. The slow
+stand-ins `standin-experts` and `standin-streams` need no kernel of ours. They run only when you name them, and then the
+rig gives no verdict. Use them to see that everything works, then run the real kernels:
+
+```bash
+run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts standin-experts --streams standin-streams --layers 8 --seconds 60    # a short trial
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 540p-25fps
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-inside --shape 720p-25fps
 run a08_layer_rig $PAIR --file "$FILE" --backend "$BEST" --experts experts-bf16-pass             # the table below
@@ -318,12 +451,21 @@ The table counts only for a full run with both Sparks, every lane on, the uneven
 kernels. The script says so when a run does not count, and why. Take the slower Spark's time. They wait for each other at
 every exchange, so the two times are close, and the wait of the quicker one shows up in its `cable` part.
 
+A Spark can hold its GPU back: it is busy, but it gets little power and runs slowly. The rig looks at the samples in which
+the GPU was busy for 90 percent or more. If their median power is under 60 W, it prints `HELD BACK`, shows no table and gives
+no verdict. The times of such a run do not count, so run it again. The record has the numbers under `power`. If the driver
+tells no power, the rig says that it is unknown and judges as always. A run that was held back for less than half of its
+time keeps its verdict, because the time of a step is a median too. The rig then says how many of the busy samples were
+under 60 W. Look at the single steps if there are many.
+
 - `waiting for reads` is time in which the GPU stood still until a layer had arrived from the drive. It is measured on the
   GPU's own clock, between the work before the layer's experts and the experts. If it is more than a few seconds in a
   step, the reading is not hidden, and the step would be quicker with a quicker drive or more resident layers.
 - `host_waited_for_reads` in the record is how long Python waited for a slot. It is not lost time by itself, because
   Python runs ahead of the GPU.
 - `experts` has the stand-in for the router inside, as in A5.
+- `streams` is the pass over the residual streams: one before the first sublayer, one between any two, and a write
+  after the last. Its matrices, answers and scales are random.
 - The dense part is equal work of a simpler kind: 240 products of 6,144 by 8,192 in each step. The numbers in all
   buffers are noise. Only time and memory mean something.
 - INT8 scales are read from the file like everything else, but the kernels get a fixed set, because random bytes are
@@ -349,10 +491,12 @@ touches only files that the record beside them marks as ours, also after a `make
 | `shapes.py`, `loads.py` | Sizes, memory plan and verdict table; random loads with a known imbalance |
 | `kernel_table.py` | The kernels the rig can run, by the name on their card |
 | `rig.py` | The Layer Rig itself |
-| `a01_drive.py` to `a12_expert_groups.py` | One script for each experiment |
+| `a01_drive.py` to `a19_weight_source.py` | One script for each experiment |
 | `gathered_rows.py` | The sorted copy of the rows, for timing and for comparing bytes |
 | `expert_probes.py`, `probe_kernels.py`, `probe_table.py` | The probes of A11, the two kernels only they use, and the table with its reading rules |
+| `published_bank.py` | Reads experts of a published 4-bit file for A14 and makes the copies it compares them with |
 | `group_table.py` | The table of A12 and its verdicts |
 | `kernel_bench.py`, `kernel_cases.py`, `kernel_stress.py`, `expert_runs.py`, `expert_layer.py`, `layer_path.py` | Shared parts of the kernel experiments |
+| `stream_cases.py` | Inputs, stand-in and comparison for the pass over the streams |
 | `compile_kernels.py` | Compiles every kernel on the CPU |
 | `env/` | The environment: pinned versions and the script that builds it |

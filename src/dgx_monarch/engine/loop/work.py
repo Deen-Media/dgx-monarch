@@ -1,18 +1,16 @@
-"""The services behind a forward: my rows, the exchange, expert pieces and the cancel check."""
+"""The services behind a forward: my rows, the exchanges, my heads bank by bank, the counters and the cancel check."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import torch
 
-from .. import ops
 from ..link import Link, any_rank, check_parts, part_range
-from .contract import ExpertHead
+from ..maths.contract import MathsSizes
+from ..pending import Pending
+from ..rows import BLOCK_ROWS
 
-# Keys, values, expert inputs and expert results are rounded to this dtype before
-# they cross between ranks, also when one process holds them all. These are the
-# only rounding points of the exchange. The prediction crosses in FP32, unrounded.
-CARRIED = torch.bfloat16
+_LOST = "rows that are not finite after "  # a counter of ``need_finite``: this and the place
 
 
 class Cancelled(Exception):
@@ -34,26 +32,49 @@ class Work:
         heads: Sequence[int],
         piece_heads: int,
         cancelled: Callable[[], bool],
+        *,
+        borders: Sequence[int] = (),
+        rows_per_call: int = BLOCK_ROWS,
+        heads_per_fill: int | None = None,
     ) -> None:
-        """Hold the parts: ``rows`` and ``heads`` name what each rank gets, in rank order."""
+        """Hold the parts: ``rows`` and ``heads`` name what each rank gets, in rank order.
+
+        A cut between two ranks lies at a border or a multiple of
+        ``rows_per_call`` behind one. ``heads_per_fill`` is how many heads one
+        bank of weights holds, a multiple of ``piece_heads``, which it is without it.
+        """
         link.check_world(rows)
         link.check_world(heads)
-        check_parts(rows, sum(rows), ops.BLOCK_ROWS)
+        if rows_per_call < 1 or rows_per_call % BLOCK_ROWS:
+            raise ValueError(f"{rows_per_call} rows per call; choose a multiple of {BLOCK_ROWS}")
+        check_parts(rows, sum(rows), rows_per_call, borders)
         check_parts(heads, sum(heads), piece_heads)
+        self._heads_per_fill = piece_heads if heads_per_fill is None else heads_per_fill
+        if self._heads_per_fill < 1 or self._heads_per_fill % piece_heads:
+            raise ValueError(f"{self._heads_per_fill} heads in a fill; choose a multiple of {piece_heads}")
         self._link = link
         self._rows = tuple(rows)
         self._heads = tuple(heads)
-        self._piece_heads = piece_heads
+        self._borders = tuple(borders)
+        self._rows_per_call = rows_per_call
         self._cancelled = cancelled
         self._finished_steps = 0
         self._layer = 0
-        self.routed_rows = 0  # rows my experts worked on in this step, counted while running
+        self._counts: dict[str, torch.Tensor] = {}
 
     def begin_step(self, finished_steps: int) -> None:
-        """Start a step: the layer count and the row count begin again."""
+        """Start a step: the layers and every counter begin again."""
         self._finished_steps = finished_steps
         self._layer = 0
-        self.routed_rows = 0
+        self._counts.clear()
+
+    def sizes(self, experts: int, expert_width: int, expert_hidden: int) -> MathsSizes:
+        """Return the sizes that the maths of this clip is made for."""
+        mine = part_range(self._rows, self._link.rank)
+        return MathsSizes(
+            rows=mine.stop - mine.start, all_rows=sum(self._rows), first_row=mine.start, rows_per_call=self._rows_per_call,
+            heads=sum(self._heads), experts=experts, expert_width=expert_width, expert_hidden=expert_hidden,
+            borders=self._borders)
 
     def mine(self, whole: torch.Tensor) -> torch.Tensor:
         """Return my rows of a tensor that holds all rows."""
@@ -74,32 +95,45 @@ class Work:
             raise Cancelled(self._finished_steps, self._layer)
         self._layer += 1
 
-    def attention(
-        self,
-        queries: torch.Tensor,
-        keys: torch.Tensor,
-        values: torch.Tensor,
-        sink_key: torch.Tensor,
-        sink_value: torch.Tensor,
-    ) -> torch.Tensor:
-        """Gather the keys and values of all ranks, then answer my queries."""
-        all_keys = self._link.gather_rows(keys.to(CARRIED), self._rows)
-        all_values = self._link.gather_rows(values.to(CARRIED), self._rows)
-        return ops.attention(queries, all_keys, all_values, sink_key, sink_value)
+    def all_rows(self, mine: torch.Tensor) -> Pending:
+        """Start to gather my rows with those of all ranks, in the type that they have."""
+        return self._link.start_gather(mine, self._rows)
 
-    def experts(
-        self, rows: torch.Tensor, bank: Callable[[int], ExpertHead], k: int, limit: float
-    ) -> torch.Tensor:
-        """Swap to all rows of my heads, run my experts piece by piece, and swap back."""
-        here = self._link.swap_heads(rows.to(CARRIED), self._rows, self._heads)
+    def to_heads(self, mine: torch.Tensor) -> Pending:
+        """Start to swap to all rows of my heads, in the type that they have."""
+        return self._link.start_swap(mine, self._rows, self._heads)
+
+    def from_heads(self, answers: torch.Tensor) -> Pending:
+        """Start to swap back to my rows of all heads."""
+        return self._link.start_swap(answers, self._rows, self._heads, back=True)
+
+    def fills(self) -> tuple[range, ...]:
+        """Return my heads, one range for each bank. They are counted from my first head, as the reads of a layer are."""
         mine = part_range(self._heads, self._link.rank)
-        answers = [here[:, :0]]
-        for first in range(mine.start, mine.stop, self._piece_heads):
-            heads = range(first, min(first + self._piece_heads, mine.stop))
-            weights = ExpertHead(*(torch.stack(part) for part in zip(*(bank(head) for head in heads), strict=True)))
-            piece = here[:, first - mine.start : heads.stop - mine.start]
-            experts, shares = ops.route(piece, weights.router, k)
-            done = ops.grouped_experts(piece, experts, shares, weights.gate, weights.up, weights.down, limit)
-            self.routed_rows += int(done.loads.sum())
-            answers.append(done.rows.to(CARRIED))
-        return self._link.swap_heads(torch.cat(answers, dim=1), self._rows, self._heads, back=True).float()
+        return tuple(range(first, min(first + self._heads_per_fill, mine.stop))
+                     for first in range(mine.start, mine.stop, self._heads_per_fill))
+
+    def count(self, name: str, number: torch.Tensor) -> None:
+        """Add to a counter where ``number`` lies, which makes the CPU wait for nothing."""
+        before = self._counts.get(name)
+        self._counts[name] = number.detach() if before is None else before + number
+
+    def need_finite(self, place: str, rows: torch.Tensor) -> None:
+        """Count the rows that hold a number that is not finite. ``run_steps`` ends the clip when there is one."""
+        self.count(_LOST + place, (~torch.isfinite(rows)).flatten(1).any(dim=1).sum())
+
+    def counts(self) -> dict[str, int]:
+        """Read all counters of this step, in the order in which they began. On a GPU this waits for its work."""
+        found: dict[str, int] = {}
+        for device in {number.device for number in self._counts.values()}:
+            names = [name for name, number in self._counts.items() if number.device == device]
+            found |= dict(zip(names, torch.stack([self._counts[name] for name in names]).tolist(), strict=True))
+        return {name: found[name] for name in self._counts}
+
+
+def need_no_lost_row(counts: Mapping[str, int], step: int) -> None:
+    """End a clip that lost a row. ``counts`` are those of all ranks, so that every rank ends with the same words."""
+    for name, count in counts.items():
+        if count and name.startswith(_LOST):
+            raise FloatingPointError(f"step {step} went wrong in {name.removeprefix(_LOST)}: {count} rows hold a number "
+                                     "that is not finite. The steps before it are saved")

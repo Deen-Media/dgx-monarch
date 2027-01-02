@@ -26,7 +26,7 @@ def add_link_arguments(parser: argparse.ArgumentParser, world: int) -> None:
     parser.add_argument("--rank", type=int, choices=(0, 1), default=0, help="0 opens the port, 1 connects to it")
     parser.add_argument("--address", help="address of rank 0 on the direct cable")
     parser.add_argument("--port", type=int, default=29_611)
-    parser.add_argument("--route", choices=("collective", "pairs"), default="collective")
+    parser.add_argument("--route", choices=("pairs", "collective"), default="pairs")
 
 
 def check_link_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

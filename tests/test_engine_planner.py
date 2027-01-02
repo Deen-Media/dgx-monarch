@@ -39,7 +39,7 @@ def planned(pair: list[MachineFacts], model: ModelSheet, name: str, what: JobSiz
     ("full", "long", (4.3, 1.8, 2.2, 4.3, 2.9), 31.5, (2, 24.0), (1, 12.0), 102.3, 451),
 ])
 def test_the_three_columns_of_the_memory_table(name, what, buffers, allowed, slots, resident, total, read_gb):
-    plan = planned(machines(2), sheet(), name, job(what))
+    plan = planned(machines(2), sheet(times=()), name, job(what))  # no times: as many layers stay as fit
     for row in plan.machines:
         amounts = [line.bytes / GIB for line in row.memory]
         assert amounts[0] == pytest.approx(10.4)
@@ -53,7 +53,7 @@ def test_the_three_columns_of_the_memory_table(name, what, buffers, allowed, slo
 
 
 @pytest.mark.parametrize(("name", "what", "at_five", "at_four"), [
-    ("light", "small", 17.4, 21.7), ("middle", "large", 40.2, 50.2), ("full", "long", 90.2, 112.7),
+    ("light", "small", 17.4, 21.7), ("middle", "large", 44.1, 50.2), ("full", "long", 90.2, 112.7),
 ])
 def test_reading_stays_hidden_at_both_drive_speeds(name, what, at_five, at_four):
     for speed, expected in ((5.0e9, at_five), (4.0e9, at_four)):
@@ -114,8 +114,14 @@ def test_no_time_is_said_and_never_guessed():
     beyond = planned(machines(2), model, "light", job("small", tokens=TOKENS["small"] + 2_501))
     assert beyond.forecast is None and "tokens" in (beyond.no_time or "")
     untimed = replace(size("small"), stages=(replace(size("small").stages[1], seconds=None),))
-    assert "no measured time" in (planned(machines(2), sheet(sizes=(untimed, size("large"), size("long"))),
-                                          "light", job("small")).no_time or "")
+    # The steps were measured, so they are said. What is not known is named, and no sum hides it.
+    partly = planned(machines(2), sheet(sizes=(untimed, size("large"), size("long"))), "light", job("small")).forecast
+    assert partly is not None and (partly.clip, partly.whole, partly.untimed) == (None, None, ("picture",))
+    assert partly.all_steps.planned == pytest.approx(sum(row.steps * row.step.planned for row in partly.steps))
+    text, picture = size("small").stages
+    untimed = replace(size("small"), stages=(replace(text, seconds=None), picture))
+    partly = planned(machines(2), sheet(sizes=(untimed, size("large"), size("long"))), "light", job("small")).forecast
+    assert partly is not None and partly.clip is not None and (partly.whole, partly.untimed) == (None, ("text",))
 
 
 def test_more_text_costs_more_time():
@@ -138,9 +144,11 @@ def test_a_stage_borrows_the_slots_first_and_then_whole_layers():
     plan = planned(machines(2), sheet(), "light", job("small"))
     first, last = plan.machines
     picture = first.stages[1]
-    spare = first.limit_bytes - first.total_bytes + first.slots * first.layer_bytes
+    # The working buffers of the steps are gone by then: lines 1 to 5 of the table.
+    spare = (first.limit_bytes - first.total_bytes + first.slots * first.layer_bytes
+             + sum(line.bytes for line in first.memory[1:6]))
     lent = len(picture.lent_layers)
-    assert lent == 2 and set(picture.lent_layers) <= set(first.resident_layers)
+    assert lent == 1 and set(picture.lent_layers) <= set(first.resident_layers)
     assert spare + (lent - 1) * first.layer_bytes < gib(20.0) <= spare + lent * first.layer_bytes
     assert first.stages[0].lent_layers == ()  # four GiB fit beside the steps
     assert [stage.name for stage in last.stages] == ["text"]
@@ -191,7 +199,7 @@ def test_one_more_layer_stays_as_soon_as_it_fits():
 def test_a_refusal_with_nothing_to_offer_says_so():
     refusal = make_plan([machine("a", limit=40.0), machine("b")], sheet(), "light", job("small"))
     assert not isinstance(refusal, RunPlan)
-    assert refusal.alternatives == () and "No other level or size" in refusal.reason
+    assert refusal.alternatives == () and "No other level, size or length" in refusal.reason
 
 
 @pytest.mark.parametrize(("name", "what", "code"), [("none", "small", "unknown_level"), ("light", "none", "unknown_size")])
@@ -201,7 +209,7 @@ def test_an_unknown_name_is_refused_with_the_known_ones(name, what, code):
     assert refusal.code == code and ("light" in refusal.reason or "small" in refusal.reason)
 
 
-@pytest.mark.parametrize(("count", "resident", "slots"), [(1, 4, 3), (2, 12, 3), (4, 29, 3)])
+@pytest.mark.parametrize(("count", "resident", "slots"), [(1, 4, 3), (2, 12, 3), (4, 17, 3)])
 def test_one_two_and_four_machines_are_different_plans(count, resident, slots):
     share = 2 / count
     model = sheet(times=(time_card("light", "small", count=count, share=share),))
@@ -309,7 +317,8 @@ def test_shares_are_whole_and_complete():
     assert split(17, (1.0, 1.0)) == (9, 8)
     assert split(16, (0.5, 1.0, 0.5)) == (4, 8, 4)
     assert split(1, (1.0, 1.0)) is None
-    assert split_rows(300, 128, (1.0, 1.0)) == (256, 44)
+    assert split_rows(300, 128, (1.0, 1.0)) == (128, 172)  # the short block is the last one
+    assert split_rows(30_737, 1024, (1.0, 1.0)) == (15_360, 15_377)
     assert split_rows(128, 128, (1.0,)) == (128,)
 
 
@@ -398,16 +407,20 @@ def test_layers_lent_before_the_steps_and_the_first_slots_are_read_in():
     model = sheet(sizes=(replace(size("small"), stages=(replace(text, bytes=gib(40.0)), picture)),), times=(
         time_card("light", "small"),))
     plan = planned([machine("a"), machine("b", read=4.0e9)], model, "light", job("small"))
-    assert [len(row.stages[0].lent_layers) for row in plan.machines] == [8, 8]
+    assert [len(row.stages[0].lent_layers) for row in plan.machines] == [7, 7]
     assert plan.forecast is not None and plan.forecast.whole is not None
-    # Eight lent layers and three slots, and the machine with the slower drive sets the time.
-    wait = (8 + 3) * plan.machines[1].layer_bytes / 4.0e9
-    assert plan.forecast.whole.planned - plan.forecast.clip.planned == pytest.approx(20.0 + wait)
+    # Three slots before the first step, and the machine with the slower drive sets the time. All layers come in the
+    # first step, those that stay too, and there the drive works for longer than the rest.
+    row, first = plan.machines[1], plan.forecast.steps[0].step
+    assert plan.forecast.clip is not None
+    fill, every = 3 * row.layer_bytes / 4.0e9, 36 * row.layer_bytes / 4.0e9
+    assert every > first.planned
+    assert plan.forecast.whole.planned - plan.forecast.clip.planned == pytest.approx(20.0 + fill + every - first.planned)
 
-    light = planned(machines(2), sheet(), "light", job("small")).forecast
-    assert light is not None and light.whole is not None
-    fill = 3 * plan.machines[0].layer_bytes / 5.0e9
-    assert light.whole.quick - light.clip.quick == pytest.approx(20.0 + fill)
+    quick = planned([machine("a", read=9e9), machine("b", read=9e9)], sheet(), "light", job("small")).forecast
+    assert quick is not None and quick.whole is not None and quick.clip is not None
+    fill = 3 * plan.machines[0].layer_bytes / 9.0e9
+    assert quick.whole.quick - quick.clip.quick == pytest.approx(20.0 + fill)  # all layers come beside the work
 
 
 @pytest.mark.parametrize("count", [2, 4])
@@ -426,13 +439,22 @@ def test_each_place_runs_its_stage_on_the_right_machines(count):
 
 
 def test_every_lane_follows_its_own_rule():
-    """A slower machine and a longer text. The card was timed on 15,360 of 30,470 rows and 8 of 16 parts."""
+    """A slower machine and a longer text. The card was timed on 15,238 of 30,470 rows and 8 of 16 parts."""
     plan = planned([machine("a", pace=0.8), machine("b")], sheet(), "light", job("small", tokens=32_320))
     slow = plan.machines[0]
-    assert (slow.rows, slow.parts) == (14_336, 7)
+    assert (slow.rows, slow.parts) == (14_464, 7)
     assert plan.forecast is not None
-    rows, longer = 14_336 / 15_360, 32_320 / 30_470
-    got = {row.lane: row.seconds.quick for row in plan.forecast.steps[0].lanes if row.machine == "a"}
+    rows, longer = 14_464 / 15_238, 32_320 / 30_470
+    lanes_of = {name: {row.lane: row.seconds.quick for row in plan.forecast.steps[0].lanes if row.machine == name}
+                for name in "ab"}
+    got = lanes_of["a"]
+    # The step is the longest work with rows and the longest with parts, and who is done earlier waits.
+    sums = {name: (row["attention"] + row["dense"] + row["streams"] + row["cable"], row["experts"])
+            for name, row in lanes_of.items()}
+    step = max(row[0] for row in sums.values()) + max(row[1] for row in sums.values())
+    assert plan.forecast.steps[0].step.quick == pytest.approx(step)
+    for name, row in sums.items():
+        assert lanes_of[name].pop("waiting for the other machines") == pytest.approx(step - sum(row))
     assert got == pytest.approx({
         "attention": 8.84 * rows * longer / 0.8, "experts": 12.96 * 7 / 8 * longer / 0.8,
         "dense": 4.1 * rows / 0.8, "streams": 1.2 * rows / 0.8,

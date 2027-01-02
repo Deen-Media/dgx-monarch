@@ -151,6 +151,16 @@ def _checked(count: int, wanted: int, offset: int) -> int:
     return count
 
 
+def read_last_block(file: DirectFile, address: int) -> int:
+    """Read the piece of a block that a file ends with. A direct read asks for the whole block and gets that piece."""
+    wanted = file.nbytes % ALIGN
+    target = memoryview((ctypes.c_ubyte * ALIGN).from_address(address)).cast("B")
+    count = os.preadv(file.fd, [target], file.nbytes - wanted)
+    if count != wanted:
+        raise ReadError(f"{count} bytes came from the end of the file instead of {wanted}")
+    return count
+
+
 class QueueReader:
     """One thread with many reads queued at the drive."""
 

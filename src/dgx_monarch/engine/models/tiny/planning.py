@@ -9,6 +9,8 @@ from dataclasses import replace
 from math import prod
 
 from ...api import (
+    OPERATIONS,
+    PLAIN,
     TEXT_INPUT,
     ExchangeKind,
     InputSpec,
@@ -86,4 +88,4 @@ def _level(sheet: TinyConfig) -> Level:
         (BufferLine("streams", bytes_per_row=2 * sheet.streams * sheet.width * FULL),
          BufferLine("keys and values", bytes_per_token=2 * sheet.key_heads * sheet.head_width * FULL),
          BufferLine("expert inputs and results", bytes_per_token=2 * sheet.width * FULL)),
-        (KernelChoice("attention", "plain"), KernelChoice("experts", "plain", 1)))
+        tuple(KernelChoice(name, PLAIN, 1 if name == "experts" else None) for name in OPERATIONS))

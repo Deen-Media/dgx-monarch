@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import pytest
 import torch
 
+from dgx_monarch.engine import ops
 from dgx_monarch.engine.kernels import (
     attention_bf16,
     attention_int8,
@@ -14,6 +16,9 @@ from dgx_monarch.engine.kernels import (
     experts_int8,
     packing,
     plain,
+    route,
+    small_passes,
+    turned_heads,
 )
 
 GATE = plain.ClampedGate(slope=1.702, limit=7.0)
@@ -267,6 +272,17 @@ def test_cards_read_back_and_are_not_proven_yet() -> None:
         dataclasses.replace(experts_bf16.CARD_PASS, turn="hadamard")
     with pytest.raises(ValueError, match="version"):  # a card from before the tables had names
         card.KernelCard.from_json(experts_bf16.CARD_PASS.to_json().replace('"card_version": 3', '"card_version": 1'))
+
+
+def test_every_small_pass_has_a_card_without_a_record_and_a_twin_that_is_there() -> None:
+    cards = (turned_heads.CARD, turned_heads.CARD_GATES, small_passes.CARD_GATED, small_passes.CARD_ADD_UP, route.CARD)
+    assert [one.part for one in cards] == ["turned", "gate_heads", "gated", "add_up", "choose"]
+    for one in card.card_table(cards).values():
+        assert card.KernelCard.from_json(one.to_json()) == one
+        assert not one.proven and not one.speeds and not one.versions
+        assert one.row_multiple == 1  # a row has the same bytes in any share of the rows
+        named = re.findall(r"ops\.(\w+)", one.twin)
+        assert all(callable(getattr(ops, name)) for name in named) and bool(named) == (one.part != "add_up")
 
 
 def test_a_proven_card_names_its_versions() -> None:

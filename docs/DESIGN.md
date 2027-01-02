@@ -7494,8 +7494,9 @@ At run time it will use its own Python environment, its own Worker loops and
 its own ports, so the ComfyUI environment stays untouched. Monarch will start,
 watch and stop its processes; NCCL will carry the tensors between the hosts.
 
-The ComfyUI pack remains a front end in its own right. Its models stay on the
-ComfyUI path, and the engine is no replacement for it.
+The ComfyUI pack remains a front end in its own right. No model moves from the
+ComfyUI path to the engine before the engine can do for it all that the ComfyUI
+path does today. Until then the ComfyUI path of that model stays.
 
 ### 12.2 Five rules
 
@@ -7534,6 +7535,34 @@ the function that builds or calls a kernel, so that nothing else needs them.
 `tests/test_engine_boundaries.py` holds both lists, follows each module to the
 end and fails on any other import. Adding a module is a change to this section.
 
+Two outside programs are needed, and neither is an import: `ffmpeg` writes the
+finished file, and `ffprobe` counts its frames and samples again before the file
+gets its name. Both come from the system's package `ffmpeg` and are found
+through `PATH`. This package does not install them. A job looks for both, and for
+the encoders `libx264` and `aac`, before its first step, and is refused with the
+name of what is missing. The record holds the version. Only `engine/output/`
+starts a program.
+
+Inside the engine the folders stand on each other in one direction. A folder may
+import what its line names, and nothing that stands above it. The same test
+holds the table.
+
+| Folder in `engine/` | May import |
+|---|---|
+| `api`, `ops`, `formats`, `weights` | Themselves |
+| `planner` | `api` |
+| `parts` | `ops`; a part never another part (§12.6) |
+| `link` | Itself and the started exchange in `pending.py` |
+| `kernels` | From `weights` the kinds of memory in `buffers.py`. `streams_plain.py`, the plain twin of the stream kernels, only `ops`. Never `maths` |
+| `maths` | `contract.py`: `ops`, and the records of the stream kernels in `kernels/streams_plain.py`. The plain side: `ops`, the contract, and the plain twin in `kernels/streams_plain.py`. The fast side also `kernels`, and the records for the plan's choices |
+| `loop` | `link`, `maths/contract.py` and the started exchange in `pending.py` |
+| `models` | `ops`, `loop/contract.py`, `maths/contract.py`, `api`, `planner`, `parts`, `formats`, `weights`. Never `kernels`, `link`, `output` or `session` |
+| `output` | The writer of sound tracks in `parts/sound/wav.py` |
+| `session` | Everything below it, a model only through the package `models`. Nothing imports `session` |
+
+`rows.py`, which holds the block size, and `unbuilt.py`, which holds the error of
+parts that are not written yet, are open to all.
+
 ### 12.4 Sharing the pair with ComfyUI
 
 Both front ends may be installed on one pair, but only one may have a model in
@@ -7549,8 +7578,9 @@ system frees when its holder dies:
 
 Other programs do not know this lock, so the engine must also read the free
 memory before each job. On a machine without the engine, ComfyUI users must
-notice nothing of the lock. None of this exists yet: today's pack takes no such
-lock.
+notice nothing of the lock. None of this exists yet between the two front ends:
+today's pack takes no such lock. The engine's own jobs already keep each other
+out on one machine, and the measuring scripts take the same lock.
 
 ### 12.5 Words for results and formats
 
@@ -7574,21 +7604,199 @@ engine it means that every result is complete.
 
 The core exists: the public records, the planner, the exchange over gloo, the
 plain operations, the step loop, and Tiny, a small model with random weights
-that proves the core on a CPU. Fast kernels, an NCCL exchange and a reader for
-weights on the drive exist as parts that the core does not use yet (§12.7), and
-so do plain readers for the published weight formats (§12.8). The parts around a
-video model's network exist too: text encoder, picture coders and sound coder.
-There is no network of a real model and no common reader of weight files by
-name, so no job can use these parts yet. No node, command or Studio page uses
-the engine.
+that proves the core on a CPU. MAGI-2 has made one whole clip with its real
+weights, on one Spark. Fast kernels, a link over NCCL and a source that
+streams weights from the drive exist as parts that no job uses yet (§12.7). The
+plain readers for the published weight formats (§12.8) serve MAGI-2's weight
+sources and nothing else. The parts around a video model's network exist too: text
+encoder, picture coders and sound coder.
+
+Of MAGI-2, the first real model, these parts
+exist in `engine/models/magi2/`: its sizes, the table of its tensors, a slow,
+plain forward pass, the sources that read the published files, the sampler,
+the noise rule, the clip sizes and lengths with their limits, the layout of the
+prompt rows, the stage that turns a prompt into text rows with the published text
+encoder, the preparation of given pictures and sounds, its description and sheet
+for the planner, and the cards of its published weight sets.
+
+**What has met the real weights.** One whole job, from its file to the film, since
+2027-01-01. It ran on one Spark with the published NVFP4 set and all operations
+plain: 448 by 256 pixels, 65 frames at 12.5 frames per second, 16 steps. The last
+15 steps continued from the saved first one. The user who asked for the clip
+confirmed that the scene, the spoken sentence and the sounds match the prompt.
+
+The plain forward pass was also measured one step at a time, on one GPU, with the
+same set and since the same day. It gets the last latents
+of a clip, mixed with known noise at a known level, and its answer is compared
+with noise minus clean. A score of 0 is perfect, and an answer of zero scores 1.
+The mark to beat is the noisy input itself, times the one factor that fits best.
+
+| Noise level of the picture | Clips | Picture, answer | Picture, input alone | Sound, answer | Sound, input alone |
+|---|---|---|---|---|---|
+| 0.81, 0.50 and 0.32 | four | 0.06 to 0.19 | 0.50 to 1.00 | 0.15 to 0.53 | 0.54 to 1.00 |
+| 0.98, 0.95 and 0.92 | four at 0.95, two at the others | 0.12 to 0.36 | 0.37 to 0.67 | 0.43 to 0.83 | 0.63 to 0.83 |
+| 0.81, one clip at its full size, 32 by 56 cells | one | 0.06 | 0.58 | 0.17 | 0.99 |
+
+The answer wins in every picture, and in every sound but one: a clip with speech
+at 0.95 scored 0.83 there, against 0.63 for its input. That is not explained.
+
+Both readings of the files agree bit for bit in the tensors that were compared,
+and three layers of a real run, two dense ones and one with experts, agree with a
+second version in FP64 to the rounding of the BF16 state. The measuring tool is
+`benchmark/engine/magi2/`; its [README](../benchmark/engine/magi2/README.md)
+explains every mark.
+
+That run found one fault. The mixing table of the hyper-connections was balanced
+in twenty rounds that began with the columns. In the trained tables that start
+still shows after twenty rounds, and the picture was hardly better than the noisy
+input. Every row is now a softmax first, and then come the same twenty rounds.
+
+**What has not.**
+
+- No second whole clip: one prompt, one size, one length and one seed, judged by
+  one person. Since then the model calls its operations through
+  `maths/plain.py`. The first step of the same clip was run again after that, on
+  the same Spark, and gave the same bytes. So did small copies with random
+  weights. No whole clip with the real weights has run since.
+- No clip from elsewhere. The four behind the scores were made by MAGI-2 in
+  another program, so they cannot settle the quiet conventions that this program
+  chose too. All are wide, at 12.5 frames per second, and all but one score come
+  from a piece of 16 by 28 cells. No given picture and no reference has run.
+- No other stored format than NVFP4, and only with the slow readers.
+- The sound is weaker than the picture, and its scores move by several percent when
+  an input changes in its last bit. They settle little on their own.
+
+What is still unknown stands in two tables in `choices.py`, which are no setting.
+No size of it is called tested, and none of its levels is installed. The
+published decoders and the reader of the published weights are joined to it. The
+fast kernels, the link over NCCL, the streamed weights, the text stage and the
+picture encoder are not. So a job runs on one machine, brings finished text
+features and takes no given picture. No node and no Studio page uses the engine.
+
+**From a prompt to text rows.** `text_features.py` reads the layers of the
+published text encoder one after the other from the drive, runs each and lets it
+go, so the encoder is never in memory as a whole. Several ranks can share the
+layers out, and the cut changes no byte. Finished features can be saved and read
+again. Both ways give the same type, and its record says which encoder, settings
+and prompt the rows were made from. A job that brings a file of features also
+names the folder of the encoder. It is refused when the file was made for another
+prompt, by another encoder or from other tokens, or when its numbers are not
+those that were written. On one GPU the published encoder gave rows that lie
+about 0.01 from the same calculation in FP32, as its BF16 rounding lets expect
+(A17, 2027-01-01).
 
 | Rule of §12.2 | State | Held by |
 |---|---|---|
 | 1. The core knows no model | In force. Constants too live under `engine/models/` and in `engine/parts/*/published.py` only. The core imports no part, and a part imports neither its own `published.py` nor another part | `tests/test_engine_boundaries.py` |
-| 2. Model code knows no machine | In force. Weights reach a forward pass through `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
-| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_forecast.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
-| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there. The fast kernels have plain twins in `engine/kernels/plain.py`, but no dated comparison on a GPU and no off switch yet. The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`; `tests/test_engine_part_qwen_text.py` both ways |
-| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. Nothing writes the whole record of a job yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py` |
+| 2. Model code knows no machine | In force. Weights reach a forward pass through `BankSource` or `WeightSource` in `loop/contract.py`, and a part through `NamedTensors` in `parts/weights.py` | `tests/test_engine_ops.py`, `tests/test_engine_boundaries.py`; equal bytes on 1, 2 and 4 processes in `tests/test_engine_loop.py` |
+| 3. The plan is data | In force. The planner is a pure function of its arguments | `tests/test_engine_planner.py`, `tests/test_engine_planner_shares.py`, `tests/test_engine_forecast.py`; for MAGI-2 `tests/test_engine_magi2_plans.py`, `tests/test_engine_plan_edges.py`; Tiny run as planned in `tests/test_engine_tiny.py` |
+| 4. Every fast path has a plain twin | The plain operations in `engine/ops/` are there, and `maths/plain.py` offers them under the names that a model calls. The fast kernels have plain twins there, in `engine/kernels/plain.py` and in `engine/kernels/streams_plain.py`, but no off switch yet. Only the pass over the streams and the small passes between the products have a dated comparison with their twins on a GPU, on random numbers (§12.7). The text encoder can use torch's joined attention kernel; `Manner.joined` turns it off | `tests/test_engine_ops.py`, `tests/test_engine_kernels_interpreted.py`, `tests/test_engine_streams.py`, `tests/test_engine_small_passes.py`, `tests/test_engine_turned_heads.py`, `tests/test_engine_route.py`; `tests/test_engine_part_qwen_text.py` both ways |
+| 5. One job, one record | The records exist. Each saved step holds the results of all steps before it, so a clip that stopped or failed keeps what it did. A job on one rank writes its record at the start, after each step and at the end, whatever the end is. There is no plan in it yet | `tests/test_engine_loop.py`, `tests/test_engine_records.py`, `tests/test_engine_session.py`, `tests/test_engine_session_ends.py` |
+
+**The plan of a clip.** `make_plan` in `engine/planner/plan.py` takes what one or
+more machines say of themselves, the sheet of a model and the size of a clip. It
+answers with a plan or with a refusal. No job calls it yet, and a job on one rank
+counts its memory from the same lines.
+
+- **Shares.** In every layer the expert heads can start only when the rows of all
+  machines are there, and the rows only when all heads are back. So a step is as
+  long as the longest work with rows plus the longest work with heads, and the
+  planner makes each of the two as short as it can be by itself. More rows on a
+  machine cannot make up for fewer heads, because the others would wait for it.
+  Rows are cut where a call begins, and heads are never cut. Each machine has its
+  own pace, and nothing assumes that two are equally fast. Tests try every cut
+  between two and between three machines, and none gives a shorter step.
+- **Memory.** Every line is counted from the sizes of the model or was measured.
+  While one operation is plain, the larger memory of the plain pass is counted.
+  The lines of the kernels also say how those are called: the router scores one
+  expert head at a time, and a dense layer holds the product of all its rows, but
+  only one call of the values behind the activation. Code that holds more has to
+  change the line too.
+- **Time.** A forecast needs measured times. Without them the plan says what is
+  missing, and nothing is guessed.
+- **Refusals** name the machine, the missing amount and who holds the memory. They
+  offer only what would fit, and say where a memory was never measured.
+
+**One job on one rank.** `engine/session/` runs a job file to its film:
+`python -m dgx_monarch.engine.session.command run job.json`. It works like this:
+
+- **Nothing that can be known before is found later.** Files and their digests,
+  the folder, `ffmpeg`, the room on the drive, the lock and the free memory are
+  checked before the first step. A refusal has a code, says what to do, and
+  leaves no trace in the folder. The memory is compared with an estimate that
+  leaves a share of the machine free, so a job never makes it swap.
+- **The record is whole at every moment.** It is written beside its old version
+  and then takes its name. One that still says `running` while no job runs
+  belongs to a job that was killed.
+- **A job goes on from its last saved step** with `--continue`, after a stop, a
+  fault or a kill, and ends with the digests of a job in one go. Another job in
+  the same folder is refused with the names of what differs, and so are steps of
+  other weights, text features or choices. A damaged step is refused with the
+  file to remove, and the job then goes on from the step before it.
+- **Ctrl-C and SIGTERM** end a job before its next layer or frame. A closed
+  terminal or a full drive of the log ends only the lines of progress.
+- **The network goes before the decoders come.** Its weights are closed, and the
+  memory is checked again. Weights that `open_held` opened for several jobs stay.
+- **A model is a name.** The package `engine/models` hands out a job of a model
+  behind the interface in `models/contract.py`, and loads the model's folder
+  only then. The session opens a clip in one place.
+- **The device is a choice and no fallback.** Rows, latents and the sampler stay
+  in main memory; the network and the decoders run on the GPU or, when asked, on
+  the CPU. The two round in another order, so their steps do not mix.
+
+The small copy of MAGI-2 with small random decoders ran whole jobs on one GPU
+(2027-01-01). Three jobs, one of them stopped after a step and continued, gave
+equal bytes in every step, frame, sample and file. With the real weights a
+second job repeated the first step, with equal bytes. No other step has run twice.
+
+The published weights of the network are read through one function,
+`published_weights` in `engine/models/magi2/opening.py`. It looks at every header
+and every file length before anything starts, and refuses files that are stored
+in another way than the level of the job says. On a CPU it gave the same bytes as
+the reader alone (2027-01-01), and the whole clip above came through it.
+
+All operations run plain and the record says so. Several ranks and fast kernels
+are refused with the name of what is missing.
+
+**The contracts for the first clip.** A model calls its operations by name on the
+`Maths` that its clip was given, and asks for its weights and exchanges the same
+way. `maths/plain.py` does all of them on `ops`. Every clip of MAGI-2 runs
+through it, with the bytes that it had before. The fast side is not built. Tiny
+is smaller than its maths would be, so it keeps its own sums, on the same
+exchanges. `output` writes the finished file, and `session` runs one rank's whole
+job and keeps its record. The frames go to `ffmpeg` one by one, and a film whose
+frames and samples are not all there never gets its name. A call to a missing
+part raises `NotBuiltYet`, which names the work that brings it and what can be
+used until then. These rules bind every model:
+
+- **One step is one run of the network.** A sampler that needs two runs for a
+  step counts two. What it remembers between steps are named tensors of the
+  latent, there from the first latent on. `Job.steps` stays the number that the
+  user gave.
+- **A weight got by name is good until the next layer begins**, so a source may
+  use its memory again. `CountedWeights` in `engine/models/counted.py` keeps such
+  weights to the end of a job, so only a source that leaves its answers alone may
+  stand behind it.
+- **The model rounds, the exchange does not.** An exchange keeps the number type
+  that it is given. It only starts when it is called, and the model waits for it
+  where it needs the rows, so other work fits between. A rank without rows or
+  without heads starts every exchange as well.
+- **Counters are read once a step.** They add up where the numbers lie, and all
+  ranks sum them at the end of a step. One of them counts rows that hold a
+  number that is not finite. Such a row ends the clip on every rank, with the
+  name of the first place that saw one, and the step is not saved. So no
+  operation of `Maths` may refuse such a row in the middle of a layer.
+- **The life of a model is not the life of a clip.** Link, weight source, slots
+  and kept layers may stay open from one job to the next. The maths belongs to
+  one clip, because calls are cut by its rows.
+- **A border begins a new sequence.** A model may name rows where one begins, as
+  for a prompt and a negative prompt in one run. Rows look only at rows of their
+  own sequence, the numbering of calls starts again there, and a cut between
+  ranks may lie there. Each sequence has the bytes that it has alone. MAGI-2 has
+  no borders. Its first and last matrices are not cut at them yet, so a model
+  that brings some must see to that.
+- **A record may grow.** A missing key takes the default of its field, and a key
+  that nobody knows is refused.
 
 **The parts around a network.** A part is plain functions over named tensors. It
 asks for its weights by name, layer by layer, each once per pass, so it never has
@@ -7604,9 +7812,20 @@ The published weights of both picture coders and of the sound coder gave the
 stored results of the makers' programs within rounding. The text encoder did so
 with small random weights; its published weights have run from the first layer to
 the last that is used, but have not been compared with another program. All of
-this was on a CPU (2027-01-01). Nothing has run on a GPU, and no real recording
-or clip has been used. The repository's own tests need no weight file: they
-compare each part with a second calculation on small random weights.
+that was on a CPU (2027-01-01).
+
+The three decoders then ran on one GPU with their published weights and the
+stored latents of a real clip of 65 frames at 896 x 512 (2027-01-01): TurboVAED in
+BF16 and in FP32, the decoder of Wan 2.2 in FP32, and the sound decoder. Every
+repeat gave equal bytes, and so did the windows when two ranks shared them out.
+Both ranks were played by one machine. A window of TurboVAED took 2.7 GiB in BF16
+and 3.5 GiB in FP32, and the decoder of Wan 2.2 took 9.8 GiB. That is more than
+the slices that the formulas in `costs.py` count, so the memory plan of a job
+adds room for it. The picture encoder and the sound encoder have not run on a GPU
+with their published weights.
+
+The repository's own tests need no weight file: they compare each part with a
+second calculation on small random weights.
 
 **No pickle.** Nothing in the engine unpickles a file, with or without a
 restricted loader. The sound coder is published as a torch file with a pickle as
@@ -7620,10 +7839,10 @@ kernel x samples x 4 bytes passes 2^32 for one clip. The sound coder refuses suc
 a piece and works in short pieces by default. A reference program that runs there
 in one piece can be wrong.
 
-**Without torch.** `engine/api/`, `engine/planner/`, the `planning.py` of a model
-folder, and the sizes, published numbers and costs of each part load no torch, so
-a process that only describes or plans stays light. A test runs that import and
-looks.
+**Without torch.** `engine/api/`, `engine/planner/`, the record and the job file
+in `engine/session/`, the `planning.py` of a model folder, and the sizes,
+published numbers and costs of each part load no torch, so a process that only
+describes or plans stays light. A test runs that import and looks.
 
 **Between ranks.** Before the first step all ranks compare what they were given,
 and different weights, text, parts or starting steps are refused. A rank lost in
@@ -7634,8 +7853,12 @@ raises its own error, the others raise `LinkError` with its number.
 
 ### 12.7 Kernels, slots and measurements
 
-These parts are built and tested on a CPU. None of them has run a model, and the
-core does not use them yet.
+These parts are built and tested on a CPU, and the pass over the streams and the
+small passes also on a GPU with random numbers. The streamed weights ran on a GPU
+with the published files, and with no maths behind them. The link ran between two
+GPUs, with no model on it. No job uses any of it yet. Only the direct reads have
+served a model: the plain reader of MAGI-2's files uses them, without the slots
+(§12.6).
 
 - **`engine/kernels/`** has Triton kernels for experts in BF16 and INT8 and for
   unpacking 4-bit and turned weights, and thin calls for attention: torch's own
@@ -7650,18 +7873,104 @@ core does not use them yet.
   (`expert_groups.py`), or inside the product kernel. With two buffers the
   groups alternate between two GPU streams, and each buffer belongs to one
   stream. The groups must give the bytes of the full unpacking.
+- **A published 4-bit file is read where it lies.** Such a file has the first
+  number in the high half of a byte, keeps its block scales in tiles, and starts
+  a plane at any byte. Each byte order is a form with a name of its own
+  (`BYTE_ORDERS` in `packing.py`), and the order and the start are constants of
+  the compiled kernel. The start comes from the address of the plane and is
+  never passed in. `bank_views.py` turns the planes of a bank and its factors
+  into the weights of one head and copies nothing but the factors. The GPU may
+  not load four bytes from an odd address. So a kernel loads whole words from
+  the multiple of 4 at or below the first byte, and shifts neighbours together.
+  Each word it loads holds at least one byte of the plane. A slot is made of
+  whole blocks, so none of them lies outside, and a plane for which that does
+  not hold is refused. So is an expert that does not fill whole tiles of scales.
+- **The factor of an expert goes to the results.** The published files have one
+  FP32 number for each expert. It multiplies the output rows and never the BF16
+  weights, which could not hold the product exactly. When weights are rounded
+  to INT8 on the way, the new scale of a row is multiplied by it.
+- **The small passes between the products** hold FP32 in registers and write only
+  BF16: the norm and turn of queries and keys and the head gates in
+  `turned_heads.py`, the gated activation and the sum of three parts in
+  `small_passes.py`. Their plain twins are the operations in `engine/ops/`. In
+  plain torch the numbers between go to memory in FP32. A pass gets a kernel only
+  where torch on a few rows at a time is clearly slower, which A18 measures. The
+  head gates have none. The sum is the close case. Its kernel saves 0.05 to
+  0.12 s of a step and stays, because torch needs hundreds of calls for the same
+  work, and the one thread that makes them has to keep the GPU busy. On 2027-01-01
+  A18 compared all of them with FP64 and with their twins on one Spark, and every
+  mark was met. Each pass has a card, the head gates too, and none names that run
+  as its record yet.
+- **The choice of experts** in `route.py` gives the lower expert the place
+  between equal scores, as the stable sort of the plain twin does, and returns
+  the experts in rising order. A kernel cannot stop at a row whose score is no
+  number, so it marks the row: its shares are no numbers, and its experts are
+  valid ones, so that no later kernel reads from a wrong address. The plain twin
+  marks it alike when it is asked to, as plain maths do, and refuses it otherwise.
+  The count of lost rows ends the clip before that step is saved (§12.6).
 - **Rows by number.** Gate and up read each row from the inputs by its number,
   so no sorted copy of the rows is made. The places behind the last row hold
   the number of a real row, because a kernel reads past the end of an expert.
+- **`engine/kernels/streams.py`** joins the write after one sublayer and the read
+  before the next into one pass over the residual streams. Its plain twin is
+  `streams_plain.py`. Three designs were timed on the worker Spark on 2027-01-01,
+  without a clock cap, at about 2.5 GHz. The quickest at every size is `again`:
+  10.9 ms for a pass at 540p, 20.3 ms at 540p with 25 frames and 25.5 ms at 720p
+  with 6 seconds, against 172, 324 and 403 ms in plain torch. It makes the
+  numbers from the streams within 7e-6 of FP64 where they have a size of 1 to 6,
+  and 1 in 10,000 normed values differs from the plain twin. For that, each tile
+  starts its own sum in the tensor cores and FP32 adds the tiles. The rounding
+  inside the tensor cores leans one way, and one sum for a whole row was up to
+  1.8e-4 off. The form of the mixing table (`rounds`, `softmax` or
+  `softmax-rounds`) is a named setting of the recipe and has no default there,
+  so each model has to name its own. For MAGI-2 tests with the real weights chose
+  `softmax-rounds` (2027-01-01): the softmax of each row, then 20 rounds. The
+  runs on the GPU above had tables of the form `rounds`. The pass takes a
+  finished table, so the form changes neither its work nor its times. The small
+  kernel that makes the tables was compared with its twin in Triton's
+  interpreter only.
 - **`engine/weights/`** reads from the drive with direct reads only and fills a
   fixed set of slots. A slot becomes free in one place, when the GPU events of
   every stream that used it have passed. Slots are registered memory unless
   someone asks for another kind. A kernel that reads its weights more than once
   refuses pinned slots, since the GPU's cache does not keep what it reads from
   there. A pass that reads every byte once may take them.
+- **A clip's weights come in fills.** A fill is one layer and one run of
+  neighbouring heads (`weights/fills.py`). A plan counts in parts, and a part is
+  one piece of heads, so each model turns the parts of a plan into the heads of
+  its fills in one place (`heads_of_fills` of MAGI-2). Each plane keeps the odd
+  start that it has in the file, and no block of a slot serves two planes. `FillStream` in
+  `weights/fill_stream.py` reads the fills ahead on one thread, in the order of
+  the plan, clip after clip. A fill that stays is read once and needs a slot of
+  its own beside those that the others take turns in. A file that changes while
+  the model is open, a short file, a failed read, an order that cannot work and
+  a wait past its limit each end the clip with one named error.
+- **`StreamedBanks`** in `engine/models/magi2/source.py` is the weight source on
+  top of it, for published 4-bit sets that the kernels can read in place. It
+  lends one fill for a `with` block, as the planes that the kernels take and as
+  single heads from the slow reader, and gives the slot back once, also after an
+  error. What it cannot stream it refuses when it opens, by name. `AskedBanks`
+  beside it reads each bank when it is asked for. It is slow, takes every format
+  that has a reader, and is there for comparison. Both have the same identity.
+  On a CPU, heads of several layers of the real set came out of the slots bit for
+  bit as the slow reader gives them, and small clips gave equal steps with both.
+  A19 runs the source alone on a GPU. On one Spark (2027-01-01), with 8 heads a
+  fill and three slots, the 36 fills of a step came in 23.5 s, which is 5.55 GB/s.
+  With 0.8 s of other work for each bank the clip waited for its first fill only.
+  All 36 banks were equal to ordinary reads of the files. No job opens it yet.
 - **`engine/link/nccl.py`** gathers rows and swaps heads over NCCL with unequal
   parts. It refuses an address that is not on the cable, and a watcher notices
-  a rank that has died. It does not implement `Link` yet.
+  a rank that has died. `CableLink` in `engine/link/cable.py` is the `Link` over
+  it. An exchange only starts, and its `wait` holds up the GPU's stream and never
+  the host. Notes go over the store in which the ranks met, and each one carries
+  the order of the exchanges so far. Ranks that started different ones refuse at
+  the next note, because NCCL would pair them without an error. A lost rank ends
+  the others; while the main thread hangs inside CUDA, another one is told. The
+  tests run it over gloo on a CPU. On 2027-01-01 it ran over the cable between two
+  GPUs, with the gathers and swaps of a clip, and every byte was right. A gather can
+  go straight from each GPU to the other (`pairs`) or through NCCL's own gather of
+  equal parts (`collective`). Both gave the same bytes. `pairs` was the quicker one
+  and is used unless a caller names the other. Swaps go the same way with both.
 - **`benchmark/engine/`** measures all of this on random numbers, behind a guard
   for memory, time, other GPU programs and a clock cap. It is no part of the
   installed package. Its [README](../benchmark/engine/README.md) has the order.
@@ -7674,7 +7983,10 @@ the tensor cores the input columns in other groups of 16, and a sum rounds after
 each group. So the two forms give different bytes. A clip that changed the form
 on the way, or ran one on each Spark, would equal neither, and no comparison of
 digests would hold for it. Codes with a level table do not have this limit:
-their pass and their kernel must give equal bytes.
+their pass and their kernel must give equal bytes. Published files read in place
+are summed in the same groups of 16 both ways, at any start, and a test on the
+compiled code holds that. The rule of one form for a clip covers them too, since
+another compiler could change it.
 
 On a CPU the tests compile the kernels for the Spark's chip and run their code
 in Triton's interpreter against the plain twins. That proves indices, masks and
@@ -7685,8 +7997,22 @@ equal bytes on one and two Sparks. Those need a record from a GPU.
 
 `src/dgx_monarch/engine/formats/` holds one card and one plain reader for each
 way a published file stores a matrix. The readers are the slow, simple side: a
-fast path for a format is compared with its reader. Nothing loads a model
-through them yet.
+fast path for a format is compared with its reader. One thing loads a model
+through them: `PublishedWeights` in `engine/models/magi2/published.py`. It
+checks a whole set from its headers, then reads and unpacks each tensor when it
+is asked for, and keeps none. The two sources in `source.py` stand on it: they
+take the headers and the tensors by name from there. A job keeps what is no expert
+bank, so it reads those tensors once. The kernels have fast paths for the three
+layouts of 4-bit numbers with FP8 block scales (§12.7). Their tests compare every bit with
+`nvfp4.py`, and A14 does so on a real file with scales in tiles. A fast path
+cannot refuse a scale byte that is no number, as the reader does. It writes no
+number there, but the clamps behind gate and up turn that into their limit, and
+the clip is then wrong without an error. So the code that fills the slots looks
+for the bytes 7F and FF as soon as a fill has arrived and before a kernel may
+read it (`weights/scale_bytes.py`). It refuses the file by name, with the layer,
+the part and the byte. Only the weight source knows which bytes of a fill are
+scales, so it marks their ranges when it makes the fill. The look is on the CPU,
+on the thread that reads, and once for each range while the file is open.
 
 - **The bytes decide.** `registry.py` asks every reader, and exactly one must
   say yes from markers, names, types and shapes. The name of a file or a
@@ -7703,7 +8029,11 @@ through them yet.
   reader cannot tell the right weights from such a file, so no consent could
   make the result right. The text names what to use instead. Three of the
   seven have no caller yet: another version of a set, a missing file beside the
-  weights, and a closed format. They wait for the code that loads a whole set.
+  weights, and a closed format. The code that opens a whole set
+  (`engine/models/magi2/published_set.py`) refuses what is missing, doubled or
+  of another shape, as damaged. It does not compare a set with the cards below,
+  so it does not notice another version. The identity in a job's record comes
+  from the headers too, and is the same for two versions with equal headers.
 - **Which sets exist is knowledge of a model.** The cards of the published
   MAGI-2 sets are in `engine/models/magi2/weight_sets.py`, each pinned to one
   revision.

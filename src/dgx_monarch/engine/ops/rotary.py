@@ -1,8 +1,10 @@
-"""Rotary positions in the two layouts that models use.
+"""Rotary positions in the layouts that models use.
 
 ``rotary_angles`` and ``rotate``: neighbouring channels form a pair, and any
-number of axes each have their own share of the width. ``half_speeds`` and
-``rotate_halves``: channel ``m`` pairs with channel ``m`` + half the width.
+number of axes each have their own share of the width. ``band_angles`` and
+``rotate_pairs``: the model names the frequencies and the two channels of every
+pair. ``half_speeds`` and ``rotate_halves``: channel ``m`` pairs with channel
+``m`` + half the width.
 """
 from __future__ import annotations
 
@@ -31,12 +33,10 @@ def rotary_angles(positions: torch.Tensor, axes: Sequence[RotaryAxis]) -> torch.
         raise ValueError(f"{positions.shape[1]} position columns for {len(axes)} axes")
     if any(axis.width <= 0 or axis.width % 2 for axis in axes):
         raise ValueError(f"every axis needs an even, positive width: {[axis.width for axis in axes]}")
-    parts = []
-    for column, axis in enumerate(axes):
-        steps = [axis.base ** (-2.0 * pair / axis.width) for pair in range(axis.width // 2)]
-        frequencies = torch.tensor(steps, dtype=torch.float64, device=positions.device)
-        parts.append(positions[:, column].double()[:, None] * frequencies)
-    return torch.cat(parts, dim=1).float()
+    return band_angles(
+        positions,
+        [[axis.base ** (-2.0 * pair / axis.width) for pair in range(axis.width // 2)] for axis in axes],
+    )
 
 
 def rotate(rows: torch.Tensor, angles: torch.Tensor) -> torch.Tensor:
@@ -48,14 +48,7 @@ def rotate(rows: torch.Tensor, angles: torch.Tensor) -> torch.Tensor:
     turned = 2 * angles.shape[1]
     if turned > rows.shape[2]:
         raise ValueError(f"{turned} channels to turn in a width of {rows.shape[2]}")
-
-    def run(block: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
-        cos, sin = torch.cos(angle)[:, None], torch.sin(angle)[:, None]
-        first, second = block[..., 0:turned:2], block[..., 1:turned:2]
-        pairs = torch.stack([first * cos - second * sin, first * sin + second * cos], dim=-1)
-        return torch.cat([pairs.flatten(-2), block[..., turned:]], dim=-1)
-
-    return in_blocks(run, rows.float(), angles)
+    return rotate_pairs(rows, angles, range(0, turned, 2), range(1, turned, 2))
 
 
 def half_speeds(pairs: int, base: float, device: torch.device) -> torch.Tensor:
@@ -74,3 +67,45 @@ def rotate_halves(rows: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> t
         raise ValueError(f"{2 * pairs} channels to turn in a width of {rows.shape[-1]}")
     first, second, rest = rows.split([pairs, pairs, rows.shape[-1] - 2 * pairs], dim=-1)
     return torch.cat([first * cos - second * sin, second * cos + first * sin, rest], dim=-1)
+
+
+def band_angles(positions: torch.Tensor, bands: Sequence[Sequence[float]]) -> torch.Tensor:
+    """Return the turning angle of every channel pair, in FP32, shape [rows, pairs].
+
+    ``positions`` is [rows, axes] and ``bands`` names the frequencies of each
+    axis. The angles of the first axis come first, its bands in the order given.
+    """
+    if positions.shape[1] != len(bands):
+        raise ValueError(f"{positions.shape[1]} position columns for {len(bands)} axes")
+    parts = [
+        positions[:, column].double()[:, None] * torch.tensor(steps, dtype=torch.float64, device=positions.device)
+        for column, steps in enumerate(bands)
+    ]
+    return torch.cat(parts, dim=1).float()
+
+
+def rotate_pairs(
+    rows: torch.Tensor, angles: torch.Tensor, first: Sequence[int], second: Sequence[int]
+) -> torch.Tensor:
+    """Turn channel ``first[n]`` with channel ``second[n]`` by angle ``n`` of the row, in FP32.
+
+    Shapes: rows [rows, heads, width], angles [rows, pairs]. A channel that no
+    pair names stays as it is.
+    """
+    named = [*first, *second]
+    if not len(first) == len(second) == angles.shape[1]:
+        raise ValueError(f"{len(first)} and {len(second)} channels for {angles.shape[1]} angles")
+    if len(set(named)) != len(named) or not set(named) <= set(range(rows.shape[2])):
+        raise ValueError(f"the pairs must name different channels below {rows.shape[2]}")
+    one, other = (torch.tensor(list(side), dtype=torch.int64, device=rows.device) for side in (first, second))
+
+    def run(block: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
+        wide = block.float()
+        cos, sin = torch.cos(angle)[:, None], torch.sin(angle)[:, None]
+        a, b = wide[..., one], wide[..., other]
+        turned = wide.clone()
+        turned[..., one] = a * cos - b * sin
+        turned[..., other] = a * sin + b * cos
+        return turned
+
+    return in_blocks(run, rows, angles)

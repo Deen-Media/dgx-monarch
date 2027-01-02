@@ -27,8 +27,10 @@ one job across both hosts (cfg2, Ulysses, or ring), or run one full job per GPU
 **Can I use it without ComfyUI?**
 Not today. The project is building DGX Monarch Engine, which will run without
 ComfyUI beside the node pack. It is under construction and not in any release,
-so there is nothing to install or switch on. ComfyUI users need to do nothing:
-the node pack stays ([DESIGN.md](DESIGN.md#12-dgx-monarch-engine)).
+so there is nothing to install or switch on. ComfyUI users need to do nothing.
+No model moves from the node pack to the engine before the engine can do for it
+all that the node pack does today; until then its ComfyUI path stays
+([DESIGN.md](DESIGN.md#12-dgx-monarch-engine)).
 
 **Did you write a faster sampler?**
 No. The split uses stock xDiT / xfuser over stock NCCL. This project provides

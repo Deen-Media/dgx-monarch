@@ -40,6 +40,8 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from .packing import BYTE_ORDERS
+
 SHARED_MEMORY_BYTES = 101_376
 THREADS_PER_WARP = 32
 
@@ -232,6 +234,7 @@ DOWN_INT8 = (Tile(128, 128, 64, 4, 8), Tile(64, 128, 64, 4, 8), Tile(128, 256, 6
 # tile. ``benchmark/engine/`` times the candidates and compares their bytes.
 TILES_BF16 = {"bf16": (GATE_UP_HALF_STEP, DOWN_BF16[0]), "fp4": (GATE_UP_BF16[0], DOWN_BF16[0]),
               "int8": (GATE_UP_BF16_TURNED[0], DOWN_BF16[0]), "w4a8": (GATE_UP_BF16_TURNED[0], DOWN_BF16[0])}
+TILES_BF16 |= dict.fromkeys(BYTE_ORDERS, TILES_BF16["fp4"])  # published 4-bit files
 
 
 def tiles_bf16(form: str) -> tuple[Tile, Tile]:

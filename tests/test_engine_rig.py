@@ -169,22 +169,24 @@ def layers_file(tmp_path):
 
 
 @pytest.mark.parametrize("weights", ("int8", "fp4"))
-@pytest.mark.parametrize("experts", ("standin-experts", "plain-experts"))
+@pytest.mark.parametrize(("experts", "streams"), (("standin-experts", "standin-streams"),
+                                                  ("plain-experts", "plain-streams")))
 @pytest.mark.parametrize("drive", (True, False))
-def test_a_tiny_rig_runs_steps_on_the_cpu(layers_file, weights, experts, drive):
+def test_a_tiny_rig_runs_steps_on_the_cpu(layers_file, weights, experts, streams, drive):
     shape = _tiny(weights)
     shape = shape.with_changes(expert_width=16)
     if shape.layer_bytes % BLOCK:
         pytest.fail(f"the tiny layer has {shape.layer_bytes} bytes, off the grid")
     table = kernel_table.kernel_table()
     setting = rig.RigSetting(kernel_table.pick(table, "plain-attention", "attention"),
-                             kernel_table.pick(table, experts, "experts"), load="even", memory="system", drive=drive)
+                             kernel_table.pick(table, experts, "experts"), kernel_table.pick(table, streams, "streams"),
+                             load="even", memory="system", drive=drive)
     backend = make_backend("threads-2", BLOCK)
     with layers_file(shape, 2) as file:
         made = rig.LayerRig(shape, setting, rig.NoCable(1), file, backend, device="cpu")
         try:
             steps = [made.step() for _ in range(3)]
-            assert torch.isfinite(made._streams).all()
+            assert torch.isfinite(made._streams.state.float()).all()
             reads = [read.key for read in made.reads()]
         finally:
             made.close()
@@ -204,7 +206,8 @@ def test_a_slot_that_cannot_be_had_frees_the_slots_before_it(layers_file, monkey
         return had[0]
 
     monkeypatch.setattr(rig, "HostBuffer", second_fails)
-    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
+    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], table["standin-streams"],
+                             load="even", memory="system")
     backend = make_backend("threads-1", BLOCK)
     try:
         with layers_file(shape, 2) as file, pytest.raises(BufferMemoryError, match="no more"):
@@ -239,7 +242,8 @@ class _SlowBackend:
 
 def test_a_slow_drive_shows_as_waiting_and_not_as_slow_experts(layers_file, tmp_path, monkeypatch):
     shape, table, found, now = _tiny("int8"), kernel_table.kernel_table(), {}, [0]
-    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
+    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], table["standin-streams"],
+                             load="even", memory="system")
     monkeypatch.setattr(rig, "time", _clock(perf_counter=lambda: now[0]))
     for delay in (0, 40):
         backend = _SlowBackend(now, delay)
@@ -279,7 +283,8 @@ def test_a_file_with_too_few_layers_is_read_again_from_its_front(layers_file):
     assert [piece.offset for piece in pieces] == [0, 100, 0, 100, 0]
     assert [piece.key for piece in pieces] == list(range(5))
     shape, table = _tiny("int8"), kernel_table.kernel_table()
-    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
+    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], table["standin-streams"],
+                             load="even", memory="system")
     backend = make_backend("threads-2", BLOCK)
     with layers_file(shape, 1) as file:
         made = rig.LayerRig(shape, setting, rig.NoCable(0), file, backend, device="cpu")
@@ -294,7 +299,8 @@ def test_a_file_with_too_few_layers_is_read_again_from_its_front(layers_file):
 def test_a_shortened_step_reads_only_its_own_layers(layers_file):
     shape = _tiny("int8")
     table = kernel_table.kernel_table()
-    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], load="even", memory="system")
+    setting = rig.RigSetting(table["plain-attention"], table["standin-experts"], table["standin-streams"],
+                             load="even", memory="system")
     backend = make_backend("queue-2", BLOCK)
     with layers_file(shape, 2) as file:
         made = rig.LayerRig(shape, setting, rig.NoCable(0), file, backend, device="cpu", layers=2)
@@ -350,7 +356,8 @@ def test_the_drive_measurement_from_end_to_end(tmp_path, layers_file, monkeypatc
         assert record["warm_up"]["check_s"] > 0 and record["settings"]["file"] == "layers.bin"
 
 
-def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsys):
+@pytest.mark.parametrize("watts", (None, 40.0))
+def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsys, watts):
     monkeypatch.setitem(SHAPES, "720p6s-high", _tiny("int8"))
     steps, available = [], [1 * GIB, 25 * GIB, 20 * GIB, 22 * GIB]  # the first look falls into the warm-up
 
@@ -362,7 +369,7 @@ def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsy
 
         def step(self):
             with open(run.log, "a", encoding="utf-8") as log:
-                log.write(json.dumps({"t": time.time(), "available": available[len(steps)]}) + "\n")
+                print(json.dumps({"t": time.time(), "available": available[len(steps)], "gpu_load": 96.0, "gpu_w": watts}), file=log)
             steps.append(super().step())
             return steps[-1]
 
@@ -372,7 +379,8 @@ def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsy
     monkeypatch.setenv("TRITON_CACHE_DIR", "")
     layers_file(_tiny("int8"), 2).close()
     run, need = _run(tmp_path, a08_layer_rig, "--file", str(tmp_path / "layers.bin"), "--memory", "system",
-                     "--lanes", "maths+drive", "--attention", "plain-attention", "--load", "even", "--seconds", "3")
+                     "--lanes", "maths+drive", "--attention", "plain-attention", "--experts", "standin-experts",
+                     "--streams", "standin-streams", "--load", "even", "--seconds", "3")
     assert need.memory == _tiny("int8").planned_memory()
     a08_layer_rig.measure(run)
     (record,) = _records(run)
@@ -381,9 +389,10 @@ def test_the_layer_rig_from_end_to_end(tmp_path, layers_file, monkeypatch, capsy
     assert record["summary"]["most_memory_used"] == most_used
     assert record["summary"]["under_the_memory_limit"] is (most_used <= LIMIT)
     assert record["summary"]["gpu_waited_for_reads_s"] >= 0 and record["settings"]["distinct_layers"] == 2
-    assert record["summary"]["not_judged_because"] and json.loads(record["settings"]["cards"]["experts"])["name"]
+    assert record["summary"]["power"]["held_back"] is (None if watts is None else True)
+    assert ("was held back" in record["summary"]["not_judged_because"]) is (watts is not None) and json.loads(record["settings"]["cards"]["experts"])["name"]
     shown = capsys.readouterr().out
-    assert "No verdict" in shown and "96 or less" in shown
+    assert "No verdict" in shown and ("96 or less" in shown) is (watts is None)
 
 
 def test_the_stand_in_agrees_with_the_truth():
@@ -406,6 +415,8 @@ def test_a_kernel_is_picked_by_name_and_part():
     assert kernel_table.pick(table, "experts-bf16-inside", "experts").card.record is None
     with pytest.raises(ValueError, match="no kernel for attention"):
         kernel_table.pick(table, "standin-experts", "attention")
+    with pytest.raises(ValueError, match="no kernel for streams"):
+        kernel_table.pick(table, "standin-experts", "streams")
     with pytest.raises(ValueError, match="two cards"):
         kernel_table.kernel_table(["benchmark.engine.kernel_table:KERNELS"])
 
@@ -417,6 +428,13 @@ def test_another_token_count_changes_the_rig_and_ends_the_verdict(tmp_path):
     assert shape.rows == (57_728, 57_745) and shape.name == "115473-tokens" and shape.resident == HIGH.resident
     assert need.memory == shape.planned_memory() > HIGH.planned_memory()
     assert a08_layer_rig.may_be_judged(run.args)
+
+
+def test_no_stand_in_runs_unless_it_is_named(tmp_path):
+    run, _ = _run(tmp_path, a08_layer_rig, "--file", "x", "--lanes", "maths")
+    for part in ("attention", "experts", "streams"):
+        assert kernel_table.pick(kernel_table.kernel_table(), getattr(run.args, part), part)
+        assert not getattr(run.args, part).startswith(("standin", "plain"))
 
 
 def _samples(count, seconds, nbytes=5_000_000_000):
@@ -473,8 +491,9 @@ def test_the_cable_is_judged_only_beside_drive_and_gpu():
 
 def test_only_a_whole_run_with_real_kernels_is_judged():
     good = SimpleNamespace(shape="720p6s-high", lanes="all", world=2, layers=None, load="uneven", resident=None, tokens=None,
-                           slots=None, attention="attention-bf16", experts="experts-bf16-pass")
+                           slots=None, attention="attention-bf16", experts="experts-bf16-pass",
+                           streams="streams-two")
     assert a08_layer_rig.may_be_judged(good) is None
     for change in ({"shape": "540p-standard"}, {"tokens": 115_473}, {"lanes": "maths"}, {"world": 1}, {"layers": 3}, {"load": "even"},
-                   {"resident": 4}, {"experts": "standin-experts"}):
+                   {"resident": 4}, {"experts": "standin-experts"}, {"streams": "standin-streams"}):
         assert a08_layer_rig.may_be_judged(SimpleNamespace(**{**vars(good), **change}))

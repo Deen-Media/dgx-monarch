@@ -27,6 +27,8 @@ class Job:
     The user chooses within what the model's ``SizeOption`` allows. ``shape``,
     ``frames_per_second``, ``frames`` and ``steps`` may stay None: then the
     usual value of the size holds, for the frames that of the frame rate.
+    ``steps`` stays the number that the user gave, also when the sampler runs the
+    network more than once for each of them.
     """
 
     model: str

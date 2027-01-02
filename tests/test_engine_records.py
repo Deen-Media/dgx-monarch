@@ -126,7 +126,10 @@ def changed(**changes: object) -> str:
     (changed(text="\ud800"), "Job.text holds half of a character pair"),
     (changed(model=" "), "model is empty"),
     (changed(files={}), "Job.files must be a JSON list"),
+    (changed(files=None), "Job.files must be a JSON list"),
+    (changed(seed=None), "Job.seed must be of type int"),
     (changed(files=[{"name": "start"}]), r"Job.files\[0\] lacks keys: sha256"),
+    (changed(files=[{"name": "start", "sha256": DIGEST, "more": 1}]), r"Job.files\[0\] holds unknown keys: more"),
     (changed(files=[{"name": "start", "sha256": "AB" * 32}]), "not a SHA-256"),
     (to_json(JOB).replace('"seed":7,', ""), "Job lacks keys: seed"),
     (to_json(JOB).replace('"seed":7', '"seed":7,"seed":8'), "same key twice"),
@@ -140,6 +143,90 @@ def changed(**changes: object) -> str:
 def test_a_fault_in_the_text_is_named(text, words):
     with pytest.raises(ValueError, match=words):
         from_json(text, Job)
+
+
+def without(text: str, *path: str | int) -> str:
+    """The text of a record with one key taken out."""
+    body = json.loads(text)
+    at = body["data"]
+    for step in path[:-1]:
+        at = at[step]
+    del at[path[-1]]
+    return json.dumps(body)
+
+
+def test_a_missing_key_takes_the_default_of_its_field():
+    text = to_json(JOB)
+    for name in ("shape", "frames", "frames_per_second", "steps", "continues"):
+        text = without(text, name)
+    assert from_json(text, Job) == JOB
+    assert from_json(without(text, "files"), Job) == dataclasses.replace(JOB, files=())
+    # Further down in a record too, and what is read this way is written with every key again.
+    made = plan()
+    older = without(without(to_json(made), "kernels", 1, "parts_at_once"), "machines", 0, "kept_free_bytes")
+    assert from_json(older, RunPlan) == made and to_json(from_json(older, RunPlan)) == to_json(made)
+
+
+def test_only_a_field_without_a_default_must_be_there():
+    """For every record: taking a key out is a fault exactly when its field has no default."""
+    for made in records():
+        kind = type(made)
+        for field in dataclasses.fields(kind):  # type: ignore[arg-type]
+            text = without(to_json(made), field.name)
+            if field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
+                with pytest.raises(ValueError, match=f"{kind.__name__} lacks keys: {field.name}"):
+                    from_json(text, kind)
+            elif getattr(made, field.name) == field.default:
+                assert from_json(text, kind) == made
+
+
+@dataclasses.dataclass(frozen=True)
+class Grown:
+    """A record that got fields later, one of them with a default that is made anew."""
+
+    first: int
+    names: tuple[str, ...] = dataclasses.field(default_factory=tuple)
+    least: int = 0
+
+    def __post_init__(self) -> None:
+        if self.least > self.first:
+            raise ValueError("first is below least")
+
+
+def test_a_default_goes_through_the_checks_of_its_record():
+    def text(**data: object) -> str:
+        return json.dumps({"record": "Grown", "version": 1, "data": data})
+
+    assert from_json(text(first=3), Grown) == Grown(3)
+    with pytest.raises(ValueError, match="Grown: first is below least"):
+        from_json(text(first=-1), Grown)
+    with pytest.raises(ValueError, match="Grown holds unknown keys: later"):
+        from_json(text(first=3, later=1), Grown)
+    with pytest.raises(ValueError, match="the text lacks keys: version"):
+        from_json('{"record": "Grown", "data": {"first": 3}}', Grown)
+
+
+def test_a_layer_can_be_read_in_parts():
+    first = Read(1, 3, 0, None, None)
+    assert (first.part, first.after_part) == (0, 0)
+    assert Read(1, 3, 1, 1, 3, part=1, after_part=0).part == 1
+    for late in ({"part": 0, "after_part": 0}, {"part": 1, "after_part": 1}):
+        with pytest.raises(ValueError, match="before its layer is due"):
+            Read(1, 3, 1, 1, 3, **late)
+    with pytest.raises(ValueError, match="go together"):
+        Read(1, 3, 1, None, None, after_part=1)
+    made = dataclasses.replace(
+        plan().machines[0], parts=9, parts_per_read=8, layer_bytes=900, slots=2, resident_layers=(),
+        streamed_layers=(3,), reads=(first, Read(1, 3, 1, None, None, part=1)))
+    assert made.reads_per_layer == 2
+    assert [made.bytes_of(read) for read in made.reads] == [800, 100]
+    assert made.read_bytes_per_step == 900
+    whole = dataclasses.replace(made, parts_per_read=None, reads=(first,))
+    assert (whole.reads_per_layer, whole.bytes_of(first)) == (1, 900)
+    with pytest.raises(ValueError, match="a slot, a layer or a part"):
+        dataclasses.replace(made, parts_per_read=9)
+    with pytest.raises(ValueError, match="parts_per_read is 0"):
+        dataclasses.replace(made, parts_per_read=0)
 
 
 def test_numbers_and_choices_are_read_strictly():

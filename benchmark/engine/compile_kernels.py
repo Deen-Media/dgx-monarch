@@ -11,18 +11,19 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
 import tempfile
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from dgx_monarch.engine.kernels import expert_layout as layout
 from dgx_monarch.engine.kernels.expert_layout import SHARED_MEMORY_BYTES, Tile
-from dgx_monarch.engine.kernels.packing import FILE_TURN, TURNS
+from dgx_monarch.engine.kernels.packing import BYTE_ORDERS, FILE_TURN, TURNS, WORD, ByteOrder
 
 CAPABILITY = 121
 TABLE = {"tile_expert": "*i32", "tile_first": "*i64", "tile_count": "*i32"}
@@ -35,7 +36,10 @@ PACKED = {form: {"weights": kind, "block_scales": kind, "levels": "*fp32" if for
 
 @dataclass(frozen=True)
 class Build:
-    """One kernel with its compile-time values."""
+    """One kernel with its compile-time values.
+
+    ``loose``: the pointers that are only multiples of 4, not of 16. Triton compiles another kernel for these.
+    """
 
     name: str
     kernel: Any
@@ -43,6 +47,8 @@ class Build:
     values: dict[str, int | bool | None]
     warps: int
     stages: int = 3
+    loose: tuple[str, ...] = ()
+    fused: bool = True  # whether a product and a sum may share one rounding, as the kernel's launch says it
 
 
 @dataclass(frozen=True)
@@ -63,9 +69,12 @@ class Compiled:
     registers: int
     spilled_bytes: int
     flushes_small_numbers: bool
+    flushing: tuple[str, ...]  # the instructions that take a very small number for zero
     reads_ahead: bool
     sums_chain: bool
     k_widths: tuple[int, ...]
+    fused_products: int  # instructions that round a product and a sum only once
+    longest_sum: int  # products that the tensor cores add up in one go; each addition loses something
 
 
 def _tiled(tile: Tile) -> dict[str, int | bool | None]:
@@ -139,6 +148,7 @@ def _walk_builds() -> Iterator[Build]:
 def _unpack_builds() -> Iterator[Build]:
     from dgx_monarch.engine.kernels import unpack
     built = unpack._kernels()
+    round_fp4 = unpack._round_kernel("fp4")
     for width in (512, 2048):
         for name, form, kind in (("fp4", "fp4", "*bf16"), ("int8", "int8", "*bf16"), ("w4a8", "w4a8", "*i8"),
                                  ("int8 copied", "int8", "*i8")):
@@ -147,11 +157,46 @@ def _unpack_builds() -> Iterator[Build]:
                         {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": unpack.WIDE_TILE}, 4)
         yield Build(f"unpack turn_back {width}", built.turn_back, {"weights": "*i8", "wide": "*bf16", "start": "i32"},
                     {"WIDTH": width, "TURN": TURN, "BN": unpack.ROW_TILE}, 8)
-        yield Build(f"unpack round_fp4 {width}", built.round_fp4,
-                    {"packed": "*u8", "block_scales": "*u8", "whole": "*i8", "row_scale": "*fp32", "start": "i32"},
+        yield Build(f"unpack round_fp4 {width}", round_fp4,
+                    {"packed": "*u8", "block_scales": "*u8", "factor": "*fp32", "whole": "*i8", "row_scale": "*fp32",
+                     "start": "i32"},
                     {"WIDTH": width, "BN": 32 if width <= unpack.NARROW_ROW else 8}, 4)
     yield Build("unpack turn_inputs 512", built.turn_inputs, {"values": "*bf16", "turned": "*bf16", "rows": "i32"},
                 {"WIDTH": 512, "TURN": TURN, "BN": 16}, 4)
+
+
+def _published_builds() -> Iterator[Build]:
+    """The kernels for published files, from words at multiples of 16 and, as in a real file, of 4 only."""
+    for build in _published_orders():
+        yield build
+        if "nvfp4_tiled" in build.name:
+            yield replace(build, name=f"{build.name} at any word", loose=("weights", "packed", "block_scales", "levels"))
+
+
+def _published_orders() -> Iterator[Build]:
+    """Published 4-bit files as they lie: every order and start for the pass, and the usual order for the others."""
+    from dgx_monarch.engine.kernels import unpack
+    from dgx_monarch.engine.kernels.experts_bf16 import kernels
+    words = {"weights": "*u32", "block_scales": "*u32", "levels": "*u32"}
+    half = {"out_scale": "*fp32", "middle": "*bf16", **words, **TABLE}
+    for form, start in itertools.product(BYTE_ORDERS, range(WORD)):
+        name, key = f"{form} from byte {start}", ByteOrder(*BYTE_ORDERS[form], start, 0)
+        for width in (512, 2048):
+            yield Build(f"unpack widen {name} {width}", unpack._widen_kernel(key), {**words, "wide": "*bf16", "start": "i32"},
+                        {"WIDTH": width, "LEVEL_ROWS": 512, "BN": unpack.ROW_TILE, "BK": unpack.WIDE_TILE}, 4)
+        if form != "nvfp4_tiled":
+            continue
+        for width in (512, 2048):
+            yield Build(f"unpack round {name} {width}", unpack._round_kernel(key),
+                        {"packed": "*u32", "block_scales": "*u32", "factor": "*fp32", "whole": "*i8",
+                         "row_scale": "*fp32", "start": "i32"},
+                        {"WIDTH": width, "BN": 32 if width <= unpack.NARROW_ROW else 8}, 4)
+        gate_up, down = layout.tiles_bf16(form)
+        yield Build(f"experts-bf16 gate_up {name} {gate_up.label()}", kernels(key).gate_up,
+                    {**half, "rows_in": "*bf16", "numbers": "*i64", "slope": "fp32", "limit": "fp32"},
+                    {**SIZES, "TURN": 0, **_tiled(gate_up)}, gate_up.warps, gate_up.stages)
+        yield Build(f"experts-bf16 down {name} {down.label()}", kernels(key).down, {**half, "rows_out": "*bf16"},
+                    {**SIZES, **_tiled(down)}, down.warps, down.stages)
 
 
 def _probe_builds() -> Iterator[Build]:
@@ -173,20 +218,100 @@ def _probe_builds() -> Iterator[Build]:
                     gate.warps, gate.stages)
 
 
+def _stream_builds() -> Iterator[Build]:
+    """Every tile that A13 times, for a layer with one matrix and for one with a matrix for each class."""
+    from dgx_monarch.engine.kernels import streams
+    from dgx_monarch.engine.ops import MIXINGS
+
+    from .stream_cases import CLASSES, RECIPE
+    built, piece = streams.kernels(), RECIPE.width & -RECIPE.width
+    halves, wide, whole = ("state", "answer", "source", "normed"), ("mix", "gains", "bias", "scales", "numbers"), "i32"
+    types = {**dict.fromkeys(halves, "*bf16"), **dict.fromkeys((*wide, "matrices", "raw", "tables"), "*fp32"),
+             "classes": "*i32", "rows": whole, "rounds": whole, "answer_step": whole, "factor": "fp32", "small": "fp32"}
+    sizes = {"WIDTH": RECIPE.width, "STREAMS": RECIPE.streams, "NUMBERS": RECIPE.numbers, "READ_AT": RECIPE.read_at,
+             "ROUNDED": RECIPE.rounded, "KEEP": False, "PIECES": RECIPE.width // piece, "PIECE": piece}
+
+    def build(name: str, kernel: Any, warps: int, stages: int = streams.STAGES, **values: int | bool | None) -> Build:
+        return Build(f"streams {name}", kernel, types, values, warps, stages=stages, fused=streams.FUSE_ROUNDING)
+
+    for tile in (tile for tiles in streams.TILES.values() for tile in tiles):
+        for blocks, write in ((1, True), (CLASSES, True), (1, False)):
+            both = {**sizes, "MATRICES": blocks, "SCALES": CLASSES, "WRITE": write, "BM": tile.rows}
+            name = f"{'' if write else 'read half of '}{tile.label()}, {blocks} matrices"
+            if tile.design == "held":
+                yield build(name, built.held, tile.warps, **both, READ=True, GROUP=tile.group)
+            else:
+                yield build(name, built.swept, tile.warps, tile.stages, **both, AGAIN=tile.design == "again",
+                            BK=tile.channels, SLOTS=1 << (RECIPE.numbers - 1).bit_length())
+    yield build("write half", built.held, 8, **sizes, MATRICES=1, SCALES=1, WRITE=True, READ=False, BM=1, GROUP=1)
+    yield build("gather", built.gather, 8, **sizes, SCALES=CLASSES)
+    for form in MIXINGS:  # a test asks for one build by a part of its name, so no name may lie inside another
+        yield build(f"balance by {form} only", built.balance, 4, STREAMS=RECIPE.streams, FIRST=1, SHARES=form != "rounds",
+                    LARGEST=form == "softmax-rounds", BM=streams.BALANCE_ROWS)
+
+
+def _small_builds() -> Iterator[Build]:
+    """The small passes between the products, in the sizes of a step of 40 layers and in those that A18 times."""
+    from dgx_monarch.engine.kernels import route, small_passes, turned_heads
+    half, number, whole = "*bf16", "fp32", "i32"
+    warps, tile_of, most = small_passes.WARPS, small_passes.tile_of, small_passes.VALUE_TILE
+    for hidden in (2048, 16_384):
+        yield Build(f"small gated {hidden} values", small_passes.kernels().gate,
+                    {**dict.fromkeys(("product", "hidden"), half), **dict.fromkeys(("limit", "slope", "shift"), number)},
+                    {"HIDDEN": hidden, "GATE_AT": 0, "UP_AT": hidden, "BN": tile_of(hidden, most)}, warps)
+    yield Build("small add_up", small_passes.kernels().add,
+                {**dict.fromkeys(("first", "second", "third", "total"), half),
+                 **dict.fromkeys(("first_factor", "second_factor", "third_factor"), number)},
+                {"BN": tile_of(6144, most)}, warps)
+    for heads, scales in itertools.product((8, 64), (1, 3)):
+        yield Build(f"small turned {heads} heads, {scales} scales", turned_heads.kernels(),
+                    {"heads": half, "scales": "*fp32", "classes": "*i32", "angles": "*fp32", "result": half,
+                     "row_step": whole, "small": number},
+                    {"HEADS": heads, "WIDTH": 128, "PAIRS": 48, "APART": 48, "SCALES": scales,
+                     "BH": tile_of(heads, turned_heads.HEAD_TILE)}, warps)
+    # The plan counts the router for one head at a time. One Spark has all 16 heads, which A18 times, and 8 are an even half.
+    for heads, on_logit in itertools.product((1, 8, 16), (False, True)):
+        yield Build(f"small choose for {heads} heads, bias on the {'logit' if on_logit else 'score'}", route.kernels(),
+                    {**dict.fromkeys(("logits", "bias", "shares"), "*fp32"), "experts": "*i32", "factor": number,
+                     "floor": number, **dict.fromkeys(("row_step", "head_step", "count"), whole)},
+                    {"HEADS": heads, "EXPERTS": 256, "CHOSEN": 8, "ON_LOGIT": on_logit, "BM": route.CHOICE_TILE}, warps)
+
+
 def builds(only: str = "") -> list[Build]:
     """Every kernel in every size that the experiments offer, filtered by a part of the name."""
-    return [build for source in (_bf16_builds, _int8_builds, _walk_builds, _unpack_builds, _probe_builds)
+    return [build for source in (_bf16_builds, _int8_builds, _walk_builds, _unpack_builds, _published_builds,
+                                   _probe_builds, _stream_builds, _small_builds)
             for build in source() if only in build.name]
 
 
-def aligned(names: list[str], types: dict[str, str]) -> dict[tuple[int], list[tuple[str, int]]]:
-    """Say that every pointer is a multiple of 16 bytes, as Triton finds out by itself for a real tensor.
+def aligned(names: list[str], types: dict[str, str], loose: tuple[str, ...] = ()) -> dict[tuple[int], list[tuple[str, int]]]:
+    """Say that every pointer but the ``loose`` ones is a multiple of 16 bytes, as Triton finds out for a real tensor.
 
     Without this the compiler loads byte by byte, never reads ahead, and its
     figures say nothing about the kernel that will run.
     """
     return {(number,): [("tt.divisibility", 16)] for number, name in enumerate(names)
-            if types.get(name, "").startswith("*")}
+            if types.get(name, "").startswith("*") and name not in loose}
+
+
+def longest_sum(ptx: str) -> int:
+    """The most tensor core products that the text adds into one register before something else is written there.
+
+    One tile of ``K`` channels takes ``K / 16`` of them for each pair of operands. A sum that goes on into the next
+    tile shows more.
+    """
+    added: dict[str, int] = {}
+    longest = 0
+    for line in ptx.splitlines():
+        code = line.partition("//")[0]
+        if "mma.sync" in code:
+            result, *_, start = (re.findall(r"%r\d+", part) for part in re.findall(r"\{([^}]*)\}", code))
+            added.update({new: added.get(old, 0) + 1 for new, old in zip(result, start, strict=True)})
+            longest = max(longest, *(added[register] for register in result))
+        elif written := re.match(r"\s+(?:@\S+\s+)?[a-z][\w.]*\s+(\{[^}]*\}|%r\d+)", code):
+            for register in re.findall(r"%r\d+", written[1]):
+                added.pop(register, None)
+    return longest
 
 
 def compile_one(build: Build) -> Compiled:
@@ -195,11 +320,9 @@ def compile_one(build: Build) -> Compiled:
     from triton.compiler import ASTSource
     from triton.compiler import compile as triton_compile
 
-    from dgx_monarch.engine.kernels.triton_parts import FUSE_ROUNDING
-
     names = build.kernel.arg_names
     signature = {name: "constexpr" if name in build.values else build.types[name] for name in names}
-    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types))
+    source = ASTSource(build.kernel, signature, constexprs=dict(build.values), attrs=aligned(names, build.types, build.loose))
     said = io.StringIO()
     before = os.environ.get("TRITON_DUMP_PTXAS_LOG")
     os.environ["TRITON_DUMP_PTXAS_LOG"] = "1"  # the assembler then says what it used
@@ -207,7 +330,7 @@ def compile_one(build: Build) -> Compiled:
         with contextlib.redirect_stdout(said):
             done = triton_compile(source, target=GPUTarget("cuda", CAPABILITY, 32),
                                   options={"num_warps": build.warps, "num_stages": build.stages,
-                                           "enable_fp_fusion": FUSE_ROUNDING})
+                                           "enable_fp_fusion": build.fused})
     finally:
         if before is None:
             del os.environ["TRITON_DUMP_PTXAS_LOG"]
@@ -226,9 +349,12 @@ def compile_one(build: Build) -> Compiled:
     return Compiled(name=build.name, shared_bytes=int(done.metadata.shared),
                     registers=number(r"(\d+) registers"), spilled_bytes=number(r"(\d+) bytes spill"),
                     flushes_small_numbers=".ftz" in done.asm["ptx"],
+                    flushing=tuple(sorted(set(re.findall(r"[a-z]\w*[\w.:]*\.ftz[\w.]*", done.asm["ptx"])))),
                     reads_ahead="cp.async" in done.asm["ptx"],
                     sums_chain=bool(products) and all(result == start for result, start in products),
-                    k_widths=tuple(int(widths.pop()) for widths in dots))
+                    k_widths=tuple(int(widths.pop()) for widths in dots),
+                    fused_products=len(re.findall(r"\b(?:fma|mad)\.\S*f32", done.asm["ptx"])),
+                    longest_sum=longest_sum(done.asm["ptx"]))
 
 
 def main(argv: list[str] | None = None) -> int:

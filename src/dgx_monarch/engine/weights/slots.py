@@ -44,6 +44,10 @@ class GpuEvent(Protocol):
         ...
 
 
+def _never() -> bool:
+    return False
+
+
 def record_cuda_event(stream: Any) -> GpuEvent:
     """Record a new event at the end of ``stream``; the pool's event source on a GPU."""
     import torch
@@ -95,10 +99,13 @@ class SlotPool:
             self._sweep()
             return tuple(slot.state for slot in self._slots)
 
-    def begin_read(self, key: Hashable, timeout: float | None = None) -> Lease:
-        """Wait for a free slot and claim it for reading ``key`` into it."""
+    def begin_read(self, key: Hashable, timeout: float | None = None, stopped: Callable[[], bool] = _never) -> Lease:
+        """Wait for a free slot and claim it for reading ``key`` into it.
+
+        ``stopped`` ends this wait alone and leaves the pool as it is. Call ``wake`` after it has turned true.
+        """
         with self._changed:
-            slot = self._wait(lambda: self._first(SlotState.FREE), timeout, f"a free slot for {key!r}")
+            slot = self._wait(lambda: self._first(SlotState.FREE), timeout, f"a free slot for {key!r}", stopped)
             self._fillings += 1
             slot.state, slot.key, slot.released = SlotState.READING, key, False
             slot.filling = slot.order = self._fillings
@@ -108,6 +115,22 @@ class SlotPool:
         """Say that every byte of the filling has arrived."""
         with self._changed:
             self._held(lease, SlotState.READING).state = SlotState.READY
+            self._changed.notify_all()
+
+    def drop(self, lease: Lease) -> None:
+        """Give up a filling that the GPU never got, whether it is complete or not. ``lease`` is that of ``begin_read``.
+
+        No read into the slot may be in flight any more.
+        """
+        with self._changed:
+            slot = self._held(lease, SlotState.READING, SlotState.READY)
+            slot.events, slot.released = [], True
+            self._sweep()
+            self._changed.notify_all()
+
+    def wake(self) -> None:
+        """Let every waiting thread look again at what it waits for."""
+        with self._changed:
             self._changed.notify_all()
 
     def take(self, key: Hashable, timeout: float | None = None) -> Lease:
@@ -170,13 +193,16 @@ class SlotPool:
             if slot.released and all(event.query() for event in slot.events):
                 slot.state, slot.released, slot.events = SlotState.FREE, False, []
 
-    def _wait(self, look: Callable[[], _Slot | None], timeout: float | None, what: str) -> _Slot:
+    def _wait(self, look: Callable[[], _Slot | None], timeout: float | None, what: str,
+              stopped: Callable[[], bool] = _never) -> _Slot:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             if self._error is not None:
                 raise SlotError(f"the pool stopped while waiting for {what}") from self._error
             if self._closed:
                 raise SlotError(f"the pool was closed while waiting for {what}")
+            if stopped():
+                raise SlotError(f"told to stop while waiting for {what}")
             self._sweep()
             slot = look()
             if slot is not None:

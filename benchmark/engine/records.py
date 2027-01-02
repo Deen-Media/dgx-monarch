@@ -16,7 +16,11 @@ from . import machine
 
 # Raise this when the same name and settings can give other bytes or a field changes its meaning.
 # 2: turned INT8 uses the sign table "regular" and no longer "sylvester", and ``clock_cap`` was added.
-RECORD_VERSION = 2
+# 3: the streams are mixed in the form "softmax-rounds" and no longer "rounds", and A3 and A13 name their stream recipe.
+# 4: the rounds after a softmax begin with a largest share of 1, as in the network; the last digits of the tables differ.
+RECORD_VERSION = 4
+BUSY_LOAD = 90.0  # percent; from here on the GPU had work all the time
+HELD_BACK_W = 60.0  # a busy GPU that takes less than this is held back: by heat, by its supply or by a fault
 
 
 def write(out: Path, name: str, role: str, settings: dict[str, Any], samples: Any, summary: dict[str, Any],
@@ -79,6 +83,21 @@ def read_log(log: Path) -> list[dict[str, Any]]:
 def machine_between(log: Path, started: float, ended: float) -> list[dict[str, Any]]:
     """Return the watcher's samples taken between two moments of ``time.time``."""
     return [row for row in read_log(log) if started <= row["t"] <= ended]
+
+
+def power_while_busy(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Say from the watcher's samples whether the GPU was busy and still got little power.
+
+    ``held_back`` is true or false, or None where nobody can tell: the driver gave no power, or the GPU was never busy.
+    It goes by the median, as the time of a step does, so it stays false for a run that was held back for less than half of
+    its time. ``samples_under_the_limit`` tells of that.
+    """
+    busy = [row for row in rows if (row.get("gpu_load") or 0.0) >= BUSY_LOAD]
+    watts = [row["gpu_w"] for row in busy if row.get("gpu_w") is not None]
+    median = statistics.median(watts) if watts else None
+    return {"busy_samples": len(busy), "median_busy_w": median,
+            "samples_under_the_limit": sum(value < HELD_BACK_W for value in watts),
+            "held_back": None if median is None else median < HELD_BACK_W}
 
 
 def spread(values: Sequence[float]) -> dict[str, float]:

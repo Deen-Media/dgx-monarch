@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .choice import ClipSettings, settle
-from .facts import JobSize, MachineFacts
+from .facts import MOST_BYTES, JobSize, MachineFacts, facts_as_read
 from .plan import make_plan
 from .sheet import (
     BufferLine,
@@ -21,6 +21,7 @@ from .sheet import (
 )
 
 __all__ = [
+    "MOST_BYTES",
     "BufferLine",
     "ClipSettings",
     "CountLine",
@@ -37,6 +38,7 @@ __all__ = [
     "StepGroup",
     "TimeCard",
     "When",
+    "facts_as_read",
     "make_plan",
     "settle",
 ]

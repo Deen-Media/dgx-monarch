@@ -9,8 +9,10 @@ import functools
 from types import SimpleNamespace
 from typing import Any
 
-# How a weight tensor may be stored: the names in ``parts().tiles``.
-FORMS = ("bf16", "int8", "fp4", "w4a8")
+from .packing import BYTE_ORDERS, ByteOrder
+
+# How a weight tensor may be stored. ``packing.for_kernel`` makes the key in ``parts().tiles`` of a published form.
+FORMS = ("bf16", "int8", "fp4", "w4a8", *BYTE_ORDERS)
 # Whether a product and a sum may share one rounding. Said aloud, because the next
 # Triton changes its default, and with it the bytes.
 FUSE_ROUNDING = True
@@ -23,7 +25,8 @@ def parts() -> Any:
     A tile function takes the packed weights, block scales and level table, the
     output rows and the first input column, and gives weights [BN, BK] in BF16 or
     INT8. A form without block scales or levels gets any pointer there. A new form
-    needs a function here and nothing in the kernels.
+    needs a function here and nothing in the kernels. Published 4-bit files have one
+    for each ``ByteOrder``, built when it is first asked for.
     """
     import triton
     import triton.language as tl
@@ -113,14 +116,73 @@ def parts() -> Any:
         whole = libdevice.rint(value * inverse[:, None])
         return tl.minimum(tl.maximum(whole, -127.0), 127.0).to(tl.int8), tl.div_rn(peak, most)
 
-    tiles = {"bf16": dense_tile, "int8": dense_tile, "fp4": fp4_tile, "w4a8": level_tile}
+    # Published 4-bit files as they lie, from here to ``Tiles``.
+    @triton.jit
+    def load_words(words, place, SHIFT: tl.constexpr):
+        """The 4 bytes that start ``SHIFT`` bytes into each of these words, as one number."""
+        found = tl.load(words + place)
+        if SHIFT != 0:
+            found = (found >> (8 * SHIFT)) | (tl.load(words + place + 1) << (32 - 8 * SHIFT))
+        return found
+
+    @triton.jit
+    def published_tile(words, scale_words, row, k, HALF_FIRST: tl.constexpr, SCALE_PLACE: tl.constexpr,
+                       SHIFT: tl.constexpr, SCALE_SHIFT: tl.constexpr, WIDTH: tl.constexpr, BN: tl.constexpr,
+                       BK: tl.constexpr):
+        """FP32 values [BN, BK], all exact in BF16, with the sign of a scale. A scale byte that is no number gives none.
+
+        In gate and up the clamps behind the product turn that into a finite number, so it can go unseen there."""
+        word = load_words(words, row[:, None] * (WIDTH // 8) + k // 8 + tl.arange(0, BK // 8)[None, :], SHIFT)
+        # Eight codes a word. With the high half first the two codes of a byte change places.
+        column = tl.arange(0, 8)
+        if HALF_FIRST == "high":
+            column = column ^ 1
+        code = ((word[:, :, None] >> (4 * column)[None, None, :]) & 15).to(tl.int32)
+        bits = ((code & 7) << 22) | ((code & 8) << 28)
+        value = bits.to(tl.float32, bitcast=True) * 85070591730234615865843651857942052864.0
+        # Four scales a word, one for each 16 of 64 columns.
+        part = k // 64 + tl.arange(0, (BK + 63) // 64)
+        if SCALE_PLACE == "tiled":
+            place = 128 * ((row >> 7)[:, None] * (WIDTH // 64) + part[None, :]) + (4 * (row & 31) + ((row >> 5) & 3))[:, None]
+        else:
+            place = row[:, None] * (WIDTH // 64) + part[None, :]
+        four = load_words(scale_words, place, SCALE_SHIFT)
+        if BK < 64:
+            group = (k // 16) % 4 + tl.arange(0, BK // 16)
+        else:
+            group = tl.arange(0, 4)
+        raw = ((four[:, :, None] >> (8 * group)[None, None, :]) & 255).to(tl.int32)
+        scale = (((raw & 127) << 20) | ((raw & 128) << 24)).to(tl.float32, bitcast=True)
+        scale = tl.where((raw & 127) == 127, float("nan"), scale * 1329227995784915872903807060280344576.0)
+        scale = tl.reshape(scale, (BN, BK // 16))
+        wide = tl.reshape(tl.broadcast_to(scale[:, :, None], (BN, BK // 16, 16)), (BN, BK))
+        return tl.reshape(value, (BN, BK)) * wide
+
+    class Tiles(dict[Any, Any]):
+        """The tile functions by form. Those of published files are made at first use."""
+
+        def __missing__(self, order: ByteOrder) -> Any:
+            if not isinstance(order, ByteOrder):
+                raise KeyError(order)
+            # Triton's cache key sees a constant from outside a function only if it is a ``constexpr``.
+            half_first, scale_place, shift, scale_shift = (tl.constexpr(value) for value in order)
+
+            @triton.jit
+            def tile(weights, block_scales, levels, row, k, WIDTH: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
+                return published_tile(weights, block_scales, row, k, half_first, scale_place, shift, scale_shift,
+                                      WIDTH, BN, BK).to(tl.bfloat16)
+
+            self[order] = tile
+            return tile
+
+    tiles = Tiles(bf16=dense_tile, int8=dense_tile, fp4=fp4_tile, w4a8=level_tile)
     return SimpleNamespace(tiles=tiles, turn_tile=turn_tile, clamped_gate=clamped_gate, round_rows=round_rows)
 
 
-def launch(kernel: Any, blocks: int, *args: Any, **options: Any) -> None:
+def launch(kernel: Any, blocks: int, *args: Any, fused: bool = FUSE_ROUNDING, **options: Any) -> None:
     """Start ``blocks`` blocks of a Triton kernel on the current stream."""
     if blocks > 0:
-        kernel[(blocks,)](*args, enable_fp_fusion=FUSE_ROUNDING, **options)
+        kernel[(blocks,)](*args, enable_fp_fusion=fused, **options)
 
 
 class Bound:
@@ -149,8 +211,8 @@ class Bound:
         if len(numbers) != len(self._places) or not all(0 <= number < 1 << 31 for number in numbers):
             raise ValueError(f"{self._changing} need one number each that INT32 holds")
         if self._compiled is None:
-            launch(self._kernel, blocks, **self._arguments, **dict(zip(self._changing, numbers, strict=True)),
-                   **{name: value for name, value in self._options.items() if name != "enable_fp_fusion"})
+            given: dict[str, Any] = {**self._arguments, **self._options, **dict(zip(self._changing, numbers, strict=True))}
+            launch(self._kernel, blocks, fused=given.pop("enable_fp_fusion"), **given)
             return
         for place, number in zip(self._places, numbers, strict=True):
             self._values[place] = number

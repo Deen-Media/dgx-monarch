@@ -10,6 +10,7 @@ import torch
 from dgx_monarch.engine.link import NoLink, WorldSizeError
 from dgx_monarch.engine.loop import (
     Cancelled,
+    OtherClipError,
     SavedStepError,
     StepDone,
     latent_digest,
@@ -283,6 +284,20 @@ def test_one_changed_byte_in_a_saved_step_is_refused(tmp_path: Path) -> None:
     path.write_bytes(data)
     with pytest.raises(SavedStepError, match="does not match its digest"):
         load_step(tmp_path, 1, model.key)
+
+
+def test_a_changed_digest_of_an_earlier_step_is_refused(tmp_path: Path) -> None:
+    """A continued clip takes the results of the steps before from this file, so they are as safe as the latent."""
+    model = TinyClip(SMALL, SHORT)
+    latent, other = model.first_latent(), {"picture": torch.zeros(1)}
+    save_step(tmp_path, model.key, latent, [StepDone(1, latent_digest(other), 5), StepDone(2, latent_digest(latent), 5)])
+    path = tmp_path / "step-0002.safetensors"
+    first, data = latent_digest(other).encode(), path.read_bytes()
+    assert load_step(tmp_path, 2, model.key).done[0].sha256.encode() == first and data.count(first) == 1
+    path.write_bytes(data.replace(first, first[::-1]))
+    with pytest.raises(SavedStepError, match="says about its clip does not match its digest") as caught:
+        load_step(tmp_path, 2, model.key)
+    assert not isinstance(caught.value, OtherClipError)
 
 
 def test_seed_text_and_weights_all_reach_the_picture_and_the_sound(tmp_path: Path) -> None:

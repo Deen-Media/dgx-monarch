@@ -30,6 +30,8 @@ FORMS: dict[str, tuple[str, bool]] = {
     "bf16": ("bf16", False),
     "fp4-pass": ("fp4", False),
     "fp4-inside": ("fp4", False),
+    "nvfp4-pass": (cases.PUBLISHED, False),
+    "nvfp4-inside": (cases.PUBLISHED, False),
     "int8-pass": ("int8", False),
     "int8-inside": ("int8", False),
     "w4a8-pass": ("w4a8", False),
@@ -42,10 +44,11 @@ FORMS: dict[str, tuple[str, bool]] = {
 }
 ROUTER_ROWS = 4096
 # Bytes for each weight of a piece that a separate pass writes.
-UNPACKED_BYTES = {"fp4-pass": 2, "int8-pass": 2, "fast-from-fp4": 1, "w4a8-pass": 1, "fast-w4a8-pass": 1}
+UNPACKED_BYTES = {"fp4-pass": 2, "nvfp4-pass": 2, "int8-pass": 2, "fast-from-fp4": 1, "w4a8-pass": 1, "fast-w4a8-pass": 1}
 # The forms whose weights can be unpacked a few experts at a time, and the type the products then read. Two of them
 # need no unpacking and are copied: that brings the bytes of a slot into GPU memory, each of them once.
-GROUPED = {"fp4-pass": torch.bfloat16, "int8-pass": torch.bfloat16, "int8-inside": torch.int8, "w4a8-pass": torch.int8,
+GROUPED = {"fp4-pass": torch.bfloat16, "nvfp4-pass": torch.bfloat16, "int8-pass": torch.bfloat16,
+           "int8-inside": torch.int8, "w4a8-pass": torch.int8,
            "fast": torch.int8, "fast-turned": torch.int8, "fast-from-fp4": torch.int8, "fast-w4a8-pass": torch.int8}
 ON_GPU = "gpu"  # where torch keeps its GPU memory; the other places are the kinds of a drive slot
 
@@ -111,7 +114,7 @@ class LayerCase:
     @property
     def read_as(self) -> str:
         """The form in which the product kernels themselves read the weights, after a separate pass if there is one."""
-        return {"fp4-pass": "bf16", "int8-pass": "bf16", "w4a8-pass": "int8"}.get(self.form, self.kind)
+        return {"fp4-pass": "bf16", "nvfp4-pass": "bf16", "int8-pass": "bf16", "w4a8-pass": "int8"}.get(self.form, self.kind)
 
     @property
     def rows(self) -> int:
@@ -229,8 +232,10 @@ class Layer:
             return packed.whole(self.case.sign_table)
         if packed.gate_up_blocks is None or packed.down_blocks is None:
             raise ValueError("4-bit weights without block scales")
-        unpack.round_fp4(packed.gate_up, packed.gate_up_blocks, self.rounded.gate_up, self.rounded.gate_up_scale)
-        unpack.round_fp4(packed.down, packed.down_blocks, self.rounded.down, self.rounded.down_scale)
+        unpack.round_fp4(packed.kind, packed.gate_up, packed.gate_up_blocks, packed.gate_up_scale,
+                         self.rounded.gate_up, self.rounded.gate_up_scale)
+        unpack.round_fp4(packed.kind, packed.down, packed.down_blocks, packed.down_scale, self.rounded.down,
+                         self.rounded.down_scale)
         return self.rounded
 
     def close(self) -> None:

@@ -120,6 +120,24 @@ def test_4_bit_weights_widened_inside_are_summed_in_other_groups_than_after_a_pa
         assert set(inside) == {4} and set(after_a_pass) == {2}
 
 
+@pytest.mark.parametrize("order", ("nvfp4_tiled", "nvfp4_plain", "nvfp4_parts"))
+def test_a_published_file_is_read_by_kernels_that_fit_from_every_start(
+        order: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neighbouring words take more room than the loads of an aligned plane. The sums stay in the same groups.
+
+    The planes of a real file begin at words that are no multiples of 16, and Triton makes other kernels for those.
+    """
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    builds = compile_kernels.builds(f" {order} from byte ")
+    assert len(builds) == (48 if order == "nvfp4_tiled" else 8)
+    for build in builds:
+        done = compile_kernels.compile_one(build)
+        assert done.shared_bytes <= SHARED_MEMORY_BYTES and not done.flushes_small_numbers, done
+        assert done.spilled_bytes <= (64 if " round " in build.name else 0), done
+        if build.name.startswith("experts"):
+            assert done.reads_ahead and done.sums_chain and set(done.k_widths) == {2}, done
+
+
 @pytest.mark.parametrize("name", FIRST)
 def test_the_kernel_compiles_fits_and_keeps_small_numbers(name: str, tmp_path_factory: pytest.TempPathFactory,
                                                           monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,6 +152,38 @@ def test_the_kernel_compiles_fits_and_keeps_small_numbers(name: str, tmp_path_fa
     assert not done.flushes_small_numbers
 
 
+# Where the stream pass may take a number below 1.2e-38 for zero: inside the library's exponential, and in the root,
+# whose argument is never below the small number of the norm. Products and sums keep such numbers.
+EXPONENTIAL = {"cvt.ftz.sat.f32.f32", "ex2.approx.ftz.f32", "fma.rm.ftz.f32", "fma.rn.ftz.f32"}
+ROOT = {"rsqrt.approx.ftz.f32"}
+
+
+@pytest.mark.parametrize("name", [build.name for build in compile_kernels.builds("streams ")])
+def test_every_stream_tile_compiles_without_a_spill(name: str, tmp_path_factory: pytest.TempPathFactory,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path_factory.mktemp("triton")))
+    (build,) = compile_kernels.builds(name)
+    done = compile_kernels.compile_one(build)
+    assert done.shared_bytes <= SHARED_MEMORY_BYTES and done.registers > 0 and done.spilled_bytes == 0
+    assert set(done.flushing) <= (set() if "write half" in name else ROOT if "two" in name else ROOT | EXPONENTIAL)
+    # The write has to give the bytes of the plain twin, so no product in it may share its rounding with a sum.
+    assert done.fused_products == 0 if "write half" in name else not build.fused
+    # A sum that runs through many tiles in the tensor cores lies 40 times as far from FP64.
+    assert done.longest_sum == 3 * int(build.values.get("BK", 0)) // 16
+    # Without loads ahead a block waits for memory in every step, and the pass takes 1.5 times as long.
+    assert done.reads_ahead == (build.stages > 1) == (build.kernel.__name__ == "swept")
+    # Two such blocks on an SM would have more rows open than the chip's cache holds for their second reading.
+    assert "again" not in name or 2 * done.shared_bytes > SHARED_MEMORY_BYTES
+
+
+def test_the_longest_sum_of_the_tensor_cores_is_counted() -> None:
+    product = "\tmma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {{ {0} }}, {{ %r8 }}, {{ %r9 }}, {{ {0} }};"
+    zero, one, two = "\tmov.b32 \t%r1, 0;", product.format("%r1"), product.format("%r2")
+    for lines, longest in (([zero, one, one, zero, one], 2), ([zero, one, one, two, one], 3), ([one, two, one, two], 2),
+                           ([zero], 0)):
+        assert compile_kernels.longest_sum("\n".join(lines)) == longest
+
+
 def test_the_kernels_of_two_forms_never_share_a_compiled_file() -> None:
     """They have one source text and differ in the tile function only, which Triton's cache key must see."""
     from dgx_monarch.engine.kernels import experts_bf16, experts_int8, unpack
@@ -142,3 +192,14 @@ def test_the_kernels_of_two_forms_never_share_a_compiled_file() -> None:
         for part in ("gate_up", "down"):
             assert len({getattr(made(form), part).cache_key for form in forms}) == len(forms)
     assert len({unpack._widen_kernel(form).cache_key for form in ("int8", "fp4", "w4a8")}) == 3
+
+
+def test_the_kernels_of_two_byte_orders_never_share_a_compiled_file() -> None:
+    """Here even the tile functions share one source text, and only the constants tell them apart."""
+    from dgx_monarch.engine.kernels import experts_bf16, unpack
+    from dgx_monarch.engine.kernels.packing import BYTE_ORDERS, ByteOrder
+
+    orders = [ByteOrder(*order, start, scale) for order in BYTE_ORDERS.values() for start in range(4) for scale in (0, 1)]
+    for build in (unpack._widen_kernel, unpack._round_kernel, lambda order: experts_bf16.kernels(order).gate_up,
+                  lambda order: experts_bf16.kernels(order).down):
+        assert len({build(order).cache_key for order in orders}) == len(orders)

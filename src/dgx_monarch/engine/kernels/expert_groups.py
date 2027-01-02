@@ -49,9 +49,9 @@ import torch
 from torch import Tensor
 
 from .expert_layout import ExpertShape, Tile, TileTable, expert_groups
-from .packing import TURN_FACTOR
+from .packing import SCALED_CODES, TURN_FACTOR
 from .triton_parts import Bound
-from .unpack import opening
+from .unpack import Pass, opening
 
 if TYPE_CHECKING:
     from .experts_bf16 import Weights
@@ -166,7 +166,7 @@ class GroupedWeights:
     @property
     def rounds(self) -> bool:
         """Whether the unpacking rounds the weights, which makes other numbers of them."""
-        return self.packed.form == "fp4" and self.room.kind == torch.int8
+        return self.packed.form in SCALED_CODES and self.room.kind == torch.int8
 
     @property
     def form(self) -> str:
@@ -201,6 +201,11 @@ class GroupedWeights:
         self._run(kernel, tile, table, False, self.room.grouping.down, (shape.width, shape.hidden),
                   (packed.down, packed.down_blocks, packed.down_levels, packed.down_scale), arguments)
 
+    def opening(self, weights: Tensor, blocks: Tensor | None, levels: Tensor | None, scale: Tensor, place: Tensor,
+                new_scale: Tensor) -> Pass:
+        """The pass that fills one small buffer. A measurement may put another one in its place."""
+        return opening(self.packed.form, weights, blocks, levels, self.packed.turn, scale, place, new_scale)
+
     def _run(self, kernel: Any, tile: Tile, table: TileTable, paired: bool, size: int, matrix: tuple[int, int],
              parts: tuple[Tensor, Tensor | None, Tensor | None, Tensor], arguments: dict[str, Any]) -> None:
         weights, blocks, levels, scale = parts
@@ -220,7 +225,7 @@ class GroupedWeights:
         lanes = []
         for space in self.room.spaces:
             place = space[:size * rows * width].view(size * rows, width)
-            unpacking = opening(weights, blocks, levels, self.packed.turn, place, new_scale)
+            unpacking = self.opening(weights, blocks, levels, scale, place, new_scale)
             product = Bound(kernel, ("group_first", "group_end"), {**given, "weights": place},
                             num_warps=tile.warps, num_stages=tile.stages)
             lanes.append((unpacking, unpacking.bound(), product))

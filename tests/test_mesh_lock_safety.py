@@ -1243,6 +1243,12 @@ _OFF_LOOP_BY_CONSTRUCTION = {
         "ContextVar read, not a monarch future",
     ("vae_decode_stock.py", "_active_route_for"):
         "ContextVar read, not a monarch future",
+    ("engine/models/magi2/encoder_files.py", "LayersAhead._next"):
+        "stdlib queue.Queue.get; the engine-text-ahead thread always puts a layer or its error",
+    ("engine/models/magi2/encoder_files.py", "LayersAhead._run"):
+        "the engine-text-ahead thread's own body, stdlib queue.Queue.get after asking whether it is empty",
+    ("engine/models/magi2/encoder_files.py", "LayersAhead._slot"):
+        "called only inside the engine-text-ahead thread, stdlib queue.Queue.get",
 }
 
 

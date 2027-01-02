@@ -48,8 +48,8 @@ suite runs identically whether `PYTHONDONTWRITEBYTECODE` is unset or `1`.
 `HYPOTHESIS_PROFILE=ci` uses deterministic generation without deadlines or an
 example database. Bare pytest has different defaults.
 
-CI runs the suite in three parts side by side, because one run of it takes most
-of an hour there. `bash scripts/test_cpu.sh 1/3` runs the first part here
+CI runs the suite in five parts side by side, because one run of it takes up to
+two hours there. `bash scripts/test_cpu.sh 1/5` runs the first part here
 ([scripts/README.md](scripts/README.md#cpu-test-wrapper)).
 
 Choose additional checks based on the files and behavior you changed:
